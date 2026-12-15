@@ -329,6 +329,43 @@ impl Writer {
         })
         .await
     }
+
+    pub async fn update_session_settings(
+        &self,
+        session_id: AgentSessionId,
+        model: impl Into<String>,
+        mode: Option<String>,
+    ) -> Result<AgentSession> {
+        let model = required("model", model.into())?;
+        let mode = mode.filter(|mode| !mode.trim().is_empty());
+        self.write(move |tx, now| {
+            let mut session = queries::session(tx, session_id)?.ok_or_else(|| Error::NotFound {
+                kind: "session",
+                id: session_id.to_string(),
+            })?;
+            if session.model == model && session.mode == mode {
+                return Ok(session);
+            }
+            tx.execute(
+                "UPDATE agent_sessions SET model = ?1, mode = ?2 WHERE id = ?3",
+                params![model, mode, session_id.to_string()],
+            )?;
+            session.model = model.clone();
+            session.mode = mode.clone();
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::SessionSettingsChanged {
+                    session_id,
+                    model,
+                    mode,
+                },
+            )?;
+            Ok(session)
+        })
+        .await
+    }
 }
 
 fn in_transaction<T>(

@@ -37,4 +37,9 @@ pub enum TaskEventKind {
     SessionRecorded {
         session_id: AgentSessionId,
     },
+    SessionSettingsChanged {
+        session_id: AgentSessionId,
+        model: String,
+        mode: Option<String>,
+    },
 }

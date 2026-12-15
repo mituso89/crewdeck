@@ -600,3 +600,111 @@ async fn writes_after_close_report_closed() {
         .unwrap_err();
     assert!(matches!(err, Error::Closed), "{err}");
 }
+
+#[tokio::test]
+async fn update_session_settings_updates_the_row_and_appends_one_event() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(NewAgentSession {
+            task_id: task.id,
+            agent: AgentKind::Devin,
+            model: "old-model".to_owned(),
+            mode: None,
+            acp_session_id: "acp-1".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let updated = writer
+        .update_session_settings(session.id, "new-model", Some("ask".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(updated.model, "new-model");
+    assert_eq!(updated.mode.as_deref(), Some("ask"));
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.session(session.id).unwrap().unwrap(), updated);
+    let events = reader.events(task.id).unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        events.last().unwrap().kind,
+        TaskEventKind::SessionSettingsChanged {
+            session_id: session.id,
+            model: "new-model".to_owned(),
+            mode: Some("ask".to_owned()),
+        }
+    );
+}
+
+#[tokio::test]
+async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(NewAgentSession {
+            task_id: task.id,
+            agent: AgentKind::Devin,
+            model: "model".to_owned(),
+            mode: None,
+            acp_session_id: "acp-1".to_owned(),
+        })
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let before = reader.events(task.id).unwrap();
+
+    let unchanged = writer
+        .update_session_settings(session.id, "model", None)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, session);
+    assert_eq!(reader.events(task.id).unwrap(), before);
+
+    let blanked = writer
+        .update_session_settings(session.id, "model", Some("  ".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(blanked, session);
+    assert_eq!(reader.events(task.id).unwrap(), before);
+}
+
+#[tokio::test]
+async fn invalid_or_unknown_session_settings_updates_are_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(NewAgentSession {
+            task_id: task.id,
+            agent: AgentKind::Devin,
+            model: "model".to_owned(),
+            mode: None,
+            acp_session_id: "acp-1".to_owned(),
+        })
+        .await
+        .unwrap();
+    let error = writer
+        .update_session_settings(session.id, " ", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    let error = writer
+        .update_session_settings(crewdeck_types::AgentSessionId::new(), "model", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::NotFound {
+                kind: "session",
+                ..
+            }
+        ),
+        "{error}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.session(session.id).unwrap().unwrap(), session);
+    assert_eq!(reader.events(task.id).unwrap().len(), 3);
+}

@@ -65,7 +65,8 @@ export type TaskEventKind =
   | { type: "stateChanged"; from: TaskState; to: TaskState; reason?: string | null }
   | { type: "cardEmitted"; cardId: CardId }
   | { type: "decisionAnswered"; cardId: CardId; optionId: string }
-  | { type: "sessionRecorded"; sessionId: AgentSessionId };
+  | { type: "sessionRecorded"; sessionId: AgentSessionId }
+  | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null };
 
 export type TaskId = string;
 

@@ -1,0 +1,271 @@
+mod support;
+
+use crewdeck_acp::{AgentRuntime, AgentSession, Error, SessionEvent, StopReason};
+use serde_json::json;
+use support::{FakeFixture, base_script, close_session, decision_handler, update_tool_call};
+
+async fn next_event(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
+) -> SessionEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .expect("event timed out")
+        .expect("event channel closed")
+}
+
+fn methods(fixture: &FakeFixture) -> Vec<String> {
+    fixture
+        .log_lines()
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .filter_map(|line| line["message"]["method"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn cancel_during_a_turn_resolves_cancelled_and_streams_failed_tool_update() {
+    let fixture = FakeFixture::new(base_script(json!([
+        {
+            "steps": [
+                {"type":"update","update":update_tool_call("call-1")},
+                {"type":"waitForCancel"},
+                {"type":"update","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"failed"}}
+            ],
+            "response":{"stopReason":"cancelled","usage":{"totalTokens":9,"inputTokens":7,"outputTokens":2}}
+        }
+    ])));
+    let runtime = fixture.runtime();
+    let mut started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    let (prompt, cancel) = tokio::join!(started.session.prompt("work".to_owned()), async {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        started.session.cancel().await
+    });
+    cancel.unwrap();
+    let outcome = prompt.unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::Cancelled);
+    assert!(matches!(
+        next_event(&mut started.events).await,
+        SessionEvent::ToolCall(_)
+    ));
+    let update = next_event(&mut started.events).await;
+    assert!(
+        matches!(update, SessionEvent::ToolCallUpdate(ref update) if update.status == Some(crewdeck_acp::ToolStatus::Failed))
+    );
+    close_session(started.session.clone()).await;
+}
+
+#[tokio::test]
+async fn steer_mid_turn_merges_and_both_prompts_get_the_same_outcome() {
+    let fixture = FakeFixture::new(base_script(json!([
+        {
+            "steps": [{"type":"waitForSteer"}],
+            "response":{"stopReason":"end_turn","usage":{"totalTokens":8,"inputTokens":5,"outputTokens":3}}
+        },
+        {
+            "steps": [],
+            "response":{"stopReason":"refusal","usage":null}
+        }
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(started.session.prompt("first".to_owned()), async {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        started.session.steer("second".to_owned()).await
+    });
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.stop_reason, StopReason::EndTurn);
+    let prompt_count = fixture
+        .log_lines()
+        .iter()
+        .filter(|line| line["message"]["method"] == "session/prompt")
+        .count();
+    assert_eq!(prompt_count, 2);
+    close_session(started.session.clone()).await;
+}
+
+#[tokio::test]
+async fn load_replays_history_applies_mode_and_never_calls_resume() {
+    let mut script = base_script(json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
+    ]));
+    script["sessionLoad"] = json!({
+        "updates": [
+            {"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"earlier question"}},
+            {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"earlier answer"}}
+        ]
+    });
+    let fixture = FakeFixture::new(script);
+    let runtime = fixture.runtime();
+    let mut request = fixture.start_request(decision_handler(
+        crewdeck_acp::PermissionDecision::AllowOnce,
+    ));
+    request.mode = Some("ask".to_owned());
+    let mut started = runtime
+        .load_session(request, "old-session".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(started.session.acp_session_id(), "old-session");
+    let first = next_event(&mut started.events).await;
+    assert!(matches!(first, SessionEvent::UserMessageChunk { text } if text == "earlier question"));
+    let second = next_event(&mut started.events).await;
+    assert!(matches!(second, SessionEvent::AgentMessageChunk { text } if text == "earlier answer"));
+    close_session(started.session.clone()).await;
+    let methods = methods(&fixture);
+    assert!(methods.contains(&"session/load".to_owned()));
+    assert!(methods.contains(&"session/set_mode".to_owned()));
+    assert!(!methods.contains(&"session/resume".to_owned()));
+    let log_lines = fixture.log_lines();
+    let set_mode = log_lines
+        .iter()
+        .find(|line| line["message"]["method"] == "session/set_mode")
+        .unwrap();
+    assert_eq!(set_mode["message"]["params"]["modeId"], "ask");
+}
+
+#[tokio::test]
+async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
+    let mut script = base_script(json!([]));
+    script["sessionNew"] = json!({"error":{"code":-32000,"message":"Please log in"}});
+    let fixture = FakeFixture::new(script);
+    let runtime = fixture.runtime();
+    let error = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::SignInRequired { ref message, ref auth_methods } if message == "Please log in" && auth_methods[0].id == "devin-browser"),
+        "{error}"
+    );
+
+    let fixture = FakeFixture::new(base_script(json!([
+        {"steps":[],"error":{"code":-32000,"message":"Please log in"}},
+        {"steps":[],"error":{"code":-32000,"message":"Please log in"}}
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    let first = started.session.prompt("one".to_owned()).await.unwrap_err();
+    assert!(matches!(first, Error::SignInRequired { .. }), "{first}");
+    let second = started.session.prompt("two".to_owned()).await.unwrap_err();
+    assert!(
+        matches!(second, Error::Rpc { code: -32000, .. }),
+        "{second}"
+    );
+    close_session(started.session.clone()).await;
+}
+
+#[tokio::test]
+async fn agent_exit_at_initialize_is_a_startup_error() {
+    let mut script = base_script(json!([]));
+    script["initialize"]["exit"] = json!(true);
+    let fixture = FakeFixture::new(script);
+    let runtime = fixture.runtime();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        runtime.new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        ))),
+    )
+    .await
+    .expect("startup hung after agent exit")
+    .unwrap_err();
+    assert!(
+        matches!(error, Error::Spawn(ref message) if message.contains("initialize")),
+        "{error:?}"
+    );
+    assert!(
+        fixture
+            .log_lines()
+            .iter()
+            .any(|line| line["type"] == "exit")
+    );
+}
+
+#[tokio::test]
+async fn missing_agent_binary_reports_the_os_reason() {
+    let fixture = FakeFixture::new(base_script(json!([])));
+    let runtime = crewdeck_acp::DevinRuntime::new(fixture.dir.path().join("missing-devin"));
+    let error = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Spawn(ref message) if message.contains("os error")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn close_sends_session_close_and_later_calls_are_closed() {
+    let fixture = FakeFixture::new(base_script(json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    close_session(started.session.clone()).await;
+    let error = started.session.prompt("late".to_owned()).await.unwrap_err();
+    assert!(matches!(error, Error::Closed), "{error}");
+    let methods = methods(&fixture);
+    assert!(methods.contains(&"session/close".to_owned()));
+
+    #[cfg(unix)]
+    {
+        let pid = fixture.log_lines()[0]["pid"].as_u64().unwrap();
+        let status = std::process::Command::new("ps")
+            .arg("-p")
+            .arg(pid.to_string())
+            .output()
+            .unwrap()
+            .status;
+        assert!(!status.success(), "fake pid {pid} still exists");
+    }
+}
+
+#[tokio::test]
+async fn agent_crash_fails_a_pending_prompt_promptly() {
+    let fixture = FakeFixture::new(base_script(json!([
+        {"steps":[{"type":"exit"}],"response":{"stopReason":"end_turn","usage":null}}
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        started.session.prompt("boom".to_owned()),
+    )
+    .await
+    .expect("prompt hung after crash");
+    assert!(matches!(result, Err(Error::Closed)), "{result:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let later = started.session.prompt("late".to_owned()).await.unwrap_err();
+    assert!(matches!(later, Error::Closed), "{later}");
+}

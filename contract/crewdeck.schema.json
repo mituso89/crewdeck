@@ -329,6 +329,32 @@
             "type",
             "sessionId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionSettingsChanged"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "model": {
+              "type": "string"
+            },
+            "mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "model"
+          ]
         }
       ]
     },

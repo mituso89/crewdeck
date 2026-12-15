@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use crewdeck_types::{
-    AgentSession, Card, CardId, CardShape, DecisionOption, Project, ProjectId, Task, TaskEvent,
-    TaskEventKind, TaskId,
+    AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption, Project, ProjectId,
+    Task, TaskEvent, TaskEventKind, TaskId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -148,6 +148,13 @@ pub fn cards(conn: &Connection, task_id: TaskId) -> Result<Vec<Card>> {
     let sql =
         format!("SELECT {CARD_COLUMNS} FROM cards WHERE task_id = ?1 ORDER BY created_at_ms, id");
     collect(conn, &sql, [task_id.to_string()], card_row)
+}
+
+pub fn session(conn: &Connection, id: AgentSessionId) -> Result<Option<AgentSession>> {
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, [id.to_string()], session_row)
+        .optional()?)
 }
 
 pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>> {
