@@ -1,0 +1,484 @@
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+
+use crewdeck_mcp::{McpServer, SessionGrant};
+use crewdeck_store::Store;
+use crewdeck_types::{Card, CardShape, TaskEventKind, TaskId, TaskState};
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+use rmcp::service::RunningService;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use serde_json::{Value, json};
+
+struct Rig {
+    server: McpServer,
+    store: Arc<Store>,
+    _dir: tempfile::TempDir,
+    project_tasks: Vec<TaskId>,
+}
+
+impl Rig {
+    async fn start(task_count: usize) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).expect("store"));
+        let project = store
+            .writer()
+            .create_project("proj", "/tmp/proj")
+            .await
+            .expect("project");
+        let mut project_tasks = Vec::new();
+        for index in 0..task_count {
+            let task = store
+                .writer()
+                .create_task(project.id, format!("task {index}"), "brief")
+                .await
+                .expect("task");
+            project_tasks.push(task.id);
+        }
+        let server = McpServer::start(store.clone()).await.expect("server");
+        Self {
+            server,
+            store,
+            _dir: dir,
+            project_tasks,
+        }
+    }
+
+    fn task(&self, index: usize) -> TaskId {
+        self.project_tasks[index]
+    }
+
+    async fn client(&self, grant: &SessionGrant) -> RunningService<rmcp::RoleClient, ()> {
+        let config = StreamableHttpClientTransportConfig::with_uri(grant.url.clone())
+            .auth_header(grant.key().expose());
+        let transport = StreamableHttpClientTransport::from_config(config);
+        ().serve(transport).await.expect("mcp client")
+    }
+
+    async fn stop(self) {
+        self.server.shutdown().await;
+        if let Ok(store) = Arc::try_unwrap(self.store) {
+            store.close().await;
+        }
+    }
+}
+
+fn json_args(value: Value) -> rmcp::model::JsonObject {
+    value.as_object().expect("object").clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binds_loopback_with_os_picked_port() {
+    let rig = Rig::start(1).await;
+    let addr = rig.server.local_addr();
+    assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    assert_eq!(rig.server.url(), format!("http://{addr}/mcp"));
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lists_exactly_the_three_tools() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+    let tools = client.list_all_tools().await.expect("list tools");
+    let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
+    names.sort();
+    assert_eq!(names, vec!["post_card", "read_task", "report_status"]);
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_card_note_round_trip_keeps_body_bytes() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+    let body = "<script>alert(1)</script><img onerror=x>";
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "findings",
+                "bodyHtml": body,
+                "shape": {"kind": "note"}
+            }))),
+        )
+        .await
+        .expect("post card");
+    assert_eq!(result.is_error, Some(false));
+    let card: Card =
+        serde_json::from_value(result.structured_content.clone().expect("structured card"))
+            .expect("card json");
+    assert_eq!(card.body_html, body);
+    assert_eq!(card.shape, CardShape::Note);
+
+    let reader = rig.store.reader().expect("reader");
+    let cards = reader.cards(rig.task(0)).expect("cards");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].body_html, body);
+    let events = reader.events(rig.task(0)).expect("events");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::CardEmitted { .. })),
+        "a CardEmitted event was appended"
+    );
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_card_decision_and_read_task_round_trip() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+    client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "pick one",
+                "bodyHtml": "<p>which way</p>",
+                "shape": {"kind": "decision", "options": [
+                    {"id": "left", "label": "Go left"},
+                    {"id": "right", "label": "Go right"}
+                ]}
+            }))),
+        )
+        .await
+        .expect("decision card");
+    client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "notes",
+                "bodyHtml": "<p>plain</p>",
+                "shape": {"kind": "note"}
+            }))),
+        )
+        .await
+        .expect("note card");
+
+    let result = client
+        .call_tool(CallToolRequestParams::new("read_task"))
+        .await
+        .expect("read task");
+    let output = result.structured_content.expect("structured output");
+    assert_eq!(output["task"]["id"], json!(rig.task(0).to_string()));
+    let cards = output["cards"].as_array().expect("cards array");
+    assert_eq!(cards.len(), 2);
+    let decision = cards
+        .iter()
+        .find(|card| card["shape"]["kind"] == json!("decision"))
+        .expect("decision card");
+    assert_eq!(decision["shape"]["answer"], Value::Null);
+    assert_eq!(
+        decision["shape"]["options"]
+            .as_array()
+            .expect("options")
+            .len(),
+        2
+    );
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn report_status_follows_the_state_machine() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+
+    let invalid = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "state": "done", "reason": "skipping ahead"
+            }))),
+        )
+        .await
+        .expect("tool call");
+    assert_eq!(
+        invalid.is_error,
+        Some(true),
+        "queued -> done is a tool error"
+    );
+
+    for state in ["running", "done"] {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                    "state": state, "reason": "progress"
+                }))),
+            )
+            .await
+            .expect("tool call");
+        assert_eq!(result.is_error, Some(false), "{state} succeeds");
+    }
+    let reader = rig.store.reader().expect("reader");
+    let task = reader.task(rig.task(0)).expect("task").expect("task row");
+    assert_eq!(task.state, TaskState::Done);
+    let events = reader.events(rig.task(0)).expect("events");
+    let running = events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            TaskEventKind::StateChanged { to: TaskState::Running, reason, .. }
+                if reason.as_deref() == Some("progress")
+        )
+    });
+    assert!(running, "the StateChanged event records the reason");
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+
+fn initialize_post(client: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(INIT_BODY)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_requests_without_a_valid_key_are_refused() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = reqwest::Client::new();
+    let url = rig.server.url();
+
+    let cases: Vec<Option<String>> = vec![
+        None,
+        Some("Bearer deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_owned()),
+        Some("Basic xxx".to_owned()),
+    ];
+    for header in cases {
+        let mut request = initialize_post(&client, &url);
+        if let Some(header) = header {
+            request = request.header("authorization", header);
+        }
+        let response = request.send().await.expect("response");
+        assert_eq!(response.status(), 401);
+        assert_eq!(
+            response
+                .headers()
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+    }
+
+    let revoked = rig
+        .server
+        .register(rig.task(0))
+        .await
+        .expect("second grant");
+    let (key, id) = (revoked.key().expose().to_owned(), revoked.id);
+    let before = initialize_post(&client, &url)
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(before.status(), 200, "the key works before revoke");
+    rig.server.revoke(id);
+    let after = initialize_post(&client, &url)
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(after.status(), 401, "the key is refused after revoke");
+
+    let valid = initialize_post(&client, &url)
+        .header("authorization", format!("Bearer {}", grant.key().expose()))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(valid.status(), 200);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grants_are_confined_to_their_own_task() {
+    let rig = Rig::start(2).await;
+    let grant_a = rig.server.register(rig.task(0)).await.expect("grant a");
+    let grant_b = rig.server.register(rig.task(1)).await.expect("grant b");
+    let client_a = rig.client(&grant_a).await;
+    let client_b = rig.client(&grant_b).await;
+
+    client_a
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "for a",
+                "bodyHtml": "<p>alpha</p>",
+                "shape": {"kind": "note"}
+            }))),
+        )
+        .await
+        .expect("post for a");
+
+    let read_b = client_b
+        .call_tool(CallToolRequestParams::new("read_task"))
+        .await
+        .expect("read b");
+    let output = read_b.structured_content.expect("structured");
+    assert_eq!(output["task"]["id"], json!(rig.task(1).to_string()));
+    assert_eq!(
+        output["cards"].as_array().expect("cards").len(),
+        0,
+        "none of A's cards are visible to B"
+    );
+
+    let status_b = client_b
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "state": "running", "reason": "b starts"
+            }))),
+        )
+        .await
+        .expect("status b");
+    assert_eq!(status_b.is_error, Some(false));
+    let reader = rig.store.reader().expect("reader");
+    assert_eq!(
+        reader.task(rig.task(0)).expect("task").expect("row").state,
+        TaskState::Queued,
+        "A's task is untouched"
+    );
+    assert_eq!(
+        reader.task(rig.task(1)).expect("task").expect("row").state,
+        TaskState::Running
+    );
+
+    let sneaky = client_b
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "sneaky",
+                "bodyHtml": "<p>x</p>",
+                "shape": {"kind": "note"},
+                "taskId": rig.task(0).to_string()
+            }))),
+        )
+        .await;
+    let refused = match sneaky {
+        Ok(result) => result.is_error == Some(true),
+        Err(_) => true,
+    };
+    assert!(refused, "an extra taskId argument is refused");
+    assert!(
+        reader.cards(rig.task(0)).expect("cards").len() == 1,
+        "nothing extra was stored on A's task"
+    );
+    assert!(
+        reader
+            .cards(rig.task(0))
+            .expect("cards")
+            .iter()
+            .all(|card| card.title == "for a")
+    );
+
+    let sneaky_read = client_b
+        .call_tool(
+            CallToolRequestParams::new("read_task").with_arguments(json_args(json!({
+                "taskId": rig.task(0).to_string()
+            }))),
+        )
+        .await;
+    let refused = match sneaky_read {
+        Ok(result) => {
+            result.is_error == Some(true)
+                || result
+                    .structured_content
+                    .as_ref()
+                    .map(|output| output["task"]["id"] == json!(rig.task(1).to_string()))
+                    .unwrap_or(false)
+        }
+        Err(_) => true,
+    };
+    assert!(refused, "read_task ignores or refuses a foreign taskId");
+
+    client_a.cancel().await.expect("cancel a");
+    client_b.cancel().await.expect("cancel b");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_cards_are_tool_errors_and_store_nothing() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+
+    let one_option = client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "thin",
+                "bodyHtml": "<p>x</p>",
+                "shape": {"kind": "decision", "options": [{"id": "only", "label": "Only"}]}
+            }))),
+        )
+        .await
+        .expect("tool result");
+    assert_eq!(one_option.is_error, Some(true), "one option is an error");
+
+    let oversized = client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "fat",
+                "bodyHtml": "x".repeat(65537),
+                "shape": {"kind": "note"}
+            }))),
+        )
+        .await
+        .expect("tool result");
+    assert_eq!(oversized.is_error, Some(true), "oversized body is an error");
+
+    let reader = rig.store.reader().expect("reader");
+    assert_eq!(reader.cards(rig.task(0)).expect("cards").len(), 0);
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_request_body_is_refused() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = reqwest::Client::new();
+    let big_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "post_card",
+            "arguments": {
+                "title": "too big",
+                "bodyHtml": "x".repeat(300 * 1024),
+                "shape": {"kind": "note"}
+            }
+        }
+    })
+    .to_string();
+    assert!(big_body.len() > crewdeck_mcp::MAX_REQUEST_BODY_BYTES);
+    let response = client
+        .post(rig.server.url())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {}", grant.key().expose()))
+        .body(big_body)
+        .send()
+        .await
+        .expect("response");
+    let status = response.status();
+    assert!(
+        !status.is_success(),
+        "oversized body is refused, got {status}"
+    );
+    eprintln!("oversized body status: {status}");
+    let reader = rig.store.reader().expect("reader");
+    assert_eq!(reader.cards(rig.task(0)).expect("cards").len(), 0);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_on_an_unknown_task_fails() {
+    let rig = Rig::start(1).await;
+    let unknown = TaskId::new();
+    assert!(rig.server.register(unknown).await.is_err());
+    rig.stop().await;
+}

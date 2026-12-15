@@ -1,0 +1,334 @@
+use std::sync::Arc;
+
+use crewdeck_store::Store;
+use crewdeck_types::{Card, CardShape, DecisionOption, Task, TaskState};
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Caller, validate};
+
+#[derive(Debug, Clone)]
+pub(crate) struct CrewdeckTools {
+    store: Arc<Store>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl CrewdeckTools {
+    pub(crate) fn new(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            tool_router: Self::tool_router(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PostCardInput {
+    pub title: String,
+    pub body_html: String,
+    pub shape: ShapeInput,
+}
+
+#[derive(Debug, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ShapeInput {
+    Note,
+    Decision { options: Vec<DecisionOptionInput> },
+}
+
+impl<'de> Deserialize<'de> for ShapeInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Helper {
+            kind: String,
+            options: Option<Vec<DecisionOptionInput>>,
+        }
+        let helper = Helper::deserialize(deserializer)?;
+        match helper.kind.as_str() {
+            "note" => {
+                if helper.options.is_some() {
+                    Err(serde::de::Error::unknown_field("options", &["kind"]))
+                } else {
+                    Ok(ShapeInput::Note)
+                }
+            }
+            "decision" => {
+                let options = helper
+                    .options
+                    .ok_or_else(|| serde::de::Error::missing_field("options"))?;
+                Ok(ShapeInput::Decision { options })
+            }
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["note", "decision"],
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DecisionOptionInput {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReportStatusInput {
+    pub state: ReportedState,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ReportedState {
+    Running,
+    Waiting,
+    Done,
+    Failed,
+}
+
+impl From<ReportedState> for TaskState {
+    fn from(state: ReportedState) -> Self {
+        match state {
+            ReportedState::Running => TaskState::Running,
+            ReportedState::Waiting => TaskState::Waiting,
+            ReportedState::Done => TaskState::Done,
+            ReportedState::Failed => TaskState::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadTaskOutput {
+    task: Task,
+    cards: Vec<Card>,
+}
+
+fn caller(context: &RequestContext<RoleServer>) -> Result<Caller, ErrorData> {
+    let fail = || {
+        ErrorData::internal_error(
+            "the request does not carry a crewdeck caller".to_owned(),
+            None,
+        )
+    };
+    let parts = context
+        .extensions
+        .get::<http::request::Parts>()
+        .ok_or_else(fail)?;
+    parts.extensions.get::<Caller>().cloned().ok_or_else(fail)
+}
+
+fn tool_error(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
+fn store_failure(err: crewdeck_store::Error) -> Result<CallToolResult, ErrorData> {
+    use crewdeck_store::Error as StoreError;
+    match err {
+        StoreError::Invalid(message) => Ok(tool_error(format!("invalid input: {message}"))),
+        StoreError::InvalidTransition { from, to, .. } => Ok(tool_error(format!(
+            "the task cannot move from {from} to {to} in its current state"
+        ))),
+        StoreError::NotFound { kind, id } => Ok(tool_error(format!("{kind} {id} not found"))),
+        other => Err(ErrorData::internal_error(
+            format!("store error: {}", internal_kind(&other)),
+            None,
+        )),
+    }
+}
+
+fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
+    use crewdeck_store::Error as StoreError;
+    match err {
+        StoreError::Sqlite(_) => "sqlite",
+        StoreError::DatabaseTooNew { .. } => "database too new",
+        StoreError::NotFound { .. } => "not found",
+        StoreError::InvalidTransition { .. } => "invalid transition",
+        StoreError::Invalid(_) => "invalid",
+        StoreError::AlreadyExists(_) => "already exists",
+        StoreError::Corrupt(_) => "corrupt",
+        StoreError::Spawn(_) => "spawn",
+        StoreError::Closed => "closed",
+    }
+}
+
+#[tool_router]
+impl CrewdeckTools {
+    #[tool(
+        description = "Post a card to this task's board. A note card shares findings as HTML; a decision card asks the user to pick one of the given options."
+    )]
+    async fn post_card(
+        &self,
+        Parameters(input): Parameters<PostCardInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let caller = caller(&context)?;
+        if let Err(err) = validate::validate(&input) {
+            return Ok(tool_error(err.to_string()));
+        }
+        let shape = match input.shape {
+            ShapeInput::Note => CardShape::Note,
+            ShapeInput::Decision { options } => CardShape::Decision {
+                options: options
+                    .into_iter()
+                    .map(|option| DecisionOption {
+                        id: option.id,
+                        label: option.label,
+                    })
+                    .collect(),
+                answer: None,
+            },
+        };
+        let card = self
+            .store
+            .writer()
+            .emit_card(caller.task_id, input.title, input.body_html, shape)
+            .await;
+        match card {
+            Ok(card) => {
+                let value = serde_json::to_value(&card).map_err(|err| {
+                    ErrorData::internal_error(format!("serialize card: {err}"), None)
+                })?;
+                Ok(CallToolResult::structured(value))
+            }
+            Err(err) => store_failure(err),
+        }
+    }
+
+    #[tool(
+        description = "Report how this task is going: running, waiting for the user, done, or failed, with a short reason."
+    )]
+    async fn report_status(
+        &self,
+        Parameters(input): Parameters<ReportStatusInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let caller = caller(&context)?;
+        let reason = match crate::validate::validate_reason(&input.reason) {
+            Ok(reason) => reason,
+            Err(err) => return Ok(tool_error(err.to_string())),
+        };
+        let task = self
+            .store
+            .writer()
+            .transition_task(caller.task_id, input.state.into(), Some(reason))
+            .await;
+        match task {
+            Ok(task) => {
+                let value = serde_json::to_value(&task).map_err(|err| {
+                    ErrorData::internal_error(format!("serialize task: {err}"), None)
+                })?;
+                Ok(CallToolResult::structured(value))
+            }
+            Err(err) => store_failure(err),
+        }
+    }
+
+    #[tool(
+        description = "Read this task and every card posted on it, including any decision answers."
+    )]
+    async fn read_task(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let caller = caller(&context)?;
+        let store = self.store.clone();
+        let task_id = caller.task_id;
+        let read = tokio::task::spawn_blocking(move || {
+            let reader = store.reader()?;
+            let task = reader.task(task_id)?;
+            let cards = reader.cards(task_id)?;
+            Ok::<_, crewdeck_store::Error>((task, cards))
+        })
+        .await
+        .map_err(|err| ErrorData::internal_error(format!("reader join: {err}"), None))?;
+        let (task, cards) = match read {
+            Ok(pair) => pair,
+            Err(err) => return store_failure(err),
+        };
+        let Some(task) = task else {
+            return Err(ErrorData::internal_error(
+                "the caller's task is gone".to_owned(),
+                None,
+            ));
+        };
+        let output = ReadTaskOutput { task, cards };
+        let value = serde_json::to_value(&output)
+            .map_err(|err| ErrorData::internal_error(format!("serialize task: {err}"), None))?;
+        Ok(CallToolResult::structured(value))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for CrewdeckTools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions("crewdeck task board tools")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_top_level_field_is_refused() {
+        let json = serde_json::json!({
+            "title": "t",
+            "bodyHtml": "b",
+            "shape": {"kind": "note"},
+            "taskId": "extra"
+        });
+        assert!(serde_json::from_value::<PostCardInput>(json).is_err());
+    }
+
+    #[test]
+    fn answer_field_on_decision_shape_is_refused() {
+        let json = serde_json::json!({
+            "title": "t",
+            "bodyHtml": "b",
+            "shape": {"kind": "decision", "options": [
+                {"id": "a", "label": "A"},
+                {"id": "b", "label": "B"}
+            ], "answer": "a"}
+        });
+        assert!(serde_json::from_value::<PostCardInput>(json).is_err());
+    }
+
+    #[test]
+    fn note_shape_rejects_extra_fields() {
+        let json = serde_json::json!({
+            "title": "t",
+            "bodyHtml": "b",
+            "shape": {"kind": "note", "options": []}
+        });
+        assert!(serde_json::from_value::<PostCardInput>(json).is_err());
+    }
+
+    #[test]
+    fn cancelled_is_refused_by_schema() {
+        let json = serde_json::json!({"state": "cancelled", "reason": "x"});
+        assert!(serde_json::from_value::<ReportStatusInput>(json).is_err());
+        let json = serde_json::json!({"state": "queued", "reason": "x"});
+        assert!(serde_json::from_value::<ReportStatusInput>(json).is_err());
+        let json = serde_json::json!({"state": "done", "reason": "x"});
+        assert!(serde_json::from_value::<ReportStatusInput>(json).is_ok());
+    }
+}
