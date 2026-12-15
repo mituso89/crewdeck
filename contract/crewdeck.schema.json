@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "crewdeck contract",
+  "$defs": {
+    "AgentKind": {
+      "type": "string",
+      "enum": [
+        "devin",
+        "claude",
+        "codex"
+      ]
+    },
+    "AgentSession": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AgentSessionId"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "acpSessionId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "agent",
+        "model",
+        "acpSessionId",
+        "createdAtMs"
+      ]
+    },
+    "AgentSessionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CardId"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "bodyHtml": {
+          "type": "string"
+        },
+        "shape": {
+          "$ref": "#/$defs/CardShape"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "title",
+        "bodyHtml",
+        "shape",
+        "createdAtMs"
+      ]
+    },
+    "CardId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "CardShape": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decision"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DecisionOption"
+              }
+            },
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "note"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "DecisionOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Project": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repoPath": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "repoPath",
+        "createdAtMs"
+      ]
+    },
+    "ProjectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "Task": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "brief",
+        "state",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "TaskEvent": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "atMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "kind": {
+          "$ref": "#/$defs/TaskEventKind"
+        }
+      },
+      "required": [
+        "seq",
+        "taskId",
+        "atMs",
+        "kind"
+      ]
+    },
+    "TaskEventKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "created"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stateChanged"
+            },
+            "from": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "to": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cardEmitted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "cardId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "decisionAnswered"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "optionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "optionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionRecorded"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
+          ]
+        }
+      ]
+    },
+    "TaskId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "TaskState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "waiting",
+        "done",
+        "failed",
+        "cancelled"
+      ]
+    }
+  }
+}

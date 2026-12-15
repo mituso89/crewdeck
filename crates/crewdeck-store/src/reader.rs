@@ -1,0 +1,47 @@
+use crewdeck_types::{AgentSession, Card, CardId, Project, ProjectId, Task, TaskEvent, TaskId};
+use rusqlite::Connection;
+
+use crate::{Result, queries};
+
+#[derive(Debug)]
+pub struct Reader {
+    conn: Connection,
+}
+
+impl Reader {
+    pub(crate) fn new(conn: Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
+        queries::project(&self.conn, id)
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        queries::projects(&self.conn)
+    }
+
+    pub fn task(&self, id: TaskId) -> Result<Option<Task>> {
+        queries::task(&self.conn, id)
+    }
+
+    pub fn tasks(&self, project_id: ProjectId) -> Result<Vec<Task>> {
+        queries::tasks(&self.conn, project_id)
+    }
+
+    pub fn events(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
+        queries::events(&self.conn, task_id)
+    }
+
+    pub fn card(&self, id: CardId) -> Result<Option<Card>> {
+        queries::card(&self.conn, id)
+    }
+
+    pub fn cards(&self, task_id: TaskId) -> Result<Vec<Card>> {
+        queries::cards(&self.conn, task_id)
+    }
+
+    pub fn sessions(&self, task_id: TaskId) -> Result<Vec<AgentSession>> {
+        queries::sessions(&self.conn, task_id)
+    }
+}

@@ -1,0 +1,40 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentSessionId, CardId, TaskId, TaskState};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEvent {
+    pub seq: i64,
+    pub task_id: TaskId,
+    pub at_ms: i64,
+    pub kind: TaskEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaskEventKind {
+    Created {
+        title: String,
+    },
+    StateChanged {
+        from: TaskState,
+        to: TaskState,
+        reason: Option<String>,
+    },
+    CardEmitted {
+        card_id: CardId,
+    },
+    DecisionAnswered {
+        card_id: CardId,
+        option_id: String,
+    },
+    SessionRecorded {
+        session_id: AgentSessionId,
+    },
+}
