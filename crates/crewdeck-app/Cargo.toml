@@ -1,0 +1,32 @@
+[package]
+name = "crewdeck-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "crewdeck_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "crewdeck"
+path = "src/main.rs"
+
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+crewdeck-store.workspace = true
+crewdeck-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.13", features = [] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

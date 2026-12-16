@@ -52,6 +52,29 @@
       "type": "string",
       "format": "uuid"
     },
+    "AnswerCard": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "optionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cardId"
+      ]
+    },
     "Card": {
       "type": "object",
       "properties": {
@@ -72,6 +95,13 @@
         },
         "createdAtMs": {
           "type": "integer",
+          "format": "int64"
+        },
+        "resolvedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "int64"
         }
       },
@@ -129,6 +159,17 @@
         }
       ]
     },
+    "CommandError": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
     "DecisionOption": {
       "type": "object",
       "properties": {
@@ -137,6 +178,10 @@
         },
         "label": {
           "type": "string"
+        },
+        "recommended": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -304,6 +349,73 @@
       "type": "string",
       "format": "uuid"
     },
+    "Snapshot": {
+      "type": "object",
+      "properties": {
+        "lastSeq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Task"
+          }
+        },
+        "openCards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        },
+        "activity": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskEvent"
+          }
+        }
+      },
+      "required": [
+        "lastSeq",
+        "projects",
+        "tasks",
+        "openCards",
+        "activity"
+      ]
+    },
+    "StoreChanged": {
+      "type": "object",
+      "properties": {
+        "lastSeq": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "lastSeq"
+      ]
+    },
+    "SubmitText": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "text"
+      ]
+    },
     "Task": {
       "type": "object",
       "properties": {
@@ -322,6 +434,10 @@
         "state": {
           "$ref": "#/$defs/TaskState"
         },
+        "number": {
+          "type": "integer",
+          "format": "int64"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -337,6 +453,7 @@
         "title",
         "brief",
         "state",
+        "number",
         "createdAtMs",
         "updatedAtMs"
       ]
@@ -438,12 +555,38 @@
             },
             "optionId": {
               "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
             "type",
             "cardId",
-            "optionId"
+            "optionId",
+            "label"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "noteAcknowledged"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "cardId"
           ]
         },
         {

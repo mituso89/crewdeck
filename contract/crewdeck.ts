@@ -14,6 +14,12 @@ export interface AgentSession {
 
 export type AgentSessionId = string;
 
+export interface AnswerCard {
+  cardId: CardId;
+  optionId?: string | null;
+  note?: string | null;
+}
+
 export interface Card {
   id: CardId;
   taskId: TaskId;
@@ -21,6 +27,7 @@ export interface Card {
   bodyHtml: string;
   shape: CardShape;
   createdAtMs: number;
+  resolvedAtMs?: number | null;
 }
 
 export type CardId = string;
@@ -29,9 +36,14 @@ export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null }
   | { kind: "note" };
 
+export interface CommandError {
+  message: string;
+}
+
 export interface DecisionOption {
   id: string;
   label: string;
+  recommended?: boolean;
 }
 
 export interface InboxMessage {
@@ -63,12 +75,30 @@ export interface Project {
 
 export type ProjectId = string;
 
+export interface Snapshot {
+  lastSeq: number;
+  projects: Project[];
+  tasks: Task[];
+  openCards: Card[];
+  activity: TaskEvent[];
+}
+
+export interface StoreChanged {
+  lastSeq: number;
+}
+
+export interface SubmitText {
+  projectId: ProjectId;
+  text: string;
+}
+
 export interface Task {
   id: TaskId;
   projectId: ProjectId;
   title: string;
   brief: string;
   state: TaskState;
+  number: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -84,7 +114,8 @@ export type TaskEventKind =
   | { type: "created"; title: string }
   | { type: "stateChanged"; from: TaskState; to: TaskState; reason?: string | null }
   | { type: "cardEmitted"; cardId: CardId }
-  | { type: "decisionAnswered"; cardId: CardId; optionId: string }
+  | { type: "decisionAnswered"; cardId: CardId; optionId: string; label: string; note?: string | null }
+  | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null };
 

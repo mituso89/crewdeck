@@ -153,24 +153,31 @@ impl Writer {
                     id: project_id.to_string(),
                 });
             }
+            let number: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = ?1",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )?;
             let task = Task {
                 id: TaskId::new(),
                 project_id,
                 title,
                 brief,
                 state: TaskState::Queued,
+                number,
                 created_at_ms: now,
                 updated_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     task.id.to_string(),
                     task.project_id.to_string(),
                     task.title,
                     task.brief,
                     task.state.as_str(),
+                    task.number,
                     task.created_at_ms,
                     task.updated_at_ms
                 ],
@@ -247,6 +254,11 @@ impl Writer {
                         return Err(Error::Invalid(format!("duplicate option id {}", option.id)));
                     }
                 }
+                if options.iter().filter(|option| option.recommended).count() > 1 {
+                    return Err(Error::Invalid(
+                        "a decision card can recommend at most one option".to_owned(),
+                    ));
+                }
                 let json =
                     serde_json::to_string(options).map_err(|e| Error::Invalid(e.to_string()))?;
                 ("decision", Some(json))
@@ -261,6 +273,7 @@ impl Writer {
                 body_html,
                 shape,
                 created_at_ms: now,
+                resolved_at_ms: None,
             };
             tx.execute(
                 "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms)
@@ -285,8 +298,10 @@ impl Writer {
         &self,
         card_id: CardId,
         option_id: impl Into<String>,
+        note: Option<String>,
     ) -> Result<Card> {
         let option_id = option_id.into();
+        let note = note.filter(|note| !note.trim().is_empty());
         self.write(move |tx, now| {
             let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
                 kind: "card",
@@ -302,23 +317,69 @@ impl Writer {
                     "card {card_id} is already answered"
                 )));
             }
-            if !options.iter().any(|option| option.id == option_id) {
+            let Some(label) = options
+                .iter()
+                .find(|option| option.id == option_id)
+                .map(|option| option.label.clone())
+            else {
                 return Err(Error::Invalid(format!(
                     "card {card_id} has no option {option_id}"
                 )));
-            }
+            };
             tx.execute(
-                "UPDATE cards SET answer = ?1 WHERE id = ?2",
-                params![option_id, card_id.to_string()],
+                "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
+                params![option_id, now, card_id.to_string()],
             )?;
             *answer = Some(option_id.clone());
+            card.resolved_at_ms = Some(now);
             queries::append_event(
                 tx,
                 card.task_id,
                 now,
-                TaskEventKind::DecisionAnswered { card_id, option_id },
+                TaskEventKind::DecisionAnswered {
+                    card_id,
+                    option_id,
+                    label,
+                    note,
+                },
             )?;
+            resume_when_clear(tx, card.task_id, now)?;
             Ok(card)
+        })
+        .await
+    }
+
+    pub async fn acknowledge_note(&self, card_id: CardId) -> Result<Card> {
+        self.write(move |tx, now| {
+            let card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+                kind: "card",
+                id: card_id.to_string(),
+            })?;
+            if !matches!(card.shape, CardShape::Note) {
+                return Err(Error::Invalid(format!(
+                    "card {card_id} is a decision, not a note"
+                )));
+            }
+            if card.resolved_at_ms.is_some() {
+                return Err(Error::Invalid(format!(
+                    "card {card_id} is already resolved"
+                )));
+            }
+            tx.execute(
+                "UPDATE cards SET resolved_at_ms = ?1 WHERE id = ?2",
+                params![now, card_id.to_string()],
+            )?;
+            queries::append_event(
+                tx,
+                card.task_id,
+                now,
+                TaskEventKind::NoteAcknowledged { card_id },
+            )?;
+            resume_when_clear(tx, card.task_id, now)?;
+            Ok(Card {
+                resolved_at_ms: Some(now),
+                ..card
+            })
         })
         .await
     }
@@ -559,6 +620,36 @@ fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Resul
     if let InboxRecipient::CrewSession { session_id } = recipient {
         queries::require_agent_session(tx, *session_id)?;
     }
+    Ok(())
+}
+
+fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
+    let task = queries::require_task(tx, task_id)?;
+    if task.state != TaskState::Waiting || !task.state.can_transition_to(TaskState::Running) {
+        return Ok(());
+    }
+    let open: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM cards WHERE task_id = ?1 AND resolved_at_ms IS NULL",
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if open > 0 {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE tasks SET state = ?1, updated_at_ms = ?2 WHERE id = ?3",
+        params![TaskState::Running.as_str(), now, task_id.to_string()],
+    )?;
+    queries::append_event(
+        tx,
+        task_id,
+        now,
+        TaskEventKind::StateChanged {
+            from: TaskState::Waiting,
+            to: TaskState::Running,
+            reason: None,
+        },
+    )?;
     Ok(())
 }
 

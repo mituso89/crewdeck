@@ -14,6 +14,7 @@ pub struct Task {
     pub title: String,
     pub brief: String,
     pub state: TaskState,
+    pub number: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

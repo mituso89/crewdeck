@@ -5,7 +5,7 @@ You talk to one first mate; it plans the work and hands each task to a crew of c
 Work comes back as cards: a decision to make or a result to see.
 
 It is written in Rust, with a Tauri 2 desktop shell and a React/TypeScript UI, and targets Linux, macOS and Windows.
-The project is at an early stage: this repository holds the foundation crates, not the app yet.
+The project is at an early stage: the app window shows the main screen over typed IPC to the store, with a demo mode; agents are not wired in yet.
 
 ## Layout
 
@@ -17,15 +17,28 @@ The project is at an early stage: this repository holds the foundation crates, n
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
+| `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
+| `ui/` | The React/TypeScript UI (Vite) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
 
 ## Build and test
 
 Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
-SQLite is bundled; the only other requirement is `git` on your `PATH`, which `crewdeck-git` and its tests run.
+SQLite is bundled, so the store crates need no extra system packages.
+`crewdeck-git` and its tests need `git` on your `PATH`.
+The UI needs Node 24.
+
+On Linux the Tauri app needs the WebKitGTK development packages:
 
 ```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config
+```
+
+Build the UI once before touching the app crate; `generate_context!` needs `ui/dist` to exist:
+
+```sh
+cd ui && npm ci && npm run build
 cargo build
 cargo test
 ```
@@ -43,4 +56,53 @@ After changing a type in `crewdeck-types`, regenerate the contract and commit it
 
 ```sh
 cargo xtask contract
+```
+
+The UI checks run in `ui/`:
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+## Run the app
+
+On Linux (including WSL2 with WSLg), one command runs the app in demo mode with a seeded store, off-screen under `xvfb-run` (install the `xvfb` package):
+
+```sh
+cd ui && npm ci && npm run demo
+```
+
+This is the form for checks and agents; it never opens a window on your display.
+To see the window yourself, run the visible form instead:
+
+```sh
+cd ui && npm ci && npm run demo:visible
+```
+
+The demo seeds one project with queued, running, waiting and done tasks and two open cards, and one more card arrives about twelve seconds in.
+The demo store lives in a `demo` folder under the app cache directory (`~/.cache/dev.crewdeck.app/demo` on Linux); every demo start wipes and reseeds it.
+
+For a release build:
+
+```sh
+cd ui && npm ci && npm run build
+cargo build --release -p crewdeck-app --features tauri/custom-protocol
+```
+
+The `tauri/custom-protocol` feature is what makes the binary serve the bundled UI; without it the binary tries to reach the dev server.
+The binary lands at `target/release/crewdeck`.
+Run it with `--demo` for demo mode, or without arguments to use the real store in the app data directory.
+For checks, run it off-screen:
+
+```sh
+xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 ./target/release/crewdeck --demo
+```
+
+To see the window yourself:
+
+```sh
+./target/release/crewdeck --demo
 ```

@@ -1,0 +1,341 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+
+import type { Card, Snapshot, Task } from "@contract";
+
+import { CardDeck, type EnterMotion } from "./CardDeck";
+import { ActivityDock, TasksDock } from "./Docks";
+import { Figure } from "./Figure";
+import { InputPill } from "./InputPill";
+import { countTasksByState } from "./counts";
+import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
+import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
+import { projectKey, taskKey } from "./keys";
+import { decisionOptions } from "./options";
+import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
+import { decisionReceipt, noteReceipt, queuedReceipt, statusLine } from "./receipt";
+
+interface Receipt {
+  text: string;
+  error: boolean;
+}
+
+export function App() {
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [deck, dispatchDeck] = useReducer(deckReducer, emptyDeck);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [input, setInput] = useState("");
+  const [typing, setTyping] = useState(false);
+  const [pulseKey, setPulseKey] = useState(0);
+  const [overlay, setOverlay] = useState<Overlay>("none");
+  const [leavingCard, setLeavingCard] = useState<Card | null>(null);
+  const [enterMotion, setEnterMotion] = useState<EnterMotion>("rise");
+  const [now, setNow] = useState(() => Date.now());
+  const lastSeq = useRef(0);
+  const loaded = useRef(false);
+  const prevCardCount = useRef<number | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const motionOverride = useRef<EnterMotion>(null);
+  const answering = useRef(false);
+  const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
+
+  const refresh = useCallback(() => {
+    snapshot()
+      .then((next) => {
+        if (next.lastSeq < lastSeq.current) {
+          return;
+        }
+        lastSeq.current = next.lastSeq;
+        setSnap(next);
+      })
+      .catch((cause: unknown) => {
+        setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
+      });
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    onStoreChanged((payload) => {
+      if (payload.lastSeq > lastSeq.current) {
+        refresh();
+      }
+    }).then((off) => {
+      if (disposed) {
+        off();
+      } else {
+        unlisten = off;
+      }
+    });
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  const openCards = useMemo(() => snap?.openCards ?? [], [snap]);
+  const cardsById = useMemo(() => new Map(openCards.map((card) => [card.id, card])), [openCards]);
+
+  useEffect(() => {
+    if (!snap) {
+      return;
+    }
+    dispatchDeck({ type: "sync", ids: openCards.map((card) => card.id) });
+    const count = openCards.length;
+    if (loaded.current && prevCardCount.current !== null && count > prevCardCount.current) {
+      setPulseKey((key) => key + 1);
+    }
+    prevCardCount.current = count;
+    loaded.current = true;
+  }, [snap, openCards]);
+
+  const shownId = shownCardId(deck);
+  const shownCard = shownId
+    ? (cardsById.get(shownId) ?? (leavingCard?.id === shownId ? leavingCard : null))
+    : null;
+  const note = reply !== null && reply.cardId === shownId ? reply.text : "";
+
+  const prevShown = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (prevShown.current === shownId) {
+      return;
+    }
+    const prev = prevShown.current;
+    prevShown.current = shownId;
+    if (shownId === null) {
+      return;
+    }
+    if (motionOverride.current) {
+      setEnterMotion(motionOverride.current);
+      motionOverride.current = null;
+    } else if (prev === null) {
+      setEnterMotion("delayed");
+    } else {
+      setEnterMotion("rise");
+    }
+  }, [shownId]);
+
+  const tasksById = useMemo(() => new Map((snap?.tasks ?? []).map((task) => [task.id, task])), [snap]);
+  const projectsById = useMemo(
+    () => new Map((snap?.projects ?? []).map((project) => [project.id, project])),
+    [snap],
+  );
+
+  const keyOfTask = useCallback(
+    (task: Task): string => {
+      const project = projectsById.get(task.projectId);
+      return taskKey(projectKey(project?.name ?? "??"), task.number);
+    },
+    [projectsById],
+  );
+  const keyOfTaskId = useCallback(
+    (taskId: string): string => {
+      const task = tasksById.get(taskId);
+      return task ? keyOfTask(task) : "??";
+    },
+    [tasksById, keyOfTask],
+  );
+
+  const answer = useCallback(
+    (card: Card, optionId: string | null) => {
+      if (answering.current) {
+        return;
+      }
+      const sentNote =
+        card.shape.kind === "decision" && reply !== null && reply.cardId === card.id
+          ? reply.text.trim() || null
+          : null;
+      answering.current = true;
+      setLeavingCard(card);
+      dispatchDeck({ type: "leave", id: card.id });
+      const label =
+        card.shape.kind === "decision"
+          ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
+          : null;
+      const task = tasksById.get(card.taskId);
+      const leave = new Promise((resolve) => window.setTimeout(resolve, 200));
+      Promise.all([answerCard({ cardId: card.id, optionId, note: sentNote }), leave])
+        .then(() => {
+          if (label !== null && task) {
+            setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false });
+          } else {
+            setReceipt({ text: noteReceipt(card.title), error: false });
+          }
+          dispatchDeck({ type: "answer", id: card.id });
+          setOverlay((value) => closeOverlay(value, "maximized"));
+        })
+        .catch((cause: unknown) => {
+          dispatchDeck({ type: "stay" });
+          refresh();
+          setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
+        })
+        .finally(() => {
+          answering.current = false;
+          setLeavingCard(null);
+        });
+    },
+    [tasksById, keyOfTask, reply, refresh],
+  );
+
+  const answerByKey = useCallback(
+    (key: number) => {
+      if (!shownCard) {
+        return;
+      }
+      if (shownCard.shape.kind === "note") {
+        if (key === 1) {
+          answer(shownCard, null);
+        }
+        return;
+      }
+      const option = decisionOptions(shownCard.shape.options).find((view) => view.key === key);
+      if (option) {
+        answer(shownCard, option.id);
+      }
+    },
+    [shownCard, answer],
+  );
+
+  const page = useCallback((direction: 1 | -1) => {
+    motionOverride.current = direction === 1 ? "slide-next" : "slide-prev";
+    dispatchDeck({ type: direction === 1 ? "next" : "prev" });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        inputRef.current?.focus();
+        return;
+      }
+      if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
+        event.preventDefault();
+        page(1);
+        return;
+      }
+      if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
+        event.preventDefault();
+        page(-1);
+        return;
+      }
+      if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
+        event.preventDefault();
+        answerByKey(Number(event.key));
+        return;
+      }
+      if (event.key === "Escape") {
+        if (overlay !== "none") {
+          setOverlay("none");
+        } else if (document.activeElement instanceof HTMLInputElement) {
+          document.activeElement.blur();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page, answerByKey, overlay]);
+
+  const submit = useCallback(() => {
+    const text = input.trim();
+    const project = snap?.projects[0];
+    if (!text || !project) {
+      return;
+    }
+    submitText({ projectId: project.id, text })
+      .then((task) => {
+        setInput("");
+        setTyping(false);
+        setReceipt({ text: queuedReceipt(task.title, keyOfTask(task)), error: false });
+      })
+      .catch((cause: unknown) => {
+        setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
+      });
+  }, [input, snap, keyOfTask]);
+
+  if (!snap) {
+    return <main className="win" />;
+  }
+
+  const counts = countTasksByState(snap.tasks);
+  const waitingCount = counts.waiting ?? 0;
+  const workingCount = counts.running ?? 0;
+  const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
+  const chipName = projectName ?? "All projects";
+  const quietLine = statusLine(workingCount, projectName);
+  const noProject = snap.projects.length === 0;
+
+  return (
+    <main className="win">
+      <div className="chip">
+        {chipName}
+        <span className="mono">
+          {" "}&middot; {waitingCount} waiting &middot; {workingCount} working
+        </span>
+      </div>
+      <div className="top-icons">
+        <button type="button" className="icon-btn" aria-label="Search">
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+            <circle cx="6.5" cy="6.5" r="4.5" />
+            <path d="m10 10 3.5 3.5" />
+          </svg>
+        </button>
+        <button type="button" className="icon-btn" aria-label="Settings">
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="7.5" cy="7.5" r="2" />
+            <path d="M12.4 9.4a1.1 1.1 0 0 0 .22 1.21l.06.06a1.33 1.33 0 1 1-1.88 1.88l-.06-.06a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.17a1.33 1.33 0 1 1-2.66 0v-.09a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.06.06a1.33 1.33 0 1 1-1.88-1.88l.06-.06a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.17a1.33 1.33 0 1 1 0-2.66h.09a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.06-.06a1.33 1.33 0 1 1 1.88-1.88l.06.06a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.17a1.33 1.33 0 1 1 2.66 0v.09a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.06-.06a1.33 1.33 0 1 1 1.88 1.88l-.06.06a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.17a1.33 1.33 0 1 1 0 2.66h-.09a1.1 1.1 0 0 0-1.01.67Z" />
+          </svg>
+        </button>
+      </div>
+      <div className="center">
+        <Figure tasks={snap.tasks} typing={typing} dimmed={shownCard !== null} pulseKey={pulseKey} />
+      </div>
+      {shownCard && (
+        <CardDeck
+          key={shownCard.id}
+          card={shownCard}
+          taskKeyLabel={keyOfTaskId(shownCard.taskId)}
+          position={deck.index + 1}
+          total={deck.order.length}
+          newCount={newCount(deck)}
+          stackDepth={deck.order.length - deck.index}
+          maximized={overlay === "maximized"}
+          leaving={deck.leaving === shownCard.id}
+          enterMotion={enterMotion}
+          note={note}
+          onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
+          onAnswer={answer}
+          onPage={page}
+          onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
+          onPutAside={() => dispatchDeck({ type: "putAside", id: shownCard.id })}
+        />
+      )}
+      <div className={receipt ? (receipt.error ? "receipt error" : "receipt") : "receipt status"}>
+        {receipt ? receipt.text : (quietLine ?? "")}
+      </div>
+      <InputPill
+        ref={inputRef}
+        value={input}
+        disabled={noProject}
+        onChange={setInput}
+        onSubmit={submit}
+        onTyping={setTyping}
+      />
+      <ActivityDock
+        activity={snap.activity}
+        keyOfTask={keyOfTaskId}
+        expanded={overlay === "activity"}
+        onToggle={() => setOverlay((value) => toggleOverlay(value, "activity"))}
+        now={now}
+      />
+      <TasksDock
+        tasks={snap.tasks}
+        keyOf={keyOfTask}
+        expanded={overlay === "tasks"}
+        onToggle={() => setOverlay((value) => toggleOverlay(value, "tasks"))}
+      />
+    </main>
+  );
+}

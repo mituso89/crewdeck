@@ -1,0 +1,37 @@
+{
+  "name": "crewdeck-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "tauri": "cd .. && ui/node_modules/.bin/tauri",
+    "demo": "cd .. && xvfb-run -a -s \"-screen 0 1440x900x24\" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 ui/node_modules/.bin/tauri dev -- -- --demo",
+    "demo:visible": "cd .. && ui/node_modules/.bin/tauri dev -- -- --demo"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.5",
+    "@fontsource/ibm-plex-sans": "^5.2.5",
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.57.0",
+    "vite": "^8.4.0",
+    "vitest": "^4.0.18"
+  }
+}

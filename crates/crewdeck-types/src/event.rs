@@ -33,6 +33,11 @@ pub enum TaskEventKind {
     DecisionAnswered {
         card_id: CardId,
         option_id: String,
+        label: String,
+        note: Option<String>,
+    },
+    NoteAcknowledged {
+        card_id: CardId,
     },
     SessionRecorded {
         session_id: AgentSessionId,

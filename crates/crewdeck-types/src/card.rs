@@ -12,6 +12,7 @@ pub struct Card {
     pub body_html: String,
     pub shape: CardShape,
     pub created_at_ms: i64,
+    pub resolved_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -33,4 +34,6 @@ pub enum CardShape {
 pub struct DecisionOption {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
 }

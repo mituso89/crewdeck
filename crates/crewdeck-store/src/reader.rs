@@ -1,6 +1,6 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxRecipient, Project, ProjectId,
-    Task, TaskEvent, TaskId,
+    Snapshot, Task, TaskEvent, TaskId,
 };
 use rusqlite::Connection;
 
@@ -68,5 +68,22 @@ impl Reader {
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {
         queries::next_timer_wake_at_ms(&self.conn)
+    }
+
+    pub fn last_seq(&self) -> Result<i64> {
+        queries::last_event_seq(&self.conn)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let tx = self.conn.unchecked_transaction()?;
+        let snapshot = Snapshot {
+            last_seq: queries::last_event_seq(&tx)?,
+            projects: queries::projects(&tx)?,
+            tasks: queries::all_tasks(&tx)?,
+            open_cards: queries::open_cards(&tx)?,
+            activity: queries::recent_events(&tx, 50)?,
+        };
+        tx.commit()?;
+        Ok(snapshot)
     }
 }

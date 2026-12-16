@@ -1,0 +1,85 @@
+import type { TaskEvent } from "@contract";
+
+export function formatAge(ageMs: number): string {
+  const minutes = Math.floor(ageMs / 60_000);
+  if (minutes < 1) {
+    return "now";
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export function eventWords(event: TaskEvent): string {
+  const kind = event.kind;
+  switch (kind.type) {
+    case "created":
+      return "Created";
+    case "stateChanged":
+      switch (kind.to) {
+        case "running":
+          return kind.from === "queued" ? "Started" : "Resumed";
+        case "waiting":
+          return "Waiting on you";
+        case "done":
+          return "Done";
+        case "failed":
+          return "Failed";
+        case "cancelled":
+          return "Cancelled";
+        default:
+          return "Changed";
+      }
+    case "cardEmitted":
+      return "Sent a card";
+    case "decisionAnswered":
+      return `Chose "${kind.label}"`;
+    case "noteAcknowledged":
+      return "Noted";
+    case "sessionRecorded":
+      return "Agent joined";
+    case "sessionSettingsChanged":
+      return `Switched to ${kind.model}`;
+  }
+}
+
+export type EventDot = "hot" | "accent" | "idle";
+
+export function eventDot(event: TaskEvent): EventDot {
+  const kind = event.kind;
+  if ((kind.type === "stateChanged" && kind.to === "waiting") || kind.type === "cardEmitted") {
+    return "hot";
+  }
+  if (
+    (kind.type === "stateChanged" && (kind.to === "running" || kind.to === "done")) ||
+    kind.type === "decisionAnswered" ||
+    kind.type === "noteAcknowledged"
+  ) {
+    return "accent";
+  }
+  return "idle";
+}
+
+function isAutoResume(event: TaskEvent, before: TaskEvent | undefined): boolean {
+  const kind = event.kind;
+  return (
+    kind.type === "stateChanged" &&
+    kind.from === "waiting" &&
+    kind.to === "running" &&
+    before !== undefined &&
+    before.taskId === event.taskId &&
+    before.seq === event.seq - 1 &&
+    (before.kind.type === "decisionAnswered" || before.kind.type === "noteAcknowledged")
+  );
+}
+
+export function foldedEvent(activity: TaskEvent[]): TaskEvent | undefined {
+  const newest = activity[activity.length - 1];
+  const before = activity[activity.length - 2];
+  return newest && isAutoResume(newest, before) ? before : newest;
+}

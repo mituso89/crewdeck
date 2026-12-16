@@ -10,9 +10,11 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::{Error, Result};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
-const TASK_COLUMNS: &str = "id, project_id, title, brief, state, created_at_ms, updated_at_ms";
+const TASK_COLUMNS: &str =
+    "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, created_at_ms";
+const CARD_COLUMNS: &str =
+    "id, task_id, title, body_html, kind, options, answer, created_at_ms, resolved_at_ms";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, created_at_ms";
 const INBOX_COLUMNS: &str =
     "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms";
@@ -89,8 +91,9 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         title: row.get(2)?,
         brief: row.get(3)?,
         state: parse(row, 4)?,
-        created_at_ms: row.get(5)?,
-        updated_at_ms: row.get(6)?,
+        number: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
     })
 }
 
@@ -126,6 +129,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         body_html: row.get(3)?,
         shape,
         created_at_ms: row.get(7)?,
+        resolved_at_ms: row.get(8)?,
     })
 }
 
@@ -321,6 +325,33 @@ pub fn next_timer_wake_at_ms(conn: &Connection) -> Result<Option<i64>> {
         )
         .optional()?
         .flatten())
+}
+
+pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY project_id, number");
+    collect(conn, &sql, [], task_row)
+}
+
+pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards WHERE resolved_at_ms IS NULL ORDER BY created_at_ms, id"
+    );
+    collect(conn, &sql, [], card_row)
+}
+
+pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
+    let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events ORDER BY seq DESC LIMIT ?1");
+    let mut events = collect(conn, &sql, [limit], event_row)?;
+    events.reverse();
+    Ok(events)
+}
+
+pub fn last_event_seq(conn: &Connection) -> Result<i64> {
+    Ok(
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM task_events", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 pub fn append_event(

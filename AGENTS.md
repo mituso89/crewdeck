@@ -1,7 +1,7 @@
 # crewdeck
 
 Desktop AI studio in Rust: one first mate and a crew of coding agents (Devin, Claude, Codex) over ACP.
-Tauri 2 shell with a React/TypeScript UI later; today the repo holds the foundation crates.
+Tauri 2 shell with a React/TypeScript UI; the app window exists with typed IPC to the store and a demo mode.
 
 ## Clean-room rule
 
@@ -10,18 +10,21 @@ Do not open Infinitary's source to write crewdeck code.
 
 ## Layout
 
-- `crates/crewdeck-types`: shared domain types (Project, Task, TaskEvent, Card, AgentSession, InboxMessage, Timer) with `serde` and `schemars`, and the shared `Clock`.
+- `crates/crewdeck-types`: shared domain types (Project, Task, TaskEvent, Card, AgentSession, InboxMessage, Timer) and the app IPC types (Snapshot, SubmitText, AnswerCard, StoreChanged, CommandError) with `serde` and `schemars`, and the shared `Clock`.
 - `crates/crewdeck-store`: SQLite store (bundled, WAL), numbered migrations, the one-writer task service.
 - `crates/crewdeck-mcp`: loopback MCP tool server with per-session keys and card validation.
 - `crates/crewdeck-acp`: ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles, and a scripted fake ACP agent binary for tests.
 - `crates/crewdeck-git`: task git worktrees, ownership markers, local landing, discard, and kept refs through the system `git` CLI.
 - `crates/crewdeck-inbox`: durable inbox service and the timer driver.
+- `crates/crewdeck-app`: the Tauri 2 desktop app (binary `crewdeck`).
 - `crates/xtask`: repo tooling, run as `cargo xtask <command>`.
+- `ui/`: the React/TypeScript UI (Vite).
 - `contract/`: generated JSON Schema and TypeScript types. Never edit by hand.
 
 ## Checks
 
-Run all of these before every commit; CI runs the same on Linux, macOS and Windows:
+Run all of these before every commit; CI runs the same on Linux, macOS and Windows.
+The app crate needs the UI built first (`cd ui && npm ci && npm run build`), because `generate_context!` requires `ui/dist`:
 
 ```sh
 cargo fmt --check
@@ -29,6 +32,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo xtask contract --check
 ```
+
+The UI has its own checks, run in `ui/`: `npm run typecheck`, `npm run lint`, `npm test` and `npm run build`.
+
+The desktop app is only ever run off-screen for checks, never on the user's display: `xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 <command>`.
+`npm run demo` already uses that form; `npm run demo:visible` is only for a human who wants to see the window.
+Stop any process started for a check by its own PID, never by a name pattern.
 
 ## Contract
 

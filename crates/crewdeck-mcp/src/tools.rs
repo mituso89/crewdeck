@@ -191,6 +191,7 @@ impl CrewdeckTools {
                     .map(|option| DecisionOption {
                         id: option.id,
                         label: option.label,
+                        recommended: false,
                     })
                     .collect(),
                 answer: None,

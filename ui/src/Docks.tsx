@@ -1,0 +1,118 @@
+import type { Task, TaskEvent } from "@contract";
+
+import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
+import { groupTasks } from "./groups";
+import { taskKey } from "./keys";
+
+export interface DockTaskInfo {
+  key: string;
+  title: string;
+  state: Task["state"];
+}
+
+interface TasksDockProps {
+  tasks: Task[];
+  keyOf: (task: Task) => string;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) {
+  const groups = groupTasks(tasks);
+  const waiting = groups.waiting.length;
+  const working = groups.working.length;
+  return (
+    <>
+      {expanded && (
+        <div className="dock-list right" role="list" aria-label="Tasks">
+          {(
+            [
+              ["WAITING ON YOU", groups.waiting],
+              ["WORKING", groups.working],
+              ["QUEUED", groups.queued],
+            ] as const
+          )
+            .filter(([, list]) => list.length > 0)
+            .map(([label, list]) => (
+              <div key={label}>
+                <div className="group-label">{label}</div>
+                {list.map((task) => (
+                  <div className="dock-row" key={task.id} role="listitem">
+                    <span
+                      className={`mark ${task.state === "waiting" ? "waiting" : task.state === "running" ? "working" : "queued"}`}
+                    />
+                    <span className="key">{keyOf(task)}</span>
+                    <span className="title">{task.title}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+        </div>
+      )}
+      <div className="dock right">
+        <button
+          type="button"
+          className="dock-line"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label="Tasks"
+        >
+          <span className="dock-label">Tasks</span>
+          <b className={waiting > 0 ? "mono hot" : "mono"}>{waiting} waiting</b>
+          <span className="mono">&middot; {working} working</span>
+        </button>
+      </div>
+    </>
+  );
+}
+
+interface ActivityDockProps {
+  activity: TaskEvent[];
+  keyOfTask: (taskId: string) => string;
+  expanded: boolean;
+  onToggle: () => void;
+  now: number;
+}
+
+export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: ActivityDockProps) {
+  const newest = foldedEvent(activity);
+  const rows = [...activity].reverse();
+  return (
+    <>
+      {expanded && (
+        <div className="dock-list left" role="list" aria-label="Activity">
+          {rows.map((event) => (
+            <div className="dock-row" key={event.seq} role="listitem">
+              <span className="dot" style={{ background: `var(--${eventDot(event)})` }} />
+              <span className="key">{keyOfTask(event.taskId)}</span>
+              <span className="title">{eventWords(event)}</span>
+              <span className="age">{formatAge(now - event.atMs)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="dock left">
+        <button
+          type="button"
+          className="dock-line"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label="Activity"
+        >
+          {newest ? (
+            <>
+              <span className="dot" style={{ background: `var(--${eventDot(newest)})` }} />
+              <span className="mono">{keyOfTask(newest.taskId)}</span>
+              <span className="title">{eventWords(newest)}</span>
+              <span className="mono">{formatAge(now - newest.atMs)}</span>
+            </>
+          ) : (
+            <span>Quiet so far</span>
+          )}
+        </button>
+      </div>
+    </>
+  );
+}
+
+export { taskKey };

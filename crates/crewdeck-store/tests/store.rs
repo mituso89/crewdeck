@@ -89,6 +89,7 @@ fn decision(ids: &[&str]) -> CardShape {
             .map(|id| DecisionOption {
                 id: (*id).to_owned(),
                 label: format!("Option {id}"),
+                recommended: false,
             })
             .collect(),
         answer: None,
@@ -430,9 +431,12 @@ async fn decision_cards_take_exactly_one_valid_answer() {
     assert_eq!(reader.card(card.id).unwrap().unwrap(), card);
     assert_eq!(reader.card(card.id).unwrap().unwrap().body_html, body);
 
-    let err = writer.answer_decision(card.id, "maybe").await.unwrap_err();
+    let err = writer
+        .answer_decision(card.id, "maybe", None)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
-    let answered = writer.answer_decision(card.id, "yes").await.unwrap();
+    let answered = writer.answer_decision(card.id, "yes", None).await.unwrap();
     assert_eq!(
         answered.shape,
         CardShape::Decision {
@@ -444,7 +448,10 @@ async fn decision_cards_take_exactly_one_valid_answer() {
         }
     );
     assert_eq!(reader.card(card.id).unwrap().unwrap(), answered);
-    let err = writer.answer_decision(card.id, "no").await.unwrap_err();
+    let err = writer
+        .answer_decision(card.id, "no", None)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
 
     let kinds: Vec<TaskEventKind> = reader
@@ -454,12 +461,19 @@ async fn decision_cards_take_exactly_one_valid_answer() {
         .map(|e| e.kind)
         .collect();
     assert_eq!(
-        kinds[kinds.len() - 2..],
+        kinds[kinds.len() - 3..],
         [
             TaskEventKind::CardEmitted { card_id: card.id },
             TaskEventKind::DecisionAnswered {
                 card_id: card.id,
-                option_id: "yes".to_owned()
+                option_id: "yes".to_owned(),
+                label: "Option yes".to_owned(),
+                note: None,
+            },
+            TaskEventKind::StateChanged {
+                from: TaskState::Waiting,
+                to: TaskState::Running,
+                reason: None,
             },
         ]
     );
@@ -475,7 +489,10 @@ async fn invalid_cards_are_refused() {
         .emit_card(task.id, "Done", "<p>ok</p>", CardShape::Note)
         .await
         .unwrap();
-    let err = writer.answer_decision(note.id, "yes").await.unwrap_err();
+    let err = writer
+        .answer_decision(note.id, "yes", None)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
 
     let refused = [
@@ -489,6 +506,7 @@ async fn invalid_cards_are_refused() {
                 options: vec![DecisionOption {
                     id: "a".to_owned(),
                     label: "A".to_owned(),
+                    recommended: false,
                 }],
                 answer: Some("a".to_owned()),
             },
@@ -642,6 +660,167 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
 }
 
 #[tokio::test]
+async fn task_numbers_are_a_per_project_sequence() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let first_project = fixture.project().await;
+    let second_project = writer
+        .create_project("other", "/repos/other")
+        .await
+        .unwrap()
+        .id;
+    let mut numbers = Vec::new();
+    for n in 0..3 {
+        let task = writer
+            .create_task(first_project, format!("t{n}"), "")
+            .await
+            .unwrap();
+        numbers.push(task.number);
+    }
+    assert_eq!(numbers, [1, 2, 3]);
+    let task = writer.create_task(second_project, "x", "").await.unwrap();
+    assert_eq!(task.number, 1);
+}
+
+#[tokio::test]
+async fn migration_from_version_1_backfills_numbers_and_resolved_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../migrations/0001_initial.sql"))
+            .unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 1000);
+             INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'late', '', 'running', 2000, 2000),
+                ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000001', 'early', '', 'waiting', 1000, 1000);
+             INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000003', 'Merge?', '<p>x</p>', 'decision', '[]', 'yes', 3000),
+                ('01960000-0000-7000-8000-000000000005', '01960000-0000-7000-8000-000000000003', 'Note', '<p>y</p>', 'note', NULL, NULL, 3000);
+             INSERT INTO task_events (task_id, at_ms, body) VALUES
+                ('01960000-0000-7000-8000-000000000003', 4000, '{\"type\":\"decisionAnswered\",\"cardId\":\"01960000-0000-7000-8000-000000000004\",\"optionId\":\"yes\"}');",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    let tasks = reader
+        .tasks("01960000-0000-7000-8000-000000000001".parse().unwrap())
+        .unwrap();
+    let number_of = |title: &str| tasks.iter().find(|t| t.title == title).unwrap().number;
+    assert_eq!(number_of("early"), 1);
+    assert_eq!(number_of("late"), 2);
+    let answered = reader
+        .card("01960000-0000-7000-8000-000000000004".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(answered.resolved_at_ms, Some(4000));
+    let note = reader
+        .card("01960000-0000-7000-8000-000000000005".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.resolved_at_ms, None);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn decision_with_two_recommended_options_is_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let shape = CardShape::Decision {
+        options: vec![
+            DecisionOption {
+                id: "a".to_owned(),
+                label: "A".to_owned(),
+                recommended: true,
+            },
+            DecisionOption {
+                id: "b".to_owned(),
+                label: "B".to_owned(),
+                recommended: true,
+            },
+        ],
+        answer: None,
+    };
+    let err = writer
+        .emit_card(task.id, "Pick", "", shape)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+}
+
+#[tokio::test]
+async fn answering_with_a_note_resolves_the_card_and_records_the_note() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .emit_card(task.id, "Merge?", "", decision(&["yes", "no"]))
+        .await
+        .unwrap();
+    assert_eq!(card.resolved_at_ms, None);
+    let answered = writer
+        .answer_decision(card.id, "yes", Some("ship it".to_owned()))
+        .await
+        .unwrap();
+    assert!(answered.resolved_at_ms.is_some());
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert_eq!(
+        events[events.len() - 2].kind,
+        TaskEventKind::DecisionAnswered {
+            card_id: card.id,
+            option_id: "yes".to_owned(),
+            label: "Option yes".to_owned(),
+            note: Some("ship it".to_owned()),
+        }
+    );
+    let events_before = events.len();
+    writer
+        .answer_decision(card.id, "no", Some("   ".to_owned()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .events(task.id)
+            .unwrap()
+            .len(),
+        events_before
+    );
+}
+
+#[tokio::test]
+async fn blank_answer_notes_are_dropped() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .emit_card(task.id, "Merge?", "", decision(&["yes"]))
+        .await
+        .unwrap();
+    writer
+        .answer_decision(card.id, "yes", Some("  ".to_owned()))
+        .await
+        .unwrap();
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert_eq!(
+        events[events.len() - 2].kind,
+        TaskEventKind::DecisionAnswered {
+            card_id: card.id,
+            option_id: "yes".to_owned(),
+            label: "Option yes".to_owned(),
+            note: None,
+        }
+    );
+}
+
+#[tokio::test]
 async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -711,4 +890,168 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
     let reader = fixture.store.reader().unwrap();
     assert_eq!(reader.session(session.id).unwrap().unwrap(), session);
     assert_eq!(reader.events(task.id).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn acknowledge_note_resolves_exactly_once() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let note = writer
+        .emit_card(task.id, "Note", "<p>hi</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let decision = writer
+        .emit_card(task.id, "Merge?", "", decision(&["yes"]))
+        .await
+        .unwrap();
+
+    let err = writer.acknowledge_note(decision.id).await.unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+
+    let acknowledged = writer.acknowledge_note(note.id).await.unwrap();
+    assert!(acknowledged.resolved_at_ms.is_some());
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .card(note.id)
+            .unwrap()
+            .unwrap(),
+        acknowledged
+    );
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert_eq!(
+        events.last().unwrap().kind,
+        TaskEventKind::NoteAcknowledged { card_id: note.id }
+    );
+
+    let err = writer.acknowledge_note(note.id).await.unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+}
+
+#[tokio::test]
+async fn resolving_the_last_open_card_moves_a_waiting_task_back_to_running() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let merge = writer
+        .emit_card(task.id, "Merge?", "", decision(&["yes", "no"]))
+        .await
+        .unwrap();
+    let note = writer
+        .emit_card(task.id, "Note", "", CardShape::Note)
+        .await
+        .unwrap();
+
+    writer.answer_decision(merge.id, "no", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    let events_before = reader.events(task.id).unwrap().len();
+
+    writer.acknowledge_note(note.id).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    let events = reader.events(task.id).unwrap();
+    assert_eq!(events.len(), events_before + 2);
+    assert_eq!(
+        events[events.len() - 2..]
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>(),
+        [
+            TaskEventKind::NoteAcknowledged { card_id: note.id },
+            TaskEventKind::StateChanged {
+                from: TaskState::Waiting,
+                to: TaskState::Running,
+                reason: None,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn resolving_a_card_leaves_a_task_that_is_not_waiting_alone() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let note = writer
+        .emit_card(task.id, "Note", "", CardShape::Note)
+        .await
+        .unwrap();
+    writer.acknowledge_note(note.id).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    assert_eq!(
+        reader.events(task.id).unwrap().last().unwrap().kind,
+        TaskEventKind::NoteAcknowledged { card_id: note.id }
+    );
+}
+
+#[tokio::test]
+async fn snapshot_is_consistent_and_ordered() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = fixture.project().await;
+    let waiting = fixture.task_in(TaskState::Waiting).await;
+    let running = fixture.task_in(TaskState::Running).await;
+    let merge = writer
+        .emit_card(waiting.id, "Merge?", "", decision(&["yes"]))
+        .await
+        .unwrap();
+    let note = writer
+        .emit_card(running.id, "Note", "", CardShape::Note)
+        .await
+        .unwrap();
+    writer.answer_decision(merge.id, "yes", None).await.unwrap();
+
+    let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
+    assert_eq!(snapshot.projects.len(), 1);
+    assert_eq!(snapshot.projects[0].id, project);
+    assert!(snapshot.tasks.len() >= 2);
+    assert!(
+        snapshot
+            .tasks
+            .windows(2)
+            .all(|pair| pair[0].number <= pair[1].number)
+    );
+    assert_eq!(snapshot.open_cards.len(), 1);
+    assert_eq!(snapshot.open_cards[0].id, note.id);
+    assert!(!snapshot.activity.is_empty());
+    assert_eq!(
+        snapshot.last_seq,
+        snapshot.activity.iter().map(|e| e.seq).max().unwrap()
+    );
+    assert!(
+        snapshot
+            .activity
+            .windows(2)
+            .all(|pair| pair[0].seq < pair[1].seq)
+    );
+    assert!(snapshot.activity.len() <= 50);
+}
+
+#[tokio::test]
+async fn snapshot_activity_is_capped_at_fifty_events() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    for n in 0..60 {
+        writer
+            .emit_card(task.id, format!("card {n}"), "", CardShape::Note)
+            .await
+            .unwrap();
+    }
+    let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
+    assert_eq!(snapshot.activity.len(), 50);
+    assert_eq!(snapshot.last_seq, snapshot.activity.last().unwrap().seq);
 }

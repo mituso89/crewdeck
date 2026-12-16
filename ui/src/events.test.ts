@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+
+import type { TaskEvent } from "@contract";
+
+import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
+
+function event(kind: TaskEvent["kind"], seq = 1, taskId = "t"): TaskEvent {
+  return { seq, taskId, atMs: 0, kind };
+}
+
+describe("formatAge", () => {
+  it("formats the ladder", () => {
+    expect(formatAge(5_000)).toBe("now");
+    expect(formatAge(2 * 60_000)).toBe("2m");
+    expect(formatAge(3 * 3_600_000)).toBe("3h");
+    expect(formatAge(2 * 86_400_000)).toBe("2d");
+  });
+});
+
+describe("eventWords", () => {
+  it("renders every kind", () => {
+    expect(eventWords(event({ type: "created", title: "x" }))).toBe("Created");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "queued", to: "running" })),
+    ).toBe("Started");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "waiting", to: "running" })),
+    ).toBe("Resumed");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "running", to: "waiting" })),
+    ).toBe("Waiting on you");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "running", to: "done" })),
+    ).toBe("Done");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "running", to: "failed" })),
+    ).toBe("Failed");
+    expect(
+      eventWords(event({ type: "stateChanged", from: "running", to: "cancelled" })),
+    ).toBe("Cancelled");
+    expect(eventWords(event({ type: "cardEmitted", cardId: "c" }))).toBe("Sent a card");
+    expect(
+      eventWords(
+        event({ type: "decisionAnswered", cardId: "card-1", optionId: "merge", label: "Merge" }),
+      ),
+    ).toBe('Chose "Merge"');
+    expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("Noted");
+    expect(eventWords(event({ type: "sessionRecorded", sessionId: "s" }))).toBe(
+      "Agent joined",
+    );
+    expect(
+      eventWords(event({ type: "sessionSettingsChanged", sessionId: "s", model: "opus" })),
+    ).toBe("Switched to opus");
+  });
+});
+
+describe("eventDot", () => {
+  it("maps states to colors", () => {
+    expect(eventDot(event({ type: "stateChanged", from: "running", to: "waiting" }))).toBe("hot");
+    expect(eventDot(event({ type: "stateChanged", from: "queued", to: "running" }))).toBe("accent");
+    expect(eventDot(event({ type: "stateChanged", from: "running", to: "done" }))).toBe("accent");
+    expect(eventDot(event({ type: "decisionAnswered", cardId: "c", optionId: "x", label: "X" }))).toBe("accent");
+    expect(eventDot(event({ type: "created", title: "x" }))).toBe("idle");
+    expect(eventDot(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("accent");
+    expect(eventDot(event({ type: "cardEmitted", cardId: "c" }))).toBe("hot");
+  });
+});
+
+describe("foldedEvent", () => {
+  const resume = (seq: number, taskId = "t") =>
+    event({ type: "stateChanged", from: "waiting", to: "running" }, seq, taskId);
+
+  it("is undefined with no activity", () => {
+    expect(foldedEvent([])).toBeUndefined();
+  });
+
+  it("shows the decision receipt instead of the resume it caused", () => {
+    const answered = event(
+      { type: "decisionAnswered", cardId: "c", optionId: "merge", label: "Merge" },
+      7,
+    );
+    const folded = foldedEvent([event({ type: "created", title: "x" }, 6), answered, resume(8)]);
+    expect(folded).toBe(answered);
+    expect(eventWords(folded!)).toBe('Chose "Merge"');
+  });
+
+  it("shows the note receipt instead of the resume it caused", () => {
+    const noted = event({ type: "noteAcknowledged", cardId: "c" }, 3);
+    const folded = foldedEvent([noted, resume(4)]);
+    expect(folded).toBe(noted);
+    expect(eventWords(folded!)).toBe("Noted");
+  });
+
+  it("shows a resume that no answer caused", () => {
+    const answered = event({ type: "noteAcknowledged", cardId: "c" }, 3, "other");
+    const unrelated = resume(4);
+    expect(foldedEvent([answered, unrelated])).toBe(unrelated);
+    const late = resume(9);
+    expect(foldedEvent([event({ type: "noteAcknowledged", cardId: "c" }, 3), late])).toBe(late);
+    expect(foldedEvent([late])).toBe(late);
+  });
+
+  it("shows the newest event otherwise", () => {
+    const started = event({ type: "stateChanged", from: "queued", to: "running" }, 2);
+    expect(foldedEvent([event({ type: "created", title: "x" }, 1), started])).toBe(started);
+  });
+});
