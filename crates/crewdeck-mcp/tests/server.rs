@@ -1,3 +1,9 @@
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -36,7 +42,7 @@ impl Rig {
                 .expect("task");
             project_tasks.push(task.id);
         }
-        let server = McpServer::start(store.clone()).await.expect("server");
+        let server = McpServer::start(Arc::clone(&store)).await.expect("server");
         Self {
             server,
             store,
@@ -57,7 +63,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        self.server.shutdown().await;
+        self.server.shutdown().await.expect("clean shutdown");
         if let Ok(store) = Arc::try_unwrap(self.store) {
             store.close().await;
         }
@@ -65,7 +71,10 @@ impl Rig {
 }
 
 fn json_args(value: Value) -> rmcp::model::JsonObject {
-    value.as_object().expect("object").clone()
+    let Value::Object(map) = value else {
+        panic!("tool arguments must be a JSON object");
+    };
+    map
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

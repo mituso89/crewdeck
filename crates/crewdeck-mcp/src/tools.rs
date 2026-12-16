@@ -221,7 +221,7 @@ impl CrewdeckTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let caller = caller(&context)?;
-        let reason = match crate::validate::validate_reason(&input.reason) {
+        let reason = match validate::validate_reason(&input.reason) {
             Ok(reason) => reason,
             Err(err) => return Ok(tool_error(err.to_string())),
         };
@@ -249,7 +249,7 @@ impl CrewdeckTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let caller = caller(&context)?;
-        let store = self.store.clone();
+        let store = Arc::clone(&self.store);
         let task_id = caller.task_id;
         let read = tokio::task::spawn_blocking(move || {
             let reader = store.reader()?;

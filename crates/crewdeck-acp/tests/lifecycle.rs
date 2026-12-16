@@ -1,3 +1,5 @@
+#![expect(clippy::expect_used, reason = "test helpers fail fast on setup errors")]
+
 mod support;
 
 use crewdeck_acp::{AgentRuntime, AgentSession, Error, SessionEvent, StopReason};
@@ -24,7 +26,7 @@ fn methods(fixture: &FakeFixture) -> Vec<String> {
 
 #[tokio::test]
 async fn cancel_during_a_turn_resolves_cancelled_and_streams_failed_tool_update() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {
             "steps": [
                 {"type":"update","update":update_tool_call("call-1")},
@@ -61,7 +63,7 @@ async fn cancel_during_a_turn_resolves_cancelled_and_streams_failed_tool_update(
 
 #[tokio::test]
 async fn steer_mid_turn_merges_and_both_prompts_get_the_same_outcome() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {
             "steps": [{"type":"waitForSteer"}],
             "response":{"stopReason":"end_turn","usage":{"totalTokens":8,"inputTokens":5,"outputTokens":3}}
@@ -97,7 +99,7 @@ async fn steer_mid_turn_merges_and_both_prompts_get_the_same_outcome() {
 
 #[tokio::test]
 async fn load_replays_history_applies_mode_and_never_calls_resume() {
-    let mut script = base_script(json!([
+    let mut script = base_script(&json!([
         {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
     ]));
     script["sessionLoad"] = json!({
@@ -106,7 +108,7 @@ async fn load_replays_history_applies_mode_and_never_calls_resume() {
             {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"earlier answer"}}
         ]
     });
-    let fixture = FakeFixture::new(script);
+    let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime();
     let mut request = fixture.start_request(decision_handler(
         crewdeck_acp::PermissionDecision::AllowOnce,
@@ -136,9 +138,9 @@ async fn load_replays_history_applies_mode_and_never_calls_resume() {
 
 #[tokio::test]
 async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
-    let mut script = base_script(json!([]));
+    let mut script = base_script(&json!([]));
     script["sessionNew"] = json!({"error":{"code":-32000,"message":"Please log in"}});
-    let fixture = FakeFixture::new(script);
+    let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime();
     let error = runtime
         .new_session(fixture.start_request(decision_handler(
@@ -151,7 +153,7 @@ async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
         "{error}"
     );
 
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {"steps":[],"error":{"code":-32000,"message":"Please log in"}},
         {"steps":[],"error":{"code":-32000,"message":"Please log in"}}
     ])));
@@ -174,9 +176,9 @@ async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
 
 #[tokio::test]
 async fn agent_exit_at_initialize_is_a_startup_error() {
-    let mut script = base_script(json!([]));
+    let mut script = base_script(&json!([]));
     script["initialize"]["exit"] = json!(true);
-    let fixture = FakeFixture::new(script);
+    let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime();
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -201,7 +203,7 @@ async fn agent_exit_at_initialize_is_a_startup_error() {
 
 #[tokio::test]
 async fn missing_agent_binary_reports_the_os_reason() {
-    let fixture = FakeFixture::new(base_script(json!([])));
+    let fixture = FakeFixture::new(&base_script(&json!([])));
     let runtime = crewdeck_acp::DevinRuntime::new(fixture.dir.path().join("missing-devin"));
     let error = runtime
         .new_session(fixture.start_request(decision_handler(
@@ -217,7 +219,7 @@ async fn missing_agent_binary_reports_the_os_reason() {
 
 #[tokio::test]
 async fn close_sends_session_close_and_later_calls_are_closed() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
     ])));
     let runtime = fixture.runtime();
@@ -248,7 +250,7 @@ async fn close_sends_session_close_and_later_calls_are_closed() {
 
 #[tokio::test]
 async fn agent_crash_fails_a_pending_prompt_promptly() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {"steps":[{"type":"exit"}],"response":{"stopReason":"end_turn","usage":null}}
     ])));
     let runtime = fixture.runtime();

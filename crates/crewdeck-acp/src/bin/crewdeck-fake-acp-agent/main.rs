@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "scripted test fixture: a missing script or unwritable log must stop the fake agent at once"
+)]
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -76,7 +81,7 @@ async fn main() {
         }
         append_log(
             &log,
-            json!({"type":"received","message":serde_json::from_str::<Value>(&line).unwrap_or(Value::Null)}),
+            &json!({"type":"received","message":serde_json::from_str::<Value>(&line).unwrap_or(Value::Null)}),
         );
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -89,27 +94,27 @@ async fn main() {
         match method {
             "initialize" => {
                 if script.pointer("/initialize/exit").and_then(Value::as_bool) == Some(true) {
-                    append_log(&log, json!({"type":"exit"}));
+                    append_log(&log, &json!({"type":"exit"}));
                     std::process::exit(2);
                 }
-                if let Some(id) = message.get("id").cloned() {
+                if let Some(id) = message.get("id") {
                     send(&outgoing, initialize_response(id, &script));
                 }
             }
             "session/new" => {
-                if let Some(id) = message.get("id").cloned() {
+                if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
-                        Some(error) => error_message(id, error.clone()),
+                        Some(error) => error_message(id, error),
                         None => result_message(
                             id,
-                            json!({"sessionId":session_id,"modes":script.get("modes").cloned().unwrap_or(Value::Null)}),
+                            &json!({"sessionId":session_id,"modes":script.get("modes").cloned().unwrap_or(Value::Null)}),
                         ),
                     };
                     send(&outgoing, response);
                 }
             }
             "session/load" => {
-                if let Some(id) = message.get("id").cloned() {
+                if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
                         .and_then(Value::as_str)
@@ -117,38 +122,38 @@ async fn main() {
                         .to_owned();
                     shared.lock().await.session_id = loaded_session.clone();
                     if let Some(error) = script.pointer("/sessionLoad/error") {
-                        send(&outgoing, error_message(id, error.clone()));
+                        send(&outgoing, error_message(id, error));
                     } else {
                         if let Some(updates) = script
                             .pointer("/sessionLoad/updates")
                             .and_then(Value::as_array)
                         {
                             for update in updates {
-                                send(&outgoing, update_message(&loaded_session, update.clone()));
+                                send(&outgoing, update_message(&loaded_session, update));
                             }
                         }
-                        send(&outgoing, result_message(id, json!({})));
+                        send(&outgoing, result_message(id, &json!({})));
                     }
                 }
             }
             "session/set_mode" => {
-                if let Some(id) = message.get("id").cloned() {
-                    send(&outgoing, result_message(id, json!({})));
+                if let Some(id) = message.get("id") {
+                    send(&outgoing, result_message(id, &json!({})));
                 }
             }
             "session/close" => {
-                if let Some(id) = message.get("id").cloned() {
-                    send(&outgoing, result_message(id, json!({})));
+                if let Some(id) = message.get("id") {
+                    send(&outgoing, result_message(id, &json!({})));
                 }
             }
             "session/prompt" => {
                 if let Some(id) = message.get("id").cloned() {
                     start_prompt(
                         id,
-                        shared.clone(),
+                        Arc::clone(&shared),
                         outgoing.clone(),
                         cancel_tx.subscribe(),
-                        log.clone(),
+                        Arc::clone(&log),
                     )
                     .await;
                 }
@@ -157,10 +162,10 @@ async fn main() {
                 let _ = cancel_tx.send(());
             }
             _ => {
-                if let Some(id) = message.get("id").cloned() {
+                if let Some(id) = message.get("id") {
                     send(
                         &outgoing,
-                        error_message(id, json!({"code":-32601,"message":"Method not found"})),
+                        error_message(id, &json!({"code":-32601,"message":"Method not found"})),
                     );
                 }
             }
@@ -170,7 +175,7 @@ async fn main() {
     let _ = writer.await;
 }
 
-fn initialize_response(id: Value, script: &Value) -> Value {
+fn initialize_response(id: &Value, script: &Value) -> Value {
     let init = script
         .get("initialize")
         .cloned()
@@ -185,8 +190,8 @@ fn initialize_response(id: Value, script: &Value) -> Value {
     }
     result_message(
         id,
-        json!({
-            "protocolVersion": init.get("protocolVersion").cloned().unwrap_or(json!(1)),
+        &json!({
+            "protocolVersion": init.get("protocolVersion").cloned().unwrap_or_else(|| json!(1)),
             "agentCapabilities": {
                 "loadSession": load_session,
                 "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
@@ -213,7 +218,7 @@ async fn route_response(shared: &Shared, log: &Log, message: &Value) {
     if let Some(reply_tx) = reply_tx {
         append_log(
             log,
-            json!({"type":"permissionOutcome","id":id,"outcome":reply.get("outcome").cloned().unwrap_or(Value::Null)}),
+            &json!({"type":"permissionOutcome","id":id,"outcome":reply.get("outcome").cloned().unwrap_or(Value::Null)}),
         );
         let _ = reply_tx.send(reply);
     }
@@ -281,7 +286,7 @@ async fn run_turn(
         for id in response_ids {
             send(
                 &outgoing,
-                error_message(id, json!({"code":-32603,"message":"no scripted turn"})),
+                error_message(&id, &json!({"code":-32603,"message":"no scripted turn"})),
             );
         }
         return;
@@ -292,7 +297,7 @@ async fn run_turn(
             match step.get("type").and_then(Value::as_str).unwrap_or("") {
                 "update" => {
                     if let Some(update) = step.get("update") {
-                        send(&outgoing, update_message(&session_id, update.clone()));
+                        send(&outgoing, update_message(&session_id, update));
                     }
                 }
                 "permission" => {
@@ -311,7 +316,7 @@ async fn run_turn(
                             "method":"session/request_permission",
                             "params":{
                                 "sessionId":session_id,
-                                "toolCall":step.get("toolCall").cloned().unwrap_or(json!({})),
+                                "toolCall":step.get("toolCall").cloned().unwrap_or_else(|| json!({})),
                                 "options":step.get("options").cloned().unwrap_or_else(|| json!([])),
                             }
                         }),
@@ -333,7 +338,7 @@ async fn run_turn(
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
                 "exit" => {
-                    append_log(&log, json!({"type":"exit"}));
+                    append_log(&log, &json!({"type":"exit"}));
                     std::process::exit(2);
                 }
                 _ => {}
@@ -347,14 +352,14 @@ async fn run_turn(
     let error = turn.get("error").cloned();
     for id in response_ids {
         let message = match &error {
-            Some(error) => error_message(id, error.clone()),
-            None => result_message(id, response.clone()),
+            Some(error) => error_message(&id, error),
+            None => result_message(&id, &response),
         };
         send(&outgoing, message);
     }
 }
 
-fn update_message(session_id: &str, update: Value) -> Value {
+fn update_message(session_id: &str, update: &Value) -> Value {
     json!({
         "jsonrpc":"2.0",
         "method":"session/update",
@@ -362,11 +367,11 @@ fn update_message(session_id: &str, update: Value) -> Value {
     })
 }
 
-fn result_message(id: Value, result: Value) -> Value {
+fn result_message(id: &Value, result: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-fn error_message(id: Value, error: Value) -> Value {
+fn error_message(id: &Value, error: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":error})
 }
 
@@ -374,7 +379,7 @@ fn send(outgoing: &mpsc::UnboundedSender<Value>, message: Value) {
     let _ = outgoing.send(message);
 }
 
-fn append_log(log: &Log, value: Value) {
+fn append_log(log: &Log, value: &Value) {
     let mut file = log.lock().expect("log lock poisoned");
     writeln!(file, "{value}").expect("write log");
     file.flush().expect("flush log");

@@ -4,7 +4,7 @@ mod validate;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -29,6 +29,9 @@ pub use validate::{
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
+const SESSION_KEY_BYTES: usize = 32;
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -41,6 +44,10 @@ pub enum Error {
     Random(String),
     #[error("a blocking task failed to join: {0}")]
     Join(String),
+    #[error("the MCP server stopped with an error: {0}")]
+    Serve(#[source] std::io::Error),
+    #[error("the MCP server task failed: {0}")]
+    ServeTask(#[source] tokio::task::JoinError),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -77,12 +84,12 @@ pub struct SessionKey(String);
 
 impl SessionKey {
     fn mint() -> Result<Self> {
-        let mut bytes = [0u8; 32];
+        let mut bytes = [0u8; SESSION_KEY_BYTES];
         getrandom::fill(&mut bytes).map_err(|err| Error::Random(err.to_string()))?;
-        let mut hex = String::with_capacity(64);
+        let mut hex = String::with_capacity(SESSION_KEY_BYTES * 2);
         for byte in bytes {
-            use fmt::Write as _;
-            let _ = write!(hex, "{byte:02x}");
+            hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
         }
         Ok(Self(hex))
     }
@@ -151,7 +158,7 @@ impl Registry {
     fn insert(&self, key: &SessionKey, caller: Caller) {
         self.grants
             .write()
-            .expect("grant registry poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(key.hash(), caller);
     }
 
@@ -159,7 +166,7 @@ impl Registry {
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         self.grants
             .read()
-            .expect("grant registry poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&hash)
             .copied()
     }
@@ -167,7 +174,7 @@ impl Registry {
     fn remove(&self, grant: GrantId) {
         self.grants
             .write()
-            .expect("grant registry poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, caller| caller.grant != grant);
     }
 }
@@ -177,7 +184,7 @@ pub struct McpServer {
     registry: Arc<Registry>,
     store: Arc<Store>,
     cancel: CancellationToken,
-    serving: JoinHandle<()>,
+    serving: JoinHandle<std::io::Result<()>>,
 }
 
 impl McpServer {
@@ -187,10 +194,10 @@ impl McpServer {
         let registry = Arc::new(Registry::default());
         let cancel = CancellationToken::new();
 
-        let tool_store = store.clone();
+        let tool_store = Arc::clone(&store);
         let service: StreamableHttpService<tools::CrewdeckTools, LocalSessionManager> =
             StreamableHttpService::new(
-                move || Ok(tools::CrewdeckTools::new(tool_store.clone())),
+                move || Ok(tools::CrewdeckTools::new(Arc::clone(&tool_store))),
                 Arc::new(LocalSessionManager::default()),
                 StreamableHttpServerConfig::default()
                     .with_legacy_session_mode(false)
@@ -201,14 +208,14 @@ impl McpServer {
             );
 
         let router = axum::Router::new().route_service("/mcp", service).layer(
-            axum::middleware::from_fn_with_state(registry.clone(), authorize),
+            axum::middleware::from_fn_with_state(Arc::clone(&registry), authorize),
         );
 
         let shutdown = cancel.clone();
         let serving = tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
+            axum::serve(listener, router)
                 .with_graceful_shutdown(async move { shutdown.cancelled().await })
-                .await;
+                .await
         });
 
         Ok(McpServer {
@@ -231,7 +238,7 @@ impl McpServer {
     }
 
     pub async fn register(&self, task_id: TaskId) -> Result<SessionGrant> {
-        let store = self.store.clone();
+        let store = Arc::clone(&self.store);
         let exists = tokio::task::spawn_blocking(move || store.reader()?.task(task_id))
             .await
             .map_err(|err| Error::Join(err.to_string()))?
@@ -254,9 +261,12 @@ impl McpServer {
         self.registry.remove(grant);
     }
 
-    pub async fn shutdown(self) {
+    pub async fn shutdown(self) -> Result<()> {
         self.cancel.cancel();
-        let _ = self.serving.await;
+        self.serving
+            .await
+            .map_err(Error::ServeTask)?
+            .map_err(Error::Serve)
     }
 }
 
@@ -295,4 +305,56 @@ fn refuse() -> Response<Body> {
         "unauthorized",
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Arc;
+
+    use crewdeck_store::Store;
+
+    use super::{Error, McpServer};
+
+    async fn started() -> (McpServer, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        (McpServer::start(store).await.unwrap(), dir)
+    }
+
+    fn replace_serving(server: &mut McpServer, serving: tokio::task::JoinHandle<io::Result<()>>) {
+        std::mem::replace(&mut server.serving, serving).abort();
+    }
+
+    #[tokio::test]
+    async fn shutdown_of_a_healthy_server_succeeds() {
+        let (server, _dir) = started().await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_reports_a_serve_error() {
+        let (mut server, _dir) = started().await;
+        replace_serving(
+            &mut server,
+            tokio::spawn(async { Err(io::Error::other("listener failed")) }),
+        );
+        let err = server.shutdown().await.unwrap_err();
+        assert!(matches!(&err, Error::Serve(source) if source.to_string() == "listener failed"));
+        assert_eq!(
+            err.to_string(),
+            "the MCP server stopped with an error: listener failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_reports_a_crashed_serve_task() {
+        let (mut server, _dir) = started().await;
+        replace_serving(
+            &mut server,
+            tokio::spawn(async { panic!("serve task crashed") }),
+        );
+        let err = server.shutdown().await.unwrap_err();
+        assert!(matches!(&err, Error::ServeTask(source) if source.is_panic()));
+    }
 }

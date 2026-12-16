@@ -202,12 +202,13 @@ impl Git {
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
         let common = process::run(&self.repo, argv!["rev-parse", "--git-common-dir"]).await?;
         let key = std::fs::canonicalize(self.repo.join(stdout_line(common)?))?;
-        let lock = REPO_WRITES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key)
-            .or_default()
-            .clone();
+        let lock = Arc::clone(
+            REPO_WRITES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(key)
+                .or_default(),
+        );
         Ok(lock.lock_owned().await)
     }
 
@@ -356,9 +357,9 @@ impl Git {
         )
         .await?;
         let ahead_text = stdout_line(ahead_output)?;
-        let ahead_of_base = ahead_text
-            .parse::<usize>()
-            .map_err(|_| Error::MalformedOutput(format!("invalid ahead count `{ahead_text}`")))?;
+        let ahead_of_base = ahead_text.parse::<usize>().map_err(|e| {
+            Error::MalformedOutput(format!("invalid ahead count `{ahead_text}`: {e}"))
+        })?;
         let landed = self.is_ancestor(&worktree.path, "HEAD", &base_ref).await?;
         Ok(Inspection {
             task_id: worktree.task_id,
@@ -635,7 +636,7 @@ pub struct KeptRef {
 
 fn stdout_line(output: process::Executed) -> Result<String> {
     let text = String::from_utf8(output.stdout)
-        .map_err(|_| Error::MalformedOutput("git output was not UTF-8".to_owned()))?;
+        .map_err(|e| Error::MalformedOutput(format!("git output was not UTF-8: {e}")))?;
     let without_lf = text.strip_suffix('\n').unwrap_or(&text);
     Ok(without_lf
         .strip_suffix('\r')

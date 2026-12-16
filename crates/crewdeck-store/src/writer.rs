@@ -84,6 +84,10 @@ impl Writer {
         self.write_with_hook(op, |_| {}).await
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a closed queue or reply channel carries no cause beyond Error::Closed"
+    )]
     async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
     where
         T: Send + 'static,
@@ -91,7 +95,7 @@ impl Writer {
         H: FnOnce(&T) + Send + 'static,
     {
         let (reply, response) = oneshot::channel();
-        let clock = self.clock.clone();
+        let clock = Arc::clone(&self.clock);
         let job: Job = Box::new(move |conn| {
             let result = in_transaction(conn, op, clock.as_ref());
             if let Ok(value) = &result {
@@ -237,8 +241,8 @@ impl Writer {
                 }
                 let mut seen = HashSet::new();
                 for option in options {
-                    required("option id", option.id.clone())?;
-                    required("option label", option.label.clone())?;
+                    check_required("option id", &option.id)?;
+                    check_required("option label", &option.label)?;
                     if !seen.insert(option.id.as_str()) {
                         return Err(Error::Invalid(format!("duplicate option id {}", option.id)));
                     }
@@ -581,9 +585,14 @@ fn unique_violation_to_already_exists(err: Error) -> Error {
 }
 
 fn required(what: &str, value: String) -> Result<String> {
+    check_required(what, &value)?;
+    Ok(value)
+}
+
+fn check_required(what: &str, value: &str) -> Result<()> {
     if value.trim().is_empty() {
         Err(Error::Invalid(format!("{what} must not be empty")))
     } else {
-        Ok(value)
+        Ok(())
     }
 }

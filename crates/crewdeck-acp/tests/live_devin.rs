@@ -20,7 +20,7 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
     assert!(git.status.success(), "git init failed: {git:?}");
 
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let record = seen.clone();
+    let record = Arc::clone(&seen);
     let permissions = Arc::new(move |request: PermissionRequest| {
         record.lock().unwrap().push(request);
         async move { PermissionDecision::RejectOnce }

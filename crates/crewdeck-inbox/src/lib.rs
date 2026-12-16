@@ -60,7 +60,7 @@ impl Inbox {
         &self,
         recipient: &InboxRecipient,
     ) -> Result<Option<InboxMessage>> {
-        let store = self.store.clone();
+        let store = Arc::clone(&self.store);
         let recipient = recipient.clone();
         let message = tokio::task::spawn_blocking(move || {
             store
@@ -72,7 +72,7 @@ impl Inbox {
     }
 
     pub async fn unacknowledged(&self, recipient: &InboxRecipient) -> Result<Vec<InboxMessage>> {
-        let store = self.store.clone();
+        let store = Arc::clone(&self.store);
         let recipient = recipient.clone();
         let messages = tokio::task::spawn_blocking(move || {
             store.reader()?.unacknowledged_inbox_messages(&recipient)
@@ -81,6 +81,10 @@ impl Inbox {
         Ok(messages)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a closed inbox channel carries no cause beyond Error::Closed"
+    )]
     pub async fn wait_for_message(&self, recipient: &InboxRecipient) -> Result<InboxMessage> {
         let mut inbox_changes = self.store.subscribe_inbox();
         loop {
@@ -124,7 +128,7 @@ impl Inbox {
     }
 
     async fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {
-        let store = self.store.clone();
+        let store = Arc::clone(&self.store);
         let wake_at =
             tokio::task::spawn_blocking(move || store.reader()?.next_timer_wake_at_ms()).await??;
         Ok(wake_at)
@@ -133,7 +137,7 @@ impl Inbox {
     #[must_use]
     pub fn start_timer_driver(&self) -> TimerDriver {
         let shutdown = Arc::new(Notify::new());
-        let handle = tokio::spawn(timer_loop(self.clone(), shutdown.clone()));
+        let handle = tokio::spawn(timer_loop(self.clone(), Arc::clone(&shutdown)));
         TimerDriver {
             shutdown,
             handle: Some(handle),

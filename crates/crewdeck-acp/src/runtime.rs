@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -26,6 +26,15 @@ use crate::{
     StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
     UsageSnapshot,
 };
+
+const DEVIN_CONFIG_FILE: &str = "devin-config.json";
+const DEVIN_CONFIG: &str =
+    r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#;
+const META_EDITABLE_COMMAND: &str = "cognition.ai/editableCommand";
+const META_PERMISSION_RULE: &str = "cognition.ai/permissionRule";
+const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
+const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub trait AgentRuntime: Send + Sync {
     type Session: AgentSession;
@@ -84,12 +93,9 @@ impl DevinRuntime {
         req: StartRequest,
         acp_session_id: Option<String>,
     ) -> Result<Started<AcpSession>> {
-        std::fs::create_dir_all(&req.state_dir)?;
-        let config = req.state_dir.join("devin-config.json");
-        std::fs::write(
-            &config,
-            r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#,
-        )?;
+        tokio::fs::create_dir_all(&req.state_dir).await?;
+        let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+        tokio::fs::write(&config, DEVIN_CONFIG).await?;
         let args = vec![
             "--config".to_owned(),
             config.to_string_lossy().into_owned(),
@@ -169,7 +175,10 @@ impl Shared {
             }
             SessionUpdate::ToolCall(call) => {
                 let info = tool_call_info(&call);
-                let mut tool_calls = self.tool_calls.lock().expect("tool call lock poisoned");
+                let mut tool_calls = self
+                    .tool_calls
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if is_finished(info.status) {
                     tool_calls.remove(&info.tool_call_id);
                 } else {
@@ -179,7 +188,10 @@ impl Shared {
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 let info = tool_update_info(&update);
-                let mut tool_calls = self.tool_calls.lock().expect("tool call lock poisoned");
+                let mut tool_calls = self
+                    .tool_calls
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if info.status.is_some_and(is_finished) {
                     tool_calls.remove(&info.tool_call_id);
                 } else if let Some(call) = tool_calls.get_mut(&info.tool_call_id) {
@@ -190,7 +202,10 @@ impl Shared {
             SessionUpdate::UsageUpdate(update) => {
                 let total_acu_cost = acu_cost(update.meta.as_ref());
                 if let Some(cost) = total_acu_cost {
-                    let mut latest = self.latest_acu_cost.lock().expect("ACU lock poisoned");
+                    let mut latest = self
+                        .latest_acu_cost
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     latest.0 += 1;
                     latest.1 = Some(cost);
                 }
@@ -217,12 +232,12 @@ impl Shared {
         }
         let tool_call_id = request.tool_call.tool_call_id.to_string();
         let meta = request.tool_call.meta.as_ref();
-        let command = meta_string(meta, "cognition.ai/editableCommand");
-        let rule = meta_string(meta, "cognition.ai/permissionRule");
+        let command = meta_string(meta, META_EDITABLE_COMMAND);
+        let rule = meta_string(meta, META_PERMISSION_RULE);
         let tool_call = self
             .tool_calls
             .lock()
-            .expect("tool call lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&tool_call_id)
             .cloned();
         let options = request
@@ -250,14 +265,8 @@ impl Shared {
                 let handler = self.permissions.decide(public);
                 tokio::select! {
                     decision = handler => decision,
-                    changed = closed.changed() => {
-                        let _ = changed;
-                        PermissionDecision::Cancel
-                    }
-                    changed = cancelled.changed() => {
-                        let _ = changed;
-                        PermissionDecision::Cancel
-                    }
+                    _ = closed.changed() => PermissionDecision::Cancel,
+                    _ = cancelled.changed() => PermissionDecision::Cancel,
                 }
             }
         };
@@ -370,7 +379,7 @@ fn meta_string(meta: Option<&serde_json::Map<String, Value>>, key: &str) -> Opti
 }
 
 fn acu_cost(meta: Option<&serde_json::Map<String, Value>>) -> Option<f64> {
-    meta?.get("cognition.ai/totalAcuCost")?.as_f64()
+    meta?.get(META_TOTAL_ACU_COST)?.as_f64()
 }
 
 fn choose_outcome(
@@ -425,6 +434,7 @@ fn choose_outcome(
 type ConnectionTask = JoinHandle<Result<(), agent_client_protocol::Error>>;
 type SharedConnectionTask = Arc<Mutex<Option<ConnectionTask>>>;
 
+#[derive(Clone)]
 pub struct AcpSession {
     cx: ConnectionTo<Agent>,
     session_id: String,
@@ -435,22 +445,6 @@ pub struct AcpSession {
     connection_task: SharedConnectionTask,
     prompt_calls: Arc<AtomicUsize>,
     auth_methods: Vec<AuthMethodInfo>,
-}
-
-impl Clone for AcpSession {
-    fn clone(&self) -> Self {
-        Self {
-            cx: self.cx.clone(),
-            session_id: self.session_id.clone(),
-            profile: self.profile.clone(),
-            shared: self.shared.clone(),
-            close_supported: self.close_supported,
-            close_tx: self.close_tx.clone(),
-            connection_task: self.connection_task.clone(),
-            prompt_calls: self.prompt_calls.clone(),
-            auth_methods: self.auth_methods.clone(),
-        }
-    }
 }
 
 impl std::fmt::Debug for AcpSession {
@@ -493,18 +487,23 @@ impl AgentSession for AcpSession {
             let request = self
                 .cx
                 .send_request(CloseSessionRequest::new(self.session_id.clone()));
-            let _ = tokio::time::timeout(Duration::from_secs(2), request.block_task()).await;
+            let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
         }
-        if let Some(close) = self.close_tx.lock().expect("close lock poisoned").take() {
+        let close = self
+            .close_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(close) = close {
             let _ = close.send(());
         }
         let task = self
             .connection_task
             .lock()
-            .expect("connection task lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(task) = task {
-            let _ = tokio::time::timeout(Duration::from_secs(4), task).await;
+            let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
         Ok(())
     }
@@ -529,19 +528,14 @@ impl AcpSession {
             .shared
             .latest_acu_cost
             .lock()
-            .expect("ACU lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .0;
         let request = self.cx.send_request(PromptRequest::new(
             self.session_id.clone(),
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
         let response = request.block_task().await.map_err(|error| {
-            map_rpc_error(
-                error,
-                &self.profile,
-                call_index == 0,
-                self.auth_methods.clone(),
-            )
+            map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
         let acu = response
             .usage
@@ -553,12 +547,12 @@ impl AcpSession {
                     .shared
                     .latest_acu_cost
                     .lock()
-                    .expect("ACU lock poisoned");
+                    .unwrap_or_else(PoisonError::into_inner);
                 (latest.0 != acu_generation).then_some(latest.1).flatten()
             });
         Ok(TurnOutcome {
             stop_reason: stop_reason(response.stop_reason),
-            usage: response.usage.map(|usage| turn_usage(usage, acu)),
+            usage: response.usage.as_ref().map(|usage| turn_usage(usage, acu)),
         })
     }
 }
@@ -575,7 +569,7 @@ fn stop_reason(reason: agent_client_protocol::v1::schema::StopReason) -> StopRea
     }
 }
 
-fn turn_usage(usage: Usage, acu: Option<f64>) -> TurnUsage {
+fn turn_usage(usage: &Usage, acu: Option<f64>) -> TurnUsage {
     TurnUsage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -607,8 +601,8 @@ async fn connect(
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),
     });
-    let notification_shared = shared.clone();
-    let permission_shared = shared.clone();
+    let notification_shared = Arc::clone(&shared);
+    let permission_shared = Arc::clone(&shared);
     let builder = Client
         .v1()
         .on_receive_notification(
@@ -620,7 +614,7 @@ async fn connect(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, cx| {
-                let shared = permission_shared.clone();
+                let shared = Arc::clone(&permission_shared);
                 cx.spawn(async move {
                     let outcome = shared.permission(request).await;
                     responder.respond(RequestPermissionResponse::new(outcome))
@@ -656,7 +650,7 @@ async fn connect(
             return Err(Error::Spawn(message));
         }
     };
-    let monitor_shared = shared.clone();
+    let monitor_shared = Arc::clone(&shared);
     let monitor_cx = cx.clone();
     tokio::spawn(async move {
         tokio::select! {
@@ -776,7 +770,7 @@ fn startup_error(
             error.message
         ))
     } else {
-        map_rpc_error(error, profile, sign_in_position, auth_methods.to_vec())
+        map_rpc_error(error, profile, sign_in_position, auth_methods)
     }
 }
 
@@ -795,12 +789,12 @@ fn map_rpc_error(
     error: agent_client_protocol::Error,
     profile: &AgentProfile,
     sign_in_position: bool,
-    auth_methods: Vec<AuthMethodInfo>,
+    auth_methods: &[AuthMethodInfo],
 ) -> Error {
     if sign_in_position && i32::from(error.code) == profile.sign_in_error_code {
         return Error::SignInRequired {
             message: error.message,
-            auth_methods,
+            auth_methods: auth_methods.to_vec(),
         };
     }
     acp_error(error)

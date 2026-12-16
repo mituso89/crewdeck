@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Barrier;

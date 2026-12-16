@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use serde_json::{Map, Value};
 
@@ -15,23 +15,28 @@ pub fn render(defs: &Map<String, Value>, source: &str) -> Result<String, String>
 
 fn render_def(out: &mut String, name: &str, schema: &Value) -> Result<(), String> {
     if is_object(schema) {
-        writeln!(out, "export interface {name} {{").unwrap();
+        writeln!(out, "export interface {name} {{").map_err(write_failed)?;
         for (field, ty, optional) in fields(schema)? {
-            writeln!(out, "  {field}{}: {ty};", if optional { "?" } else { "" }).unwrap();
+            writeln!(out, "  {field}{}: {ty};", if optional { "?" } else { "" })
+                .map_err(write_failed)?;
         }
         out.push_str("}\n");
     } else if let Some(variants) = schema.get("oneOf").and_then(Value::as_array) {
         check_keys(schema, &["oneOf"])?;
-        writeln!(out, "export type {name} =").unwrap();
+        writeln!(out, "export type {name} =").map_err(write_failed)?;
         for variant in variants {
-            writeln!(out, "  | {}", type_of(variant)?).unwrap();
+            writeln!(out, "  | {}", type_of(variant)?).map_err(write_failed)?;
         }
         out.pop();
         out.push_str(";\n");
     } else {
-        writeln!(out, "export type {name} = {};", type_of(schema)?).unwrap();
+        writeln!(out, "export type {name} = {};", type_of(schema)?).map_err(write_failed)?;
     }
     Ok(())
+}
+
+fn write_failed(err: fmt::Error) -> String {
+    format!("write failed: {err}")
 }
 
 fn is_object(schema: &Value) -> bool {
@@ -179,7 +184,7 @@ mod tests {
 
     use super::render;
 
-    fn render_one(schema: serde_json::Value) -> Result<String, String> {
+    fn render_one(schema: &serde_json::Value) -> Result<String, String> {
         let defs = json!({ "X": schema });
         render(defs.as_object().unwrap(), "s.json")
             .map(|s| s.lines().skip(2).collect::<Vec<_>>().join("\n"))
@@ -187,7 +192,7 @@ mod tests {
 
     #[test]
     fn renders_interface_with_optional_nullable_field() {
-        let out = render_one(json!({
+        let out = render_one(&json!({
             "type": "object",
             "properties": {
                 "id": { "$ref": "#/$defs/Id" },
@@ -205,7 +210,7 @@ mod tests {
 
     #[test]
     fn renders_tagged_union_and_string_enum() {
-        let out = render_one(json!({
+        let out = render_one(&json!({
             "oneOf": [
                 { "type": "object", "properties": { "kind": { "type": "string", "const": "a" }, "n": { "type": "integer", "format": "int64" } }, "required": ["kind", "n"] },
                 { "type": "object", "properties": { "kind": { "type": "string", "const": "b" } }, "required": ["kind"] }
@@ -216,16 +221,16 @@ mod tests {
             out,
             "export type X =\n  | { kind: \"a\"; n: number }\n  | { kind: \"b\" };"
         );
-        let out = render_one(json!({ "type": "string", "enum": ["a", "b"] })).unwrap();
+        let out = render_one(&json!({ "type": "string", "enum": ["a", "b"] })).unwrap();
         assert_eq!(out, "export type X = \"a\" | \"b\";");
     }
 
     #[test]
     fn refuses_unknown_keywords() {
         let err =
-            render_one(json!({ "type": "object", "additionalProperties": false })).unwrap_err();
+            render_one(&json!({ "type": "object", "additionalProperties": false })).unwrap_err();
         assert!(err.contains("additionalProperties"), "{err}");
-        let err = render_one(json!({ "type": "string", "pattern": "^a$" })).unwrap_err();
+        let err = render_one(&json!({ "type": "string", "pattern": "^a$" })).unwrap_err();
         assert!(err.contains("pattern"), "{err}");
     }
 }

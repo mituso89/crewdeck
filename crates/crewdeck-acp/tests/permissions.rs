@@ -1,4 +1,8 @@
+#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+
 mod support;
+
+use std::sync::Arc;
 
 use crewdeck_acp::{AgentRuntime, AgentSession, PermissionDecision, StopReason};
 use serde_json::{Value, json};
@@ -14,7 +18,7 @@ fn options(allow: bool) -> Value {
     Value::Array(options)
 }
 
-fn permission_script(with_tool_call: bool, options: Value) -> Value {
+fn permission_script(with_tool_call: bool, options: &Value) -> Value {
     let mut steps = Vec::new();
     if with_tool_call {
         steps.push(json!({"type":"update","update":update_tool_call("call-1")}));
@@ -30,17 +34,17 @@ fn permission_script(with_tool_call: bool, options: Value) -> Value {
         },
         "options":options,
     }));
-    base_script(json!([
+    base_script(&json!([
         {"steps":steps,"response":{"stopReason":"end_turn","usage":null}}
     ]))
 }
 
 async fn run_case(
     decision: PermissionDecision,
-    options: Value,
+    options: &Value,
     with_tool_call: bool,
 ) -> (Vec<crewdeck_acp::PermissionRequest>, Vec<Value>, StopReason) {
-    let fixture = FakeFixture::new(permission_script(with_tool_call, options));
+    let fixture = FakeFixture::new(&permission_script(with_tool_call, options));
     let (handler, seen) = recording_handler(vec![decision]);
     let runtime = fixture.runtime();
     let started = runtime
@@ -68,7 +72,7 @@ fn outcome_kind(log: &[Value]) -> &str {
 
 #[tokio::test]
 async fn permission_request_is_joined_and_allow_once_maps_by_id() {
-    let (seen, log, stop) = run_case(PermissionDecision::AllowOnce, options(true), true).await;
+    let (seen, log, stop) = run_case(PermissionDecision::AllowOnce, &options(true), true).await;
     assert_eq!(stop, StopReason::EndTurn);
     assert_eq!(seen.len(), 1);
     let request = &seen[0];
@@ -89,25 +93,25 @@ async fn permission_request_is_joined_and_allow_once_maps_by_id() {
 
 #[tokio::test]
 async fn reject_once_and_cancel_map_to_the_right_outcomes() {
-    let (_, log, _) = run_case(PermissionDecision::RejectOnce, options(true), true).await;
+    let (_, log, _) = run_case(PermissionDecision::RejectOnce, &options(true), true).await;
     assert_eq!(selected_option(&log).as_deref(), Some("reject_once"));
     assert_eq!(outcome_kind(&log), "selected");
 
-    let (_, log, _) = run_case(PermissionDecision::Cancel, options(true), true).await;
+    let (_, log, _) = run_case(PermissionDecision::Cancel, &options(true), true).await;
     assert_eq!(outcome_kind(&log), "cancelled");
     assert_eq!(selected_option(&log), None);
 }
 
 #[tokio::test]
 async fn allow_once_never_falls_back_to_switch_bypass() {
-    let (_, log, _) = run_case(PermissionDecision::AllowOnce, options(false), true).await;
+    let (_, log, _) = run_case(PermissionDecision::AllowOnce, &options(false), true).await;
     assert_eq!(outcome_kind(&log), "cancelled");
     assert_eq!(selected_option(&log), None);
 }
 
 #[tokio::test]
 async fn unknown_permission_tool_call_still_reaches_the_handler() {
-    let (seen, log, _) = run_case(PermissionDecision::RejectOnce, options(true), false).await;
+    let (seen, log, _) = run_case(PermissionDecision::RejectOnce, &options(true), false).await;
     assert_eq!(seen.len(), 1);
     assert!(seen[0].tool_call.is_none());
     assert_eq!(selected_option(&log).as_deref(), Some("reject_once"));
@@ -115,10 +119,10 @@ async fn unknown_permission_tool_call_still_reaches_the_handler() {
 
 #[tokio::test]
 async fn closing_with_a_permission_pending_cancels_that_request() {
-    let fixture = FakeFixture::new(permission_script(true, options(true)));
-    let permission_started = std::sync::Arc::new(tokio::sync::Notify::new());
-    let notify = permission_started.clone();
-    let permissions = std::sync::Arc::new(move |_request| {
+    let fixture = FakeFixture::new(&permission_script(true, &options(true)));
+    let permission_started = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&permission_started);
+    let permissions = Arc::new(move |_request| {
         notify.notify_one();
         std::future::pending::<PermissionDecision>()
     });
@@ -139,10 +143,10 @@ async fn closing_with_a_permission_pending_cancels_that_request() {
 
 #[tokio::test]
 async fn cancelling_a_turn_cancels_its_pending_permission_request() {
-    let fixture = FakeFixture::new(permission_script(true, options(true)));
-    let permission_started = std::sync::Arc::new(tokio::sync::Notify::new());
-    let notify = permission_started.clone();
-    let permissions = std::sync::Arc::new(move |_request| {
+    let fixture = FakeFixture::new(&permission_script(true, &options(true)));
+    let permission_started = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&permission_started);
+    let permissions = Arc::new(move |_request| {
         notify.notify_one();
         std::future::pending::<PermissionDecision>()
     });
@@ -162,7 +166,7 @@ async fn cancelling_a_turn_cancels_its_pending_permission_request() {
 }
 
 async fn permission_after_update(update: Value) -> Option<crewdeck_acp::ToolCallInfo> {
-    let script = base_script(json!([
+    let script = base_script(&json!([
         {
             "steps": [
                 {"type":"update","update":update_tool_call("call-1")},
@@ -176,7 +180,7 @@ async fn permission_after_update(update: Value) -> Option<crewdeck_acp::ToolCall
             "response":{"stopReason":"end_turn","usage":null}
         }
     ]));
-    let fixture = FakeFixture::new(script);
+    let fixture = FakeFixture::new(&script);
     let (handler, seen) = recording_handler(vec![PermissionDecision::RejectOnce]);
     let runtime = fixture.runtime();
     let started = runtime

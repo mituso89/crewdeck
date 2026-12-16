@@ -7,7 +7,6 @@ const MIGRATIONS: [&str; 2] = [
     include_str!("../migrations/0002_inbox.sql"),
 ];
 
-#[allow(clippy::cast_possible_wrap)]
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub fn apply(conn: &mut Connection) -> Result<()> {

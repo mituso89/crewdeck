@@ -50,6 +50,7 @@ cargo xtask contract --check
 
 - Rust edition 2024, toolchain pinned in `rust-toolchain.toml`. No `unsafe`.
 - No explanatory comments in code; explain the why in the PR description.
+- Follow `docs/rust-practices.md` (adapted from the Apollo Rust Best Practices guide); the workspace lints enforce what tools can.
 - Dependencies: caret versions in `Cargo.toml`, `Cargo.lock` committed, prefer releases at least 7 days old.
 
 ## Commits

@@ -119,7 +119,7 @@ fn validate_options(options: &[crate::tools::DecisionOptionInput]) -> Result<(),
         {
             return Err(CardError::OptionIdChars(id.clone()));
         }
-        if !ids.insert(id.clone()) {
+        if !ids.insert(id.as_str()) {
             return Err(CardError::OptionIdDuplicate(id.clone()));
         }
         let label = &option.label;

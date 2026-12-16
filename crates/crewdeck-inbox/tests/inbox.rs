@@ -1,3 +1,9 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,7 +44,7 @@ async fn crew_recipient(store: &Store) -> InboxRecipient {
 }
 
 fn open_store(path: &Path, clock: &Arc<ManualClock>) -> Arc<Store> {
-    Arc::new(Store::open_with_clock(path, clock.clone()).unwrap())
+    Arc::new(Store::open_with_clock(path, Arc::<ManualClock>::clone(clock)).unwrap())
 }
 
 fn user_text(message: &InboxMessage) -> &str {
@@ -140,7 +146,7 @@ async fn waiting_for_a_message_wakes_when_one_is_posted() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(10_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let waiting_inbox = inbox.clone();
     let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&first_mate()).await });
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -157,7 +163,7 @@ async fn waiting_for_a_message_returns_when_the_store_closes() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(10_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let waiting_inbox = inbox.clone();
     let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&first_mate()).await });
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -186,7 +192,7 @@ async fn the_injected_clock_stamps_store_rows_and_acknowledges() {
         .unwrap();
     assert_eq!(project.created_at_ms, 42_000);
 
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let message = inbox.post_user_text(first_mate(), "clocked").await.unwrap();
     assert_eq!(message.created_at_ms, 42_000);
     clock.advance_to(42_500);
@@ -200,7 +206,7 @@ async fn acknowledge_is_idempotent() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(10_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let message = inbox.post_user_text(first_mate(), "ack").await.unwrap();
 
     let first = inbox.acknowledge(message.id).await.unwrap();
@@ -219,7 +225,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
 
     {
         let store = open_store(&path, &clock);
-        let inbox = Inbox::new(store.clone());
+        let inbox = Inbox::new(Arc::clone(&store));
         let message = inbox
             .post_user_text(first_mate(), "survive restart")
             .await
@@ -230,7 +236,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
 
     {
         let store = open_store(&path, &clock);
-        let inbox = Inbox::new(store.clone());
+        let inbox = Inbox::new(Arc::clone(&store));
         let redelivered = inbox.wait_for_message(&first_mate()).await.unwrap();
         assert_eq!(redelivered.id, message_id);
         assert_eq!(user_text(&redelivered), "survive restart");
@@ -240,7 +246,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
 
     {
         let store = open_store(&path, &clock);
-        let inbox = Inbox::new(store.clone());
+        let inbox = Inbox::new(Arc::clone(&store));
         assert!(
             inbox
                 .oldest_unacknowledged(&first_mate())
@@ -260,7 +266,7 @@ async fn a_timer_that_came_due_while_closed_fires_after_reopen() {
 
     {
         let store = open_store(&path, &clock);
-        let inbox = Inbox::new(store.clone());
+        let inbox = Inbox::new(Arc::clone(&store));
         inbox
             .schedule_timer(first_mate(), 2_000, "wake up")
             .await
@@ -272,7 +278,7 @@ async fn a_timer_that_came_due_while_closed_fires_after_reopen() {
 
     {
         let store = open_store(&path, &clock);
-        let inbox = Inbox::new(store.clone());
+        let inbox = Inbox::new(Arc::clone(&store));
         let driver = inbox.start_timer_driver();
         let message = wait_for_message(&inbox, &first_mate()).await;
         match &message.body {
@@ -292,7 +298,7 @@ async fn due_timers_fire_in_wake_order_and_never_fire_twice() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(1_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
 
     inbox
         .schedule_timer(first_mate(), 2_500, "late")
@@ -330,11 +336,11 @@ async fn a_timer_scheduled_through_another_inbox_wakes_the_driver() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(1_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let driver_inbox = Inbox::new(store.clone());
+    let driver_inbox = Inbox::new(Arc::clone(&store));
     let driver = driver_inbox.start_timer_driver();
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
-    let scheduling_inbox = Inbox::new(store.clone());
+    let scheduling_inbox = Inbox::new(Arc::clone(&store));
     scheduling_inbox
         .schedule_timer(first_mate(), 1_500, "across instances")
         .await
@@ -383,7 +389,7 @@ async fn crew_report_messages_carry_the_reporting_session() {
     let InboxRecipient::CrewSession { session_id } = crew else {
         unreachable!()
     };
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
 
     inbox
         .post_crew_report(first_mate(), session_id, "finished")
@@ -412,7 +418,7 @@ async fn messages_to_missing_crew_sessions_are_refused() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(10_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let missing = InboxRecipient::CrewSession {
         session_id: AgentSessionId::new(),
     };
@@ -429,7 +435,7 @@ async fn the_timer_driver_retries_after_a_failed_fire_and_keeps_firing_later_tim
     let path = dir.path().join("crewdeck.db");
     let clock = Arc::new(ManualClock::new(1_000));
     let store = open_store(&path, &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     let fault = rusqlite::Connection::open(&path).unwrap();
     fault
         .execute_batch(
@@ -493,7 +499,7 @@ async fn the_timer_driver_stops_quietly_when_the_store_closes() {
     let dir = TempDir::new().unwrap();
     let clock = Arc::new(ManualClock::new(1_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
-    let inbox = Inbox::new(store.clone());
+    let inbox = Inbox::new(Arc::clone(&store));
     inbox
         .schedule_timer(first_mate(), 1_500, "never")
         .await

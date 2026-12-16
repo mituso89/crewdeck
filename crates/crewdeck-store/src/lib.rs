@@ -51,7 +51,7 @@ impl Store {
             path,
             writer: Writer::spawn(
                 conn,
-                clock.clone(),
+                Arc::clone(&clock),
                 timers_version.clone(),
                 inbox_version.clone(),
             )?,
@@ -68,7 +68,7 @@ impl Store {
     }
 
     pub fn clock(&self) -> Arc<dyn Clock> {
-        self.clock.clone()
+        Arc::clone(&self.clock)
     }
 
     pub fn subscribe_timers(&self) -> watch::Receiver<u64> {

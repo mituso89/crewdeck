@@ -32,6 +32,23 @@ uuid = { version = "1.29.1", features = ["v7", "serde"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+clone_on_ref_ptr = "warn"
+implicit_clone = "warn"
+large_types_passed_by_value = "warn"
+map_err_ignore = "warn"
+needless_pass_by_value = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+trivially_copy_pass_by_ref = "warn"

@@ -1,4 +1,12 @@
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "each test crate uses a different subset of these shared helpers"
+)]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers fail fast on setup errors"
+)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,10 +27,10 @@ pub struct FakeFixture {
 }
 
 impl FakeFixture {
-    pub fn new(script: Value) -> Self {
+    pub fn new(script: &Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let script_path = dir.path().join("script.json");
-        std::fs::write(&script_path, serde_json::to_string_pretty(&script).unwrap()).unwrap();
+        std::fs::write(&script_path, serde_json::to_string_pretty(script).unwrap()).unwrap();
         let cwd = dir.path().join("repo");
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -77,7 +85,7 @@ pub fn recording_handler(
     Arc<Mutex<Vec<PermissionRequest>>>,
 ) {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let record = seen.clone();
+    let record = Arc::clone(&seen);
     let index = AtomicUsize::new(0);
     let handler = move |request: PermissionRequest| {
         let position = index.fetch_add(1, Ordering::SeqCst);
@@ -91,7 +99,7 @@ pub fn recording_handler(
     (Arc::new(handler), seen)
 }
 
-pub fn base_script(turns: Value) -> Value {
+pub fn base_script(turns: &Value) -> Value {
     json!({
         "initialize": {
             "loadSession": true,

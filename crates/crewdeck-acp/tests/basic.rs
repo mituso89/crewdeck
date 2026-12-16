@@ -1,3 +1,5 @@
+#![expect(clippy::expect_used, reason = "test helpers fail fast on setup errors")]
+
 mod support;
 
 use crewdeck_acp::{AgentRuntime, AgentSession, SessionEvent, StopReason};
@@ -15,7 +17,7 @@ async fn next_event(
 
 #[tokio::test]
 async fn new_session_prompt_streams_events_and_parses_usage() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {
             "steps": [
                 {"type":"update","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}},
@@ -69,7 +71,7 @@ async fn new_session_prompt_streams_events_and_parses_usage() {
 
 #[tokio::test]
 async fn launch_uses_devin_config_model_and_exact_ask_rules() {
-    let fixture = FakeFixture::new(base_script(json!([
+    let fixture = FakeFixture::new(&base_script(&json!([
         {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
     ])));
     let runtime = fixture.runtime();
