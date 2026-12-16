@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    DevinRuntime, PermissionDecision, PermissionHandler, PermissionRequest, StartRequest,
+    AcpRuntime, AgentProfile, Credentials, Launch, PermissionDecision, PermissionHandler,
+    PermissionRequest, StartRequest,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -43,8 +44,13 @@ impl FakeFixture {
         }
     }
 
-    pub fn runtime(&self) -> DevinRuntime {
-        DevinRuntime::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent"))
+    pub fn runtime(&self) -> AcpRuntime {
+        self.runtime_for(AgentProfile::devin())
+    }
+
+    pub fn runtime_for(&self, mut profile: AgentProfile) -> AcpRuntime {
+        profile.launch = Launch::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent"));
+        AcpRuntime::new(profile)
             .env(
                 "CREWDECK_FAKE_ACP_SCRIPT",
                 self.script.to_string_lossy().into_owned(),
@@ -59,9 +65,10 @@ impl FakeFixture {
         StartRequest {
             cwd: self.cwd.clone(),
             state_dir: self.state_dir.clone(),
-            model: "swe-2-1-medium".to_owned(),
+            model: Some("swe-2-1-medium".to_owned()),
             mode: None,
             permissions,
+            credentials: Credentials::AgentLogin,
         }
     }
 

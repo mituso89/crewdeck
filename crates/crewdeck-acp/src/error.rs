@@ -1,14 +1,19 @@
+use crewdeck_types::AgentKind;
+
 use crate::AuthMethodInfo;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("sign-in required: {message}")]
+    #[error("{agent} sign-in required: {message}")]
     SignInRequired {
+        agent: AgentKind,
         message: String,
         auth_methods: Vec<AuthMethodInfo>,
     },
+    #[error("{agent} does not support API-key credentials")]
+    UnsupportedCredentials { agent: AgentKind },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent session is closed")]

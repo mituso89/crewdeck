@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -12,19 +12,24 @@ use agent_client_protocol::v1::schema::{
     FileSystemCapabilities, Implementation, InitializeRequest, LoadSessionRequest,
     NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, SetSessionModeRequest,
-    TextContent, ToolCall as WireToolCall, Usage,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
+    SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
+    Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crewdeck_types::AgentKind;
+
+use crate::credentials::{StreamRedactor, redact};
 use crate::{
-    AgentInfo, AgentProfile, AuthMethodInfo, CostSnapshot, Error, PermissionDecision,
-    PermissionOptionKind, PermissionRequest, Result, SessionEvent, StartRequest, Started,
-    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
-    UsageSnapshot,
+    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, CostSnapshot, Credentials, Error,
+    ModelSelection, PermissionDecision, PermissionOptionKind, PermissionRequest, Result,
+    SessionEvent, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -66,20 +71,33 @@ pub trait AgentSession: Send + Sync {
 }
 
 #[derive(Debug)]
-pub struct DevinRuntime {
-    program: PathBuf,
+pub struct AcpRuntime {
     profile: AgentProfile,
     env: BTreeMap<String, String>,
 }
 
-impl DevinRuntime {
+impl AcpRuntime {
     #[must_use]
-    pub fn new(program: impl Into<PathBuf>) -> Self {
+    pub fn new(profile: AgentProfile) -> Self {
         Self {
-            program: program.into(),
-            profile: AgentProfile::devin(),
+            profile,
             env: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn devin() -> Self {
+        Self::new(AgentProfile::devin())
+    }
+
+    #[must_use]
+    pub fn claude() -> Self {
+        Self::new(AgentProfile::claude())
+    }
+
+    #[must_use]
+    pub fn codex() -> Self {
+        Self::new(AgentProfile::codex())
     }
 
     #[must_use]
@@ -93,21 +111,31 @@ impl DevinRuntime {
         req: StartRequest,
         acp_session_id: Option<String>,
     ) -> Result<Started<AcpSession>> {
-        tokio::fs::create_dir_all(&req.state_dir).await?;
-        let config = req.state_dir.join(DEVIN_CONFIG_FILE);
-        tokio::fs::write(&config, DEVIN_CONFIG).await?;
-        let args = vec![
-            "--config".to_owned(),
-            config.to_string_lossy().into_owned(),
-            "acp".to_owned(),
-            "--model".to_owned(),
-            req.model.clone(),
-        ];
+        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let mut args = self.profile.launch.args.clone();
+        let effective_model = req
+            .model
+            .clone()
+            .or_else(|| self.profile.default_model.clone());
+        if self.profile.agent == AgentKind::Devin {
+            tokio::fs::create_dir_all(&req.state_dir).await?;
+            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+            tokio::fs::write(&config, DEVIN_CONFIG).await?;
+            args.extend([
+                "--config".to_owned(),
+                config.to_string_lossy().into_owned(),
+                "acp".to_owned(),
+            ]);
+            if let Some(model) = effective_model {
+                args.extend(["--model".to_owned(), model]);
+            }
+        }
         connect(
-            self.program.clone(),
+            self.profile.launch.program.clone(),
             args,
-            self.env.clone(),
+            env,
             self.profile.clone(),
+            api_key,
             req,
             acp_session_id,
         )
@@ -115,13 +143,13 @@ impl DevinRuntime {
     }
 }
 
-impl Default for DevinRuntime {
+impl Default for AcpRuntime {
     fn default() -> Self {
-        Self::new("devin")
+        Self::devin()
     }
 }
 
-impl AgentRuntime for DevinRuntime {
+impl AgentRuntime for AcpRuntime {
     type Session = AcpSession;
 
     fn profile(&self) -> &AgentProfile {
@@ -141,6 +169,34 @@ impl AgentRuntime for DevinRuntime {
     }
 }
 
+fn prepare_environment(
+    base: &BTreeMap<String, String>,
+    profile: &AgentProfile,
+    credentials: &Credentials,
+) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
+    let mut env = base.clone();
+    let key = match credentials {
+        Credentials::AgentLogin => {
+            if profile.agent == AgentKind::Claude {
+                env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
+                env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
+            }
+            None
+        }
+        Credentials::AnthropicApiKey(key) => {
+            if profile.agent != AgentKind::Claude {
+                return Err(Error::UnsupportedCredentials {
+                    agent: profile.agent,
+                });
+            }
+            env.insert("ANTHROPIC_API_KEY".to_owned(), key.expose().to_owned());
+            env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
+            Some(key.clone())
+        }
+    };
+    Ok((env, key))
+}
+
 struct Shared {
     profile: AgentProfile,
     permissions: Arc<dyn crate::PermissionHandler>,
@@ -150,6 +206,12 @@ struct Shared {
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
     latest_acu_cost: Mutex<(u64, Option<f64>)>,
+    api_key: Option<ApiKey>,
+    redactor: Mutex<StreamRedactor>,
+}
+
+fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
@@ -160,6 +222,20 @@ impl Shared {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn emit(&self, event: SessionEvent) {
+        let mut redactor = mutex_lock(&self.redactor);
+        for event in redactor.push(event) {
+            let _ = self.events.send(event);
+        }
+    }
+
+    fn flush_text(&self) {
+        let mut redactor = mutex_lock(&self.redactor);
+        if let Some(event) = redactor.flush() {
+            let _ = self.events.send(event);
+        }
     }
 
     async fn notification(&self, notification: SessionNotification) {
@@ -174,11 +250,8 @@ impl Shared {
                 text(chunk.content).map(|text| SessionEvent::UserMessageChunk { text })
             }
             SessionUpdate::ToolCall(call) => {
-                let info = tool_call_info(&call);
-                let mut tool_calls = self
-                    .tool_calls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let info = redact(tool_call_info(&call), self.api_key.as_ref());
+                let mut tool_calls = mutex_lock(&self.tool_calls);
                 if is_finished(info.status) {
                     tool_calls.remove(&info.tool_call_id);
                 } else {
@@ -187,25 +260,25 @@ impl Shared {
                 Some(SessionEvent::ToolCall(info))
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                let info = tool_update_info(&update);
-                let mut tool_calls = self
-                    .tool_calls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let info = redact(tool_update_info(&update), self.api_key.as_ref());
+                let mut tool_calls = mutex_lock(&self.tool_calls);
                 if info.status.is_some_and(is_finished) {
                     tool_calls.remove(&info.tool_call_id);
                 } else if let Some(call) = tool_calls.get_mut(&info.tool_call_id) {
-                    apply_tool_update(call, &info, update.fields.locations.as_deref());
+                    let locations = update.fields.locations.as_deref().map(|locations| {
+                        locations
+                            .iter()
+                            .map(|location| redact(location.path.clone(), self.api_key.as_ref()))
+                            .collect()
+                    });
+                    apply_tool_update(call, &info, locations);
                 }
                 Some(SessionEvent::ToolCallUpdate(info))
             }
             SessionUpdate::UsageUpdate(update) => {
                 let total_acu_cost = acu_cost(update.meta.as_ref());
                 if let Some(cost) = total_acu_cost {
-                    let mut latest = self
-                        .latest_acu_cost
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let mut latest = mutex_lock(&self.latest_acu_cost);
                     latest.0 += 1;
                     latest.1 = Some(cost);
                 }
@@ -222,7 +295,7 @@ impl Shared {
             _ => None,
         };
         if let Some(event) = event {
-            let _ = self.events.send(event);
+            self.emit(event);
         }
     }
 
@@ -234,12 +307,7 @@ impl Shared {
         let meta = request.tool_call.meta.as_ref();
         let command = meta_string(meta, META_EDITABLE_COMMAND);
         let rule = meta_string(meta, META_PERMISSION_RULE);
-        let tool_call = self
-            .tool_calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&tool_call_id)
-            .cloned();
+        let tool_call = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
         let options = request
             .options
             .iter()
@@ -249,13 +317,16 @@ impl Shared {
                 kind: permission_kind(option.kind),
             })
             .collect();
-        let public = PermissionRequest {
-            tool_call_id,
-            tool_call,
-            command,
-            rule,
-            options,
-        };
+        let public = redact(
+            PermissionRequest {
+                tool_call_id,
+                tool_call,
+                command,
+                rule,
+                options,
+            },
+            self.api_key.as_ref(),
+        );
         let decision = {
             let mut closed = self.closed_watch.subscribe();
             let mut cancelled = self.cancel_watch.subscribe();
@@ -333,7 +404,7 @@ fn is_finished(status: ToolStatus) -> bool {
 fn apply_tool_update(
     call: &mut ToolCallInfo,
     update: &ToolCallUpdateInfo,
-    locations: Option<&[agent_client_protocol::v1::schema::ToolCallLocation]>,
+    locations: Option<Vec<PathBuf>>,
 ) {
     if let Some(title) = &update.title {
         call.title.clone_from(title);
@@ -348,10 +419,7 @@ fn apply_tool_update(
         call.raw_input = Some(raw_input.clone());
     }
     if let Some(locations) = locations {
-        call.locations = locations
-            .iter()
-            .map(|location| location.path.clone())
-            .collect();
+        call.locations = locations;
     }
 }
 
@@ -401,7 +469,12 @@ fn choose_outcome(
             .iter()
             .filter(usable)
             .find(|option| {
-                option.option_id.to_string() == profile.permission_options.allow_once
+                let id = option.option_id.to_string();
+                profile
+                    .permission_options
+                    .allow_once
+                    .iter()
+                    .any(|allowed| allowed == &id)
                     && option.kind == WirePermissionOptionKind::AllowOnce
             })
             .map(|option| option.option_id.clone()),
@@ -489,22 +562,14 @@ impl AgentSession for AcpSession {
                 .send_request(CloseSessionRequest::new(self.session_id.clone()));
             let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
         }
-        let close = self
-            .close_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(close) = close {
+        if let Some(close) = mutex_lock(&self.close_tx).take() {
             let _ = close.send(());
         }
-        let task = self
-            .connection_task
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let task = mutex_lock(&self.connection_task).take();
         if let Some(task) = task {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
+        self.shared.flush_text();
         Ok(())
     }
 }
@@ -524,18 +589,18 @@ impl AcpSession {
     async fn prompt_text(&self, text: String) -> Result<TurnOutcome> {
         self.check_open()?;
         let call_index = self.prompt_calls.fetch_add(1, Ordering::SeqCst);
-        let acu_generation = self
-            .shared
-            .latest_acu_cost
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
+        let acu_generation = mutex_lock(&self.shared.latest_acu_cost).0;
         let request = self.cx.send_request(PromptRequest::new(
             self.session_id.clone(),
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
-        let response = request.block_task().await.map_err(|error| {
-            map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
+        let response = request.block_task().await;
+        self.shared.flush_text();
+        let response = response.map_err(|error| {
+            redact(
+                map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods),
+                self.shared.api_key.as_ref(),
+            )
         })?;
         let acu = response
             .usage
@@ -543,11 +608,7 @@ impl AcpSession {
             .and_then(|usage| acu_cost(usage.meta.as_ref()))
             .or_else(|| acu_cost(response.meta.as_ref()))
             .or_else(|| {
-                let latest = self
-                    .shared
-                    .latest_acu_cost
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let latest = mutex_lock(&self.shared.latest_acu_cost);
                 (latest.0 != acu_generation).then_some(latest.1).flatten()
             });
         Ok(TurnOutcome {
@@ -585,6 +646,27 @@ async fn connect(
     args: Vec<String>,
     env: BTreeMap<String, String>,
     profile: AgentProfile,
+    api_key: Option<ApiKey>,
+    req: StartRequest,
+    load: Option<String>,
+) -> Result<Started<AcpSession>> {
+    let scrub_key = api_key.clone();
+    connect_inner(program, args, env, profile, api_key, req, load)
+        .await
+        .map(|mut started| {
+            started.agent = redact(started.agent, scrub_key.as_ref());
+            started.model = redact(started.model, scrub_key.as_ref());
+            started
+        })
+        .map_err(|error| redact(error, scrub_key.as_ref()))
+}
+
+async fn connect_inner(
+    program: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    profile: AgentProfile,
+    api_key: Option<ApiKey>,
     req: StartRequest,
     load: Option<String>,
 ) -> Result<Started<AcpSession>> {
@@ -600,6 +682,8 @@ async fn connect(
         closed_watch,
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),
+        redactor: Mutex::new(StreamRedactor::new(api_key.clone())),
+        api_key,
     });
     let notification_shared = Arc::clone(&shared);
     let permission_shared = Arc::clone(&shared);
@@ -658,6 +742,7 @@ async fn connect(
             _ = monitor_cx.terminated() => {}
         }
         monitor_shared.mark_closed();
+        monitor_shared.flush_text();
     });
 
     let capabilities = ClientCapabilities::new()
@@ -686,7 +771,6 @@ async fn connect(
         .is_some();
     let agent_info = initialize
         .agent_info
-        .clone()
         .unwrap_or_else(|| Implementation::new("unknown", "unknown"));
     let agent_info = AgentInfo {
         name: agent_info.name,
@@ -695,35 +779,81 @@ async fn connect(
         auth_methods: auth_methods.clone(),
     };
 
-    let session_id = match load {
-        None => cx
-            .send_request(NewSessionRequest::new(req.cwd.clone()))
-            .block_task()
-            .await
-            .map_err(|error| startup_error("session/new", error, &profile, true, &auth_methods))?
-            .session_id
-            .to_string(),
+    let (session_id, config_options) = match load {
+        None => {
+            let response = cx
+                .send_request(NewSessionRequest::new(req.cwd.clone()))
+                .block_task()
+                .await
+                .map_err(|error| {
+                    startup_error("session/new", error, &profile, true, &auth_methods)
+                })?;
+            (
+                response.session_id.to_string(),
+                response.config_options.unwrap_or_default(),
+            )
+        }
         Some(acp_session_id) => {
-            cx.send_request(LoadSessionRequest::new(
-                acp_session_id.clone(),
-                req.cwd.clone(),
-            ))
-            .block_task()
-            .await
-            .map_err(|error| {
-                startup_error("session/load", error, &profile, false, &auth_methods)
-            })?;
-            acp_session_id
+            let response = cx
+                .send_request(LoadSessionRequest::new(
+                    acp_session_id.clone(),
+                    req.cwd.clone(),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| {
+                    startup_error("session/load", error, &profile, false, &auth_methods)
+                })?;
+            shared.flush_text();
+            (acp_session_id, response.config_options.unwrap_or_default())
         }
     };
 
-    if let Some(mode) = req.mode {
+    if let Some(mode) = req.mode.clone().or_else(|| profile.ask_mode.clone()) {
         cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
             .block_task()
             .await
             .map_err(|error| {
                 startup_error("session/set_mode", error, &profile, false, &auth_methods)
             })?;
+    }
+    let mut model = current_model(&config_options);
+    match profile.model_selection {
+        ModelSelection::LaunchFlag => {
+            model = req
+                .model
+                .clone()
+                .or_else(|| profile.default_model.clone())
+                .or(model);
+        }
+        ModelSelection::ConfigOption => {
+            let chosen = req.model.clone().or_else(|| {
+                profile
+                    .default_model
+                    .clone()
+                    .filter(|preferred| offers_model(&config_options, preferred))
+            });
+            if let Some(chosen) = chosen {
+                let response = cx
+                    .send_request(SetSessionConfigOptionRequest::new(
+                        session_id.clone(),
+                        MODEL_CONFIG_ID,
+                        SessionConfigOptionValue::value_id(chosen.clone()),
+                    ))
+                    .block_task()
+                    .await
+                    .map_err(|error| {
+                        startup_error(
+                            "session/set_config_option",
+                            error,
+                            &profile,
+                            false,
+                            &auth_methods,
+                        )
+                    })?;
+                model = current_model(&response.config_options).or(Some(chosen));
+            }
+        }
     }
 
     let session = AcpSession {
@@ -741,6 +871,36 @@ async fn connect(
         session,
         events: event_rx,
         agent: agent_info,
+        model,
+    })
+}
+
+const MODEL_CONFIG_ID: &str = "model";
+
+fn model_select(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
+    options
+        .iter()
+        .filter(|option| &*option.id.0 == MODEL_CONFIG_ID)
+        .find_map(|option| match &option.kind {
+            SessionConfigKind::Select(select) => Some(select),
+            _ => None,
+        })
+}
+
+fn current_model(options: &[SessionConfigOption]) -> Option<String> {
+    model_select(options).map(|select| select.current_value.0.to_string())
+}
+
+fn offers_model(options: &[SessionConfigOption], model: &str) -> bool {
+    model_select(options).is_some_and(|select| match &select.options {
+        SessionConfigSelectOptions::Ungrouped(values) => {
+            values.iter().any(|value| &*value.value.0 == model)
+        }
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| &group.options)
+            .any(|value| &*value.value.0 == model),
+        _ => false,
     })
 }
 
@@ -793,6 +953,7 @@ fn map_rpc_error(
 ) -> Error {
     if sign_in_position && i32::from(error.code) == profile.sign_in_error_code {
         return Error::SignInRequired {
+            agent: profile.agent,
             message: error.message,
             auth_methods: auth_methods.to_vec(),
         };

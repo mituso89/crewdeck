@@ -149,7 +149,7 @@ async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::SignInRequired { ref message, ref auth_methods } if message == "Please log in" && auth_methods[0].id == "devin-browser"),
+        matches!(error, Error::SignInRequired { ref message, ref auth_methods, .. } if message == "Please log in" && auth_methods[0].id == "devin-browser"),
         "{error}"
     );
 
@@ -204,7 +204,9 @@ async fn agent_exit_at_initialize_is_a_startup_error() {
 #[tokio::test]
 async fn missing_agent_binary_reports_the_os_reason() {
     let fixture = FakeFixture::new(&base_script(&json!([])));
-    let runtime = crewdeck_acp::DevinRuntime::new(fixture.dir.path().join("missing-devin"));
+    let mut profile = crewdeck_acp::AgentProfile::devin();
+    profile.launch = crewdeck_acp::Launch::new(fixture.dir.path().join("missing-devin"));
+    let runtime = crewdeck_acp::AcpRuntime::new(profile);
     let error = runtime
         .new_session(fixture.start_request(decision_handler(
             crewdeck_acp::PermissionDecision::AllowOnce,

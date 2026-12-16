@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, DevinRuntime, PermissionDecision, PermissionRequest, StartRequest,
+    AcpRuntime, AgentRuntime, AgentSession, PermissionDecision, PermissionRequest, StartRequest,
     StopReason,
 };
 
@@ -25,14 +25,15 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
         record.lock().unwrap().push(request);
         async move { PermissionDecision::RejectOnce }
     });
-    let runtime = DevinRuntime::default();
+    let runtime = AcpRuntime::devin();
     let started = runtime
         .new_session(StartRequest {
             cwd: cwd.clone(),
             state_dir,
-            model: "swe-2-1-medium".to_owned(),
+            model: Some("swe-2-1-medium".to_owned()),
             mode: None,
             permissions,
+            credentials: crewdeck_acp::Credentials::AgentLogin,
         })
         .await
         .unwrap();

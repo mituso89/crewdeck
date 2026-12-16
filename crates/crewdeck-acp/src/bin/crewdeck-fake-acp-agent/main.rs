@@ -1,9 +1,5 @@
-#![expect(
-    clippy::expect_used,
-    reason = "scripted test fixture: a missing script or unwritable log must stop the fake agent at once"
-)]
-
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -22,29 +18,67 @@ struct State {
 type Shared = Arc<tokio::sync::Mutex<State>>;
 type Log = Arc<Mutex<std::fs::File>>;
 
+struct TurnDrive {
+    shared: Shared,
+    outgoing: mpsc::UnboundedSender<Value>,
+    cancel_rx: broadcast::Receiver<()>,
+    log: Log,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum FakeError {
+    #[error("environment variable {name} is unavailable: {source}")]
+    Env {
+        name: &'static str,
+        source: std::env::VarError,
+    },
+    #[error("agent task failed: {0}")]
+    Task(#[source] tokio::task::JoinError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+type FakeResult<T> = Result<T, FakeError>;
+
 #[tokio::main]
-async fn main() {
-    let script_path = std::env::var("CREWDECK_FAKE_ACP_SCRIPT").expect("script env");
-    let log_path = std::env::var("CREWDECK_FAKE_ACP_LOG").expect("log env");
-    let script: Value =
-        serde_json::from_str(&std::fs::read_to_string(script_path).expect("read script"))
-            .expect("parse script");
+async fn main() -> FakeResult<()> {
+    let script_path =
+        std::env::var("CREWDECK_FAKE_ACP_SCRIPT").map_err(|source| FakeError::Env {
+            name: "CREWDECK_FAKE_ACP_SCRIPT",
+            source,
+        })?;
+    let log_path = std::env::var("CREWDECK_FAKE_ACP_LOG").map_err(|source| FakeError::Env {
+        name: "CREWDECK_FAKE_ACP_LOG",
+        source,
+    })?;
+    let script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
     let mut log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path)
-        .expect("open log");
+        .open(log_path)?;
     let argv: Vec<String> = std::env::args().collect();
     let config = argv
         .windows(2)
         .find(|pair| pair[0] == "--config")
-        .and_then(|pair| std::fs::read_to_string(&pair[1]).ok());
+        .map(|pair| std::fs::read_to_string(&pair[1]))
+        .transpose()?;
     writeln!(
         &mut log_file,
         "{}",
-        json!({"type":"start","pid":std::process::id(),"argv":argv,"config":config}),
-    )
-    .expect("log start");
+        json!({
+            "type":"start",
+            "pid":std::process::id(),
+            "argv":argv,
+            "config":config,
+            "env":{
+                "ANTHROPIC_API_KEY":std::env::var("ANTHROPIC_API_KEY").ok(),
+                "ANTHROPIC_AUTH_TOKEN":std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
+            }
+        }),
+    )?;
+    log_file.flush()?;
     let log = Arc::new(Mutex::new(log_file));
     let session_id = script
         .pointer("/sessionNew/sessionId")
@@ -62,39 +96,37 @@ async fn main() {
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(message) = outgoing_rx.recv().await {
-            let line = serde_json::to_string(&message).expect("encode outgoing");
-            if stdout
-                .write_all(format!("{line}\n").as_bytes())
-                .await
-                .is_err()
-            {
-                break;
-            }
-            let _ = stdout.flush().await;
+            let line = serde_json::to_string(&message)?;
+            stdout.write_all(format!("{line}\n").as_bytes()).await?;
+            stdout.flush().await?;
         }
+        Ok::<(), FakeError>(())
     });
     let (cancel_tx, _) = broadcast::channel::<()>(16);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
         append_log(
             &log,
             &json!({"type":"received","message":serde_json::from_str::<Value>(&line).unwrap_or(Value::Null)}),
-        );
+        )?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         if message.get("method").is_none() {
-            route_response(&shared, &log, &message).await;
+            route_response(&shared, &log, &message).await?;
             continue;
         }
         let method = message["method"].as_str().unwrap_or("");
         match method {
             "initialize" => {
+                if let Some(text) = script.pointer("/initialize/stderr").and_then(Value::as_str) {
+                    write_stderr(text)?;
+                }
                 if script.pointer("/initialize/exit").and_then(Value::as_bool) == Some(true) {
-                    append_log(&log, &json!({"type":"exit"}));
+                    append_log(&log, &json!({"type":"exit"}))?;
                     std::process::exit(2);
                 }
                 if let Some(id) = message.get("id") {
@@ -107,7 +139,11 @@ async fn main() {
                         Some(error) => error_message(id, error),
                         None => result_message(
                             id,
-                            &json!({"sessionId":session_id,"modes":script.get("modes").cloned().unwrap_or(Value::Null)}),
+                            &json!({
+                                "sessionId":session_id,
+                                "modes":script.get("modes").cloned().unwrap_or(Value::Null),
+                                "configOptions":script.get("configOptions").cloned().unwrap_or(Value::Null),
+                            }),
                         ),
                     };
                     send(&outgoing, response);
@@ -132,13 +168,30 @@ async fn main() {
                                 send(&outgoing, update_message(&loaded_session, update));
                             }
                         }
-                        send(&outgoing, result_message(id, &json!({})));
+                        send(
+                            &outgoing,
+                            result_message(
+                                id,
+                                &json!({"configOptions":script.get("configOptions").cloned().unwrap_or(Value::Null)}),
+                            ),
+                        );
                     }
                 }
             }
             "session/set_mode" => {
                 if let Some(id) = message.get("id") {
                     send(&outgoing, result_message(id, &json!({})));
+                }
+            }
+            "session/set_config_option" => {
+                if let Some(id) = message.get("id") {
+                    send(
+                        &outgoing,
+                        result_message(
+                            id,
+                            &json!({"configOptions":selected_config_options(&script, &message)}),
+                        ),
+                    );
                 }
             }
             "session/close" => {
@@ -172,7 +225,8 @@ async fn main() {
         }
     }
     drop(outgoing);
-    let _ = writer.await;
+    writer.await.map_err(FakeError::Task)??;
+    Ok(())
 }
 
 fn initialize_response(id: &Value, script: &Value) -> Value {
@@ -205,9 +259,9 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     )
 }
 
-async fn route_response(shared: &Shared, log: &Log, message: &Value) {
+async fn route_response(shared: &Shared, log: &Log, message: &Value) -> std::io::Result<()> {
     let Some(id) = message.get("id").and_then(Value::as_str).map(str::to_owned) else {
-        return;
+        return Ok(());
     };
     let reply = if let Some(result) = message.get("result") {
         result.clone()
@@ -219,9 +273,10 @@ async fn route_response(shared: &Shared, log: &Log, message: &Value) {
         append_log(
             log,
             &json!({"type":"permissionOutcome","id":id,"outcome":reply.get("outcome").cloned().unwrap_or(Value::Null)}),
-        );
+        )?;
         let _ = reply_tx.send(reply);
     }
+    Ok(())
 }
 
 async fn start_prompt(
@@ -255,26 +310,31 @@ async fn start_prompt(
         });
         (index, rx)
     };
-    tokio::spawn(run_turn(
+    tokio::spawn(run_reported(run_turn(
         vec![id],
         index,
         steer_rx,
-        shared,
-        outgoing,
-        cancel_rx,
-        log,
-    ));
+        TurnDrive {
+            shared,
+            outgoing,
+            cancel_rx,
+            log,
+        },
+    )));
 }
 
 async fn run_turn(
     mut response_ids: Vec<Value>,
     index: usize,
     steer_rx: Option<oneshot::Receiver<Value>>,
-    shared: Shared,
-    outgoing: mpsc::UnboundedSender<Value>,
-    mut cancel_rx: broadcast::Receiver<()>,
-    log: Log,
-) {
+    drive: TurnDrive,
+) -> std::io::Result<()> {
+    let TurnDrive {
+        shared,
+        outgoing,
+        mut cancel_rx,
+        log,
+    } = drive;
     let (session_id, turn) = {
         let state = shared.lock().await;
         (
@@ -289,7 +349,7 @@ async fn run_turn(
                 error_message(&id, &json!({"code":-32603,"message":"no scripted turn"})),
             );
         }
-        return;
+        return Ok(());
     };
     let mut steer_rx = steer_rx;
     if let Some(steps) = turn.get("steps").and_then(Value::as_array) {
@@ -338,7 +398,7 @@ async fn run_turn(
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
                 "exit" => {
-                    append_log(&log, &json!({"type":"exit"}));
+                    append_log(&log, &json!({"type":"exit"}))?;
                     std::process::exit(2);
                 }
                 _ => {}
@@ -357,6 +417,26 @@ async fn run_turn(
         };
         send(&outgoing, message);
     }
+    Ok(())
+}
+
+fn selected_config_options(script: &Value, message: &Value) -> Value {
+    let mut options = script
+        .get("configOptions")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let config_id = message.pointer("/params/configId").cloned();
+    let value = message.pointer("/params/value").cloned();
+    if let (Some(config_id), Some(value), Some(options)) =
+        (config_id, value, options.as_array_mut())
+    {
+        for option in options {
+            if option.get("id") == Some(&config_id) {
+                option["currentValue"] = value.clone();
+            }
+        }
+    }
+    options
 }
 
 fn update_message(session_id: &str, update: &Value) -> Value {
@@ -379,8 +459,22 @@ fn send(outgoing: &mpsc::UnboundedSender<Value>, message: Value) {
     let _ = outgoing.send(message);
 }
 
-fn append_log(log: &Log, value: &Value) {
-    let mut file = log.lock().expect("log lock poisoned");
-    writeln!(file, "{value}").expect("write log");
-    file.flush().expect("flush log");
+async fn run_reported(result: impl Future<Output = std::io::Result<()>> + Send) {
+    if let Err(error) = result.await {
+        let _ = write_stderr(&format!("fake agent task failed: {error}"));
+    }
+}
+
+fn write_stderr(text: &str) -> std::io::Result<()> {
+    let mut stderr = std::io::stderr().lock();
+    writeln!(stderr, "{text}")?;
+    stderr.flush()
+}
+
+fn append_log(log: &Log, value: &Value) -> std::io::Result<()> {
+    let mut file = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    writeln!(file, "{value}")?;
+    file.flush()
 }

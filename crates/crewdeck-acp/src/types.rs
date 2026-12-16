@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::PermissionHandler;
+use crate::{Credentials, PermissionHandler};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,9 +54,10 @@ pub enum ToolStatus {
 pub struct StartRequest {
     pub cwd: PathBuf,
     pub state_dir: PathBuf,
-    pub model: String,
+    pub model: Option<String>,
     pub mode: Option<String>,
     pub permissions: Arc<dyn PermissionHandler>,
+    pub credentials: Credentials,
 }
 
 #[derive(Debug)]
@@ -64,6 +65,7 @@ pub struct Started<S> {
     pub session: S,
     pub events: tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
     pub agent: AgentInfo,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -161,4 +161,4 @@ The guide's version-control workflow rule (jj status, never rewriting history) i
 `clippy.toml` sets `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests` and `allow-dbg-in-tests`.
 They cover `#[test]` functions and `#[cfg(test)]` modules.
 Helper functions in an integration test crate are not covered, so each such crate that needs it opens with one crate-level `#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]` listing exactly the lints it uses.
-The scripted fake ACP agent is a test fixture binary and does the same for `expect_used`.
+The scripted fake ACP agent is a test fixture binary but follows the shipping-code rules: `main` returns a `Result` instead of panicking.

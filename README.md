@@ -14,7 +14,7 @@ The project is at an early stage: this repository holds the foundation crates, n
 | `crates/crewdeck-types` | Shared domain types, their JSON Schema and the shared clock |
 | `crates/crewdeck-store` | SQLite store with migrations and the one-writer task service |
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
-| `crates/crewdeck-acp` | ACP runtime: the agent session trait, the Devin runtime and a scripted fake agent for tests |
+| `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |

@@ -1,0 +1,349 @@
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::{
+    AgentInfo, AuthMethodInfo, CostSnapshot, Error, OfferedOption, PermissionRequest, SessionEvent,
+    ToolCallInfo, ToolCallUpdateInfo, UsageSnapshot,
+};
+
+#[derive(Clone, Default, Debug)]
+pub enum Credentials {
+    #[default]
+    AgentLogin,
+    AnthropicApiKey(ApiKey),
+}
+
+#[derive(Clone)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(<redacted>)")
+    }
+}
+
+pub(crate) trait Redact {
+    fn redact(self, key: &ApiKey) -> Self;
+}
+
+pub(crate) fn redact<T>(value: T, key: Option<&ApiKey>) -> T
+where
+    T: Redact,
+{
+    match key.filter(|key| !key.expose().is_empty()) {
+        Some(key) => value.redact(key),
+        None => value,
+    }
+}
+
+fn redact_text(text: &str, key: &ApiKey) -> String {
+    text.replace(key.expose(), "[redacted]")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextStream {
+    AgentMessage,
+    AgentThought,
+    UserMessage,
+}
+
+impl TextStream {
+    fn of(event: &SessionEvent) -> Option<(Self, &str)> {
+        match event {
+            SessionEvent::AgentMessageChunk { text } => Some((Self::AgentMessage, text)),
+            SessionEvent::AgentThoughtChunk { text } => Some((Self::AgentThought, text)),
+            SessionEvent::UserMessageChunk { text } => Some((Self::UserMessage, text)),
+            _ => None,
+        }
+    }
+
+    fn event(self, text: String) -> SessionEvent {
+        match self {
+            Self::AgentMessage => SessionEvent::AgentMessageChunk { text },
+            Self::AgentThought => SessionEvent::AgentThoughtChunk { text },
+            Self::UserMessage => SessionEvent::UserMessageChunk { text },
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamRedactor {
+    key: Option<ApiKey>,
+    held: Option<(TextStream, String)>,
+}
+
+impl StreamRedactor {
+    pub(crate) fn new(key: Option<ApiKey>) -> Self {
+        Self {
+            key: key.filter(|key| !key.expose().is_empty()),
+            held: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, event: SessionEvent) -> Vec<SessionEvent> {
+        let Some(key) = self.key.clone() else {
+            return vec![event];
+        };
+        let mut ready = Vec::new();
+        match TextStream::of(&event) {
+            Some((stream, text)) => {
+                let mut pending = match self.held.take() {
+                    Some((held_stream, held)) if held_stream == stream => held,
+                    Some((held_stream, held)) => {
+                        ready.push(held_stream.event(redact_text(&held, &key)));
+                        String::new()
+                    }
+                    None => String::new(),
+                };
+                pending.push_str(text);
+                let (safe, held) = redact_settled(&pending, key.expose());
+                if !safe.is_empty() {
+                    ready.push(stream.event(safe));
+                }
+                if !held.is_empty() {
+                    self.held = Some((stream, held));
+                }
+            }
+            None => {
+                ready.extend(self.flush());
+                ready.push(event.redact(&key));
+            }
+        }
+        ready
+    }
+
+    pub(crate) fn flush(&mut self) -> Option<SessionEvent> {
+        let (stream, held) = self.held.take()?;
+        let text = match &self.key {
+            Some(key) => redact_text(&held, key),
+            None => held,
+        };
+        Some(stream.event(text))
+    }
+}
+
+fn redact_settled(text: &str, key: &str) -> (String, String) {
+    let mut safe = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        if rest.starts_with(key) {
+            safe.push_str("[redacted]");
+            rest = &rest[key.len()..];
+        } else if key.starts_with(rest) {
+            return (safe, rest.to_owned());
+        } else {
+            safe.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    (safe, String::new())
+}
+
+fn redact_value(value: &mut Value, key: &ApiKey) {
+    match value {
+        Value::String(text) => *text = redact_text(text, key),
+        Value::Array(items) => {
+            for item in items {
+                redact_value(item, key);
+            }
+        }
+        Value::Object(object) => {
+            let redacted = std::mem::take(object)
+                .into_iter()
+                .map(|(name, mut item)| {
+                    redact_value(&mut item, key);
+                    (redact_text(&name, key), item)
+                })
+                .collect();
+            *object = redacted;
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+impl Redact for String {
+    fn redact(self, key: &ApiKey) -> Self {
+        redact_text(&self, key)
+    }
+}
+
+impl Redact for PathBuf {
+    fn redact(self, key: &ApiKey) -> Self {
+        if self.to_string_lossy().contains(key.expose()) {
+            Self::from(redact_text(&self.to_string_lossy(), key))
+        } else {
+            self
+        }
+    }
+}
+
+impl Redact for Value {
+    fn redact(mut self, key: &ApiKey) -> Self {
+        redact_value(&mut self, key);
+        self
+    }
+}
+
+impl<T> Redact for Option<T>
+where
+    T: Redact,
+{
+    fn redact(self, key: &ApiKey) -> Self {
+        self.map(|value| value.redact(key))
+    }
+}
+
+impl<T> Redact for Vec<T>
+where
+    T: Redact,
+{
+    fn redact(self, key: &ApiKey) -> Self {
+        self.into_iter().map(|value| value.redact(key)).collect()
+    }
+}
+
+impl Redact for ToolCallInfo {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            tool_call_id: self.tool_call_id.redact(key),
+            title: self.title.redact(key),
+            kind: self.kind,
+            status: self.status,
+            raw_input: self.raw_input.redact(key),
+            locations: self.locations.redact(key),
+        }
+    }
+}
+
+impl Redact for ToolCallUpdateInfo {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            tool_call_id: self.tool_call_id.redact(key),
+            title: self.title.redact(key),
+            kind: self.kind,
+            status: self.status,
+            raw_input: self.raw_input.redact(key),
+        }
+    }
+}
+
+impl Redact for AuthMethodInfo {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            id: self.id.redact(key),
+            name: self.name.redact(key),
+            description: self.description.redact(key),
+        }
+    }
+}
+
+impl Redact for AgentInfo {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            name: self.name.redact(key),
+            title: self.title.redact(key),
+            version: self.version.redact(key),
+            auth_methods: self.auth_methods.redact(key),
+        }
+    }
+}
+
+impl Redact for CostSnapshot {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            amount: self.amount,
+            currency: self.currency.redact(key),
+        }
+    }
+}
+
+impl Redact for UsageSnapshot {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            used: self.used,
+            size: self.size,
+            cost: self.cost.redact(key),
+            total_acu_cost: self.total_acu_cost,
+        }
+    }
+}
+
+impl Redact for SessionEvent {
+    fn redact(self, key: &ApiKey) -> Self {
+        match self {
+            Self::AgentMessageChunk { text } => Self::AgentMessageChunk {
+                text: text.redact(key),
+            },
+            Self::AgentThoughtChunk { text } => Self::AgentThoughtChunk {
+                text: text.redact(key),
+            },
+            Self::UserMessageChunk { text } => Self::UserMessageChunk {
+                text: text.redact(key),
+            },
+            Self::ToolCall(info) => Self::ToolCall(info.redact(key)),
+            Self::ToolCallUpdate(info) => Self::ToolCallUpdate(info.redact(key)),
+            Self::Usage(usage) => Self::Usage(usage.redact(key)),
+        }
+    }
+}
+
+impl Redact for OfferedOption {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            id: self.id.redact(key),
+            name: self.name.redact(key),
+            kind: self.kind,
+        }
+    }
+}
+
+impl Redact for PermissionRequest {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            tool_call_id: self.tool_call_id.redact(key),
+            tool_call: self.tool_call.redact(key),
+            command: self.command.redact(key),
+            rule: self.rule.redact(key),
+            options: self.options.redact(key),
+        }
+    }
+}
+
+impl Redact for Error {
+    fn redact(self, key: &ApiKey) -> Self {
+        match self {
+            Self::SignInRequired {
+                agent,
+                message,
+                auth_methods,
+            } => Self::SignInRequired {
+                agent,
+                message: message.redact(key),
+                auth_methods: auth_methods.redact(key),
+            },
+            Self::UnsupportedCredentials { agent } => Self::UnsupportedCredentials { agent },
+            Self::Spawn(message) => Self::Spawn(message.redact(key)),
+            Self::Closed => Self::Closed,
+            Self::Rpc { code, message } => Self::Rpc {
+                code,
+                message: message.redact(key),
+            },
+            Self::Io(error) => {
+                let message = redact_text(&error.to_string(), key);
+                Self::Io(std::io::Error::new(error.kind(), message))
+            }
+        }
+    }
+}
