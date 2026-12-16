@@ -1,13 +1,14 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, Project, ProjectId, Task,
-    TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, Clock, FiredTimer,
+    InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task,
+    TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{Error, Result, queries};
 
@@ -32,10 +33,18 @@ pub struct NewAgentSession {
 #[derive(Debug, Clone)]
 pub struct Writer {
     queue: mpsc::Sender<Message>,
+    clock: Arc<dyn Clock>,
+    timers_version: watch::Sender<u64>,
+    inbox_version: watch::Sender<u64>,
 }
 
 impl Writer {
-    pub(crate) fn spawn(mut conn: Connection) -> Result<Self> {
+    pub(crate) fn spawn(
+        mut conn: Connection,
+        clock: Arc<dyn Clock>,
+        timers_version: watch::Sender<u64>,
+        inbox_version: watch::Sender<u64>,
+    ) -> Result<Self> {
         let (queue, mut inbox) = mpsc::channel::<Message>(QUEUE_DEPTH);
         thread::Builder::new()
             .name("crewdeck-store-writer".to_owned())
@@ -52,7 +61,12 @@ impl Writer {
                     }
                 }
             })?;
-        Ok(Self { queue })
+        Ok(Self {
+            queue,
+            clock,
+            timers_version,
+            inbox_version,
+        })
     }
 
     pub(crate) async fn stop(&self) {
@@ -67,9 +81,23 @@ impl Writer {
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
     {
+        self.write_with_hook(op, |_| {}).await
+    }
+
+    async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+        H: FnOnce(&T) + Send + 'static,
+    {
         let (reply, response) = oneshot::channel();
+        let clock = self.clock.clone();
         let job: Job = Box::new(move |conn| {
-            let _ = reply.send(in_transaction(conn, op));
+            let result = in_transaction(conn, op, clock.as_ref());
+            if let Ok(value) = &result {
+                hook(value);
+            }
+            let _ = reply.send(result);
         });
         self.queue
             .send(Message::Run(job))
@@ -366,14 +394,177 @@ impl Writer {
         })
         .await
     }
+
+    pub async fn post_user_text(
+        &self,
+        recipient: InboxRecipient,
+        text: impl Into<String>,
+    ) -> Result<InboxMessage> {
+        let text = required("user message", text.into())?;
+        self.post_inbox_message(recipient, InboxMessageBody::UserText { text })
+            .await
+    }
+
+    pub async fn post_crew_report(
+        &self,
+        recipient: InboxRecipient,
+        reporting_session_id: AgentSessionId,
+        report: impl Into<String>,
+    ) -> Result<InboxMessage> {
+        let report = required("crew report", report.into())?;
+        self.post_inbox_message(
+            recipient,
+            InboxMessageBody::CrewReport {
+                session_id: reporting_session_id,
+                report,
+            },
+        )
+        .await
+    }
+
+    async fn post_inbox_message(
+        &self,
+        recipient: InboxRecipient,
+        body: InboxMessageBody,
+    ) -> Result<InboxMessage> {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                validate_recipient(tx, &recipient)?;
+                if let InboxMessageBody::CrewReport { session_id, .. } = &body {
+                    queries::require_agent_session(tx, *session_id)?;
+                }
+                queries::insert_inbox_message(tx, &recipient, body, now)
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn acknowledge_inbox_message(
+        &self,
+        message_id: InboxMessageId,
+    ) -> Result<InboxMessage> {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut message = queries::require_inbox_message(tx, message_id)?;
+                if message.acknowledged_at_ms.is_none() {
+                    tx.execute(
+                        "UPDATE inbox_messages SET acknowledged_at_ms = ?1 WHERE id = ?2",
+                        params![now, message_id.to_string()],
+                    )?;
+                    message.acknowledged_at_ms = Some(now);
+                }
+                Ok(message)
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn schedule_timer(
+        &self,
+        recipient: InboxRecipient,
+        wake_at_ms: i64,
+        payload: impl Into<String>,
+    ) -> Result<Timer> {
+        let payload = payload.into();
+        let timers_version = self.timers_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                validate_recipient(tx, &recipient)?;
+                let timer = Timer {
+                    id: TimerId::new(),
+                    seq: 0,
+                    recipient,
+                    wake_at_ms,
+                    payload,
+                    created_at_ms: now,
+                    fired_at_ms: None,
+                };
+                let (kind, session_id) = queries::recipient_parts(&timer.recipient);
+                tx.execute(
+                    "INSERT INTO timers
+                     (id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                    params![
+                        timer.id.to_string(),
+                        kind,
+                        session_id,
+                        timer.wake_at_ms,
+                        timer.payload,
+                        timer.created_at_ms,
+                    ],
+                )?;
+                Ok(Timer {
+                    seq: tx.last_insert_rowid(),
+                    ..timer
+                })
+            },
+            move |_| {
+                timers_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn fire_due_timers(&self) -> Result<Vec<FiredTimer>> {
+        let timers_version = self.timers_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut fired = Vec::new();
+                for mut timer in queries::due_timers(tx, now)? {
+                    let body = InboxMessageBody::TimerFired {
+                        timer_id: timer.id,
+                        payload: timer.payload.clone(),
+                    };
+                    let message = queries::insert_inbox_message(tx, &timer.recipient, body, now)?;
+                    let updated = tx.execute(
+                        "UPDATE timers SET fired_at_ms = ?1 WHERE id = ?2 AND fired_at_ms IS NULL",
+                        params![now, timer.id.to_string()],
+                    )?;
+                    if updated != 1 {
+                        return Err(Error::Corrupt(format!(
+                            "timer {} changed while it was firing",
+                            timer.id
+                        )));
+                    }
+                    timer.fired_at_ms = Some(now);
+                    fired.push(FiredTimer { timer, message });
+                }
+                Ok(fired)
+            },
+            move |fired| {
+                if !fired.is_empty() {
+                    timers_version.send_modify(|version| *version += 1);
+                    inbox_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
+        .await
+    }
+}
+
+fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Result<()> {
+    if let InboxRecipient::CrewSession { session_id } = recipient {
+        queries::require_agent_session(tx, *session_id)?;
+    }
+    Ok(())
 }
 
 fn in_transaction<T>(
     conn: &mut Connection,
     op: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,
+    clock: &dyn Clock,
 ) -> Result<T> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let value = op(&tx, now_ms()).map_err(unique_violation_to_already_exists)?;
+    let value = op(&tx, clock.now_ms()).map_err(unique_violation_to_already_exists)?;
     tx.commit()?;
     Ok(value)
 }
@@ -387,14 +578,6 @@ fn unique_violation_to_already_exists(err: Error) -> Error {
         }
         other => other,
     }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        })
 }
 
 fn required(what: &str, value: String) -> Result<String> {

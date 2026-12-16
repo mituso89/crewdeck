@@ -440,6 +440,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crewdeck-inbox"
+version = "0.1.0"
+dependencies = [
+ "crewdeck-store",
+ "crewdeck-types",
+ "rusqlite",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "crewdeck-mcp"
 version = "0.1.0"
 dependencies = [
@@ -482,6 +495,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 

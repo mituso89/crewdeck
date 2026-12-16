@@ -55,3 +55,5 @@ id_type!(ProjectId);
 id_type!(TaskId);
 id_type!(CardId);
 id_type!(AgentSessionId);
+id_type!(InboxMessageId);
+id_type!(TimerId);

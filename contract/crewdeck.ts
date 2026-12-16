@@ -34,6 +34,26 @@ export interface DecisionOption {
   label: string;
 }
 
+export interface InboxMessage {
+  id: InboxMessageId;
+  seq: number;
+  recipient: InboxRecipient;
+  body: InboxMessageBody;
+  createdAtMs: number;
+  acknowledgedAtMs?: number | null;
+}
+
+export type InboxMessageBody =
+  | { type: "userText"; text: string }
+  | { type: "crewReport"; sessionId: AgentSessionId; report: string }
+  | { type: "timerFired"; timerId: TimerId; payload: string };
+
+export type InboxMessageId = string;
+
+export type InboxRecipient =
+  | { type: "firstMate" }
+  | { type: "crewSession"; sessionId: AgentSessionId };
+
 export interface Project {
   id: ProjectId;
   name: string;
@@ -71,3 +91,15 @@ export type TaskEventKind =
 export type TaskId = string;
 
 export type TaskState = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled";
+
+export interface Timer {
+  id: TimerId;
+  seq: number;
+  recipient: InboxRecipient;
+  wakeAtMs: number;
+  payload: string;
+  createdAtMs: number;
+  firedAtMs?: number | null;
+}
+
+export type TimerId = string;

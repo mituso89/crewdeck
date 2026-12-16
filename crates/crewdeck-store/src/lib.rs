@@ -5,10 +5,14 @@ mod reader;
 mod writer;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crewdeck_types::{Clock, SystemClock};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+use tokio::sync::watch;
 
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
@@ -22,10 +26,18 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct Store {
     path: PathBuf,
     writer: Writer,
+    clock: Arc<dyn Clock>,
+    timers_version: watch::Sender<u64>,
+    inbox_version: watch::Sender<u64>,
+    closed: AtomicBool,
 }
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_clock(path, Arc::new(SystemClock))
+    }
+
+    pub fn open_with_clock(path: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let mut conn = Connection::open(&path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -33,15 +45,42 @@ impl Store {
         conn.pragma_update(None, "synchronous", "normal")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrations::apply(&mut conn)?;
+        let (timers_version, _) = watch::channel(0);
+        let (inbox_version, _) = watch::channel(0);
         Ok(Self {
             path,
-            writer: Writer::spawn(conn)?,
+            writer: Writer::spawn(
+                conn,
+                clock.clone(),
+                timers_version.clone(),
+                inbox_version.clone(),
+            )?,
+            clock,
+            timers_version,
+            inbox_version,
+            closed: AtomicBool::new(false),
         })
     }
 
     #[must_use]
     pub fn writer(&self) -> Writer {
         self.writer.clone()
+    }
+
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
+    pub fn subscribe_timers(&self) -> watch::Receiver<u64> {
+        self.timers_version.subscribe()
+    }
+
+    pub fn subscribe_inbox(&self) -> watch::Receiver<u64> {
+        self.inbox_version.subscribe()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     pub fn reader(&self) -> Result<Reader> {
@@ -53,8 +92,11 @@ impl Store {
         Ok(Reader::new(conn))
     }
 
-    pub async fn close(self) {
+    pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.writer.stop().await;
+        self.inbox_version.send_modify(|version| *version += 1);
+        self.timers_version.send_modify(|version| *version += 1);
     }
 }
 

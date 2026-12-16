@@ -1,8 +1,9 @@
 use std::str::FromStr;
 
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption, Project, ProjectId,
-    Task, TaskEvent, TaskEventKind, TaskId,
+    AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption, InboxMessage,
+    InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task, TaskEvent,
+    TaskEventKind, TaskId, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -13,6 +14,9 @@ const TASK_COLUMNS: &str = "id, project_id, title, brief, state, created_at_ms, 
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, created_at_ms";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, created_at_ms";
+const INBOX_COLUMNS: &str =
+    "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms";
+const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
 fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
@@ -29,6 +33,44 @@ fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
     })
+}
+
+fn recipient_row(
+    row: &Row<'_>,
+    kind_index: usize,
+    session_index: usize,
+) -> rusqlite::Result<InboxRecipient> {
+    let kind: String = row.get(kind_index)?;
+    let session_id: Option<String> = row.get(session_index)?;
+    match (kind.as_str(), session_id) {
+        ("first_mate", None) => Ok(InboxRecipient::FirstMate),
+        ("crew_session", Some(session_id)) => {
+            let session_id = session_id.parse::<AgentSessionId>().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    session_index,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            Ok(InboxRecipient::CrewSession { session_id })
+        }
+        _ => Err(rusqlite::Error::FromSqlConversionFailure(
+            kind_index,
+            rusqlite::types::Type::Text,
+            Box::new(crewdeck_types::UnknownVariant(format!(
+                "invalid inbox recipient {kind}"
+            ))),
+        )),
+    }
+}
+
+pub(crate) fn recipient_parts(recipient: &InboxRecipient) -> (&'static str, Option<String>) {
+    match recipient {
+        InboxRecipient::FirstMate => ("first_mate", None),
+        InboxRecipient::CrewSession { session_id } => {
+            ("crew_session", Some(session_id.to_string()))
+        }
+    }
 }
 
 fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -99,6 +141,29 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
     })
 }
 
+fn inbox_message_row(row: &Row<'_>) -> rusqlite::Result<InboxMessage> {
+    Ok(InboxMessage {
+        seq: row.get(0)?,
+        id: parse(row, 1)?,
+        recipient: recipient_row(row, 2, 3)?,
+        body: json(row, 4)?,
+        created_at_ms: row.get(5)?,
+        acknowledged_at_ms: row.get(6)?,
+    })
+}
+
+fn timer_row(row: &Row<'_>) -> rusqlite::Result<Timer> {
+    Ok(Timer {
+        seq: row.get(0)?,
+        id: parse(row, 1)?,
+        recipient: recipient_row(row, 2, 3)?,
+        wake_at_ms: row.get(4)?,
+        payload: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        fired_at_ms: row.get(7)?,
+    })
+}
+
 pub fn project(conn: &Connection, id: ProjectId) -> Result<Option<Project>> {
     let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1");
     Ok(conn
@@ -157,11 +222,105 @@ pub fn session(conn: &Connection, id: AgentSessionId) -> Result<Option<AgentSess
         .optional()?)
 }
 
+pub fn require_agent_session(conn: &Connection, id: AgentSessionId) -> Result<AgentSession> {
+    session(conn, id)?.ok_or_else(|| Error::NotFound {
+        kind: "agent session",
+        id: id.to_string(),
+    })
+}
+
 pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>> {
     let sql = format!(
         "SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE task_id = ?1 ORDER BY created_at_ms, id"
     );
     collect(conn, &sql, [task_id.to_string()], session_row)
+}
+
+pub fn inbox_message(conn: &Connection, id: InboxMessageId) -> Result<Option<InboxMessage>> {
+    let sql = format!("SELECT {INBOX_COLUMNS} FROM inbox_messages WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, [id.to_string()], inbox_message_row)
+        .optional()?)
+}
+
+pub fn require_inbox_message(conn: &Connection, id: InboxMessageId) -> Result<InboxMessage> {
+    inbox_message(conn, id)?.ok_or_else(|| Error::NotFound {
+        kind: "inbox message",
+        id: id.to_string(),
+    })
+}
+
+pub fn oldest_unacknowledged_inbox_message(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+) -> Result<Option<InboxMessage>> {
+    let (kind, session_id) = recipient_parts(recipient);
+    let sql = format!(
+        "SELECT {INBOX_COLUMNS} FROM inbox_messages
+         WHERE acknowledged_at_ms IS NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2
+         ORDER BY seq LIMIT 1"
+    );
+    Ok(conn
+        .query_row(&sql, params![kind, session_id], inbox_message_row)
+        .optional()?)
+}
+
+pub fn unacknowledged_inbox_messages(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+) -> Result<Vec<InboxMessage>> {
+    let (kind, session_id) = recipient_parts(recipient);
+    let sql = format!(
+        "SELECT {INBOX_COLUMNS} FROM inbox_messages
+         WHERE acknowledged_at_ms IS NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2
+         ORDER BY seq"
+    );
+    collect(conn, &sql, params![kind, session_id], inbox_message_row)
+}
+
+pub fn insert_inbox_message(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+    body: InboxMessageBody,
+    created_at_ms: i64,
+) -> Result<InboxMessage> {
+    let id = InboxMessageId::new();
+    let (kind, session_id) = recipient_parts(recipient);
+    let body_json = serde_json::to_string(&body).map_err(|e| Error::Invalid(e.to_string()))?;
+    conn.execute(
+        "INSERT INTO inbox_messages
+         (id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+        params![id.to_string(), kind, session_id, body_json, created_at_ms],
+    )?;
+    Ok(InboxMessage {
+        id,
+        seq: conn.last_insert_rowid(),
+        recipient: recipient.clone(),
+        body,
+        created_at_ms,
+        acknowledged_at_ms: None,
+    })
+}
+
+pub fn due_timers(conn: &Connection, now_ms: i64) -> Result<Vec<Timer>> {
+    let sql = format!(
+        "SELECT {TIMER_COLUMNS} FROM timers
+         WHERE fired_at_ms IS NULL AND wake_at_ms <= ?1
+         ORDER BY wake_at_ms, seq"
+    );
+    collect(conn, &sql, [now_ms], timer_row)
+}
+
+pub fn next_timer_wake_at_ms(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT MIN(wake_at_ms) FROM timers WHERE fired_at_ms IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub fn append_event(

@@ -1,5 +1,6 @@
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, Project, ProjectId, Task, TaskEvent, TaskId,
+    AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxRecipient, Project, ProjectId,
+    Task, TaskEvent, TaskId,
 };
 use rusqlite::Connection;
 
@@ -49,5 +50,23 @@ impl Reader {
 
     pub fn sessions(&self, task_id: TaskId) -> Result<Vec<AgentSession>> {
         queries::sessions(&self.conn, task_id)
+    }
+
+    pub fn oldest_unacknowledged_inbox_message(
+        &self,
+        recipient: &InboxRecipient,
+    ) -> Result<Option<InboxMessage>> {
+        queries::oldest_unacknowledged_inbox_message(&self.conn, recipient)
+    }
+
+    pub fn unacknowledged_inbox_messages(
+        &self,
+        recipient: &InboxRecipient,
+    ) -> Result<Vec<InboxMessage>> {
+        queries::unacknowledged_inbox_messages(&self.conn, recipient)
+    }
+
+    pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {
+        queries::next_timer_wake_at_ms(&self.conn)
     }
 }
