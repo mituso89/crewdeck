@@ -15,13 +15,14 @@ The project is at an early stage: this repository holds the foundation crates, n
 | `crates/crewdeck-store` | SQLite store with migrations and the one-writer task service |
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the Devin runtime and a scripted fake agent for tests |
+| `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
 
 ## Build and test
 
 Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
-SQLite is bundled, so no system packages are needed.
+SQLite is bundled; the only other requirement is `git` on your `PATH`, which `crewdeck-git` and its tests run.
 
 ```sh
 cargo build

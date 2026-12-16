@@ -1,0 +1,905 @@
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crewdeck_git::{DiscardUncommitted, Error, Git};
+use crewdeck_types::TaskId;
+use tempfile::TempDir;
+
+macro_rules! argv {
+    ($($arg:expr),* $(,)?) => {{
+        let mut args = Vec::<OsString>::new();
+        $(args.push(($arg).into());)*
+        args
+    }};
+}
+
+struct Fixture {
+    _temp: TempDir,
+    repo: PathBuf,
+    worktrees: PathBuf,
+    git: Git,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo with spaces");
+        let worktrees = temp.path().join("crewdeck worktrees");
+        fs::create_dir(&repo).unwrap();
+        git(temp.path(), argv!["init", "-q", "-b", "main", repo.clone()]);
+        git(&repo, argv!["config", "user.name", "crewdeck test"]);
+        git(
+            &repo,
+            argv!["config", "user.email", "crewdeck@example.test"],
+        );
+        git(&repo, argv!["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("initial.txt"), "initial\n").unwrap();
+        git(&repo, argv!["add", "initial.txt"]);
+        git(&repo, argv!["commit", "-q", "-m", "initial"]);
+        Self {
+            _temp: temp,
+            git: Git::new(repo.clone(), worktrees.clone()),
+            repo,
+            worktrees,
+        }
+    }
+
+    fn head(&self) -> String {
+        git(&self.repo, argv!["rev-parse", "HEAD"])
+    }
+
+    fn commit_file(&self, dir: &Path, relative: &str, content: &str, message: &str) -> String {
+        write_file(dir, relative, content);
+        git(dir, argv!["add", "--", relative.to_owned()]);
+        git(dir, argv!["commit", "-q", "-m", message.to_owned()]);
+        git(dir, argv!["rev-parse", "HEAD"])
+    }
+
+    fn commit_all(&self, dir: &Path, message: &str) -> String {
+        git(dir, argv!["add", "-A"]);
+        git(dir, argv!["commit", "-q", "-m", message.to_owned()]);
+        git(dir, argv!["rev-parse", "HEAD"])
+    }
+
+    fn ref_value(&self, reference: &str) -> String {
+        git(&self.repo, argv!["rev-parse", reference.to_owned()])
+    }
+
+    fn branch_exists(&self, branch: &str) -> bool {
+        git_status(
+            &self.repo,
+            argv![
+                "show-ref",
+                "--verify",
+                "--quiet",
+                format!("refs/heads/{branch}"),
+            ],
+        )
+    }
+
+    fn marker_exists(&self, task: TaskId) -> bool {
+        git_status(
+            &self.repo,
+            argv!["symbolic-ref", "-q", format!("refs/crewdeck/tasks/{task}")],
+        )
+    }
+
+    fn base_recorded(&self, task: TaskId) -> bool {
+        git_status(
+            &self.repo,
+            argv![
+                "config",
+                "--get-regexp",
+                format!("^branch\\.crewdeck/task/{task}\\."),
+            ],
+        )
+    }
+
+    fn install_hook(&self, name: &str, body: &str) {
+        let hooks = self.repo.join(".git").join("hooks");
+        git(&self.repo, argv!["config", "core.hooksPath", hooks.clone()]);
+        let hook = hooks.join(name);
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n{body}")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn crewdeck_refs(&self) -> String {
+        git(
+            &self.repo,
+            argv!["for-each-ref", "refs/crewdeck/", "refs/heads/crewdeck/"],
+        )
+    }
+}
+
+fn write_file(dir: &Path, relative: &str, content: &str) {
+    let path = dir.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn git_command(dir: &Path, args: &[OsString]) -> Command {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command.current_dir(dir).args(args);
+    command
+}
+
+fn git(dir: &Path, args: Vec<OsString>) -> String {
+    let output = git_command(dir, &args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {:?} failed in {}: {}",
+        args,
+        dir.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn git_status(dir: &Path, args: Vec<OsString>) -> bool {
+    git_command(dir, &args).output().unwrap().status.success()
+}
+
+#[tokio::test]
+async fn creates_a_marked_worktree_on_a_task_branch_from_the_base() {
+    let fixture = Fixture::new();
+    let base_head = fixture.head();
+    let task = TaskId::new();
+
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+
+    assert_eq!(worktree.task_id, task);
+    assert_eq!(worktree.path, fixture.worktrees.join(task.to_string()));
+    assert!(worktree.path.starts_with(&fixture.worktrees));
+    assert_eq!(worktree.branch, format!("crewdeck/task/{task}"));
+    assert_eq!(worktree.base, "main");
+    assert!(worktree.path.join("initial.txt").is_file());
+    assert_eq!(git(&worktree.path, argv!["rev-parse", "HEAD"]), base_head);
+    assert_eq!(
+        git(
+            &fixture.repo,
+            argv!["symbolic-ref", format!("refs/crewdeck/tasks/{task}")],
+        ),
+        format!("refs/heads/crewdeck/task/{task}")
+    );
+    assert_eq!(
+        git(
+            &fixture.repo,
+            argv![
+                "config",
+                "--get",
+                format!("branch.crewdeck/task/{task}.crewdeck-base"),
+            ],
+        ),
+        "main"
+    );
+    assert_eq!(fixture.git.open_worktree(task).await.unwrap(), worktree);
+
+    let duplicate = fixture.git.create_worktree(task, "main").await.unwrap_err();
+    assert!(matches!(duplicate, Error::AlreadyExists(id) if id == task));
+}
+
+#[tokio::test]
+async fn inspect_reports_dirty_files_ahead_count_and_landed_state() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+
+    let clean = fixture.git.inspect(&worktree).await.unwrap();
+    assert!(clean.dirty_files.is_empty());
+    assert_eq!(clean.ahead_of_base, 0);
+    assert!(clean.landed);
+
+    write_file(&worktree.path, "initial.txt", "modified\n");
+    write_file(&worktree.path, "new file.txt", "new\n");
+    write_file(&worktree.path, "staged.txt", "staged\n");
+    git(&worktree.path, argv!["add", "staged.txt"]);
+
+    let dirty = fixture.git.inspect(&worktree).await.unwrap();
+    assert_eq!(dirty.dirty_files.len(), 3, "{dirty:?}");
+    let modified = dirty
+        .dirty_files
+        .iter()
+        .find(|file| file.path == "initial.txt")
+        .unwrap();
+    assert_eq!(
+        (modified.index_status, modified.worktree_status),
+        (' ', 'M')
+    );
+    let untracked = dirty
+        .dirty_files
+        .iter()
+        .find(|file| file.path == "new file.txt")
+        .unwrap();
+    assert_eq!(
+        (untracked.index_status, untracked.worktree_status),
+        ('?', '?')
+    );
+    let staged = dirty
+        .dirty_files
+        .iter()
+        .find(|file| file.path == "staged.txt")
+        .unwrap();
+    assert_eq!((staged.index_status, staged.worktree_status), ('A', ' '));
+
+    let head = fixture.commit_all(&worktree.path, "task work");
+    let committed = fixture.git.inspect(&worktree).await.unwrap();
+    assert!(committed.dirty_files.is_empty());
+    assert_eq!(committed.ahead_of_base, 1);
+    assert!(!committed.landed);
+    assert_eq!(committed.head, head);
+}
+
+#[tokio::test]
+async fn land_fast_forwards_the_checked_out_base() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    let base_before = fixture.ref_value("refs/heads/main");
+
+    let report = fixture.git.land(&worktree).await.unwrap();
+
+    assert!(!report.already_landed);
+    assert_eq!(report.base_before, base_before);
+    assert_eq!(report.base_after, head);
+    assert_eq!(fixture.ref_value("refs/heads/main"), head);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("feature.txt")).unwrap(),
+        "feature\n"
+    );
+    let inspection = fixture.git.inspect(&worktree).await.unwrap();
+    assert!(inspection.landed);
+    assert_eq!(inspection.ahead_of_base, 0);
+
+    let again = fixture.git.land(&worktree).await.unwrap();
+    assert!(again.already_landed);
+    assert_eq!(again.base_before, head);
+    assert_eq!(again.base_after, head);
+}
+
+#[tokio::test]
+async fn land_fast_forwards_a_base_that_is_not_checked_out() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, argv!["checkout", "-q", "-b", "other"]);
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+
+    let report = fixture.git.land(&worktree).await.unwrap();
+
+    assert_eq!(report.base_after, head);
+    assert_eq!(fixture.ref_value("refs/heads/main"), head);
+    assert_eq!(
+        git(&fixture.repo, argv!["branch", "--show-current"]),
+        "other"
+    );
+    assert!(!fixture.repo.join("feature.txt").exists());
+}
+
+#[tokio::test]
+async fn land_refuses_a_diverged_base_without_changing_either_ref() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&fixture.repo, "base.txt", "base\n", "base moved");
+    let base_before = fixture.ref_value("refs/heads/main");
+    fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    let head = git(&worktree.path, argv!["rev-parse", "HEAD"]);
+    let inspection = fixture.git.inspect(&worktree).await.unwrap();
+    assert_eq!(inspection.ahead_of_base, 1);
+    assert!(!inspection.landed);
+
+    let err = fixture.git.land(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::NotFastForward { ref base, ref branch }
+                if base == "main" && branch == &worktree.branch
+        ),
+        "{err}"
+    );
+    assert_eq!(fixture.ref_value("refs/heads/main"), base_before);
+    assert_eq!(git(&worktree.path, argv!["rev-parse", "HEAD"]), head);
+}
+
+#[tokio::test]
+async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    write_file(&worktree.path, "initial.txt", "dirty\n");
+    write_file(&worktree.path, "untracked.txt", "dirty\n");
+
+    let err = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::WorktreeDirty { task_id, ref files }
+                if task_id == task && files.len() == 2
+        ),
+        "{err}"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.marker_exists(task));
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+    assert_eq!(report.kept, None);
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+}
+
+#[tokio::test]
+async fn discard_keeps_the_exact_head_of_unlanded_commits() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    let kept = report.kept.unwrap();
+    assert_eq!(kept.reference, format!("refs/crewdeck/kept/{task}"));
+    assert_eq!(kept.head, head);
+    assert_eq!(fixture.ref_value(&kept.reference), head);
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+    git(
+        &fixture.repo,
+        argv!["cat-file", "-e", format!("{head}^{{commit}}")],
+    );
+}
+
+#[tokio::test]
+async fn a_task_with_kept_work_cannot_be_created_again() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let first = fixture.git.create_worktree(task, "main").await.unwrap();
+    let first_head = fixture.commit_file(&first.path, "first.txt", "first\n", "first");
+    fixture
+        .git
+        .discard(&first, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    let err = fixture.git.create_worktree(task, "main").await.unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::KeptWorkExists { task_id, ref reference }
+                if task_id == task && reference == &format!("refs/crewdeck/kept/{task}")
+        ),
+        "{err}"
+    );
+    assert!(!first.path.exists());
+    assert!(!fixture.branch_exists(&first.branch));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        first_head
+    );
+}
+
+#[tokio::test]
+async fn discard_never_deletes_a_branch_that_moved_after_inspection() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let inspected = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    fixture.install_hook(
+        "reference-transaction",
+        &format!(
+            "[ \"$1\" = committed ] || exit 0\n\
+             grep -q ' refs/crewdeck/kept/{task}$' || exit 0\n\
+             late=$(git commit-tree -p {inspected} -m late {inspected}^{{tree}})\n\
+             git update-ref refs/heads/{branch} \"$late\" {inspected}\n",
+            branch = worktree.branch,
+        ),
+    );
+
+    let err = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Git { .. }), "{err}");
+    let late = fixture.ref_value(&format!("refs/heads/{}", worktree.branch));
+    assert_ne!(late, inspected);
+    assert_eq!(
+        git(&fixture.repo, argv!["rev-parse", format!("{late}^")]),
+        inspected
+    );
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        inspected
+    );
+}
+
+const REDIRECTED_CHILD: &str = "CREWDECK_GIT_TEST_REDIRECTED_CHILD";
+
+#[tokio::test]
+async fn inherited_repository_variables_do_not_redirect_git() {
+    if std::env::var_os(REDIRECTED_CHILD).is_some() {
+        let fixture = Fixture::new();
+        let task = TaskId::new();
+        let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+        let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+        fixture.git.land(&worktree).await.unwrap();
+        assert_eq!(fixture.ref_value("refs/heads/main"), head);
+        fixture
+            .git
+            .discard(&worktree, DiscardUncommitted::No)
+            .await
+            .unwrap();
+        assert_eq!(fixture.crewdeck_refs(), "");
+        assert!(!fixture.base_recorded(task));
+        return;
+    }
+    let decoy = Fixture::new();
+    let decoy_head = decoy.head();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "inherited_repository_variables_do_not_redirect_git",
+            "--test-threads=1",
+        ])
+        .env(REDIRECTED_CHILD, "1")
+        .env("GIT_DIR", decoy.repo.join(".git"))
+        .env("GIT_WORK_TREE", &decoy.repo)
+        .env("GIT_INDEX_FILE", decoy.repo.join(".git/index"))
+        .env("GIT_COMMON_DIR", decoy.repo.join(".git"))
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(decoy.head(), decoy_head);
+    assert_eq!(decoy.crewdeck_refs(), "");
+    assert!(!decoy.worktrees.exists());
+}
+
+#[tokio::test]
+async fn discard_does_not_keep_a_branch_that_already_landed() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    fixture.git.land(&worktree).await.unwrap();
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    assert_eq!(report.kept, None);
+    assert!(!git_status(
+        &fixture.repo,
+        argv![
+            "show-ref",
+            "--verify",
+            "--quiet",
+            format!("refs/crewdeck/kept/{task}"),
+        ],
+    ));
+}
+
+#[tokio::test]
+async fn a_missing_or_changed_marker_is_not_accepted_as_crewdeck_owned() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(
+        &fixture.repo,
+        argv!["symbolic-ref", "-d", format!("refs/crewdeck/tasks/{task}")],
+    );
+
+    let err = fixture.git.open_worktree(task).await.unwrap_err();
+
+    assert!(
+        matches!(err, Error::NotOwned { task_id, .. } if task_id == task),
+        "{err}"
+    );
+    let err = fixture.git.inspect(&worktree).await.unwrap_err();
+    assert!(
+        matches!(err, Error::NotOwned { task_id, .. } if task_id == task),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_or_missing_bases_are_refused_before_any_worktree_is_created() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+
+    let invalid = fixture
+        .git
+        .create_worktree(task, "refs/remotes/origin/main")
+        .await
+        .unwrap_err();
+    assert!(matches!(invalid, Error::Invalid(_)), "{invalid}");
+    let missing = fixture
+        .git
+        .create_worktree(task, "missing-base")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(missing, Error::BaseNotFound(ref base) if base == "missing-base"),
+        "{missing}"
+    );
+    assert!(!fixture.worktrees.join(task.to_string()).exists());
+}
+
+#[tokio::test]
+async fn git_failures_carry_the_real_stderr() {
+    let temp = tempfile::tempdir().unwrap();
+    let not_a_repo = temp.path().join("not-a-repo");
+    fs::create_dir(&not_a_repo).unwrap();
+    let git = Git::new(&not_a_repo, temp.path().join("worktrees"));
+
+    let expected = git_command(&not_a_repo, &argv!["rev-parse", "--git-dir"])
+        .output()
+        .unwrap();
+    assert!(!expected.status.success());
+    let expected = String::from_utf8_lossy(&expected.stderr).trim().to_owned();
+    assert!(!expected.is_empty());
+
+    let err = git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, Error::Git { ref stderr, .. } if stderr.trim() == expected),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn opening_a_missing_worktree_is_a_typed_not_found() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+
+    let err = fixture.git.open_worktree(task).await.unwrap_err();
+
+    assert!(matches!(err, Error::NotFound(id) if id == task), "{err}");
+}
+
+#[tokio::test]
+async fn a_worktree_switched_to_another_branch_is_not_accepted_as_crewdeck_owned() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(
+        &worktree.path,
+        argv!["checkout", "-q", "-b", "impersonator"],
+    );
+
+    let err = fixture.git.open_worktree(task).await.unwrap_err();
+
+    assert!(
+        matches!(err, Error::NotOwned { task_id, .. } if task_id == task),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_full_ref_name_is_refused_as_a_base() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+
+    let err = fixture
+        .git
+        .create_worktree(task, "refs/heads/main")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert!(!fixture.worktrees.join(task.to_string()).exists());
+    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+}
+
+#[tokio::test]
+async fn a_failed_worktree_add_leaves_nothing_behind() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    fixture.install_hook("post-checkout", "exit 1\n");
+
+    let err = fixture.git.create_worktree(task, "main").await.unwrap_err();
+
+    assert!(matches!(err, Error::Git { .. }), "{err}");
+    assert!(!fixture.worktrees.join(task.to_string()).exists());
+    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+
+    fixture.install_hook("post-checkout", "exit 0\n");
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    assert_eq!(fixture.git.open_worktree(task).await.unwrap(), worktree);
+}
+
+#[tokio::test]
+async fn a_task_whose_base_was_deleted_can_still_be_discarded_and_its_work_kept() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, argv!["branch", "feature-x"]);
+    let task = TaskId::new();
+    let worktree = fixture
+        .git
+        .create_worktree(task, "feature-x")
+        .await
+        .unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    git(&fixture.repo, argv!["branch", "-D", "feature-x"]);
+
+    let opened = fixture.git.open_worktree(task).await.unwrap();
+    assert_eq!(opened, worktree);
+    let err = fixture.git.inspect(&opened).await.unwrap_err();
+    assert!(
+        matches!(err, Error::BaseNotFound(ref base) if base == "feature-x"),
+        "{err}"
+    );
+    let err = fixture.git.land(&opened).await.unwrap_err();
+    assert!(
+        matches!(err, Error::BaseNotFound(ref base) if base == "feature-x"),
+        "{err}"
+    );
+
+    let report = fixture
+        .git
+        .discard(&opened, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    assert_eq!(report.kept.unwrap().head, head);
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        head
+    );
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.marker_exists(task));
+    assert!(!fixture.base_recorded(task));
+}
+
+#[tokio::test]
+async fn discarding_a_landed_task_releases_its_earlier_kept_ref() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let first = fixture.commit_file(&worktree.path, "first.txt", "first\n", "first");
+    git(
+        &fixture.repo,
+        argv!["worktree", "lock", worktree.path.clone()],
+    );
+    fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        first
+    );
+    git(
+        &fixture.repo,
+        argv!["worktree", "unlock", worktree.path.clone()],
+    );
+    fixture.commit_file(&worktree.path, "second.txt", "second\n", "second");
+    fixture.git.land(&worktree).await.unwrap();
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    assert_eq!(report.kept, None);
+    assert_eq!(fixture.crewdeck_refs(), "");
+    fixture.git.create_worktree(task, "main").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_write_in_one_repo_does_not_block_another_repo() {
+    let slow = Fixture::new();
+    let other = Fixture::new();
+    let release = slow._temp.path().join("release");
+    let release_path = release.to_string_lossy().replace('\\', "/");
+    slow.install_hook(
+        "post-checkout",
+        &format!("while [ ! -e '{release_path}' ]; do sleep 0.1; done\n"),
+    );
+    let slow_task = TaskId::new();
+    let slow_git = slow.git.clone();
+    let blocked = tokio::spawn(async move { slow_git.create_worktree(slow_task, "main").await });
+    while !slow.worktrees.join(slow_task.to_string()).exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let created = tokio::time::timeout(
+        Duration::from_secs(30),
+        other.git.create_worktree(TaskId::new(), "main"),
+    )
+    .await;
+    fs::write(&release, "").unwrap();
+
+    created
+        .expect("a write in another repo waited for the slow repo")
+        .unwrap();
+    blocked.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_unrelated_existing_kept_ref_is_never_overwritten() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let unrelated = fixture.commit_file(&fixture.repo, "base.txt", "base\n", "unrelated");
+    git(
+        &fixture.repo,
+        argv![
+            "update-ref",
+            format!("refs/crewdeck/kept/{task}"),
+            unrelated.clone(),
+        ],
+    );
+    fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let err = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::KeptRefConflict { ref reference }
+                if reference == &format!("refs/crewdeck/kept/{task}")
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        unrelated
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
+async fn inspect_reports_renames_with_their_original_path() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(
+        &worktree.path,
+        argv!["mv", "initial.txt", "renamed file.txt"],
+    );
+
+    let inspection = fixture.git.inspect(&worktree).await.unwrap();
+
+    assert_eq!(inspection.dirty_files.len(), 1, "{inspection:?}");
+    let renamed = &inspection.dirty_files[0];
+    assert_eq!(renamed.path, "renamed file.txt");
+    assert_eq!(renamed.original_path.as_deref(), Some("initial.txt"));
+    assert_eq!((renamed.index_status, renamed.worktree_status), ('R', ' '));
+}
+
+#[tokio::test]
+async fn creation_uses_the_local_base_branch_even_when_a_tag_has_the_same_name() {
+    let fixture = Fixture::new();
+    let initial = fixture.head();
+    let branch_head = fixture.commit_file(&fixture.repo, "base.txt", "base\n", "base moved");
+    git(&fixture.repo, argv!["tag", "main", initial]);
+    assert_ne!(fixture.ref_value("refs/tags/main"), branch_head);
+    let task = TaskId::new();
+
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+
+    assert_eq!(git(&worktree.path, argv!["rev-parse", "HEAD"]), branch_head);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn parallel_task_operations_on_one_repo_all_succeed() {
+    let fixture = Fixture::new();
+    let tasks: Vec<TaskId> = (0..12).map(|_| TaskId::new()).collect();
+
+    let creates = tasks.iter().map(|&task| {
+        let git = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+        tokio::spawn(async move { git.create_worktree(task, "main").await })
+    });
+    let mut worktrees = Vec::new();
+    for create in creates.collect::<Vec<_>>() {
+        worktrees.push(create.await.unwrap().unwrap());
+    }
+    for &task in &tasks {
+        assert!(fixture.base_recorded(task));
+    }
+    for worktree in &worktrees {
+        fixture.commit_file(&worktree.path, "work.txt", &worktree.branch, "work");
+    }
+
+    let lands = worktrees.iter().cloned().map(|worktree| {
+        let git = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+        tokio::spawn(async move { git.land(&worktree).await })
+    });
+    let mut landed = 0;
+    for land in lands.collect::<Vec<_>>() {
+        match land.await.unwrap() {
+            Ok(_) => landed += 1,
+            Err(Error::NotFastForward { .. }) => {}
+            Err(err) => panic!("{err}"),
+        }
+    }
+    assert_eq!(landed, 1);
+
+    let discards = worktrees.into_iter().map(|worktree| {
+        let git = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+        tokio::spawn(async move { git.discard(&worktree, DiscardUncommitted::No).await })
+    });
+    for discard in discards.collect::<Vec<_>>() {
+        discard.await.unwrap().unwrap();
+    }
+    for &task in &tasks {
+        assert!(!fixture.base_recorded(task));
+    }
+    assert_eq!(
+        git(
+            &fixture.repo,
+            argv![
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/crewdeck/"
+            ],
+        ),
+        ""
+    );
+    assert!(!fixture.worktrees.read_dir().unwrap().any(|_| true));
+}

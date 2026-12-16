@@ -14,6 +14,7 @@ Do not open Infinitary's source to write crewdeck code.
 - `crates/crewdeck-store`: SQLite store (bundled, WAL), numbered migrations, the one-writer task service.
 - `crates/crewdeck-mcp`: loopback MCP tool server with per-session keys and card validation.
 - `crates/crewdeck-acp`: ACP runtime: the agent session trait, the Devin runtime, and a scripted fake ACP agent binary for tests.
+- `crates/crewdeck-git`: task git worktrees, ownership markers, local landing, discard, and kept refs through the system `git` CLI.
 - `crates/xtask`: repo tooling, run as `cargo xtask <command>`.
 - `contract/`: generated JSON Schema and TypeScript types. Never edit by hand.
 

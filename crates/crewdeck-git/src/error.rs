@@ -1,0 +1,46 @@
+use crewdeck_types::TaskId;
+
+use crate::DirtyFile;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("failed to run `{command}`: {source}")]
+    Process {
+        command: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("git `{command}` failed with {status}: {stderr}")]
+    Git {
+        command: String,
+        status: String,
+        stderr: String,
+    },
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid input: {0}")]
+    Invalid(String),
+    #[error("base branch `{0}` was not found")]
+    BaseNotFound(String),
+    #[error("a worktree, branch, or marker for task {0} already exists")]
+    AlreadyExists(TaskId),
+    #[error("task {task_id} has unlanded work kept at `{reference}`")]
+    KeptWorkExists { task_id: TaskId, reference: String },
+    #[error("worktree for task {0} was not found")]
+    NotFound(TaskId),
+    #[error("worktree for task {task_id} is not recognized as crewdeck-owned: {reason}")]
+    NotOwned { task_id: TaskId, reason: String },
+    #[error("worktree for task {task_id} has uncommitted changes")]
+    WorktreeDirty {
+        task_id: TaskId,
+        files: Vec<DirtyFile>,
+    },
+    #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
+    NotFastForward { base: String, branch: String },
+    #[error("kept ref `{reference}` already contains unrelated work")]
+    KeptRefConflict { reference: String },
+    #[error("git output was malformed: {0}")]
+    MalformedOutput(String),
+}

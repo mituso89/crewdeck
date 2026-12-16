@@ -430,6 +430,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crewdeck-git"
+version = "0.1.0"
+dependencies = [
+ "crewdeck-types",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "crewdeck-mcp"
 version = "0.1.0"
 dependencies = [
