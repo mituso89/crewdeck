@@ -9,13 +9,13 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    FileSystemCapabilities, Implementation, InitializeRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
-    Usage,
+    FileSystemCapabilities, HttpHeader, Implementation, InitializeRequest, LoadSessionRequest,
+    McpServer, McpServerHttp, NewSessionRequest, PermissionOption,
+    PermissionOptionKind as WirePermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionValue, SessionConfigSelect,
+    SessionConfigSelectOptions, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, TextContent, ToolCall as WireToolCall, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -27,9 +27,9 @@ use crewdeck_types::AgentKind;
 use crate::credentials::{StreamRedactor, redact};
 use crate::{
     AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, CostSnapshot, Credentials, Error,
-    ModelSelection, PermissionDecision, PermissionOptionKind, PermissionRequest, Result,
-    SessionEvent, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    McpServerSpec, ModelSelection, PermissionDecision, PermissionOptionKind, PermissionRequest,
+    Result, SessionEvent, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo,
+    ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -66,6 +66,10 @@ pub trait AgentSession: Send + Sync {
     fn steer(&self, text: String) -> impl Future<Output = Result<TurnOutcome>> + Send;
 
     fn cancel(&self) -> impl Future<Output = Result<()>> + Send;
+
+    fn wait_closed(&self) -> impl Future<Output = ()> + Send;
+
+    fn detach(self) -> impl Future<Output = Result<()>> + Send;
 
     fn close(self) -> impl Future<Output = Result<()>> + Send;
 }
@@ -217,7 +221,7 @@ fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     fn mark_closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let _ = self.closed_watch.send(true);
+        self.closed_watch.send_replace(true);
     }
 
     fn is_closed(&self) -> bool {
@@ -553,8 +557,27 @@ impl AgentSession for AcpSession {
         Ok(())
     }
 
+    async fn wait_closed(&self) {
+        let mut closed = self.shared.closed_watch.subscribe();
+        while !*closed.borrow() {
+            if closed.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn detach(self) -> Result<()> {
+        self.finish(false).await
+    }
+
     async fn close(self) -> Result<()> {
-        let send_close = self.close_supported && !self.shared.is_closed();
+        self.finish(true).await
+    }
+}
+
+impl AcpSession {
+    async fn finish(self, allow_close_request: bool) -> Result<()> {
+        let send_close = allow_close_request && self.close_supported && !self.shared.is_closed();
         self.shared.mark_closed();
         if send_close {
             let request = self
@@ -572,9 +595,7 @@ impl AgentSession for AcpSession {
         self.shared.flush_text();
         Ok(())
     }
-}
 
-impl AcpSession {
     fn check_open(&self) -> Result<()> {
         if self.shared.is_closed()
             || self.cx.is_incoming_closed()
@@ -639,6 +660,22 @@ fn turn_usage(usage: &Usage, acu: Option<f64>) -> TurnUsage {
         thought_tokens: usage.thought_tokens,
         total_acu_cost: acu,
     }
+}
+
+fn wire_mcp_servers(specs: &[McpServerSpec]) -> Vec<McpServer> {
+    specs
+        .iter()
+        .map(|spec| {
+            McpServer::Http(
+                McpServerHttp::new(spec.name.clone(), spec.url.clone()).headers(
+                    spec.headers
+                        .iter()
+                        .map(|(name, value)| HttpHeader::new(name.clone(), value.clone()))
+                        .collect(),
+                ),
+            )
+        })
+        .collect()
 }
 
 async fn connect(
@@ -782,7 +819,10 @@ async fn connect_inner(
     let (session_id, config_options) = match load {
         None => {
             let response = cx
-                .send_request(NewSessionRequest::new(req.cwd.clone()))
+                .send_request(
+                    NewSessionRequest::new(req.cwd.clone())
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                )
                 .block_task()
                 .await
                 .map_err(|error| {
@@ -795,10 +835,10 @@ async fn connect_inner(
         }
         Some(acp_session_id) => {
             let response = cx
-                .send_request(LoadSessionRequest::new(
-                    acp_session_id.clone(),
-                    req.cwd.clone(),
-                ))
+                .send_request(
+                    LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                )
                 .block_task()
                 .await
                 .map_err(|error| {

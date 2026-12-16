@@ -147,6 +147,7 @@ fn store_failure(err: crewdeck_store::Error) -> Result<CallToolResult, ErrorData
             "the task cannot move from {from} to {to} in its current state"
         ))),
         StoreError::NotFound { kind, id } => Ok(tool_error(format!("{kind} {id} not found"))),
+        StoreError::CardExpired(card_id) => Ok(tool_error(format!("card {card_id} has expired"))),
         other => Err(ErrorData::internal_error(
             format!("store error: {}", internal_kind(&other)),
             None,
@@ -161,6 +162,8 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
         StoreError::DatabaseTooNew { .. } => "database too new",
         StoreError::NotFound { .. } => "not found",
         StoreError::InvalidTransition { .. } => "invalid transition",
+        StoreError::OpenSessionExists { .. } => "open session exists",
+        StoreError::CardExpired(_) => "card expired",
         StoreError::Invalid(_) => "invalid",
         StoreError::AlreadyExists(_) => "already exists",
         StoreError::Corrupt(_) => "corrupt",
@@ -195,13 +198,21 @@ impl CrewdeckTools {
                     })
                     .collect(),
                 answer: None,
+                expired_at_ms: None,
             },
         };
-        let card = self
-            .store
-            .writer()
-            .emit_card(caller.task_id, input.title, input.body_html, shape)
-            .await;
+        let card = if let Some(session_id) = caller.session_id {
+            self.store
+                .writer()
+                .post_session_card(session_id, input.title, input.body_html, shape)
+                .await
+                .map(|(card, _)| card)
+        } else {
+            self.store
+                .writer()
+                .emit_card(caller.task_id, input.title, input.body_html, shape)
+                .await
+        };
         match card {
             Ok(card) => {
                 let value = serde_json::to_value(&card).map_err(|err| {
@@ -226,11 +237,18 @@ impl CrewdeckTools {
             Ok(reason) => reason,
             Err(err) => return Ok(tool_error(err.to_string())),
         };
-        let task = self
-            .store
-            .writer()
-            .transition_task(caller.task_id, input.state.into(), Some(reason))
-            .await;
+        let task = if let Some(session_id) = caller.session_id {
+            self.store
+                .writer()
+                .report_session_status(session_id, input.state.into(), reason)
+                .await
+                .map(|(task, _)| task)
+        } else {
+            self.store
+                .writer()
+                .transition_task(caller.task_id, input.state.into(), Some(reason))
+                .await
+        };
         match task {
             Ok(task) => {
                 let value = serde_json::to_value(&task).map_err(|err| {

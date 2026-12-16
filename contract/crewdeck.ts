@@ -9,6 +9,8 @@ export interface AgentSession {
   model: string;
   mode?: string | null;
   acpSessionId: string;
+  worktreePath?: string | null;
+  state: SessionState;
   createdAtMs: number;
 }
 
@@ -33,7 +35,7 @@ export interface Card {
 export type CardId = string;
 
 export type CardShape =
-  | { kind: "decision"; options: DecisionOption[]; answer?: string | null }
+  | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }
   | { kind: "note" };
 
 export interface CommandError {
@@ -58,7 +60,11 @@ export interface InboxMessage {
 export type InboxMessageBody =
   | { type: "userText"; text: string }
   | { type: "crewReport"; sessionId: AgentSessionId; report: string }
-  | { type: "timerFired"; timerId: TimerId; payload: string };
+  | { type: "timerFired"; timerId: TimerId; payload: string }
+  | { type: "cardPosted"; sessionId: AgentSessionId; cardId: CardId }
+  | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }
+  | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
+  | { type: "sessionDied"; sessionId: AgentSessionId; reason: string };
 
 export type InboxMessageId = string;
 
@@ -74,6 +80,8 @@ export interface Project {
 }
 
 export type ProjectId = string;
+
+export type SessionState = "active" | "dead" | "closed";
 
 export interface Snapshot {
   lastSeq: number;
@@ -116,8 +124,10 @@ export type TaskEventKind =
   | { type: "cardEmitted"; cardId: CardId }
   | { type: "decisionAnswered"; cardId: CardId; optionId: string; label: string; note?: string | null }
   | { type: "noteAcknowledged"; cardId: CardId }
+  | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
-  | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null };
+  | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
+  | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null };
 
 export type TaskId = string;
 

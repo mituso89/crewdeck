@@ -41,10 +41,21 @@ export function eventWords(event: TaskEvent): string {
       return `Chose "${kind.label}"`;
     case "noteAcknowledged":
       return "Noted";
+    case "decisionExpired":
+      return "Card expired";
     case "sessionRecorded":
       return "Agent joined";
     case "sessionSettingsChanged":
       return `Switched to ${kind.model}`;
+    case "sessionStateChanged":
+      switch (kind.to) {
+        case "active":
+          return "Agent resumed";
+        case "dead":
+          return "Agent stopped";
+        case "closed":
+          return "Agent left";
+      }
   }
 }
 

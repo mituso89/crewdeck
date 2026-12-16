@@ -15,5 +15,5 @@ pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, TaskId, TimerId
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{AnswerCard, CommandError, Snapshot, StoreChanged, SubmitText};
 pub use project::Project;
-pub use session::{AgentKind, AgentSession};
+pub use session::{AgentKind, AgentSession, SessionState};
 pub use task::{Task, TaskState, UnknownVariant};

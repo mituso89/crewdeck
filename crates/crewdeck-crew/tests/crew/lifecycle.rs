@@ -1,0 +1,658 @@
+use crate::support::{
+    TEST_START_MS, base_script, immediate_turn, last_agent_pid, mcp_client, mcp_key, methods,
+    next_event, received_prompts, spawn_and_wait, task_state, wait_for_death,
+    wait_for_process_exit, wait_for_turn,
+};
+use crewdeck_crew::{CrewEvent, ResumeOutcome};
+use crewdeck_types::{InboxMessageBody, SessionState, TaskEventKind, TaskState};
+use rmcp::model::CallToolRequestParams;
+use serde_json::json;
+
+const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_restart_loads_the_session_and_reapplies_the_mode() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (_, old_key) = mcp_key(&fixture.log_lines(), "session/new");
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    let results = supervisor.resume_all().await.expect("resume all");
+    assert_eq!(results.len(), 1);
+    let (resumed_id, result) = results.into_iter().next().expect("resume result");
+    assert_eq!(resumed_id, session.id);
+    let row = crate::support::resumed(result);
+    assert_eq!(row.state, SessionState::Active);
+
+    let lines = fixture.log_lines();
+    let starts: Vec<_> = lines
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .collect();
+    assert_eq!(starts.len(), 2, "a new agent process started");
+    for start in starts {
+        let config: serde_json::Value =
+            serde_json::from_str(start["config"].as_str().expect("config")).expect("config json");
+        assert!(config["permissions"]["ask"].is_array());
+    }
+    let load = lines
+        .iter()
+        .position(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+        .expect("session load");
+    let set_mode = load
+        + lines[load..]
+            .iter()
+            .position(|line| {
+                line["type"] == "received" && line["message"]["method"] == "session/set_mode"
+            })
+            .expect("set mode");
+    assert!(load < set_mode);
+    assert_eq!(
+        lines[load]["message"]["params"]["sessionId"],
+        "fake-session"
+    );
+    assert_eq!(lines[set_mode]["message"]["params"]["modeId"], "ask");
+    assert!(!methods(&lines).contains(&"session/resume".to_owned()));
+
+    let (url, new_key) = mcp_key(&lines, "session/load");
+    assert_ne!(old_key, new_key);
+    let client = mcp_client(&url, &new_key).await;
+    let read = client
+        .call_tool(CallToolRequestParams::new("read_task"))
+        .await
+        .expect("read task");
+    assert_eq!(read.is_error, Some(false));
+    client.cancel().await.expect("client cancel");
+
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {old_key}"))
+        .body(INIT_BODY)
+        .send()
+        .await
+        .expect("old key response");
+    assert_eq!(response.status(), 401);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_marks_the_session_dead_when_session_load_fails() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.shutdown().await;
+    drop(supervisor);
+    let supervisor = fixture.supervisor();
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionLoad"]["error"] = json!({"code":-32603,"message":"load failed"});
+    fixture.rewrite_script(&script);
+    let error = supervisor
+        .recover(session.id)
+        .await
+        .expect_err("recover fails");
+    assert!(error.to_string().contains("agent error"), "{error}");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(events_read.iter().any(|event| {
+        matches!(
+            &event.kind,
+            TaskEventKind::SessionStateChanged {
+                session_id,
+                from: SessionState::Active,
+                to: SessionState::Dead,
+                reason,
+            } if *session_id == session.id && reason.as_deref().is_some_and(|text| text.contains("load failed"))
+        )
+    }));
+    assert!(fixture.first_mate_messages().iter().any(|message| {
+        matches!(
+            &message.body,
+            InboxMessageBody::SessionDied { session_id, reason }
+                if *session_id == session.id && reason.contains("load failed")
+        )
+    }));
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_marks_the_session_dead_when_its_worktree_is_missing() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.shutdown().await;
+    drop(supervisor);
+    let supervisor = fixture.supervisor();
+    let worktree = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join(fixture.task.id.to_string());
+    std::fs::remove_dir_all(worktree).expect("remove worktree");
+    fixture.clock.advance_to(TEST_START_MS + 5_000);
+
+    let error = supervisor
+        .recover(session.id)
+        .await
+        .expect_err("recover fails");
+    assert!(error.to_string().contains("worktree error"), "{error}");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(events_read.iter().any(|event| {
+        event.at_ms == TEST_START_MS + 5_000
+            && matches!(
+                event.kind,
+                TaskEventKind::SessionStateChanged {
+                    session_id,
+                    from: SessionState::Active,
+                    to: SessionState::Dead,
+                    ..
+                } if session_id == session.id
+            )
+    }));
+    let death_message = fixture
+        .first_mate_messages()
+        .into_iter()
+        .find(|message| {
+            matches!(
+                &message.body,
+                InboxMessageBody::SessionDied { session_id, .. } if *session_id == session.id
+            )
+        })
+        .expect("death message");
+    assert_eq!(death_message.created_at_ms, TEST_START_MS + 5_000);
+    fixture.store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_detaches_without_closing_the_agent_session() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.shutdown().await;
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    assert!(!methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
+    fixture.store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_marks_the_session_closed_and_sends_session_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.close(session.id).await.expect("close");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    assert!(methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(events_read.iter().any(|event| {
+        matches!(
+            event.kind,
+            TaskEventKind::SessionStateChanged {
+                to: SessionState::Closed,
+                ..
+            }
+        )
+    }));
+    fixture.store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_recovers_of_a_dead_session_start_one_live_agent() {
+    let fixture = crate::support::Fixture::new(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null},"exitAfterResponse":true}
+    ]))
+    .await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    wait_for_death(&mut events, session.id).await;
+    supervisor
+        .steer(session.id, "after death")
+        .await
+        .expect("steer");
+    fixture.rewrite_script(&base_script(&json!([
+        {"steps":[{"type":"waitForCancel"}],"response":{"stopReason":"cancelled","usage":null}}
+    ])));
+    let starts =
+        |lines: &[serde_json::Value]| lines.iter().filter(|line| line["type"] == "start").count();
+    let starts_before = starts(&fixture.log_lines());
+
+    let (first, second) = tokio::join!(
+        supervisor.recover(session.id),
+        supervisor.recover(session.id)
+    );
+    let results = [first, second];
+    let recovered: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect();
+    assert_eq!(recovered.len(), 1, "{results:?}");
+    assert_eq!(recovered[0].state, SessionState::Active);
+    assert!(results.iter().any(|result| matches!(
+        result,
+        Err(crewdeck_crew::Error::SessionStarting(id)) if *id == session.id
+    )));
+
+    fixture
+        .wait_for_log(|lines| received_prompts(lines).contains(&"after death".to_owned()))
+        .await;
+    supervisor
+        .interrupt(session.id)
+        .await
+        .expect("interrupt the recovered session");
+    loop {
+        if let CrewEvent::TurnEnded { session_id, .. } = next_event(&mut events).await
+            && session_id == session.id
+        {
+            break;
+        }
+    }
+    let lines = fixture.log_lines();
+    assert_eq!(
+        starts(&lines) - starts_before,
+        1,
+        "one agent process started"
+    );
+    assert_eq!(
+        methods(&lines)
+            .iter()
+            .filter(|method| *method == "session/load")
+            .count(),
+        1
+    );
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_racing_recover_never_leaves_a_live_agent_on_a_closed_session() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+
+    let closer = supervisor.clone();
+    let recoverer = supervisor.clone();
+    let session_id = session.id;
+    let close = tokio::spawn(async move { closer.close(session_id).await });
+    let recover = tokio::spawn(async move { recoverer.recover(session_id).await });
+    let close = close.await.expect("close task");
+    let recover = recover.await.expect("recover task");
+
+    let state = fixture.session_row(session.id).state;
+    match state {
+        SessionState::Closed => {
+            assert!(close.is_ok(), "{close:?}");
+            assert!(
+                matches!(
+                    recover,
+                    Ok(_)
+                        | Err(crewdeck_crew::Error::SessionStarting(_)
+                            | crewdeck_crew::Error::SessionClosed(_))
+                ),
+                "{recover:?}"
+            );
+            assert!(matches!(
+                supervisor.interrupt(session.id).await,
+                Err(crewdeck_crew::Error::SessionNotLive(_))
+            ));
+        }
+        SessionState::Active => {
+            assert!(
+                matches!(close, Err(crewdeck_crew::Error::SessionStarting(_))),
+                "{close:?}"
+            );
+            assert_eq!(recover.expect("recover").state, SessionState::Active);
+            supervisor
+                .interrupt(session.id)
+                .await
+                .expect("recovered session is live");
+            supervisor
+                .close(session.id)
+                .await
+                .expect("close after recover");
+            assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+        }
+        SessionState::Dead => panic!("session unexpectedly dead"),
+    }
+    fixture.stop(supervisor).await;
+}
+
+fn agent_starts(lines: &[serde_json::Value]) -> usize {
+    lines.iter().filter(|line| line["type"] == "start").count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_all_closes_a_session_whose_task_finished_and_resumes_the_rest() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let other_task = fixture.extra_task("other").await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let done = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let mut other_script = base_script(&json!([immediate_turn()]));
+    other_script["sessionNew"]["sessionId"] = json!("fake-session-two");
+    fixture.rewrite_script(&other_script);
+    let other = supervisor
+        .spawn(fixture.spawn_request_for(other_task.id, "other"))
+        .await
+        .expect("spawn other");
+    wait_for_turn(&mut events, other.id).await;
+    fixture
+        .store
+        .writer()
+        .report_session_status(done.id, TaskState::Done, "finished".to_owned())
+        .await
+        .expect("report done");
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    fixture.clock.advance_to(TEST_START_MS + 5_000);
+    let starts_before = agent_starts(&fixture.log_lines());
+    let results = supervisor.resume_all().await.expect("resume all");
+
+    assert_eq!(results.len(), 2);
+    for (session_id, outcome) in results {
+        if session_id == done.id {
+            assert!(
+                matches!(
+                    outcome,
+                    ResumeOutcome::ClosedTaskFinished {
+                        task_id,
+                        state: TaskState::Done,
+                    } if task_id == fixture.task.id
+                ),
+                "{outcome:?}"
+            );
+        } else {
+            assert_eq!(session_id, other.id);
+            assert_eq!(crate::support::resumed(outcome).state, SessionState::Active);
+        }
+    }
+    assert_eq!(
+        agent_starts(&fixture.log_lines()) - starts_before,
+        1,
+        "only the unfinished task got an agent"
+    );
+    assert_eq!(fixture.session_row(done.id).state, SessionState::Closed);
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(events_read.iter().any(|event| {
+        event.at_ms == TEST_START_MS + 5_000
+            && matches!(
+                &event.kind,
+                TaskEventKind::SessionStateChanged {
+                    session_id,
+                    to: SessionState::Closed,
+                    reason: Some(reason),
+                    ..
+                } if *session_id == done.id && reason == "the task is already done"
+            )
+    }));
+    assert!(matches!(
+        supervisor.recover(done.id).await,
+        Err(crewdeck_crew::Error::SessionClosed(id)) if id == done.id
+    ));
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_closes_a_dead_session_whose_task_was_cancelled() {
+    let fixture = crate::support::Fixture::new(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null},"exitAfterResponse":true}
+    ]))
+    .await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    wait_for_death(&mut events, session.id).await;
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Cancelled, None)
+        .await
+        .expect("cancel task");
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    let starts_before = agent_starts(&fixture.log_lines());
+
+    let error = supervisor
+        .recover(session.id)
+        .await
+        .expect_err("recover should refuse");
+    assert!(
+        matches!(
+            error,
+            crewdeck_crew::Error::TaskFinished {
+                task_id,
+                state: TaskState::Cancelled,
+            } if task_id == fixture.task.id
+        ),
+        "{error}"
+    );
+    assert_eq!(agent_starts(&fixture.log_lines()), starts_before);
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .open_sessions()
+            .expect("open sessions")
+            .is_empty()
+    );
+    fixture.stop(supervisor).await;
+}
+
+async fn dead_session_with_slow_initialize(
+    sleep_ms: u64,
+) -> (
+    crate::support::Fixture,
+    crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>,
+    crewdeck_types::AgentSessionId,
+    usize,
+) {
+    let fixture = crate::support::Fixture::new(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null},"exitAfterResponse":true}
+    ]))
+    .await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    wait_for_death(&mut events, session.id).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["initialize"]["sleepMs"] = json!(sleep_ms);
+    fixture.rewrite_script(&script);
+    let starts_before = agent_starts(&fixture.log_lines());
+    (fixture, supervisor, session.id, starts_before)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_for_a_starting_recover_and_stops_its_agent() {
+    let (fixture, supervisor, session_id, starts_before) =
+        dead_session_with_slow_initialize(300).await;
+    let recoverer = supervisor.clone();
+    let recover = tokio::spawn(async move { recoverer.recover(session_id).await });
+    let lines = fixture
+        .wait_for_log(move |lines| agent_starts(lines) > starts_before)
+        .await;
+    let pid = last_agent_pid(&lines);
+    supervisor.shutdown().await;
+    let recovered = recover.await.expect("recover task");
+
+    assert!(
+        matches!(recovered, Err(crewdeck_crew::Error::ShuttingDown)),
+        "{recovered:?}"
+    );
+    assert!(matches!(
+        supervisor.interrupt(session_id).await,
+        Err(crewdeck_crew::Error::SessionNotLive(_))
+    ));
+    assert!(!methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
+    assert!(matches!(
+        supervisor.recover(session_id).await,
+        Err(crewdeck_crew::Error::ShuttingDown)
+    ));
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_does_not_hang_on_an_agent_that_never_answers_initialize() {
+    let (fixture, supervisor, session_id, starts_before) =
+        dead_session_with_slow_initialize(8_000).await;
+    let recoverer = supervisor.clone();
+    let recover = tokio::spawn(async move { recoverer.recover(session_id).await });
+    let lines = fixture
+        .wait_for_log(move |lines| agent_starts(lines) > starts_before)
+        .await;
+    let pid = last_agent_pid(&lines);
+
+    let began = std::time::Instant::now();
+    supervisor.shutdown().await;
+    let waited = began.elapsed();
+    assert!(waited < std::time::Duration::from_secs(7), "{waited:?}");
+    assert!(
+        !recover.is_finished(),
+        "the agent start was still in flight"
+    );
+
+    let recovered = recover.await.expect("recover task");
+    assert!(
+        matches!(recovered, Err(crewdeck_crew::Error::ShuttingDown)),
+        "{recovered:?}"
+    );
+    assert!(matches!(
+        supervisor.interrupt(session_id).await,
+        Err(crewdeck_crew::Error::SessionNotLive(_))
+    ));
+    let (url, key) = mcp_key(&fixture.log_lines(), "session/load");
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {key}"))
+        .body(INIT_BODY)
+        .send()
+        .await
+        .expect("revoked key response");
+    assert_eq!(response.status(), 401);
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+async fn spawn_refused_by_shutdown_stays_recoverable(initialize_sleep_ms: u64) {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["initialize"]["sleepMs"] = json!(initialize_sleep_ms);
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+    let spawner = supervisor.clone();
+    let request = fixture.spawn_request("open");
+    let spawn = tokio::spawn(async move { spawner.spawn(request).await });
+    let lines = fixture.wait_for_log(|lines| agent_starts(lines) > 0).await;
+    let pid = last_agent_pid(&lines);
+    supervisor.shutdown().await;
+    let spawned = spawn.await.expect("spawn task");
+
+    assert!(
+        matches!(spawned, Err(crewdeck_crew::Error::ShuttingDown)),
+        "{spawned:?}"
+    );
+    wait_for_process_exit(pid).await;
+    let lines = fixture.log_lines();
+    assert!(!methods(&lines).contains(&"session/close".to_owned()));
+    assert!(received_prompts(&lines).is_empty());
+    let sessions = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .sessions(fixture.task.id)
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    let session_id = sessions[0].id;
+    assert_eq!(sessions[0].state, SessionState::Dead);
+    assert_eq!(
+        task_state(&fixture.store, fixture.task.id),
+        TaskState::Running
+    );
+    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+        message.body,
+        InboxMessageBody::SessionDied { session_id: id, .. } if id == session_id
+    )));
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionNew"]["sessionId"] = json!("fresh-session");
+    fixture.rewrite_script(&script);
+    let mut events = supervisor.subscribe();
+    let resumed = supervisor.resume_all().await.expect("resume all");
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    let (resumed_id, outcome) = resumed.into_iter().next().expect("resume result");
+    assert_eq!(resumed_id, session_id);
+    let row = crate::support::resumed(outcome);
+    assert_eq!(row.state, SessionState::Active);
+    assert_eq!(row.acp_session_id, "fresh-session");
+    wait_for_turn(&mut events, session_id).await;
+    let lines = fixture.log_lines();
+    assert_eq!(received_prompts(&lines), vec!["open".to_owned()]);
+    let prompt = lines
+        .iter()
+        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/prompt")
+        .expect("opening prompt");
+    assert_eq!(prompt["message"]["params"]["sessionId"], "fresh-session");
+    assert_eq!(
+        fixture.session_row(session_id).acp_session_id,
+        "fresh-session"
+    );
+    assert_eq!(
+        task_state(&fixture.store, fixture.task.id),
+        TaskState::Running
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_refused_by_shutdown_stays_recoverable_and_resumes_on_restart() {
+    spawn_refused_by_shutdown_stays_recoverable(300).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_finishing_after_the_shutdown_wait_stays_recoverable() {
+    spawn_refused_by_shutdown_stays_recoverable(6_000).await;
+}

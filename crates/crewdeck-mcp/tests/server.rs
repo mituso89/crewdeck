@@ -8,8 +8,11 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use crewdeck_mcp::{McpServer, SessionGrant};
-use crewdeck_store::Store;
-use crewdeck_types::{Card, CardShape, TaskEventKind, TaskId, TaskState};
+use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, Card, CardShape, InboxMessageBody, InboxRecipient, TaskEventKind,
+    TaskId, TaskState,
+};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
@@ -53,6 +56,23 @@ impl Rig {
 
     fn task(&self, index: usize) -> TaskId {
         self.project_tasks[index]
+    }
+
+    async fn session(&self, task_id: TaskId) -> AgentSessionId {
+        self.store
+            .writer()
+            .record_session(NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: format!("acp-{}", AgentSessionId::new()),
+                worktree_path: None,
+            })
+            .await
+            .expect("session")
+            .id
     }
 
     async fn client(&self, grant: &SessionGrant) -> RunningService<rmcp::RoleClient, ()> {
@@ -489,5 +509,119 @@ async fn register_on_an_unknown_task_fails() {
     let rig = Rig::start(1).await;
     let unknown = TaskId::new();
     assert!(rig.server.register(unknown).await.is_err());
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_bound_post_card_writes_a_first_mate_message() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.session(rig.task(0)).await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id)
+        .await
+        .expect("grant");
+    assert_eq!(grant.session_id, Some(session_id));
+    let client = rig.client(&grant).await;
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "findings",
+                "bodyHtml": "<p>body</p>",
+                "shape": {"kind": "note"}
+            }))),
+        )
+        .await
+        .expect("post card");
+    assert_eq!(result.is_error, Some(false));
+    let card: Card = serde_json::from_value(result.structured_content.expect("card")).unwrap();
+    client.cancel().await.expect("cancel");
+
+    let reader = rig.store.reader().expect("reader");
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .expect("inbox")
+        .expect("message");
+    assert_eq!(
+        message.body,
+        InboxMessageBody::CardPosted {
+            session_id,
+            card_id: card.id,
+        }
+    );
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_bound_report_status_writes_a_first_mate_message() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.session(rig.task(0)).await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id)
+        .await
+        .expect("grant");
+    let client = rig.client(&grant).await;
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "state": "running",
+                "reason": "started"
+            }))),
+        )
+        .await
+        .expect("report");
+    assert_eq!(result.is_error, Some(false));
+    client.cancel().await.expect("cancel");
+
+    let reader = rig.store.reader().expect("reader");
+    assert_eq!(
+        reader.task(rig.task(0)).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .expect("inbox")
+        .expect("message");
+    assert_eq!(
+        message.body,
+        InboxMessageBody::StatusReported {
+            session_id,
+            state: TaskState::Running,
+            reason: "started".to_owned(),
+        }
+    );
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unbound_grants_post_no_first_mate_message() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let client = rig.client(&grant).await;
+    for (tool, arguments) in [
+        (
+            "post_card",
+            json!({"title":"note","bodyHtml":"body","shape":{"kind":"note"}}),
+        ),
+        (
+            "report_status",
+            json!({"state":"running","reason":"started"}),
+        ),
+    ] {
+        let result = client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(json_args(arguments)))
+            .await
+            .expect("tool");
+        assert_eq!(result.is_error, Some(false), "{tool}");
+    }
+    client.cancel().await.expect("cancel");
+    let reader = rig.store.reader().expect("reader");
+    assert!(
+        reader
+            .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+            .expect("inbox")
+            .is_none()
+    );
     rig.stop().await;
 }

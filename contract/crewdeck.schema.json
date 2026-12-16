@@ -34,6 +34,15 @@
         "acpSessionId": {
           "type": "string"
         },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -45,6 +54,7 @@
         "agent",
         "model",
         "acpSessionId",
+        "state",
         "createdAtMs"
       ]
     },
@@ -138,6 +148,13 @@
                 "string",
                 "null"
               ]
+            },
+            "expiredAtMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
             }
           },
           "required": [
@@ -282,6 +299,90 @@
             "timerId",
             "payload"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cardPosted"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "cardId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "statusReported"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "state",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "permissionRequested"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "cardId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionDied"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "reason"
+          ]
         }
       ]
     },
@@ -348,6 +449,14 @@
     "ProjectId": {
       "type": "string",
       "format": "uuid"
+    },
+    "SessionState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "dead",
+        "closed"
+      ]
     },
     "Snapshot": {
       "type": "object",
@@ -594,6 +703,26 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "decisionExpired"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "sessionRecorded"
             },
             "sessionId": {
@@ -629,6 +758,36 @@
             "type",
             "sessionId",
             "model"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionStateChanged"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "from": {
+              "$ref": "#/$defs/SessionState"
+            },
+            "to": {
+              "$ref": "#/$defs/SessionState"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "from",
+            "to"
           ]
         }
       ]

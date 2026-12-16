@@ -16,6 +16,7 @@ The project is at an early stage: the app window shows the main screen over type
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
+| `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -26,7 +27,7 @@ The project is at an early stage: the app window shows the main screen over type
 
 Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
 SQLite is bundled, so the store crates need no extra system packages.
-`crewdeck-git` and its tests need `git` on your `PATH`.
+`crewdeck-git`, `crewdeck-crew` and their tests need `git` on your `PATH`.
 The UI needs Node 24.
 
 On Linux the Tauri app needs the WebKitGTK development packages:

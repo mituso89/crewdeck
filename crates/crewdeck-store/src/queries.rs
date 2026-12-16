@@ -13,9 +13,9 @@ const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str =
-    "id, task_id, title, body_html, kind, options, answer, created_at_ms, resolved_at_ms";
-const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, created_at_ms";
+const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms";
+const SESSION_COLUMNS: &str =
+    "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms";
 const INBOX_COLUMNS: &str =
     "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
@@ -113,6 +113,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         "decision" => CardShape::Decision {
             options: json::<Vec<DecisionOption>>(row, 5)?,
             answer: row.get(6)?,
+            expired_at_ms: row.get(7)?,
         },
         other => {
             return Err(rusqlite::Error::FromSqlConversionFailure(
@@ -128,8 +129,8 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         title: row.get(2)?,
         body_html: row.get(3)?,
         shape,
-        created_at_ms: row.get(7)?,
-        resolved_at_ms: row.get(8)?,
+        created_at_ms: row.get(8)?,
+        resolved_at_ms: row.get(9)?,
     })
 }
 
@@ -141,7 +142,9 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         model: row.get(3)?,
         mode: row.get(4)?,
         acp_session_id: row.get(5)?,
-        created_at_ms: row.get(6)?,
+        worktree_path: row.get(6)?,
+        state: parse(row, 7)?,
+        created_at_ms: row.get(8)?,
     })
 }
 
@@ -219,6 +222,15 @@ pub fn cards(conn: &Connection, task_id: TaskId) -> Result<Vec<Card>> {
     collect(conn, &sql, [task_id.to_string()], card_row)
 }
 
+pub fn open_decisions(conn: &Connection, task_id: TaskId) -> Result<Vec<Card>> {
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         WHERE task_id = ?1 AND kind = 'decision' AND answer IS NULL AND expired_at_ms IS NULL
+         ORDER BY created_at_ms, id"
+    );
+    collect(conn, &sql, [task_id.to_string()], card_row)
+}
+
 pub fn session(conn: &Connection, id: AgentSessionId) -> Result<Option<AgentSession>> {
     let sql = format!("SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE id = ?1");
     Ok(conn
@@ -238,6 +250,13 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
         "SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE task_id = ?1 ORDER BY created_at_ms, id"
     );
     collect(conn, &sql, [task_id.to_string()], session_row)
+}
+
+pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {
+    let sql = format!(
+        "SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE state != 'closed' ORDER BY created_at_ms, id"
+    );
+    collect(conn, &sql, [], session_row)
 }
 
 pub fn inbox_message(conn: &Connection, id: InboxMessageId) -> Result<Option<InboxMessage>> {
@@ -280,6 +299,19 @@ pub fn unacknowledged_inbox_messages(
          ORDER BY seq"
     );
     collect(conn, &sql, params![kind, session_id], inbox_message_row)
+}
+
+pub fn has_acknowledged_inbox_message(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+) -> Result<bool> {
+    let (kind, session_id) = recipient_parts(recipient);
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM inbox_messages
+         WHERE acknowledged_at_ms IS NOT NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2)",
+        params![kind, session_id],
+        |row| row.get::<_, bool>(0),
+    )?)
 }
 
 pub fn insert_inbox_message(

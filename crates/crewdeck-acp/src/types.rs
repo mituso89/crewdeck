@@ -5,6 +5,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Credentials, PermissionHandler};
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerSpec")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| (name, "<redacted>"))
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallInfo {
@@ -58,6 +82,7 @@ pub struct StartRequest {
     pub mode: Option<String>,
     pub permissions: Arc<dyn PermissionHandler>,
     pub credentials: Credentials,
+    pub mcp_servers: Vec<McpServerSpec>,
 }
 
 #[derive(Debug)]

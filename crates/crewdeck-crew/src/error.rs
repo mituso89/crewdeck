@@ -1,0 +1,57 @@
+use crewdeck_types::{AgentKind, AgentSessionId, TaskId, TaskState};
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("task {task_id}: worktree error")]
+    Worktree {
+        task_id: TaskId,
+        #[source]
+        source: crewdeck_git::Error,
+    },
+    #[error("session {session_id}: agent error")]
+    Agent {
+        session_id: AgentSessionId,
+        #[source]
+        source: crewdeck_acp::Error,
+    },
+    #[error(transparent)]
+    Store(#[from] crewdeck_store::Error),
+    #[error(transparent)]
+    Inbox(#[from] crewdeck_inbox::Error),
+    #[error(transparent)]
+    Mcp(#[from] crewdeck_mcp::Error),
+    #[error("task {task_id} already has open session {session_id}; use recover instead")]
+    TaskHasOpenSession {
+        task_id: TaskId,
+        session_id: AgentSessionId,
+    },
+    #[error("task {task_id} is already {state}; it cannot get a new crew session")]
+    TaskFinished { task_id: TaskId, state: TaskState },
+    #[error("task {0} not found")]
+    UnknownTask(TaskId),
+    #[error("session {0} not found")]
+    UnknownSession(AgentSessionId),
+    #[error("session {0} is not live")]
+    SessionNotLive(AgentSessionId),
+    #[error("session {0} is already starting")]
+    SessionStarting(AgentSessionId),
+    #[error("the crew supervisor is shutting down")]
+    ShuttingDown,
+    #[error("session {0} is closed")]
+    SessionClosed(AgentSessionId),
+    #[error("session {session_id} belongs to agent {agent}, not this runtime")]
+    WrongAgent {
+        session_id: AgentSessionId,
+        agent: AgentKind,
+    },
+    #[error("session {session_id} worktree mismatch: stored {stored}, found {found}")]
+    WorktreeMismatch {
+        session_id: AgentSessionId,
+        stored: String,
+        found: String,
+    },
+    #[error("a blocking task failed to join")]
+    Join(#[from] tokio::task::JoinError),
+}

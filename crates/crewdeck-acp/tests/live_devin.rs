@@ -34,6 +34,7 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
             mode: None,
             permissions,
             credentials: crewdeck_acp::Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
         })
         .await
         .unwrap();

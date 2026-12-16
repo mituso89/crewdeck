@@ -44,12 +44,20 @@ impl Reader {
         queries::cards(&self.conn, task_id)
     }
 
+    pub fn open_decisions(&self, task_id: TaskId) -> Result<Vec<Card>> {
+        queries::open_decisions(&self.conn, task_id)
+    }
+
     pub fn session(&self, id: AgentSessionId) -> Result<Option<AgentSession>> {
         queries::session(&self.conn, id)
     }
 
     pub fn sessions(&self, task_id: TaskId) -> Result<Vec<AgentSession>> {
         queries::sessions(&self.conn, task_id)
+    }
+
+    pub fn open_sessions(&self) -> Result<Vec<AgentSession>> {
+        queries::open_sessions(&self.conn)
     }
 
     pub fn oldest_unacknowledged_inbox_message(
@@ -64,6 +72,10 @@ impl Reader {
         recipient: &InboxRecipient,
     ) -> Result<Vec<InboxMessage>> {
         queries::unacknowledged_inbox_messages(&self.conn, recipient)
+    }
+
+    pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
+        queries::has_acknowledged_inbox_message(&self.conn, recipient)
     }
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {

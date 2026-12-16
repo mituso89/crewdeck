@@ -11,6 +11,10 @@ publish = false
 [workspace.dependencies]
 agent-client-protocol = { version = "5.9", features = ["process", "unstable_end_turn_token_usage"] }
 axum = "0.8.9"
+crewdeck-acp = { path = "crates/crewdeck-acp" }
+crewdeck-git = { path = "crates/crewdeck-git" }
+crewdeck-inbox = { path = "crates/crewdeck-inbox" }
+crewdeck-mcp = { path = "crates/crewdeck-mcp" }
 crewdeck-store = { path = "crates/crewdeck-store" }
 crewdeck-types = { path = "crates/crewdeck-types" }
 getrandom = "0.4.3"

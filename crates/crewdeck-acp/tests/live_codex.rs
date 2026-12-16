@@ -58,6 +58,7 @@ async fn live_codex_prompt_returns_end_turn_and_token_usage() {
             mode: None,
             permissions,
             credentials: Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
         })
         .await
         .unwrap();
@@ -96,6 +97,7 @@ async fn live_codex_workspace_write_sandbox_blocks_an_outside_workspace_write() 
             mode: Some("workspace-write".to_owned()),
             permissions,
             credentials: Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
         })
         .await
         .unwrap();
@@ -139,6 +141,7 @@ async fn live_codex_default_mode_writes_a_workspace_file_only_after_approval() {
             mode: None,
             permissions,
             credentials: Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
         })
         .await
         .unwrap();

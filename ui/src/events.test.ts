@@ -51,6 +51,18 @@ describe("eventWords", () => {
     expect(
       eventWords(event({ type: "sessionSettingsChanged", sessionId: "s", model: "opus" })),
     ).toBe("Switched to opus");
+    expect(
+      eventWords(event({ type: "decisionExpired", cardId: "c", reason: "withdrawn" })),
+    ).toBe("Card expired");
+    expect(
+      eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "dead", to: "active" })),
+    ).toBe("Agent resumed");
+    expect(
+      eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "active", to: "dead" })),
+    ).toBe("Agent stopped");
+    expect(
+      eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "active", to: "closed" })),
+    ).toBe("Agent left");
   });
 });
 

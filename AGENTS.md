@@ -16,6 +16,7 @@ Do not open Infinitary's source to write crewdeck code.
 - `crates/crewdeck-acp`: ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles, and a scripted fake ACP agent binary for tests.
 - `crates/crewdeck-git`: task git worktrees, ownership markers, local landing, discard, and kept refs through the system `git` CLI.
 - `crates/crewdeck-inbox`: durable inbox service and the timer driver.
+- `crates/crewdeck-crew`: the crew supervisor: spawn, steer, interrupt, resume, permissions, and shutdown.
 - `crates/crewdeck-app`: the Tauri 2 desktop app (binary `crewdeck`).
 - `crates/xtask`: repo tooling, run as `cargo xtask <command>`.
 - `ui/`: the React/TypeScript UI (Vite).
@@ -50,7 +51,7 @@ Stop any process started for a check by its own PID, never by a name pattern.
 
 - One writer: every write goes through `Writer` (one thread owns the write connection). Never write with another connection.
 - Every task change appends a `TaskEvent` in the same transaction. `task_events` is append-only.
-- Task state changes must pass `TaskState::can_transition_to`.
+- Task and session state changes must pass `TaskState::can_transition_to` and `SessionState::can_transition_to`.
 - Migrations are forward-only: add `crates/crewdeck-store/migrations/NNNN_name.sql` and list it in `MIGRATIONS`. Never edit a shipped migration.
 - Reads use `Store::reader()` connections; they are blocking, so call them off the async runtime in async code.
 - Card bodies are untrusted agent HTML: store and pass them as text, never parse or render them outside a sandboxed frame.

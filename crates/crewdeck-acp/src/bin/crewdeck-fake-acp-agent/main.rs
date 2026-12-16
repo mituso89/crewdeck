@@ -17,10 +17,11 @@ struct State {
 
 type Shared = Arc<tokio::sync::Mutex<State>>;
 type Log = Arc<Mutex<std::fs::File>>;
+type Outgoing = mpsc::UnboundedSender<(Value, Option<oneshot::Sender<()>>)>;
 
 struct TurnDrive {
     shared: Shared,
-    outgoing: mpsc::UnboundedSender<Value>,
+    outgoing: Outgoing,
     cancel_rx: broadcast::Receiver<()>,
     log: Log,
 }
@@ -57,7 +58,7 @@ async fn main() -> FakeResult<()> {
     let mut log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path)?;
+        .open(&log_path)?;
     let argv: Vec<String> = std::env::args().collect();
     let config = argv
         .windows(2)
@@ -92,13 +93,17 @@ async fn main() -> FakeResult<()> {
         permission_replies: HashMap::new(),
         steer_waiter: None,
     }));
-    let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel::<Value>();
+    let (outgoing, mut outgoing_rx) =
+        mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
-        while let Some(message) = outgoing_rx.recv().await {
+        while let Some((message, flushed)) = outgoing_rx.recv().await {
             let line = serde_json::to_string(&message)?;
             stdout.write_all(format!("{line}\n").as_bytes()).await?;
             stdout.flush().await?;
+            if let Some(flushed) = flushed {
+                let _ = flushed.send(());
+            }
         }
         Ok::<(), FakeError>(())
     });
@@ -128,6 +133,12 @@ async fn main() -> FakeResult<()> {
                 if script.pointer("/initialize/exit").and_then(Value::as_bool) == Some(true) {
                     append_log(&log, &json!({"type":"exit"}))?;
                     std::process::exit(2);
+                }
+                if let Some(ms) = script
+                    .pointer("/initialize/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
                 if let Some(id) = message.get("id") {
                     send(&outgoing, initialize_response(id, &script));
@@ -159,6 +170,19 @@ async fn main() -> FakeResult<()> {
                     shared.lock().await.session_id = loaded_session.clone();
                     if let Some(error) = script.pointer("/sessionLoad/error") {
                         send(&outgoing, error_message(id, error));
+                    } else if script
+                        .pointer("/sessionLoad/requirePrompt")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                        && !was_prompted(&log_path, &loaded_session)?
+                    {
+                        send(
+                            &outgoing,
+                            error_message(
+                                id,
+                                &json!({"code":-32016,"message":"Session not found"}),
+                            ),
+                        );
                     } else {
                         if let Some(updates) = script
                             .pointer("/sessionLoad/updates")
@@ -229,6 +253,17 @@ async fn main() -> FakeResult<()> {
     Ok(())
 }
 
+fn was_prompted(log_path: &str, session_id: &str) -> FakeResult<bool> {
+    Ok(std::fs::read_to_string(log_path)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| {
+            entry["type"] == "received"
+                && entry["message"]["method"] == "session/prompt"
+                && entry["message"]["params"]["sessionId"] == session_id
+        }))
+}
+
 fn initialize_response(id: &Value, script: &Value) -> Value {
     let init = script
         .get("initialize")
@@ -249,7 +284,7 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
             "agentCapabilities": {
                 "loadSession": load_session,
                 "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
-                "mcpCapabilities": {"http":false,"sse":false},
+                "mcpCapabilities": {"http":init.get("mcpHttp").and_then(Value::as_bool).unwrap_or(true),"sse":false},
                 "sessionCapabilities": session_capabilities,
             },
             "authMethods": init.get("authMethods").cloned().unwrap_or_else(|| json!([])),
@@ -282,7 +317,7 @@ async fn route_response(shared: &Shared, log: &Log, message: &Value) -> std::io:
 async fn start_prompt(
     id: Value,
     shared: Shared,
-    outgoing: mpsc::UnboundedSender<Value>,
+    outgoing: Outgoing,
     cancel_rx: broadcast::Receiver<()>,
     log: Log,
 ) {
@@ -410,12 +445,26 @@ async fn run_turn(
         .cloned()
         .unwrap_or_else(|| json!({"stopReason":"cancelled","usage":null}));
     let error = turn.get("error").cloned();
-    for id in response_ids {
+    append_log(&log, &json!({"type":"turnEnd","index":index}))?;
+    let exit_after = turn
+        .get("exitAfterResponse")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let count = response_ids.len();
+    for (position, id) in response_ids.into_iter().enumerate() {
         let message = match &error {
             Some(error) => error_message(&id, error),
             None => result_message(&id, &response),
         };
-        send(&outgoing, message);
+        if exit_after && position + 1 == count {
+            send_and_wait(&outgoing, message).await;
+        } else {
+            send(&outgoing, message);
+        }
+    }
+    if exit_after {
+        append_log(&log, &json!({"type":"exit"}))?;
+        std::process::exit(2);
     }
     Ok(())
 }
@@ -455,8 +504,15 @@ fn error_message(id: &Value, error: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":error})
 }
 
-fn send(outgoing: &mpsc::UnboundedSender<Value>, message: Value) {
-    let _ = outgoing.send(message);
+fn send(outgoing: &Outgoing, message: Value) {
+    let _ = outgoing.send((message, None));
+}
+
+async fn send_and_wait(outgoing: &Outgoing, message: Value) {
+    let (tx, rx) = oneshot::channel();
+    if outgoing.send((message, Some(tx))).is_ok() {
+        let _ = rx.await;
+    }
 }
 
 async fn run_reported(result: impl Future<Output = std::io::Result<()>> + Send) {

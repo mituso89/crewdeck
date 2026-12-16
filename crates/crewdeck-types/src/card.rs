@@ -25,6 +25,7 @@ pub enum CardShape {
     Decision {
         options: Vec<DecisionOption>,
         answer: Option<String>,
+        expired_at_ms: Option<i64>,
     },
     Note,
 }

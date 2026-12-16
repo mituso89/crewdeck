@@ -3,11 +3,11 @@ use std::sync::Arc;
 use std::thread;
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, Clock, FiredTimer,
-    InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, Clock, DecisionOption,
+    FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId,
+    SessionState, Task, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{Error, Result, queries};
@@ -23,11 +23,13 @@ enum Message {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAgentSession {
+    pub id: AgentSessionId,
     pub task_id: TaskId,
     pub agent: AgentKind,
     pub model: String,
     pub mode: Option<String>,
     pub acp_session_id: String,
+    pub worktree_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +38,7 @@ pub struct Writer {
     clock: Arc<dyn Clock>,
     timers_version: watch::Sender<u64>,
     inbox_version: watch::Sender<u64>,
+    cards_version: watch::Sender<u64>,
 }
 
 impl Writer {
@@ -44,6 +47,7 @@ impl Writer {
         clock: Arc<dyn Clock>,
         timers_version: watch::Sender<u64>,
         inbox_version: watch::Sender<u64>,
+        cards_version: watch::Sender<u64>,
     ) -> Result<Self> {
         let (queue, mut inbox) = mpsc::channel::<Message>(QUEUE_DEPTH);
         thread::Builder::new()
@@ -66,6 +70,7 @@ impl Writer {
             clock,
             timers_version,
             inbox_version,
+            cards_version,
         })
     }
 
@@ -201,27 +206,8 @@ impl Writer {
         to: TaskState,
         reason: Option<String>,
     ) -> Result<Task> {
-        self.write(move |tx, now| {
-            let mut task = queries::require_task(tx, task_id)?;
-            let from = task.state;
-            if !from.can_transition_to(to) {
-                return Err(Error::InvalidTransition { task_id, from, to });
-            }
-            tx.execute(
-                "UPDATE tasks SET state = ?1, updated_at_ms = ?2 WHERE id = ?3",
-                params![to.as_str(), now, task_id.to_string()],
-            )?;
-            queries::append_event(
-                tx,
-                task_id,
-                now,
-                TaskEventKind::StateChanged { from, to, reason },
-            )?;
-            task.state = to;
-            task.updated_at_ms = now;
-            Ok(task)
-        })
-        .await
+        self.write(move |tx, now| transition_task_in_tx(tx, task_id, to, reason, now))
+            .await
     }
 
     pub async fn emit_card(
@@ -233,64 +219,151 @@ impl Writer {
     ) -> Result<Card> {
         let title = required("card title", title.into())?;
         let body_html = body_html.into();
-        let (kind, options) = match &shape {
-            CardShape::Note => ("note", None),
-            CardShape::Decision { options, answer } => {
-                if answer.is_some() {
-                    return Err(Error::Invalid(
-                        "a new decision card cannot carry an answer".to_owned(),
-                    ));
-                }
-                if options.is_empty() {
-                    return Err(Error::Invalid(
-                        "a decision card needs at least one option".to_owned(),
-                    ));
-                }
-                let mut seen = HashSet::new();
-                for option in options {
-                    check_required("option id", &option.id)?;
-                    check_required("option label", &option.label)?;
-                    if !seen.insert(option.id.as_str()) {
-                        return Err(Error::Invalid(format!("duplicate option id {}", option.id)));
-                    }
-                }
-                if options.iter().filter(|option| option.recommended).count() > 1 {
-                    return Err(Error::Invalid(
-                        "a decision card can recommend at most one option".to_owned(),
-                    ));
-                }
-                let json =
-                    serde_json::to_string(options).map_err(|e| Error::Invalid(e.to_string()))?;
-                ("decision", Some(json))
-            }
+        let (kind, options) = validate_card_shape(&shape)?;
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                queries::require_task(tx, task_id)?;
+                insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id,
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                    },
+                    now,
+                )
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn post_session_card(
+        &self,
+        session_id: AgentSessionId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+    ) -> Result<(Card, InboxMessage)> {
+        let title = required("card title", title.into())?;
+        let body_html = body_html.into();
+        let (kind, options) = validate_card_shape(&shape)?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                insert_session_card_in_tx(
+                    tx,
+                    session_id,
+                    SessionCardDraft {
+                        id: CardId::new(),
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                    },
+                    now,
+                    |card_id| InboxMessageBody::CardPosted {
+                        session_id,
+                        card_id,
+                    },
+                )
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn request_permission_card(
+        &self,
+        session_id: AgentSessionId,
+        card_id: CardId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        options: Vec<DecisionOption>,
+    ) -> Result<(Card, InboxMessage)> {
+        let title = required("card title", title.into())?;
+        let body_html = body_html.into();
+        let shape = CardShape::Decision {
+            options,
+            answer: None,
+            expired_at_ms: None,
         };
-        self.write(move |tx, now| {
-            queries::require_task(tx, task_id)?;
-            let card = Card {
-                id: CardId::new(),
-                task_id,
-                title,
-                body_html,
-                shape,
-                created_at_ms: now,
-                resolved_at_ms: None,
-            };
-            tx.execute(
-                "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
-                params![
-                    card.id.to_string(),
-                    card.task_id.to_string(),
-                    card.title,
-                    card.body_html,
-                    kind,
-                    options,
-                    card.created_at_ms
-                ],
-            )?;
-            queries::append_event(tx, task_id, now, TaskEventKind::CardEmitted { card_id: card.id })?;
-            Ok(card)
-        })
+        let (kind, options) = validate_card_shape(&shape)?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                insert_session_card_in_tx(
+                    tx,
+                    session_id,
+                    SessionCardDraft {
+                        id: card_id,
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                    },
+                    now,
+                    |card_id| InboxMessageBody::PermissionRequested {
+                        session_id,
+                        card_id,
+                    },
+                )
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn report_session_status(
+        &self,
+        session_id: AgentSessionId,
+        to: TaskState,
+        reason: String,
+    ) -> Result<(Task, InboxMessage)> {
+        let reason = required("status reason", reason)?;
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let session = require_live_session(tx, session_id)?;
+                let current = queries::require_task(tx, session.task_id)?;
+                let task = if current.state == to {
+                    current
+                } else {
+                    transition_task_in_tx(tx, session.task_id, to, Some(reason.clone()), now)?
+                };
+                let message = queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::FirstMate,
+                    InboxMessageBody::StatusReported {
+                        session_id,
+                        state: to,
+                        reason,
+                    },
+                    now,
+                )?;
+                Ok((task, message))
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
         .await
     }
 
@@ -302,85 +375,177 @@ impl Writer {
     ) -> Result<Card> {
         let option_id = option_id.into();
         let note = note.filter(|note| !note.trim().is_empty());
-        self.write(move |tx, now| {
-            let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
-                kind: "card",
-                id: card_id.to_string(),
-            })?;
-            let CardShape::Decision { options, answer } = &mut card.shape else {
-                return Err(Error::Invalid(format!(
-                    "card {card_id} is a note, not a decision"
-                )));
-            };
-            if answer.is_some() {
-                return Err(Error::Invalid(format!(
-                    "card {card_id} is already answered"
-                )));
-            }
-            let Some(label) = options
-                .iter()
-                .find(|option| option.id == option_id)
-                .map(|option| option.label.clone())
-            else {
-                return Err(Error::Invalid(format!(
-                    "card {card_id} has no option {option_id}"
-                )));
-            };
-            tx.execute(
-                "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
-                params![option_id, now, card_id.to_string()],
-            )?;
-            *answer = Some(option_id.clone());
-            card.resolved_at_ms = Some(now);
-            queries::append_event(
-                tx,
-                card.task_id,
-                now,
-                TaskEventKind::DecisionAnswered {
-                    card_id,
-                    option_id,
-                    label,
-                    note,
-                },
-            )?;
-            resume_when_clear(tx, card.task_id, now)?;
-            Ok(card)
-        })
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+                    kind: "card",
+                    id: card_id.to_string(),
+                })?;
+                let CardShape::Decision {
+                    options,
+                    answer,
+                    expired_at_ms,
+                } = &mut card.shape
+                else {
+                    return Err(Error::Invalid(format!(
+                        "card {card_id} is a note, not a decision"
+                    )));
+                };
+                if answer.is_some() {
+                    return Err(Error::Invalid(format!(
+                        "card {card_id} is already answered"
+                    )));
+                }
+                if expired_at_ms.is_some() {
+                    return Err(Error::CardExpired(card_id));
+                }
+                let Some(label) = options
+                    .iter()
+                    .find(|option| option.id == option_id)
+                    .map(|option| option.label.clone())
+                else {
+                    return Err(Error::Invalid(format!(
+                        "card {card_id} has no option {option_id}"
+                    )));
+                };
+                tx.execute(
+                    "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
+                    params![option_id, now, card_id.to_string()],
+                )?;
+                *answer = Some(option_id.clone());
+                card.resolved_at_ms = Some(now);
+                queries::append_event(
+                    tx,
+                    card.task_id,
+                    now,
+                    TaskEventKind::DecisionAnswered {
+                        card_id,
+                        option_id,
+                        label,
+                        note,
+                    },
+                )?;
+                resume_when_clear(tx, card.task_id, now)?;
+                Ok(card)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+            },
+        )
         .await
     }
 
     pub async fn acknowledge_note(&self, card_id: CardId) -> Result<Card> {
-        self.write(move |tx, now| {
-            let card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
-                kind: "card",
-                id: card_id.to_string(),
-            })?;
-            if !matches!(card.shape, CardShape::Note) {
-                return Err(Error::Invalid(format!(
-                    "card {card_id} is a decision, not a note"
-                )));
-            }
-            if card.resolved_at_ms.is_some() {
-                return Err(Error::Invalid(format!(
-                    "card {card_id} is already resolved"
-                )));
-            }
-            tx.execute(
-                "UPDATE cards SET resolved_at_ms = ?1 WHERE id = ?2",
-                params![now, card_id.to_string()],
-            )?;
-            queries::append_event(
-                tx,
-                card.task_id,
-                now,
-                TaskEventKind::NoteAcknowledged { card_id },
-            )?;
-            resume_when_clear(tx, card.task_id, now)?;
-            Ok(Card {
-                resolved_at_ms: Some(now),
-                ..card
-            })
-        })
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+                    kind: "card",
+                    id: card_id.to_string(),
+                })?;
+                if !matches!(card.shape, CardShape::Note) {
+                    return Err(Error::Invalid(format!(
+                        "card {card_id} is a decision, not a note"
+                    )));
+                }
+                if card.resolved_at_ms.is_some() {
+                    return Err(Error::Invalid(format!(
+                        "card {card_id} is already resolved"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE cards SET resolved_at_ms = ?1 WHERE id = ?2",
+                    params![now, card_id.to_string()],
+                )?;
+                queries::append_event(
+                    tx,
+                    card.task_id,
+                    now,
+                    TaskEventKind::NoteAcknowledged { card_id },
+                )?;
+                resume_when_clear(tx, card.task_id, now)?;
+                Ok(Card {
+                    resolved_at_ms: Some(now),
+                    ..card
+                })
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn expire_decision(&self, card_id: CardId, reason: String) -> Result<Card> {
+        let reason = required("expiry reason", reason)?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        let (card, _) = self
+            .write_with_hook(
+                move |tx, now| expire_decision_in_tx(tx, card_id, &reason, now),
+                move |(_, expired)| {
+                    if *expired {
+                        cards_version.send_modify(|version| *version += 1);
+                        inbox_version.send_modify(|version| *version += 1);
+                    }
+                },
+            )
+            .await?;
+        Ok(card)
+    }
+
+    pub async fn expire_session_permission_cards(
+        &self,
+        session_id: AgentSessionId,
+        reason: String,
+    ) -> Result<Vec<Card>> {
+        let reason = required("expiry reason", reason)?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                queries::require_agent_session(tx, session_id)?;
+                let card_ids = {
+                    let mut statement = tx.prepare(
+                        "SELECT DISTINCT cards.id FROM cards
+                         JOIN inbox_messages
+                           ON json_extract(inbox_messages.body, '$.cardId') = cards.id
+                         WHERE inbox_messages.recipient_kind = 'first_mate'
+                           AND json_extract(inbox_messages.body, '$.type') = 'permissionRequested'
+                           AND json_extract(inbox_messages.body, '$.sessionId') = ?1
+                           AND cards.kind = 'decision'
+                           AND cards.answer IS NULL
+                           AND cards.expired_at_ms IS NULL
+                         ORDER BY cards.created_at_ms, cards.id",
+                    )?;
+                    let rows = statement
+                        .query_map([session_id.to_string()], |row| row.get::<_, String>(0))?;
+                    let mut ids = Vec::new();
+                    for row in rows {
+                        let id = row?;
+                        ids.push(id.parse::<CardId>().map_err(|error| {
+                            Error::Corrupt(format!("permission card id {id}: {error}"))
+                        })?);
+                    }
+                    ids
+                };
+                let mut expired = Vec::with_capacity(card_ids.len());
+                for card_id in card_ids {
+                    let (card, changed) = expire_decision_in_tx(tx, card_id, &reason, now)?;
+                    if changed {
+                        expired.push(card);
+                    }
+                }
+                Ok(expired)
+            },
+            move |expired| {
+                if !expired.is_empty() {
+                    cards_version.send_modify(|version| *version += 1);
+                    inbox_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
         .await
     }
 
@@ -390,18 +555,35 @@ impl Writer {
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         self.write(move |tx, now| {
             queries::require_task(tx, new.task_id)?;
+            if let Some(existing) = tx
+                .query_row(
+                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
+                    [new.task_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                return Err(Error::OpenSessionExists {
+                    task_id: new.task_id,
+                    session_id: existing.parse().map_err(|error| {
+                        Error::Corrupt(format!("open session id: {error}"))
+                    })?,
+                });
+            }
             let session = AgentSession {
-                id: AgentSessionId::new(),
+                id: new.id,
                 task_id: new.task_id,
                 agent: new.agent,
                 model,
                 mode,
                 acp_session_id,
+                worktree_path: new.worktree_path,
+                state: SessionState::Active,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8)",
                 params![
                     session.id.to_string(),
                     session.task_id.to_string(),
@@ -409,6 +591,7 @@ impl Writer {
                     session.model,
                     session.mode,
                     session.acp_session_id,
+                    session.worktree_path,
                     session.created_at_ms
                 ],
             )?;
@@ -457,6 +640,90 @@ impl Writer {
             )?;
             Ok(session)
         })
+        .await
+    }
+
+    pub async fn replace_acp_session(
+        &self,
+        session_id: AgentSessionId,
+        acp_session_id: impl Into<String>,
+    ) -> Result<AgentSession> {
+        let acp_session_id = required("ACP session id", acp_session_id.into())?;
+        self.write(move |tx, now| {
+            let mut session = queries::require_agent_session(tx, session_id)?;
+            if session.state == SessionState::Closed {
+                return Err(Error::Invalid(format!("session {session_id} is closed")));
+            }
+            tx.execute(
+                "UPDATE agent_sessions SET acp_session_id = ?1 WHERE id = ?2",
+                params![acp_session_id, session_id.to_string()],
+            )?;
+            session.acp_session_id = acp_session_id;
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::SessionRecorded { session_id },
+            )?;
+            Ok(session)
+        })
+        .await
+    }
+
+    pub async fn set_session_state(
+        &self,
+        session_id: AgentSessionId,
+        to: SessionState,
+        reason: Option<String>,
+    ) -> Result<AgentSession> {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut session = queries::require_agent_session(tx, session_id)?;
+                let from = session.state;
+                if from == to {
+                    return Ok(session);
+                }
+                if !from.can_transition_to(to) {
+                    return Err(Error::Invalid(format!(
+                        "session {session_id}: transition {from} -> {to} is not allowed"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
+                    params![to.as_str(), session_id.to_string()],
+                )?;
+                queries::append_event(
+                    tx,
+                    session.task_id,
+                    now,
+                    TaskEventKind::SessionStateChanged {
+                        session_id,
+                        from,
+                        to,
+                        reason: reason.clone(),
+                    },
+                )?;
+                session.state = to;
+                if to == SessionState::Dead {
+                    queries::insert_inbox_message(
+                        tx,
+                        &InboxRecipient::FirstMate,
+                        InboxMessageBody::SessionDied {
+                            session_id,
+                            reason: reason.unwrap_or_else(|| "the agent stopped".to_owned()),
+                        },
+                        now,
+                    )?;
+                }
+                Ok(session)
+            },
+            move |session| {
+                if session.state == SessionState::Dead {
+                    inbox_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
         .await
     }
 
@@ -614,6 +881,210 @@ impl Writer {
         )
         .await
     }
+}
+
+fn transition_task_in_tx(
+    tx: &Transaction<'_>,
+    task_id: TaskId,
+    to: TaskState,
+    reason: Option<String>,
+    now: i64,
+) -> Result<Task> {
+    let mut task = queries::require_task(tx, task_id)?;
+    let from = task.state;
+    if !from.can_transition_to(to) {
+        return Err(Error::InvalidTransition { task_id, from, to });
+    }
+    tx.execute(
+        "UPDATE tasks SET state = ?1, updated_at_ms = ?2 WHERE id = ?3",
+        params![to.as_str(), now, task_id.to_string()],
+    )?;
+    queries::append_event(
+        tx,
+        task_id,
+        now,
+        TaskEventKind::StateChanged { from, to, reason },
+    )?;
+    task.state = to;
+    task.updated_at_ms = now;
+    Ok(task)
+}
+
+fn expire_decision_in_tx(
+    tx: &Transaction<'_>,
+    card_id: CardId,
+    reason: &str,
+    now: i64,
+) -> Result<(Card, bool)> {
+    let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+        kind: "card",
+        id: card_id.to_string(),
+    })?;
+    let CardShape::Decision {
+        answer,
+        expired_at_ms,
+        ..
+    } = &mut card.shape
+    else {
+        return Err(Error::Invalid(format!(
+            "card {card_id} is a note, not a decision"
+        )));
+    };
+    if answer.is_some() || expired_at_ms.is_some() {
+        return Ok((card, false));
+    }
+    tx.execute(
+        "UPDATE cards SET expired_at_ms = ?1, resolved_at_ms = ?1 WHERE id = ?2",
+        params![now, card_id.to_string()],
+    )?;
+    *expired_at_ms = Some(now);
+    card.resolved_at_ms = Some(now);
+    queries::append_event(
+        tx,
+        card.task_id,
+        now,
+        TaskEventKind::DecisionExpired {
+            card_id,
+            reason: reason.to_owned(),
+        },
+    )?;
+    tx.execute(
+        "UPDATE inbox_messages SET acknowledged_at_ms = ?1
+         WHERE recipient_kind = 'first_mate'
+           AND acknowledged_at_ms IS NULL
+           AND json_extract(body, '$.type') = 'permissionRequested'
+           AND json_extract(body, '$.cardId') = ?2",
+        params![now, card_id.to_string()],
+    )?;
+    Ok((card, true))
+}
+
+struct SessionCardDraft {
+    id: CardId,
+    title: String,
+    body_html: String,
+    shape: CardShape,
+    kind: &'static str,
+    options: Option<String>,
+}
+
+fn insert_session_card_in_tx(
+    tx: &Transaction<'_>,
+    session_id: AgentSessionId,
+    draft: SessionCardDraft,
+    now: i64,
+    message_body: impl FnOnce(CardId) -> InboxMessageBody,
+) -> Result<(Card, InboxMessage)> {
+    let session = require_live_session(tx, session_id)?;
+    let card = insert_card(
+        tx,
+        CardDraft {
+            id: draft.id,
+            task_id: session.task_id,
+            title: draft.title,
+            body_html: draft.body_html,
+            shape: draft.shape,
+            kind: draft.kind,
+            options: draft.options,
+        },
+        now,
+    )?;
+    let message =
+        queries::insert_inbox_message(tx, &InboxRecipient::FirstMate, message_body(card.id), now)?;
+    Ok((card, message))
+}
+
+fn validate_card_shape(shape: &CardShape) -> Result<(&'static str, Option<String>)> {
+    match shape {
+        CardShape::Note => Ok(("note", None)),
+        CardShape::Decision {
+            options,
+            answer,
+            expired_at_ms,
+        } => {
+            if expired_at_ms.is_some() {
+                return Err(Error::Invalid(
+                    "a new decision card cannot carry an expiry".to_owned(),
+                ));
+            }
+            if answer.is_some() {
+                return Err(Error::Invalid(
+                    "a new decision card cannot carry an answer".to_owned(),
+                ));
+            }
+            if options.is_empty() {
+                return Err(Error::Invalid(
+                    "a decision card needs at least one option".to_owned(),
+                ));
+            }
+            let mut seen = HashSet::new();
+            for option in options {
+                check_required("option id", &option.id)?;
+                check_required("option label", &option.label)?;
+                if !seen.insert(option.id.as_str()) {
+                    return Err(Error::Invalid(format!("duplicate option id {}", option.id)));
+                }
+            }
+            if options.iter().filter(|option| option.recommended).count() > 1 {
+                return Err(Error::Invalid(
+                    "a decision card can recommend at most one option".to_owned(),
+                ));
+            }
+            let json = serde_json::to_string(options).map_err(|e| Error::Invalid(e.to_string()))?;
+            Ok(("decision", Some(json)))
+        }
+    }
+}
+
+struct CardDraft {
+    id: CardId,
+    task_id: TaskId,
+    title: String,
+    body_html: String,
+    shape: CardShape,
+    kind: &'static str,
+    options: Option<String>,
+}
+
+fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {
+    let task_id = draft.task_id;
+    let card = Card {
+        id: draft.id,
+        task_id,
+        title: draft.title,
+        body_html: draft.body_html,
+        shape: draft.shape,
+        created_at_ms: now,
+        resolved_at_ms: None,
+    };
+    tx.execute(
+        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+        params![
+            card.id.to_string(),
+            card.task_id.to_string(),
+            card.title,
+            card.body_html,
+            draft.kind,
+            draft.options,
+            card.created_at_ms
+        ],
+    )?;
+    queries::append_event(
+        tx,
+        task_id,
+        now,
+        TaskEventKind::CardEmitted { card_id: card.id },
+    )?;
+    Ok(card)
+}
+
+fn require_live_session(tx: &Transaction<'_>, session_id: AgentSessionId) -> Result<AgentSession> {
+    let session = queries::require_agent_session(tx, session_id)?;
+    if session.state == SessionState::Closed {
+        return Err(Error::Invalid(format!("session {session_id} is closed")));
+    }
+    Ok(session)
 }
 
 fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Result<()> {

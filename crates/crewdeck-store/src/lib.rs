@@ -29,6 +29,7 @@ pub struct Store {
     clock: Arc<dyn Clock>,
     timers_version: watch::Sender<u64>,
     inbox_version: watch::Sender<u64>,
+    cards_version: watch::Sender<u64>,
     closed: AtomicBool,
 }
 
@@ -47,6 +48,7 @@ impl Store {
         migrations::apply(&mut conn)?;
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
+        let (cards_version, _) = watch::channel(0);
         Ok(Self {
             path,
             writer: Writer::spawn(
@@ -54,10 +56,12 @@ impl Store {
                 Arc::clone(&clock),
                 timers_version.clone(),
                 inbox_version.clone(),
+                cards_version.clone(),
             )?,
             clock,
             timers_version,
             inbox_version,
+            cards_version,
             closed: AtomicBool::new(false),
         })
     }
@@ -79,6 +83,10 @@ impl Store {
         self.inbox_version.subscribe()
     }
 
+    pub fn subscribe_cards(&self) -> watch::Receiver<u64> {
+        self.cards_version.subscribe()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
@@ -97,6 +105,7 @@ impl Store {
         self.writer.stop().await;
         self.inbox_version.send_modify(|version| *version += 1);
         self.timers_version.send_modify(|version| *version += 1);
+        self.cards_version.send_modify(|version| *version += 1);
     }
 }
 

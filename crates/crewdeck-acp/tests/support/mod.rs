@@ -69,6 +69,7 @@ impl FakeFixture {
             mode: None,
             permissions,
             credentials: Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
         }
     }
 

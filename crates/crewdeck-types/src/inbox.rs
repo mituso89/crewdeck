@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSessionId, InboxMessageId, TimerId};
+use crate::{AgentSessionId, CardId, InboxMessageId, TaskState, TimerId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +42,23 @@ pub enum InboxMessageBody {
     TimerFired {
         timer_id: TimerId,
         payload: String,
+    },
+    CardPosted {
+        session_id: AgentSessionId,
+        card_id: CardId,
+    },
+    StatusReported {
+        session_id: AgentSessionId,
+        state: TaskState,
+        reason: String,
+    },
+    PermissionRequested {
+        session_id: AgentSessionId,
+        card_id: CardId,
+    },
+    SessionDied {
+        session_id: AgentSessionId,
+        reason: String,
     },
 }
 

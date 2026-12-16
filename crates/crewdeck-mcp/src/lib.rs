@@ -12,7 +12,7 @@ use axum::http::{Request, Response, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use crewdeck_store::Store;
-use crewdeck_types::TaskId;
+use crewdeck_types::{AgentSessionId, TaskId};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -114,11 +114,13 @@ impl fmt::Debug for SessionKey {
 pub(crate) struct Caller {
     pub(crate) grant: GrantId,
     pub(crate) task_id: TaskId,
+    pub(crate) session_id: Option<AgentSessionId>,
 }
 
 pub struct SessionGrant {
     pub id: GrantId,
     pub task_id: TaskId,
+    pub session_id: Option<AgentSessionId>,
     pub url: String,
     key: SessionKey,
 }
@@ -143,6 +145,7 @@ impl fmt::Debug for SessionGrant {
         f.debug_struct("SessionGrant")
             .field("id", &self.id)
             .field("task_id", &self.task_id)
+            .field("session_id", &self.session_id)
             .field("url", &self.url)
             .field("key", &self.key)
             .finish()
@@ -238,6 +241,22 @@ impl McpServer {
     }
 
     pub async fn register(&self, task_id: TaskId) -> Result<SessionGrant> {
+        self.register_bound(task_id, None).await
+    }
+
+    pub async fn register_session(
+        &self,
+        task_id: TaskId,
+        session_id: AgentSessionId,
+    ) -> Result<SessionGrant> {
+        self.register_bound(task_id, Some(session_id)).await
+    }
+
+    async fn register_bound(
+        &self,
+        task_id: TaskId,
+        session_id: Option<AgentSessionId>,
+    ) -> Result<SessionGrant> {
         let store = Arc::clone(&self.store);
         let exists = tokio::task::spawn_blocking(move || store.reader()?.task(task_id))
             .await
@@ -248,10 +267,18 @@ impl McpServer {
         }
         let key = SessionKey::mint()?;
         let grant = GrantId::new();
-        self.registry.insert(&key, Caller { grant, task_id });
+        self.registry.insert(
+            &key,
+            Caller {
+                grant,
+                task_id,
+                session_id,
+            },
+        );
         Ok(SessionGrant {
             id: grant,
             task_id,
+            session_id,
             url: self.url(),
             key,
         })

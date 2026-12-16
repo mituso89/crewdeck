@@ -202,6 +202,7 @@ pub async fn seed_demo(writer: &Writer) -> Result<TaskId, StoreError> {
                     },
                 ],
                 answer: None,
+                expired_at_ms: None,
             },
         )
         .await?;
@@ -241,6 +242,7 @@ pub async fn demo_arrival(store: &Arc<Store>, task_id: TaskId) -> Result<i64, Co
                     },
                 ],
                 answer: None,
+                expired_at_ms: None,
             },
         )
         .await

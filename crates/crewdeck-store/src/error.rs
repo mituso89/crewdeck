@@ -1,4 +1,4 @@
-use crewdeck_types::{TaskId, TaskState};
+use crewdeck_types::{AgentSessionId, CardId, TaskId, TaskState};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -16,6 +16,13 @@ pub enum Error {
         from: TaskState,
         to: TaskState,
     },
+    #[error("task {task_id} already has open session {session_id}")]
+    OpenSessionExists {
+        task_id: TaskId,
+        session_id: AgentSessionId,
+    },
+    #[error("card {0} has expired")]
+    CardExpired(CardId),
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error("already exists: {0}")]

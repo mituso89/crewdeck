@@ -273,3 +273,117 @@ async fn agent_crash_fails_a_pending_prompt_promptly() {
     let later = started.session.prompt("late".to_owned()).await.unwrap_err();
     assert!(matches!(later, Error::Closed), "{later}");
 }
+
+#[tokio::test]
+async fn mcp_servers_are_sent_on_new_and_load_with_their_headers() {
+    let fixture = FakeFixture::new(&base_script(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
+    ])));
+    let make_request = || {
+        let mut request = fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        ));
+        request.mcp_servers = vec![crewdeck_acp::McpServerSpec {
+            name: "crewdeck".to_owned(),
+            url: "http://127.0.0.1:9/mcp".to_owned(),
+            headers: vec![("Authorization".to_owned(), "Bearer test-key".to_owned())],
+        }];
+        request
+    };
+    let runtime = fixture.runtime();
+    let started = runtime.new_session(make_request()).await.unwrap();
+    close_session(started.session.clone()).await;
+
+    let runtime = fixture.runtime();
+    let loaded = runtime
+        .load_session(make_request(), "fake-session".to_owned())
+        .await
+        .unwrap();
+    close_session(loaded.session.clone()).await;
+
+    for method in ["session/new", "session/load"] {
+        let received = fixture
+            .log_lines()
+            .into_iter()
+            .find(|line| line["message"]["method"] == method)
+            .unwrap();
+        let server = &received["message"]["params"]["mcpServers"][0];
+        assert_eq!(server["type"], "http");
+        assert_eq!(server["name"], "crewdeck");
+        assert_eq!(server["url"], "http://127.0.0.1:9/mcp");
+        assert_eq!(server["headers"][0]["name"], "Authorization");
+        assert_eq!(server["headers"][0]["value"], "Bearer test-key");
+    }
+}
+
+#[tokio::test]
+async fn detach_sends_no_close_and_ends_the_process() {
+    let fixture = FakeFixture::new(&base_script(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        started.session.clone().detach(),
+    )
+    .await
+    .expect("detach timed out")
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        started.session.wait_closed(),
+    )
+    .await
+    .expect("close watch timed out");
+    let methods = methods(&fixture);
+    assert!(!methods.contains(&"session/close".to_owned()));
+
+    #[cfg(unix)]
+    {
+        let pid = fixture.log_lines()[0]["pid"].as_u64().unwrap();
+        let status = std::process::Command::new("ps")
+            .arg("-p")
+            .arg(pid.to_string())
+            .output()
+            .unwrap()
+            .status;
+        assert!(!status.success(), "fake pid {pid} still exists");
+    }
+}
+
+#[tokio::test]
+async fn wait_closed_resolves_when_the_agent_exits() {
+    let fixture = FakeFixture::new(&base_script(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null},"exitAfterResponse":true}
+    ])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    match started.session.prompt("bye".to_owned()).await {
+        Ok(outcome) => assert_eq!(outcome.stop_reason, StopReason::EndTurn),
+        Err(Error::Closed) => {}
+        Err(error) => panic!("prompt failed before the agent exit: {error}"),
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        started.session.wait_closed(),
+    )
+    .await
+    .expect("agent exit was not observed");
+    assert!(
+        fixture
+            .log_lines()
+            .iter()
+            .any(|line| line["type"] == "exit")
+    );
+}
