@@ -110,6 +110,21 @@ impl Git {
         })
     }
 
+    pub async fn current_branch(&self) -> Result<String> {
+        let output = process::execute(
+            &self.repo,
+            argv!["symbolic-ref", "--quiet", "--short", "HEAD"],
+        )
+        .await?;
+        if output.status.success() {
+            return stdout_line(output);
+        }
+        if output.status.code() == Some(1) {
+            return Err(Error::DetachedHead);
+        }
+        Err(output.failure())
+    }
+
     pub async fn open_worktree(&self, task_id: TaskId) -> Result<TaskWorktree> {
         let path = self.worktree_path(task_id);
         if !path.is_dir() {

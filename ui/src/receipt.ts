@@ -8,8 +8,8 @@ export function noteReceipt(title: string): string {
   return `Noted "${title}"`;
 }
 
-export function queuedReceipt(title: string, key: string): string {
-  return `Queued "${title}" as ${key}`;
+export function sentReceipt(): string {
+  return "Sent to the first mate";
 }
 
 export function statusLine(running: number, projectName: string | null): string | null {

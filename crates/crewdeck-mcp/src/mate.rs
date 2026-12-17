@@ -1,0 +1,392 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use crewdeck_types::{CardShape, ProjectId, TaskId, TaskState};
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::tools::{PostCardInput, ShapeInput, shape_from_input};
+use crate::{TITLE_MAX_CHARS, validate};
+
+pub trait FirstMateBackend: Send + Sync + 'static {
+    fn call(
+        &self,
+        call: MateCall,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, MateToolError>> + Send + '_>>;
+}
+
+#[derive(Debug, Clone)]
+pub enum MateCall {
+    CreateTask {
+        project_id: Option<ProjectId>,
+        title: String,
+        brief: String,
+    },
+    SpawnCrewmate {
+        task_id: TaskId,
+        prompt: String,
+        base: Option<String>,
+    },
+    SteerCrewmate {
+        task_id: TaskId,
+        text: String,
+    },
+    InterruptCrewmate {
+        task_id: TaskId,
+    },
+    RecoverCrewmate {
+        task_id: TaskId,
+    },
+    ReadState {
+        task_id: Option<TaskId>,
+    },
+    PostCard {
+        task_id: TaskId,
+        title: String,
+        body_html: String,
+        shape: CardShape,
+    },
+    SettleTask {
+        task_id: TaskId,
+        outcome: SettleOutcome,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleOutcome {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl From<SettleOutcome> for TaskState {
+    fn from(outcome: SettleOutcome) -> Self {
+        match outcome {
+            SettleOutcome::Done => TaskState::Done,
+            SettleOutcome::Failed => TaskState::Failed,
+            SettleOutcome::Cancelled => TaskState::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MateToolError {
+    Refused(String),
+    Internal(String),
+}
+
+#[derive(Clone)]
+pub(crate) struct MateCaller {
+    pub(crate) backend: Arc<dyn FirstMateBackend>,
+}
+
+pub(crate) struct MateTools {
+    tool_router: ToolRouter<Self>,
+}
+
+impl MateTools {
+    pub(crate) fn new() -> Self {
+        Self {
+            tool_router: Self::tool_router(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateTaskInput {
+    project_id: Option<String>,
+    title: String,
+    brief: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpawnCrewmateInput {
+    task_id: String,
+    prompt: String,
+    base: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SteerCrewmateInput {
+    task_id: String,
+    text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskOnlyInput {
+    task_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadStateInput {
+    task_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MatePostCardInput {
+    task_id: String,
+    title: String,
+    body_html: String,
+    shape: ShapeInput,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettleTaskInput {
+    task_id: String,
+    outcome: SettleOutcomeInput,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum SettleOutcomeInput {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl From<SettleOutcomeInput> for SettleOutcome {
+    fn from(outcome: SettleOutcomeInput) -> Self {
+        match outcome {
+            SettleOutcomeInput::Done => SettleOutcome::Done,
+            SettleOutcomeInput::Failed => SettleOutcome::Failed,
+            SettleOutcomeInput::Cancelled => SettleOutcome::Cancelled,
+        }
+    }
+}
+
+fn backend(context: &RequestContext<RoleServer>) -> Result<Arc<dyn FirstMateBackend>, ErrorData> {
+    let fail = || {
+        ErrorData::internal_error(
+            "the request does not carry a first mate caller".to_owned(),
+            None,
+        )
+    };
+    let parts = context
+        .extensions
+        .get::<http::request::Parts>()
+        .ok_or_else(fail)?;
+    parts
+        .extensions
+        .get::<MateCaller>()
+        .map(|caller| Arc::clone(&caller.backend))
+        .ok_or_else(fail)
+}
+
+fn parse_id<T>(text: &str, what: &str) -> Result<T, String>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    text.parse::<T>()
+        .map_err(|err| format!("{what} must be a UUID: {err}"))
+}
+
+fn required(what: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        Err(format!("{what} must not be empty"))
+    } else {
+        Ok(())
+    }
+}
+
+fn refused<T>(message: String) -> Result<T, String> {
+    Err(message)
+}
+
+impl MateTools {
+    async fn call(
+        &self,
+        context: RequestContext<RoleServer>,
+        call: Result<MateCall, String>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = match call {
+            Ok(call) => call,
+            Err(message) => return Ok(crate::tools::tool_error(message)),
+        };
+        let backend = backend(&context)?;
+        match backend.call(call).await {
+            Ok(value) => Ok(CallToolResult::structured(value)),
+            Err(MateToolError::Refused(message)) => Ok(crate::tools::tool_error(message)),
+            Err(MateToolError::Internal(message)) => Err(ErrorData::internal_error(message, None)),
+        }
+    }
+}
+
+#[tool_router]
+impl MateTools {
+    #[tool(
+        description = "Create a task for the user's request. Use the brief for the details the crewmate needs."
+    )]
+    async fn create_task(
+        &self,
+        Parameters(input): Parameters<CreateTaskInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = (|| {
+            required("title", &input.title)?;
+            if input.title.chars().count() > TITLE_MAX_CHARS {
+                return refused(format!(
+                    "title must be at most {TITLE_MAX_CHARS} characters"
+                ));
+            }
+            let project_id = input
+                .project_id
+                .as_deref()
+                .map(|id| parse_id::<ProjectId>(id, "projectId"))
+                .transpose()?;
+            Ok(MateCall::CreateTask {
+                project_id,
+                title: input.title,
+                brief: input.brief,
+            })
+        })();
+        self.call(context, call).await
+    }
+
+    #[tool(
+        description = "Start a crewmate on a task. The prompt is the crewmate's whole assignment."
+    )]
+    async fn spawn_crewmate(
+        &self,
+        Parameters(input): Parameters<SpawnCrewmateInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = (|| {
+            required("prompt", &input.prompt)?;
+            Ok(MateCall::SpawnCrewmate {
+                task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
+                prompt: input.prompt,
+                base: input.base,
+            })
+        })();
+        self.call(context, call).await
+    }
+
+    #[tool(description = "Send a message to the crewmate working on a task.")]
+    async fn steer_crewmate(
+        &self,
+        Parameters(input): Parameters<SteerCrewmateInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = (|| {
+            required("text", &input.text)?;
+            Ok(MateCall::SteerCrewmate {
+                task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
+                text: input.text,
+            })
+        })();
+        self.call(context, call).await
+    }
+
+    #[tool(description = "Stop the crewmate working on a task without closing its session.")]
+    async fn interrupt_crewmate(
+        &self,
+        Parameters(input): Parameters<TaskOnlyInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = parse_id::<TaskId>(&input.task_id, "taskId")
+            .map(|task_id| MateCall::InterruptCrewmate { task_id });
+        self.call(context, call).await
+    }
+
+    #[tool(description = "Bring back a stopped crewmate so work on its task can continue.")]
+    async fn recover_crewmate(
+        &self,
+        Parameters(input): Parameters<TaskOnlyInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = parse_id::<TaskId>(&input.task_id, "taskId")
+            .map(|task_id| MateCall::RecoverCrewmate { task_id });
+        self.call(context, call).await
+    }
+
+    #[tool(
+        description = "Read the current projects and tasks, or one task with its cards and history."
+    )]
+    async fn read_state(
+        &self,
+        Parameters(input): Parameters<ReadStateInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = input
+            .task_id
+            .as_deref()
+            .map(|id| parse_id::<TaskId>(id, "taskId"))
+            .transpose()
+            .map(|task_id| MateCall::ReadState { task_id });
+        self.call(context, call).await
+    }
+
+    #[tool(
+        description = "Put a card in front of the user. Use a decision when you need a choice and a note otherwise."
+    )]
+    async fn post_card(
+        &self,
+        Parameters(input): Parameters<MatePostCardInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = (|| {
+            let card = PostCardInput {
+                title: input.title,
+                body_html: input.body_html,
+                shape: input.shape,
+            };
+            validate::validate(&card).map_err(|err| err.to_string())?;
+            let task_id = parse_id::<TaskId>(&input.task_id, "taskId")?;
+            Ok(MateCall::PostCard {
+                task_id,
+                title: card.title,
+                body_html: card.body_html,
+                shape: shape_from_input(card.shape),
+            })
+        })();
+        self.call(context, call).await
+    }
+
+    #[tool(description = "Finish a task as done, failed, or cancelled and close its crewmate.")]
+    async fn settle_task(
+        &self,
+        Parameters(input): Parameters<SettleTaskInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = (|| {
+            let reason = validate::validate_reason(&input.reason).map_err(|err| err.to_string())?;
+            Ok(MateCall::SettleTask {
+                task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
+                outcome: input.outcome.into(),
+                reason,
+            })
+        })();
+        self.call(context, call).await
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for MateTools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions("crewdeck first mate tools")
+    }
+}
+
+impl Clone for MateTools {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}

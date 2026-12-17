@@ -70,6 +70,7 @@ impl FakeFixture {
             permissions,
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
+            built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
         }
     }
 

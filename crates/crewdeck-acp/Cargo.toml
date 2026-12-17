@@ -11,9 +11,11 @@ crewdeck-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
+crewdeck-mcp.workspace = true
+crewdeck-store.workspace = true
 tempfile.workspace = true
 
 [lints]

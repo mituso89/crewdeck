@@ -85,13 +85,15 @@ export interface InboxMessage {
 }
 
 export type InboxMessageBody =
+  | { type: "userMessage"; projectId: ProjectId; text: string }
   | { type: "userText"; text: string }
   | { type: "crewReport"; sessionId: AgentSessionId; report: string }
   | { type: "timerFired"; timerId: TimerId; payload: string }
   | { type: "cardPosted"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
-  | { type: "sessionDied"; sessionId: AgentSessionId; reason: string };
+  | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
+  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null };
 
 export type InboxMessageId = string;
 

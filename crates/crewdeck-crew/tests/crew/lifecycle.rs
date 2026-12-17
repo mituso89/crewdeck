@@ -367,9 +367,13 @@ async fn resume_all_closes_a_session_whose_task_finished_and_resumes_the_rest() 
     fixture
         .store
         .writer()
-        .report_session_status(done.id, TaskState::Done, "finished".to_owned())
+        .transition_task(
+            fixture.task.id,
+            TaskState::Done,
+            Some("finished".to_owned()),
+        )
         .await
-        .expect("report done");
+        .expect("finish task");
 
     let (fixture, supervisor) = fixture.restart(supervisor).await;
     fixture.rewrite_script(&base_script(&json!([immediate_turn()])));

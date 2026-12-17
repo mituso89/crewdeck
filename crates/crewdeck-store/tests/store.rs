@@ -7,8 +7,8 @@ use std::thread;
 
 use crewdeck_store::{Error, NewAgentSession, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, ProjectId, Task,
-    TaskEventKind, TaskState,
+    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
+    InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -808,6 +808,132 @@ async fn decision_cards_take_exactly_one_valid_answer() {
 }
 
 #[tokio::test]
+async fn answering_a_first_mate_decision_wakes_the_first_mate_with_the_chosen_label() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let mut inbox = fixture.store.subscribe_inbox();
+    inbox.borrow_and_update();
+
+    let card = writer
+        .post_first_mate_card(
+            task.id,
+            "Which database?",
+            "<p>Pick.</p>",
+            decision(&["pg", "lite"]),
+        )
+        .await
+        .unwrap();
+    assert!(!inbox.has_changed().unwrap());
+    writer
+        .answer_decision(card.id, "lite", Some("keep it small".to_owned()))
+        .await
+        .unwrap();
+    assert!(inbox.has_changed().unwrap());
+
+    let pending = fixture
+        .store
+        .reader()
+        .unwrap()
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].body,
+        InboxMessageBody::DecisionAnswered {
+            task_id: task.id,
+            card_id: card.id,
+            option_id: "lite".to_owned(),
+            label: "Option lite".to_owned(),
+            note: Some("keep it small".to_owned()),
+        }
+    );
+}
+
+#[tokio::test]
+async fn answering_a_card_the_first_mate_did_not_post_sends_it_nothing() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .emit_card(task.id, "Merge?", "<p>Merge?</p>", decision(&["yes", "no"]))
+        .await
+        .unwrap();
+    writer.answer_decision(card.id, "yes", None).await.unwrap();
+    let pending = fixture
+        .store
+        .reader()
+        .unwrap()
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+}
+
+#[tokio::test]
+async fn answering_a_crewmate_decision_wakes_the_first_mate_but_a_permission_answer_does_not() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let (card, posted) = writer
+        .post_session_card(
+            session.id,
+            "Which database?",
+            "<p>Pick.</p>",
+            decision(&["pg", "lite"]),
+        )
+        .await
+        .unwrap();
+    let (permission, requested) = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Permission",
+            "<p>allow?</p>",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .unwrap();
+    writer.acknowledge_inbox_message(posted.id).await.unwrap();
+    writer
+        .acknowledge_inbox_message(requested.id)
+        .await
+        .unwrap();
+
+    writer
+        .answer_decision(permission.id, "allow", None)
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap(),
+        Vec::new()
+    );
+
+    writer.answer_decision(card.id, "lite", None).await.unwrap();
+    let pending = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].body,
+        InboxMessageBody::DecisionAnswered {
+            task_id: task.id,
+            card_id: card.id,
+            option_id: "lite".to_owned(),
+            label: "Option lite".to_owned(),
+            note: None,
+        }
+    );
+}
+
+#[tokio::test]
 async fn invalid_cards_are_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -1496,12 +1622,12 @@ async fn session_state_transitions_write_events_and_dead_messages() {
         }
     );
     let message = reader
-        .oldest_unacknowledged_inbox_message(&crewdeck_types::InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
         .unwrap()
         .unwrap();
     assert_eq!(
         message.body,
-        crewdeck_types::InboxMessageBody::SessionDied {
+        InboxMessageBody::SessionDied {
             session_id: session.id,
             reason: "process exited".to_owned(),
         }
@@ -1540,10 +1666,10 @@ async fn post_session_card_writes_the_card_event_and_first_mate_message() {
         .await
         .unwrap();
     assert_eq!(card.task_id, task.id);
-    assert_eq!(message.recipient, crewdeck_types::InboxRecipient::FirstMate);
+    assert_eq!(message.recipient, InboxRecipient::FirstMate);
     assert_eq!(
         message.body,
-        crewdeck_types::InboxMessageBody::CardPosted {
+        InboxMessageBody::CardPosted {
             session_id: session.id,
             card_id: card.id,
         }
@@ -1588,7 +1714,7 @@ async fn permission_cards_and_status_reports_write_their_first_mate_messages() {
         .unwrap();
     assert_eq!(
         permission_message.body,
-        crewdeck_types::InboxMessageBody::PermissionRequested {
+        InboxMessageBody::PermissionRequested {
             session_id: session.id,
             card_id: card.id,
         }
@@ -1601,7 +1727,7 @@ async fn permission_cards_and_status_reports_write_their_first_mate_messages() {
     assert_eq!(waiting.state, TaskState::Waiting);
     assert_eq!(
         status_message.body,
-        crewdeck_types::InboxMessageBody::StatusReported {
+        InboxMessageBody::StatusReported {
             session_id: session.id,
             state: TaskState::Waiting,
             reason: "needs an answer".to_owned(),
@@ -1609,7 +1735,7 @@ async fn permission_cards_and_status_reports_write_their_first_mate_messages() {
     );
     let reader = fixture.store.reader().unwrap();
     let messages = reader
-        .unacknowledged_inbox_messages(&crewdeck_types::InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
         .unwrap();
     assert_eq!(messages.len(), 2);
 }
@@ -1635,7 +1761,7 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
     assert_eq!(running.state, TaskState::Running);
     assert_eq!(
         message.body,
-        crewdeck_types::InboxMessageBody::StatusReported {
+        InboxMessageBody::StatusReported {
             session_id: session.id,
             state: TaskState::Running,
             reason: "reading the code".to_owned(),
@@ -1647,18 +1773,270 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
     );
     assert_eq!(reader.events(task.id).unwrap(), events_before);
     let messages = reader
-        .unacknowledged_inbox_messages(&crewdeck_types::InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
         .unwrap();
     assert_eq!(
         messages
             .iter()
-            .filter(|message| matches!(
-                message.body,
-                crewdeck_types::InboxMessageBody::StatusReported { .. }
-            ))
+            .filter(|message| matches!(message.body, InboxMessageBody::StatusReported { .. }))
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn a_crew_done_or_failed_report_leaves_the_task_open_until_the_first_mate_settles_it() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    for state in [TaskState::Done, TaskState::Failed] {
+        let (open, message) = writer
+            .report_session_status(session.id, state, format!("crew says {state}"))
+            .await
+            .unwrap();
+        assert_eq!(open.state, TaskState::Running);
+        assert_eq!(
+            message.body,
+            InboxMessageBody::StatusReported {
+                session_id: session.id,
+                state,
+                reason: format!("crew says {state}"),
+            }
+        );
+    }
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    assert_eq!(reader.events(task.id).unwrap(), events_before);
+
+    let (waiting, _) = writer
+        .report_session_status(session.id, TaskState::Waiting, "needs the user".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(waiting.state, TaskState::Waiting);
+    let (running, _) = writer
+        .report_session_status(session.id, TaskState::Running, "back at it".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(running.state, TaskState::Running);
+
+    let (settled, _) = writer
+        .settle_task(
+            task.id,
+            TaskState::Done,
+            "checks pass".to_owned(),
+            "Done".to_owned(),
+            "<p>checks pass</p>".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled.state, TaskState::Done);
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Done
+    );
+}
+
+fn state_changes(events: &[crewdeck_types::TaskEvent]) -> Vec<(TaskState, TaskState)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::StateChanged { from, to, .. } => Some((*from, *to)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn steering_a_waiting_task_with_no_open_decision_resumes_it() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "pick a database".to_owned())
+        .await
+        .unwrap();
+    writer
+        .emit_card(task.id, "Note", "<p>fyi</p>", CardShape::Note)
+        .await
+        .unwrap();
+
+    let message = writer
+        .steer_session(session.id, "use sqlite")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        message.recipient,
+        InboxRecipient::CrewSession {
+            session_id: session.id
+        }
+    );
+    assert_eq!(
+        message.body,
+        InboxMessageBody::UserText {
+            text: "use sqlite".to_owned()
+        }
+    );
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    assert_eq!(
+        state_changes(&reader.events(task.id).unwrap())
+            .last()
+            .copied(),
+        Some((TaskState::Waiting, TaskState::Running))
+    );
+}
+
+#[tokio::test]
+async fn steering_a_task_waiting_on_an_open_decision_keeps_it_waiting() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "pick one".to_owned())
+        .await
+        .unwrap();
+    writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a", "b"]))
+        .await
+        .unwrap();
+
+    writer.steer_session(session.id, "hold on").await.unwrap();
+
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+                session_id: session.id
+            })
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "pick one".to_owned())
+        .await
+        .unwrap();
+    let card = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a", "b"]))
+        .await
+        .unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    let err = writer
+        .settle_task(
+            task.id,
+            TaskState::Done,
+            "finished".to_owned(),
+            "Done".to_owned(),
+            "<p>finished</p>".to_owned(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(reader.events(task.id).unwrap(), events_before);
+    assert_eq!(reader.open_decisions(task.id).unwrap().len(), 1);
+
+    writer
+        .expire_decision(card.id, "no longer needed".to_owned())
+        .await
+        .unwrap();
+    let (settled, _) = writer
+        .settle_task(
+            task.id,
+            TaskState::Done,
+            "finished".to_owned(),
+            "Done".to_owned(),
+            "<p>finished</p>".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled.state, TaskState::Done);
+    let changes = state_changes(&reader.events(task.id).unwrap());
+    assert_eq!(
+        changes[changes.len() - 2..],
+        [
+            (TaskState::Waiting, TaskState::Running),
+            (TaskState::Running, TaskState::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn acknowledging_with_a_crew_report_is_one_write() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let crew = InboxRecipient::CrewSession {
+        session_id: session.id,
+    };
+    let reader = fixture.store.reader().unwrap();
+
+    let first = writer.post_user_text(crew.clone(), "do it").await.unwrap();
+    let (acknowledged, report) = writer
+        .acknowledge_with_crew_report(first.id, session.id, "it is done")
+        .await
+        .unwrap();
+    assert_eq!(acknowledged.id, first.id);
+    assert!(acknowledged.acknowledged_at_ms.is_some());
+    assert_eq!(report.recipient, InboxRecipient::FirstMate);
+    assert_eq!(
+        report.body,
+        InboxMessageBody::CrewReport {
+            session_id: session.id,
+            report: "it is done".to_owned(),
+        }
+    );
+    assert!(
+        reader
+            .unacknowledged_inbox_messages(&crew)
+            .unwrap()
+            .is_empty()
+    );
+
+    let second = writer.post_user_text(crew.clone(), "again").await.unwrap();
+    let err = writer
+        .acknowledge_with_crew_report(second.id, AgentSessionId::new(), "lost")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NotFound { .. }), "{err}");
+    let pending = reader.unacknowledged_inbox_messages(&crew).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, second.id);
+    let reports = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].id, report.id);
 }
 
 #[tokio::test]
@@ -1950,5 +2328,367 @@ async fn migration_from_schema_five_keeps_existing_projects_active() {
     let projects = store.reader().unwrap().projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "schema five");
+    store.close().await;
+}
+
+#[tokio::test]
+async fn change_watch_wakes_for_every_committed_write_and_not_for_a_failed_one() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let mut changes = fixture.store.subscribe_changes();
+    let cards = fixture.store.subscribe_cards();
+    let inbox = fixture.store.subscribe_inbox();
+    let (cards_before, inbox_before) = (*cards.borrow(), *inbox.borrow());
+
+    let task = writer
+        .create_task(project, "Fix the bug", "brief")
+        .await
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    let after_create = *changes.borrow_and_update();
+    writer
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    let after_transition = *changes.borrow_and_update();
+    assert!(after_transition > after_create);
+    assert_eq!(*cards.borrow(), cards_before);
+    assert_eq!(*inbox.borrow(), inbox_before);
+
+    writer
+        .transition_task(task.id, TaskState::Queued, None)
+        .await
+        .unwrap_err();
+    assert!(!changes.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn post_user_message_writes_a_first_mate_message_and_validates_input() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+
+    let message = writer
+        .post_user_message(project, "  build the thing  ".to_owned())
+        .await
+        .unwrap();
+
+    assert_eq!(message.recipient, InboxRecipient::FirstMate);
+    assert_eq!(
+        message.body,
+        InboxMessageBody::UserMessage {
+            project_id: project,
+            text: "  build the thing  ".to_owned(),
+        }
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader
+            .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+            .unwrap()
+            .unwrap(),
+        message
+    );
+
+    let err = writer
+        .post_user_message(project, "   ".to_owned())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    let missing = ProjectId::new();
+    let err = writer
+        .post_user_message(missing, "hello".to_owned())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::NotFound { kind: "project", ref id } if id == &missing.to_string()),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn create_task_from_message_dedupes_without_a_second_created_event() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "build the thing".to_owned())
+        .await
+        .unwrap();
+
+    let (task, created) = writer
+        .create_task_from_message(project, "Build it", "brief", message.id)
+        .await
+        .unwrap();
+    assert!(created);
+    let (again, created_again) = writer
+        .create_task_from_message(project, "Build it", "another brief", message.id)
+        .await
+        .unwrap();
+    assert!(!created_again);
+    assert_eq!(again, task);
+
+    let reader = fixture.store.reader().unwrap();
+    let task_id = task.id;
+    assert_eq!(reader.tasks_from_message(message.id).unwrap(), vec![task]);
+    assert_eq!(
+        reader
+            .events(task_id)
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::Created { .. }))
+            .count(),
+        1
+    );
+
+    let missing = writer
+        .create_task_from_message(
+            project,
+            "Other",
+            "brief",
+            crewdeck_types::InboxMessageId::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            missing,
+            Error::NotFound {
+                kind: "inbox message",
+                ..
+            }
+        ),
+        "{missing}"
+    );
+}
+
+#[tokio::test]
+async fn settle_task_transitions_expires_decisions_and_writes_a_receipt_in_one_write() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let (decision, permission_message) = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Permission: touch gate.txt",
+            "<p>exec</p>",
+            vec![
+                DecisionOption {
+                    id: "allow".to_owned(),
+                    label: "Allow once".to_owned(),
+                    recommended: false,
+                },
+                DecisionOption {
+                    id: "reject".to_owned(),
+                    label: "Reject".to_owned(),
+                    recommended: false,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let events_before = fixture
+        .store
+        .reader()
+        .unwrap()
+        .events(task.id)
+        .unwrap()
+        .len();
+
+    let (settled, receipt) = writer
+        .settle_task(
+            task.id,
+            TaskState::Done,
+            "work is complete".to_owned(),
+            format!("Done: {}", task.title),
+            "<p>work is complete</p>".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(settled.state, TaskState::Done);
+    assert_eq!(receipt.task_id, task.id);
+    assert_eq!(receipt.title, format!("Done: {}", task.title));
+    assert_eq!(receipt.shape, CardShape::Note);
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.open_decisions(task.id).unwrap().is_empty());
+    let card = reader.card(decision.id).unwrap().unwrap();
+    let CardShape::Decision { expired_at_ms, .. } = card.shape else {
+        panic!("still a decision");
+    };
+    assert!(expired_at_ms.is_some());
+    let events = reader.events(task.id).unwrap();
+    assert!(events.iter().any(|event| matches!(
+        event.kind,
+        TaskEventKind::StateChanged {
+            from: TaskState::Running,
+            to: TaskState::Done,
+            reason: Some(ref reason),
+        } if reason == "work is complete"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event.kind,
+        TaskEventKind::DecisionExpired { card_id, ref reason }
+            if card_id == decision.id && reason == "the task was settled"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event.kind,
+        TaskEventKind::CardEmitted { card_id } if card_id == receipt.id
+    )));
+    assert!(events.len() >= events_before + 3);
+    let conn = fixture.raw();
+    let acknowledged: Option<i64> = conn
+        .query_row(
+            "SELECT acknowledged_at_ms FROM inbox_messages WHERE id = ?1",
+            [permission_message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(acknowledged.is_some());
+}
+
+#[tokio::test]
+async fn migration_from_version_7_records_who_posted_each_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let conn = Connection::open(&path).unwrap();
+    for migration in [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+        include_str!("../migrations/0006_settings.sql"),
+        include_str!("../migrations/0007_first_mate.sql"),
+    ] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    conn.execute_batch(
+        "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES ('00000000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 10);
+         INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms) VALUES ('00000000-0000-7000-8000-000000000002', '00000000-0000-7000-8000-000000000001', 'task', 'brief', 'running', 1, 10, 10);
+         INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms) VALUES
+             ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000002', 'Crew', '', 'decision', '[{\"id\":\"lite\",\"label\":\"SQLite\",\"recommended\":false}]', 10),
+             ('00000000-0000-7000-8000-000000000012', '00000000-0000-7000-8000-000000000002', 'Permission', '', 'decision', '[{\"id\":\"allow\",\"label\":\"Allow\",\"recommended\":false}]', 10),
+             ('00000000-0000-7000-8000-000000000013', '00000000-0000-7000-8000-000000000002', 'App', '', 'decision', '[{\"id\":\"yes\",\"label\":\"Yes\",\"recommended\":false}]', 10);
+         INSERT INTO inbox_messages (id, recipient_kind, body, created_at_ms, acknowledged_at_ms) VALUES
+             ('00000000-0000-7000-8000-000000000021', 'first_mate', '{\"type\":\"cardPosted\",\"sessionId\":\"00000000-0000-7000-8000-000000000031\",\"cardId\":\"00000000-0000-7000-8000-000000000011\"}', 10, 11),
+             ('00000000-0000-7000-8000-000000000022', 'first_mate', '{\"type\":\"permissionRequested\",\"sessionId\":\"00000000-0000-7000-8000-000000000031\",\"cardId\":\"00000000-0000-7000-8000-000000000012\"}', 10, 11);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).unwrap();
+    let posted_by = |id: &str| -> String {
+        Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT posted_by FROM cards WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        posted_by("00000000-0000-7000-8000-000000000011"),
+        "crewmate"
+    );
+    assert_eq!(
+        posted_by("00000000-0000-7000-8000-000000000012"),
+        "permission"
+    );
+    assert_eq!(posted_by("00000000-0000-7000-8000-000000000013"), "app");
+
+    let writer = store.writer();
+    let reader = store.reader().unwrap();
+    for (card, option) in [
+        ("00000000-0000-7000-8000-000000000012", "allow"),
+        ("00000000-0000-7000-8000-000000000013", "yes"),
+    ] {
+        writer
+            .answer_decision(card.parse().unwrap(), option, None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap(),
+        Vec::new()
+    );
+    writer
+        .answer_decision(
+            "00000000-0000-7000-8000-000000000011".parse().unwrap(),
+            "lite",
+            None,
+        )
+        .await
+        .unwrap();
+    let pending = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(
+        matches!(
+            &pending[0].body,
+            InboxMessageBody::DecisionAnswered { label, .. } if label == "SQLite"
+        ),
+        "{pending:?}"
+    );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn migration_from_version_5_adds_the_task_origin_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let conn = Connection::open(&path).unwrap();
+    for migration in [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+    ] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    conn.execute(
+        "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES ('00000000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 10)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms) VALUES ('00000000-0000-7000-8000-000000000002', '00000000-0000-7000-8000-000000000001', 'task', 'brief', 'queued', 1, 10, 10)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).unwrap();
+    let version: i64 = Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let conn = Connection::open(&path).unwrap();
+    let column: String = conn
+        .query_row(
+            "SELECT name FROM pragma_table_info('tasks') WHERE name = 'origin_message_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(column, "origin_message_id");
+    let index: String = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'tasks_by_origin'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, "tasks_by_origin");
     store.close().await;
 }

@@ -51,6 +51,7 @@ pub struct AgentProfile {
     pub steer: SteerMode,
     pub model_selection: ModelSelection,
     pub default_model: Option<String>,
+    pub can_disable_built_in_tools: bool,
 }
 
 impl AgentProfile {
@@ -69,6 +70,7 @@ impl AgentProfile {
             steer: SteerMode::Merge,
             model_selection: ModelSelection::LaunchFlag,
             default_model: None,
+            can_disable_built_in_tools: true,
         }
     }
 
@@ -93,6 +95,7 @@ impl AgentProfile {
             steer: SteerMode::Interrupt,
             model_selection: ModelSelection::ConfigOption,
             default_model: None,
+            can_disable_built_in_tools: false,
         }
     }
 
@@ -113,6 +116,7 @@ impl AgentProfile {
             steer: SteerMode::Queue,
             model_selection: ModelSelection::ConfigOption,
             default_model: Some("gpt-6-luna".to_owned()),
+            can_disable_built_in_tools: false,
         }
     }
 
@@ -226,6 +230,13 @@ mod tests {
     #[test]
     fn claude_profile_interrupts_for_steers() {
         assert_eq!(AgentProfile::claude().steer, SteerMode::Interrupt);
+    }
+
+    #[test]
+    fn only_devin_can_turn_off_built_in_tools() {
+        assert!(AgentProfile::devin().can_disable_built_in_tools);
+        assert!(!AgentProfile::claude().can_disable_built_in_tools);
+        assert!(!AgentProfile::codex().can_disable_built_in_tools);
     }
 
     #[test]

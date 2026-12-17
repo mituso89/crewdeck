@@ -207,6 +207,25 @@ pub fn tasks(conn: &Connection, project_id: ProjectId) -> Result<Vec<Task>> {
     collect(conn, &sql, [project_id.to_string()], task_row)
 }
 
+pub fn tasks_from_message(conn: &Connection, origin: InboxMessageId) -> Result<Vec<Task>> {
+    let sql =
+        format!("SELECT {TASK_COLUMNS} FROM tasks WHERE origin_message_id = ?1 ORDER BY number");
+    collect(conn, &sql, [origin.to_string()], task_row)
+}
+
+pub fn task_from_message_title(
+    conn: &Connection,
+    origin: InboxMessageId,
+    title: &str,
+) -> Result<Option<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLUMNS} FROM tasks WHERE origin_message_id = ?1 AND title = ?2 ORDER BY number LIMIT 1"
+    );
+    Ok(conn
+        .query_row(&sql, params![origin.to_string(), title], task_row)
+        .optional()?)
+}
+
 pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE task_id = ?1 ORDER BY seq");
     collect(conn, &sql, [task_id.to_string()], event_row)
@@ -217,6 +236,47 @@ pub fn card(conn: &Connection, id: CardId) -> Result<Option<Card>> {
     Ok(conn
         .query_row(&sql, [id.to_string()], card_row)
         .optional()?)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardOrigin {
+    App,
+    FirstMate,
+    Crewmate,
+    Permission,
+}
+
+impl CardOrigin {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::FirstMate => "first_mate",
+            Self::Crewmate => "crewmate",
+            Self::Permission => "permission",
+        }
+    }
+
+    pub(crate) fn wants_answers(self) -> bool {
+        matches!(self, Self::FirstMate | Self::Crewmate)
+    }
+
+    fn parse(value: &str) -> Result<Self> {
+        [Self::App, Self::FirstMate, Self::Crewmate, Self::Permission]
+            .into_iter()
+            .find(|origin| origin.as_str() == value)
+            .ok_or_else(|| Error::Corrupt(format!("unknown card origin {value}")))
+    }
+}
+
+pub(crate) fn card_origin(conn: &Connection, id: CardId) -> Result<Option<CardOrigin>> {
+    conn.query_row(
+        "SELECT posted_by FROM cards WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|value| CardOrigin::parse(&value))
+    .transpose()
 }
 
 pub fn cards(conn: &Connection, task_id: TaskId) -> Result<Vec<Card>> {

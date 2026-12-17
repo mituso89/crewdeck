@@ -28,16 +28,17 @@ use crewdeck_types::AgentKind;
 
 use crate::credentials::{StreamRedactor, redact};
 use crate::{
-    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, CheckReport, CheckRequest, CostSnapshot,
-    Credentials, Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision,
-    PermissionOptionKind, PermissionRequest, Result, SessionEvent, SignInState, StartRequest,
-    Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome,
-    TurnUsage, UsageSnapshot,
+    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
+    CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
+    PermissionDecision, PermissionOptionKind, PermissionRequest, Result, SessionEvent, SignInState,
+    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
+    TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
 const DEVIN_CONFIG: &str =
     r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#;
+const DEVIN_NO_TOOLS_CONFIG: &str = r#"{"version":1,"permissions":{"deny":["read","write","edit","exec","fetch","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const META_EDITABLE_COMMAND: &str = "cognition.ai/editableCommand";
 const META_PERMISSION_RULE: &str = "cognition.ai/permissionRule";
 const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
@@ -150,6 +151,12 @@ impl AcpRuntime {
                 program,
             }
         })?;
+        let tools_off = req.built_in_tools == BuiltInTools::Disabled;
+        if tools_off && !self.profile.can_disable_built_in_tools {
+            return Err(Error::BuiltInToolsUnsupported {
+                agent: self.profile.agent,
+            });
+        }
         let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -159,7 +166,12 @@ impl AcpRuntime {
         if self.profile.agent == AgentKind::Devin {
             tokio::fs::create_dir_all(&req.state_dir).await?;
             let config = req.state_dir.join(DEVIN_CONFIG_FILE);
-            tokio::fs::write(&config, DEVIN_CONFIG).await?;
+            let contents = if tools_off {
+                DEVIN_NO_TOOLS_CONFIG
+            } else {
+                DEVIN_CONFIG
+            };
+            tokio::fs::write(&config, contents).await?;
             args.extend([
                 "--config".to_owned(),
                 config.to_string_lossy().into_owned(),

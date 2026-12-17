@@ -1,3 +1,4 @@
+mod mate;
 mod tools;
 mod validate;
 
@@ -22,10 +23,15 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub use mate::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
 pub use validate::{
     BODY_MAX_BYTES, CardError, OPTION_ID_MAX_CHARS, OPTION_LABEL_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, REASON_MAX_CHARS, TITLE_MAX_CHARS,
 };
+
+pub fn crew_tool_names() -> Vec<String> {
+    tools::crew_tool_names()
+}
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
@@ -117,6 +123,37 @@ pub(crate) struct Caller {
     pub(crate) session_id: Option<AgentSessionId>,
 }
 
+pub struct FirstMateGrant {
+    pub id: GrantId,
+    pub url: String,
+    key: SessionKey,
+}
+
+impl FirstMateGrant {
+    #[must_use]
+    pub fn headers(&self) -> Vec<(String, String)> {
+        vec![(
+            "Authorization".to_owned(),
+            format!("Bearer {}", self.key.expose()),
+        )]
+    }
+
+    #[must_use]
+    pub fn key(&self) -> &SessionKey {
+        &self.key
+    }
+}
+
+impl fmt::Debug for FirstMateGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FirstMateGrant")
+            .field("id", &self.id)
+            .field("url", &self.url)
+            .field("key", &self.key)
+            .finish()
+    }
+}
+
 pub struct SessionGrant {
     pub id: GrantId,
     pub task_id: TaskId,
@@ -152,33 +189,51 @@ impl fmt::Debug for SessionGrant {
     }
 }
 
+#[derive(Clone)]
+enum GrantCaller {
+    Task(Caller),
+    FirstMate {
+        grant: GrantId,
+        backend: Arc<dyn FirstMateBackend>,
+    },
+}
+
+impl GrantCaller {
+    fn grant(&self) -> GrantId {
+        match self {
+            Self::Task(caller) => caller.grant,
+            Self::FirstMate { grant, .. } => *grant,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Registry {
-    grants: RwLock<HashMap<[u8; 32], Caller>>,
+    grants: RwLock<HashMap<[u8; 32], GrantCaller>>,
 }
 
 impl Registry {
-    fn insert(&self, key: &SessionKey, caller: Caller) {
+    fn insert(&self, key: &SessionKey, caller: GrantCaller) {
         self.grants
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.hash(), caller);
     }
 
-    fn lookup(&self, token: &str) -> Option<Caller> {
+    fn lookup(&self, token: &str) -> Option<GrantCaller> {
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         self.grants
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&hash)
-            .copied()
+            .cloned()
     }
 
     fn remove(&self, grant: GrantId) {
         self.grants
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, caller| caller.grant != grant);
+            .retain(|_, caller| caller.grant() != grant);
     }
 }
 
@@ -210,9 +265,24 @@ impl McpServer {
                     .with_cancellation_token(cancel.child_token()),
             );
 
-        let router = axum::Router::new().route_service("/mcp", service).layer(
-            axum::middleware::from_fn_with_state(Arc::clone(&registry), authorize),
-        );
+        let mate_service: StreamableHttpService<mate::MateTools, LocalSessionManager> =
+            StreamableHttpService::new(
+                move || Ok(mate::MateTools::new()),
+                Arc::new(LocalSessionManager::default()),
+                StreamableHttpServerConfig::default()
+                    .with_legacy_session_mode(false)
+                    .with_json_response(true)
+                    .with_sse_keep_alive(None)
+                    .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
+                    .with_cancellation_token(cancel.child_token()),
+            );
+        let router = axum::Router::new()
+            .route_service("/mcp", service)
+            .route_service("/mcp/mate", mate_service)
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&registry),
+                authorize,
+            ));
 
         let shutdown = cancel.clone();
         let serving = tokio::spawn(async move {
@@ -238,6 +308,26 @@ impl McpServer {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}/mcp", self.addr)
+    }
+
+    #[must_use]
+    pub fn mate_url(&self) -> String {
+        format!("http://{}/mcp/mate", self.addr)
+    }
+
+    pub fn register_first_mate(
+        &self,
+        backend: Arc<dyn FirstMateBackend>,
+    ) -> Result<FirstMateGrant> {
+        let key = SessionKey::mint()?;
+        let grant = GrantId::new();
+        self.registry
+            .insert(&key, GrantCaller::FirstMate { grant, backend });
+        Ok(FirstMateGrant {
+            id: grant,
+            url: self.mate_url(),
+            key,
+        })
     }
 
     pub async fn register(&self, task_id: TaskId) -> Result<SessionGrant> {
@@ -269,11 +359,11 @@ impl McpServer {
         let grant = GrantId::new();
         self.registry.insert(
             &key,
-            Caller {
+            GrantCaller::Task(Caller {
                 grant,
                 task_id,
                 session_id,
-            },
+            }),
         );
         Ok(SessionGrant {
             id: grant,
@@ -321,7 +411,17 @@ async fn authorize(
     let Some(caller) = registry.lookup(token) else {
         return refuse();
     };
-    request.extensions_mut().insert(caller);
+    match (request.uri().path(), caller) {
+        ("/mcp", GrantCaller::Task(caller)) => {
+            request.extensions_mut().insert(caller);
+        }
+        ("/mcp/mate", GrantCaller::FirstMate { backend, .. }) => {
+            request
+                .extensions_mut()
+                .insert(mate::MateCaller { backend });
+        }
+        _ => return refuse(),
+    }
     next.run(request).await
 }
 

@@ -4,7 +4,9 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+use std::future::Future;
 use std::net::Ipv4Addr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crewdeck_mcp::{McpServer, SessionGrant};
@@ -220,7 +222,7 @@ async fn report_status_follows_the_state_machine() {
     let invalid = client
         .call_tool(
             CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
-                "state": "done", "reason": "skipping ahead"
+                "state": "waiting", "reason": "skipping ahead"
             }))),
         )
         .await
@@ -228,10 +230,10 @@ async fn report_status_follows_the_state_machine() {
     assert_eq!(
         invalid.is_error,
         Some(true),
-        "queued -> done is a tool error"
+        "queued -> waiting is a tool error"
     );
 
-    for state in ["running", "done"] {
+    for state in ["running", "waiting"] {
         let result = client
             .call_tool(
                 CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
@@ -244,7 +246,7 @@ async fn report_status_follows_the_state_machine() {
     }
     let reader = rig.store.reader().expect("reader");
     let task = reader.task(rig.task(0)).expect("task").expect("task row");
-    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(task.state, TaskState::Waiting);
     let events = reader.events(rig.task(0)).expect("events");
     let running = events.iter().any(|event| {
         matches!(
@@ -623,5 +625,247 @@ async fn unbound_grants_post_no_first_mate_message() {
             .expect("inbox")
             .is_none()
     );
+    rig.stop().await;
+}
+
+struct FakeMateBackend {
+    calls: std::sync::Mutex<Vec<crewdeck_mcp::MateCall>>,
+    refused: bool,
+}
+
+impl FakeMateBackend {
+    fn new(refused: bool) -> Arc<Self> {
+        Arc::new(Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            refused,
+        })
+    }
+
+    fn calls(&self) -> Vec<crewdeck_mcp::MateCall> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl crewdeck_mcp::FirstMateBackend for FakeMateBackend {
+    fn call(
+        &self,
+        call: crewdeck_mcp::MateCall,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, crewdeck_mcp::MateToolError>> + Send + '_>> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call);
+        let refused = self.refused;
+        Box::pin(async move {
+            if refused {
+                Err(crewdeck_mcp::MateToolError::Refused(
+                    "the backend refuses".to_owned(),
+                ))
+            } else {
+                Ok(json!({"ok": true}))
+            }
+        })
+    }
+}
+
+async fn mate_client(grant: &crewdeck_mcp::FirstMateGrant) -> RunningService<rmcp::RoleClient, ()> {
+    let config = StreamableHttpClientTransportConfig::with_uri(grant.url.clone())
+        .auth_header(grant.key().expose());
+    let transport = StreamableHttpClientTransport::from_config(config);
+    ().serve(transport).await.expect("mate client")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_mate_route_lists_exactly_the_eight_tools() {
+    let rig = Rig::start(0).await;
+    let backend = FakeMateBackend::new(false);
+    let grant = rig
+        .server
+        .register_first_mate(backend)
+        .expect("first mate grant");
+    let client = mate_client(&grant).await;
+    let tools = client.list_all_tools().await.expect("list tools");
+    let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "create_task",
+            "interrupt_crewmate",
+            "post_card",
+            "read_state",
+            "recover_crewmate",
+            "settle_task",
+            "spawn_crewmate",
+            "steer_crewmate",
+        ]
+    );
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_mate_call_reaches_the_backend_with_typed_values() {
+    let rig = Rig::start(1).await;
+    let backend = FakeMateBackend::new(false);
+    let backend_trait: Arc<dyn crewdeck_mcp::FirstMateBackend> =
+        Arc::<FakeMateBackend>::clone(&backend);
+    let grant = rig
+        .server
+        .register_first_mate(backend_trait)
+        .expect("first mate grant");
+    let client = mate_client(&grant).await;
+    let project = rig
+        .store
+        .reader()
+        .expect("reader")
+        .projects()
+        .expect("projects")[0]
+        .id;
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("create_task").with_arguments(json_args(json!({
+                "projectId": project.to_string(),
+                "title": "Build it",
+                "brief": "the details"
+            }))),
+        )
+        .await
+        .expect("create task");
+    assert_eq!(result.is_error, Some(false));
+    let calls = backend.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        matches!(
+            &calls[0],
+            crewdeck_mcp::MateCall::CreateTask { project_id, title, brief }
+                if *project_id == Some(project) && title == "Build it" && brief == "the details"
+        ),
+        "{calls:?}"
+    );
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_first_mate_backend_call_is_a_tool_error() {
+    let rig = Rig::start(0).await;
+    let backend = FakeMateBackend::new(true);
+    let grant = rig
+        .server
+        .register_first_mate(backend)
+        .expect("first mate grant");
+    let client = mate_client(&grant).await;
+    let result = client
+        .call_tool(CallToolRequestParams::new("read_state").with_arguments(json_args(json!({}))))
+        .await
+        .expect("tool result");
+    assert_eq!(result.is_error, Some(true));
+    let text = result.content[0].as_text().expect("text").text.clone();
+    assert!(text.contains("refuses"), "{text}");
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_first_mate_input_never_reaches_the_backend() {
+    let rig = Rig::start(0).await;
+    let backend = FakeMateBackend::new(false);
+    let backend_trait: Arc<dyn crewdeck_mcp::FirstMateBackend> =
+        Arc::<FakeMateBackend>::clone(&backend);
+    let grant = rig
+        .server
+        .register_first_mate(backend_trait)
+        .expect("first mate grant");
+    let client = mate_client(&grant).await;
+    let calls = vec![
+        (
+            "create_task",
+            json!({"title":"x","brief":"","surprise":true}),
+        ),
+        (
+            "create_task",
+            json!({"projectId":"not-a-uuid","title":"x","brief":""}),
+        ),
+        ("create_task", json!({"title":"   ","brief":""})),
+        (
+            "create_task",
+            json!({"title":"x".repeat(crewdeck_mcp::TITLE_MAX_CHARS + 1),"brief":""}),
+        ),
+    ];
+    for (tool, arguments) in calls {
+        let _ = client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(json_args(arguments)))
+            .await;
+    }
+    assert_eq!(backend.calls().len(), 0);
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crew_and_first_mate_grants_are_confined_to_their_own_routes() {
+    let rig = Rig::start(1).await;
+    let backend = FakeMateBackend::new(false);
+    let mate = rig
+        .server
+        .register_first_mate(backend)
+        .expect("first mate grant");
+    let crew = rig.server.register(rig.task(0)).await.expect("crew grant");
+    let client = reqwest::Client::new();
+
+    let crew_on_mate = initialize_post(&client, &mate.url)
+        .header("authorization", format!("Bearer {}", crew.key().expose()))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(crew_on_mate.status(), 401);
+    let mate_on_crew = initialize_post(&client, &crew.url)
+        .header("authorization", format!("Bearer {}", mate.key().expose()))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(mate_on_crew.status(), 401);
+    let crew_on_crew = initialize_post(&client, &crew.url)
+        .header("authorization", format!("Bearer {}", crew.key().expose()))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(crew_on_crew.status(), 200);
+    let mate_on_mate = initialize_post(&client, &mate.url)
+        .header("authorization", format!("Bearer {}", mate.key().expose()))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(mate_on_mate.status(), 200);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoke_stops_a_first_mate_grant() {
+    let rig = Rig::start(0).await;
+    let backend = FakeMateBackend::new(false);
+    let grant = rig
+        .server
+        .register_first_mate(backend)
+        .expect("first mate grant");
+    let client = reqwest::Client::new();
+    let key = grant.key().expose().to_owned();
+    let before = initialize_post(&client, &grant.url)
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(before.status(), 200);
+    rig.server.revoke(grant.id);
+    let after = initialize_post(&client, &grant.url)
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(after.status(), 401);
     rig.stop().await;
 }

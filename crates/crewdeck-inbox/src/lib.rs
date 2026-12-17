@@ -43,6 +43,14 @@ impl Inbox {
         Ok(self.store.writer().post_user_text(recipient, text).await?)
     }
 
+    pub async fn steer_crew_session(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+    ) -> Result<InboxMessage> {
+        Ok(self.store.writer().steer_session(session_id, text).await?)
+    }
+
     pub async fn post_crew_report(
         &self,
         recipient: InboxRecipient,
@@ -106,6 +114,19 @@ impl Inbox {
             .store
             .writer()
             .acknowledge_inbox_message(message_id)
+            .await?)
+    }
+
+    pub async fn acknowledge_with_crew_report(
+        &self,
+        message_id: InboxMessageId,
+        reporting_session_id: AgentSessionId,
+        report: impl Into<String>,
+    ) -> Result<(InboxMessage, InboxMessage)> {
+        Ok(self
+            .store
+            .writer()
+            .acknowledge_with_crew_report(message_id, reporting_session_id, report)
             .await?)
     }
 

@@ -981,3 +981,16 @@ async fn repo_root_refuses_a_bare_repository() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn current_branch_names_the_checked_out_branch_and_refuses_a_detached_head() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.git.current_branch().await.unwrap(), "main");
+
+    git(
+        &fixture.repo,
+        &argv!["checkout", "--quiet", "--detach", "HEAD"],
+    );
+    let err = fixture.git.current_branch().await.unwrap_err();
+    assert!(matches!(err, Error::DetachedHead), "{err}");
+}

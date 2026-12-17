@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
-use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode};
+use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
@@ -16,6 +16,9 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::CrewEvent;
+
+const MAX_REPORT_CHARS: usize = 8_000;
+const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
 
 pub(crate) struct LiveSession<S> {
     pub(crate) session: S,
@@ -278,15 +281,17 @@ where
     let mut inbox_changes = context.store.subscribe_inbox();
     let mut in_flight = Vec::<InFlight>::new();
     let mut ready = VecDeque::<Completion>::new();
+    let mut reply = String::new();
     let recipient = InboxRecipient::CrewSession {
         session_id: context.session_id,
     };
-    try_deliver(&context, &recipient, &mut in_flight, &mut ready).await;
+    try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await;
 
     loop {
         let mut stop = false;
         while let Some(completion) = ready.pop_front() {
-            if handle_completion(completion, &context, &mut in_flight).await {
+            drain_events(&mut events, &context, &mut reply);
+            if handle_completion(completion, &context, &mut in_flight, &mut reply).await {
                 stop = true;
                 break;
             }
@@ -316,19 +321,14 @@ where
             }
             event = event_recv => {
                 match event {
-                    Some(event) => emit(
-                        &context.crew_events,
-                        CrewEvent::Session {
-                            session_id: context.session_id,
-                            event,
-                        },
-                    ),
+                    Some(event) => record_event(&context, event, &mut reply),
                     None => events = None,
                 }
                 false
             }
             completion = poll_in_flight(&mut in_flight) => {
-                if handle_completion(completion, &context, &mut in_flight).await {
+                drain_events(&mut events, &context, &mut reply);
+                if handle_completion(completion, &context, &mut in_flight, &mut reply).await {
                     break;
                 }
                 true
@@ -342,8 +342,45 @@ where
             }
         };
         if deliver {
-            try_deliver(&context, &recipient, &mut in_flight, &mut ready).await;
+            try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await;
         }
+    }
+}
+
+fn record_event<S>(context: &DriverContext<S>, event: SessionEvent, reply: &mut String) {
+    if let SessionEvent::AgentMessageChunk { text } = &event {
+        reply.push_str(text);
+    }
+    emit(
+        &context.crew_events,
+        CrewEvent::Session {
+            session_id: context.session_id,
+            event,
+        },
+    );
+}
+
+fn drain_events<S>(
+    events: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
+    context: &DriverContext<S>,
+    reply: &mut String,
+) {
+    let Some(mut receiver) = events.take() else {
+        return;
+    };
+    let mut closed = false;
+    loop {
+        match receiver.try_recv() {
+            Ok(event) => record_event(context, event, reply),
+            Err(mpsc::error::TryRecvError::Empty) => break,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                closed = true;
+                break;
+            }
+        }
+    }
+    if !closed {
+        *events = Some(receiver);
     }
 }
 
@@ -351,13 +388,28 @@ async fn handle_completion<S>(
     completion: Completion,
     context: &DriverContext<S>,
     in_flight: &mut [InFlight],
+    reply: &mut str,
 ) -> bool
 where
     S: AgentSession + Clone + 'static,
 {
     match completion.result {
         Ok(outcome) => {
-            if let Err(error) = context.inbox.acknowledge(completion.message_id).await {
+            let acknowledged = if in_flight.is_empty() {
+                let report = report_text(reply, outcome.stop_reason);
+                context
+                    .inbox
+                    .acknowledge_with_crew_report(completion.message_id, context.session_id, report)
+                    .await
+                    .map(|_| ())
+            } else {
+                context
+                    .inbox
+                    .acknowledge(completion.message_id)
+                    .await
+                    .map(|_| ())
+            };
+            if let Err(error) = acknowledged {
                 tracing::warn!(%error, session_id = %context.session_id, "crew message acknowledgement failed");
             } else {
                 emit(
@@ -389,27 +441,70 @@ where
             return true;
         }
         Err(error) => {
-            if let Err(ack_error) = context.inbox.acknowledge(completion.message_id).await {
-                tracing::warn!(%ack_error, session_id = %context.session_id, "failed crew message acknowledgement failed");
-            }
             let text = error.to_string();
-            emit(
-                &context.crew_events,
-                CrewEvent::TurnFailed {
-                    session_id: context.session_id,
-                    error: text.clone(),
-                },
-            );
             if let Err(report_error) = context
                 .inbox
-                .post_crew_report(InboxRecipient::FirstMate, context.session_id, text)
+                .acknowledge_with_crew_report(
+                    completion.message_id,
+                    context.session_id,
+                    text.clone(),
+                )
                 .await
             {
                 tracing::warn!(%report_error, session_id = %context.session_id, "crew failure report failed");
             }
+            emit(
+                &context.crew_events,
+                CrewEvent::TurnFailed {
+                    session_id: context.session_id,
+                    error: text,
+                },
+            );
         }
     }
     false
+}
+
+fn report_text(reply: &str, stop_reason: StopReason) -> String {
+    let trimmed = reply.trim();
+    let report = if trimmed.is_empty() {
+        format!(
+            "The crewmate's turn ended ({}) without a reply.",
+            stop_reason_text(stop_reason)
+        )
+    } else if stop_reason == StopReason::EndTurn {
+        trimmed.to_owned()
+    } else {
+        format!(
+            "{trimmed}\n\nThe turn ended because of {}.",
+            stop_reason_text(stop_reason)
+        )
+    };
+    cap_report(&report)
+}
+
+fn stop_reason_text(reason: StopReason) -> &'static str {
+    match reason {
+        StopReason::EndTurn => "end turn",
+        StopReason::MaxTokens => "max tokens",
+        StopReason::MaxTurnRequests => "max turn requests",
+        StopReason::Refusal => "refusal",
+        StopReason::Cancelled => "cancelled",
+    }
+}
+
+fn cap_report(report: &str) -> String {
+    if report.chars().count() <= MAX_REPORT_CHARS {
+        return report.to_owned();
+    }
+    let keep = MAX_REPORT_CHARS - REPORT_CUT_PREFIX.chars().count();
+    let skip = report.chars().count() - keep;
+    let start = report
+        .char_indices()
+        .nth(skip)
+        .map(|(index, _)| index)
+        .unwrap_or(report.len());
+    format!("{REPORT_CUT_PREFIX}{}", &report[start..])
 }
 
 async fn try_deliver<S>(
@@ -417,6 +512,7 @@ async fn try_deliver<S>(
     recipient: &InboxRecipient,
     in_flight: &mut Vec<InFlight>,
     ready: &mut VecDeque<Completion>,
+    reply: &mut String,
 ) where
     S: AgentSession + Clone + 'static,
 {
@@ -446,6 +542,7 @@ async fn try_deliver<S>(
         return;
     }
     if in_flight.is_empty() {
+        reply.clear();
         let (message_id, text) = deliverable.remove(0);
         send_prompt(
             context.session.clone(),

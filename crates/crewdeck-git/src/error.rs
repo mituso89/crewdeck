@@ -53,4 +53,6 @@ pub enum Error {
     BareRepository(PathBuf),
     #[error("git output was malformed: {0}")]
     MalformedOutput(String),
+    #[error("HEAD is detached")]
+    DetachedHead,
 }

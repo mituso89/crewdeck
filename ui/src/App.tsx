@@ -13,7 +13,7 @@ import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
 import { projectKey, taskKey } from "./keys";
 import { decisionOptions } from "./options";
 import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
-import { decisionReceipt, noteReceipt, queuedReceipt, statusLine } from "./receipt";
+import { decisionReceipt, noteReceipt, sentReceipt, statusLine } from "./receipt";
 
 interface Receipt {
   text: string;
@@ -260,15 +260,15 @@ export function App() {
       return;
     }
     submitText({ projectId: project.id, text })
-      .then((task) => {
+      .then(() => {
         setInput("");
         setTyping(false);
-        setReceipt({ text: queuedReceipt(task.title, keyOfTask(task)), error: false });
+        setReceipt({ text: sentReceipt(), error: false });
       })
       .catch((cause: unknown) => {
         setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
       });
-  }, [input, snap, keyOfTask]);
+  }, [input, snap]);
 
   if (settingsOpen) {
     return <SettingsPage onClose={closeSettings} />;

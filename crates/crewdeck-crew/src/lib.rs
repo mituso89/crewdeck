@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crewdeck_acp::{AgentRuntime, AgentSession, Credentials, McpServerSpec, StartRequest};
+use crewdeck_acp::{
+    AgentRuntime, AgentSession, BuiltInTools, Credentials, McpServerSpec, StartRequest,
+};
 use crewdeck_git::Git;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{McpServer, SessionGrant};
@@ -22,6 +24,7 @@ use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Re
 pub use error::{Error, Result};
 use permissions::{CardPermissions, PERMISSION_WITHDRAWN};
 
+const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
@@ -274,7 +277,7 @@ where
         Ok(self
             .inner
             .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, text)
+            .steer_crew_session(session_id, text)
             .await?)
     }
 
@@ -675,13 +678,15 @@ where
                     .permission_options
                     .forbidden
                     .clone(),
+                MCP_SERVER_NAME,
             )),
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
-                name: "crewdeck".to_owned(),
+                name: MCP_SERVER_NAME.to_owned(),
                 url: grant.url.clone(),
                 headers: grant.headers(),
             }],
+            built_in_tools: BuiltInTools::Enabled,
         }
     }
 

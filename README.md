@@ -5,7 +5,9 @@ You talk to one first mate; it plans the work and hands each task to a crew of c
 Work comes back as cards: a decision to make or a result to see.
 
 It is written in Rust, with a Tauri 2 desktop shell and a React/TypeScript UI, and targets Linux, macOS and Windows.
-The project is at an early stage: the app window shows the main screen over typed IPC to the store, with a demo mode; agents are not wired in yet.
+The project is at an early stage: the app window shows the main screen over typed IPC to the store, with a demo mode.
+Outside demo mode, what you type goes to a Devin first mate, which hands tasks to Devin crewmates; this needs the `devin` CLI on your `PATH`, signed in.
+If the first mate cannot start, for example because `devin` is missing or signed out, each message you type comes back as a note card that says why; Check again in the Agents section of Settings, or a restart of crewdeck, tries again.
 Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and model, and picks how Claude signs in: your Claude Code login or an Anthropic API key, which is kept in the OS credential store.
 
 ## Layout
@@ -19,6 +21,7 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
+| `crates/crewdeck-mate` | First mate seat: prompt, MCP tools, inbox wakes, and settle |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
 | `ui/` | The React/TypeScript UI (Vite) |
@@ -85,6 +88,7 @@ cd ui && npm ci && npm run demo:visible
 ```
 
 The demo seeds one project with queued, running, waiting and done tasks and two open cards, and one more card arrives about twelve seconds in.
+Demo mode runs no first mate, so anything you type comes back as a note card that says so.
 The demo store lives in a `demo` folder under the app cache directory (`~/.cache/dev.crewdeck.app/demo` on Linux); every demo start wipes and reseeds it.
 
 For a release build:

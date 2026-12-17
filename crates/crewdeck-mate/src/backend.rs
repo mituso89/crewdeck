@@ -1,0 +1,537 @@
+use std::error::Error as StdError;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crewdeck_acp::AgentRuntime;
+use crewdeck_crew::{CrewSupervisor, SpawnRequest};
+use crewdeck_git::Git;
+use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
+use crewdeck_store::{Reader, Store};
+use crewdeck_types::{
+    AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId, TaskState,
+};
+use serde_json::{Value, json};
+
+use crate::prompt::crewmate_brief;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CurrentTurn {
+    pub(crate) message_id: InboxMessageId,
+    pub(crate) project_id: Option<ProjectId>,
+    pub(crate) actions: Vec<TurnAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TurnAction {
+    pub(crate) task_id: TaskId,
+    pub(crate) kind: ActionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActionKind {
+    CreatedTask { title: String },
+    SpawnedCrewmate,
+    SteeredCrewmate { text: String },
+    InterruptedCrewmate,
+    RecoveredCrewmate,
+    PostedCard { title: String },
+    SettledTask { state: TaskState },
+}
+
+pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
+    let mut tasks = Vec::new();
+    for action in actions {
+        if !tasks.contains(&action.task_id) {
+            tasks.push(action.task_id);
+        }
+    }
+    tasks
+}
+
+pub(crate) type CurrentTurnSlot = Arc<Mutex<Option<CurrentTurn>>>;
+
+pub(crate) fn current_turn_slot() -> CurrentTurnSlot {
+    Arc::new(Mutex::new(None))
+}
+
+pub(crate) struct MateBackend<C: AgentRuntime> {
+    store: Arc<Store>,
+    crew: CrewSupervisor<C>,
+    crew_model: String,
+    crew_mode: Option<String>,
+    current_turn: CurrentTurnSlot,
+}
+
+impl<C> MateBackend<C>
+where
+    C: AgentRuntime,
+{
+    pub(crate) fn new(
+        store: Arc<Store>,
+        crew: CrewSupervisor<C>,
+        crew_model: String,
+        crew_mode: Option<String>,
+        current_turn: CurrentTurnSlot,
+    ) -> Self {
+        Self {
+            store,
+            crew,
+            crew_model,
+            crew_mode,
+            current_turn,
+        }
+    }
+}
+
+impl<C> FirstMateBackend for MateBackend<C>
+where
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
+{
+    fn call(
+        &self,
+        call: MateCall,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, MateToolError>> + Send + '_>> {
+        Box::pin(async move { self.dispatch(call).await })
+    }
+}
+
+impl<C> MateBackend<C>
+where
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
+{
+    async fn dispatch(&self, call: MateCall) -> Result<Value, MateToolError> {
+        let action = match &call {
+            MateCall::SpawnCrewmate { task_id, .. } => {
+                Some((*task_id, ActionKind::SpawnedCrewmate))
+            }
+            MateCall::SteerCrewmate { task_id, text } => {
+                Some((*task_id, ActionKind::SteeredCrewmate { text: text.clone() }))
+            }
+            MateCall::InterruptCrewmate { task_id } => {
+                Some((*task_id, ActionKind::InterruptedCrewmate))
+            }
+            MateCall::RecoverCrewmate { task_id } => {
+                Some((*task_id, ActionKind::RecoveredCrewmate))
+            }
+            MateCall::PostCard { task_id, title, .. } => Some((
+                *task_id,
+                ActionKind::PostedCard {
+                    title: title.clone(),
+                },
+            )),
+            MateCall::SettleTask {
+                task_id, outcome, ..
+            } => Some((
+                *task_id,
+                ActionKind::SettledTask {
+                    state: TaskState::from(*outcome),
+                },
+            )),
+            MateCall::CreateTask { .. } | MateCall::ReadState { .. } => None,
+        };
+        let result = self.run(call).await;
+        if result.is_ok()
+            && let Some((task_id, kind)) = action
+        {
+            self.record(TurnAction { task_id, kind });
+        }
+        result
+    }
+
+    fn record(&self, action: TurnAction) {
+        if let Some(turn) = lock(&self.current_turn).as_mut()
+            && !turn.actions.contains(&action)
+        {
+            turn.actions.push(action);
+        }
+    }
+
+    async fn run(&self, call: MateCall) -> Result<Value, MateToolError> {
+        match call {
+            MateCall::CreateTask {
+                project_id,
+                title,
+                brief,
+            } => self.create_task(project_id, title, brief).await,
+            MateCall::SpawnCrewmate {
+                task_id,
+                prompt,
+                base,
+            } => self.spawn_crewmate(task_id, prompt, base).await,
+            MateCall::SteerCrewmate { task_id, text } => self.steer_crewmate(task_id, text).await,
+            MateCall::InterruptCrewmate { task_id } => self.interrupt_crewmate(task_id).await,
+            MateCall::RecoverCrewmate { task_id } => self.recover_crewmate(task_id).await,
+            MateCall::ReadState { task_id } => self.read_state(task_id).await,
+            MateCall::PostCard {
+                task_id,
+                title,
+                body_html,
+                shape,
+            } => self.post_card(task_id, title, body_html, shape).await,
+            MateCall::SettleTask {
+                task_id,
+                outcome,
+                reason,
+            } => self.settle_task(task_id, outcome, reason).await,
+        }
+    }
+
+    async fn create_task(
+        &self,
+        project_id: Option<ProjectId>,
+        title: String,
+        brief: String,
+    ) -> Result<Value, MateToolError> {
+        let current = lock(&self.current_turn).clone();
+        let projects = read_store(&self.store, |reader| reader.projects()).await?;
+        let project_id =
+            match project_id.or_else(|| current.as_ref().and_then(|turn| turn.project_id)) {
+                Some(project_id) => project_id,
+                None if projects.len() == 1 => projects[0].id,
+                None => return Err(MateToolError::Refused("projectId is required".to_owned())),
+            };
+        let (task, created) = if let Some(turn) = current {
+            self.store
+                .writer()
+                .create_task_from_message(project_id, title, brief, turn.message_id)
+                .await
+                .map_err(map_store_error)?
+        } else {
+            (
+                self.store
+                    .writer()
+                    .create_task(project_id, title, brief)
+                    .await
+                    .map_err(map_store_error)?,
+                true,
+            )
+        };
+        self.record(TurnAction {
+            task_id: task.id,
+            kind: ActionKind::CreatedTask {
+                title: task.title.clone(),
+            },
+        });
+        Ok(json!({"task": task, "created": created}))
+    }
+
+    async fn spawn_crewmate(
+        &self,
+        task_id: TaskId,
+        prompt: String,
+        base: Option<String>,
+    ) -> Result<Value, MateToolError> {
+        let (task, project, sessions) = self.task_project_sessions(task_id).await?;
+        if is_finished(task.state) {
+            return Err(MateToolError::Refused(format!(
+                "task {task_id} is already {}; it cannot get a crewmate",
+                task.state
+            )));
+        }
+        if let Some(session) = open_session(&sessions) {
+            if session.state == SessionState::Active {
+                return Ok(json!({"session": session, "alreadyRunning": true}));
+            }
+            return Err(MateToolError::Refused(
+                "the crewmate on this task stopped; use recover_crewmate".to_owned(),
+            ));
+        }
+        let base = match base {
+            Some(base) => base,
+            None => Git::new(project.repo_path.clone(), "")
+                .current_branch()
+                .await
+                .map_err(|error| MateToolError::Refused(error_chain(&error)))?,
+        };
+        let session = self
+            .crew
+            .spawn(SpawnRequest {
+                task_id,
+                base,
+                model: self.crew_model.clone(),
+                mode: self.crew_mode.clone(),
+                prompt: crewmate_brief(&task, &prompt),
+            })
+            .await
+            .map_err(map_crew_error)?;
+        Ok(json!({"session": session, "alreadyRunning": false}))
+    }
+
+    async fn steer_crewmate(&self, task_id: TaskId, text: String) -> Result<Value, MateToolError> {
+        let session = self.required_open_session(task_id).await?;
+        let message = self
+            .crew
+            .steer(session.id, text)
+            .await
+            .map_err(map_crew_error)?;
+        Ok(json!({"message": message}))
+    }
+
+    async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
+        let session = self.required_open_session(task_id).await?;
+        self.crew
+            .interrupt(session.id)
+            .await
+            .map_err(map_crew_error)?;
+        Ok(json!({"interrupted": true}))
+    }
+
+    async fn recover_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
+        let session = self.required_open_session(task_id).await?;
+        let recovered = self
+            .crew
+            .recover(session.id)
+            .await
+            .map_err(map_crew_error)?;
+        Ok(json!({"session": recovered}))
+    }
+
+    async fn read_state(&self, task_id: Option<TaskId>) -> Result<Value, MateToolError> {
+        match task_id {
+            Some(task_id) => {
+                read_store(&self.store, move |reader| {
+                    let task = require_task(reader, task_id)?;
+                    let cards = reader.cards(task_id)?;
+                    let events = reader.events(task_id)?;
+                    let sessions = reader.sessions(task_id)?;
+                    let first_event = events.len().saturating_sub(50);
+                    Ok(json!({
+                        "task": task,
+                        "cards": cards,
+                        "events": events.into_iter().skip(first_event).collect::<Vec<_>>(),
+                        "sessions": sessions,
+                    }))
+                })
+                .await
+            }
+            None => {
+                read_store(&self.store, |reader| {
+                    let projects = reader.projects()?;
+                    let mut tasks = Vec::new();
+                    for project in &projects {
+                        for task in reader.tasks(project.id)? {
+                            let session = reader.sessions(task.id)?.into_iter().find(|session| {
+                                matches!(session.state, SessionState::Active | SessionState::Dead)
+                            });
+                            tasks.push(json!({
+                                "task": task,
+                                "session": session,
+                            }));
+                        }
+                    }
+                    Ok(json!({"projects": projects, "tasks": tasks}))
+                })
+                .await
+            }
+        }
+    }
+
+    async fn post_card(
+        &self,
+        task_id: TaskId,
+        title: String,
+        body_html: String,
+        shape: crewdeck_types::CardShape,
+    ) -> Result<Value, MateToolError> {
+        let card = self
+            .store
+            .writer()
+            .post_first_mate_card(task_id, title, body_html, shape)
+            .await
+            .map_err(map_store_error)?;
+        serde_json::to_value(card).map_err(|error| MateToolError::Internal(error.to_string()))
+    }
+
+    async fn settle_task(
+        &self,
+        task_id: TaskId,
+        outcome: SettleOutcome,
+        reason: String,
+    ) -> Result<Value, MateToolError> {
+        let (task, sessions, open_decisions) = read_store(&self.store, move |reader| {
+            Ok((
+                require_task(reader, task_id)?,
+                reader.sessions(task_id)?,
+                reader.open_decisions(task_id)?,
+            ))
+        })
+        .await?;
+        let to = TaskState::from(outcome);
+        if is_finished(task.state) && task.state != to {
+            return Err(MateToolError::Refused(format!(
+                "task {task_id} is already {}; it cannot settle as {to}",
+                task.state
+            )));
+        }
+        let through_running = task.state == TaskState::Waiting
+            && !task.state.can_transition_to(to)
+            && TaskState::Running.can_transition_to(to);
+        if through_running && !open_decisions.is_empty() {
+            return Err(MateToolError::Refused(format!(
+                "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
+            )));
+        }
+        if !is_finished(task.state) && !through_running && !task.state.can_transition_to(to) {
+            return Err(MateToolError::Refused(format!(
+                "task {task_id} is {} and cannot become {to}; cancel it instead",
+                task.state
+            )));
+        }
+        let open = open_session(&sessions).map(|session| session.id);
+        let mut session_closed = false;
+        if let Some(session_id) = open {
+            self.crew.close(session_id).await.map_err(map_crew_error)?;
+            session_closed = true;
+        }
+        if task.state != to || session_closed {
+            let receipt_title = format!("{}: {}", receipt_kind(outcome), task.title);
+            let receipt_body = format!("<p>{}</p>", escape_html(&reason));
+            let (settled, receipt) = self
+                .store
+                .writer()
+                .settle_task(task_id, to, reason, receipt_title, receipt_body)
+                .await
+                .map_err(map_store_error)?;
+            Ok(json!({"task": settled, "receipt": receipt}))
+        } else {
+            Ok(json!({"task": task, "alreadySettled": true}))
+        }
+    }
+
+    async fn task_project_sessions(
+        &self,
+        task_id: TaskId,
+    ) -> Result<(Task, Project, Vec<AgentSession>), MateToolError> {
+        read_store(&self.store, move |reader| {
+            let task = require_task(reader, task_id)?;
+            let project = reader.project(task.project_id)?.ok_or_else(|| {
+                crewdeck_store::Error::NotFound {
+                    kind: "project",
+                    id: task.project_id.to_string(),
+                }
+            })?;
+            let sessions = reader.sessions(task_id)?;
+            Ok((task, project, sessions))
+        })
+        .await
+    }
+
+    async fn required_open_session(&self, task_id: TaskId) -> Result<AgentSession, MateToolError> {
+        let sessions = read_store(&self.store, move |reader| reader.sessions(task_id)).await?;
+        open_session(&sessions).cloned().ok_or_else(|| {
+            MateToolError::Refused(format!("task {task_id} has no crewmate session"))
+        })
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn read_store<T, F>(store: &Arc<Store>, query: F) -> Result<T, MateToolError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Reader) -> crewdeck_store::Result<T> + Send + 'static,
+{
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || store.reader().and_then(|reader| query(&reader)))
+        .await
+        .map_err(|error| MateToolError::Internal(format!("a blocking read failed: {error}")))?
+        .map_err(map_store_error)
+}
+
+fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
+    sessions
+        .iter()
+        .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+}
+
+fn is_finished(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Done | TaskState::Failed | TaskState::Cancelled
+    )
+}
+
+fn receipt_kind(outcome: SettleOutcome) -> &'static str {
+    match outcome {
+        SettleOutcome::Done => "Done",
+        SettleOutcome::Failed => "Failed",
+        SettleOutcome::Cancelled => "Cancelled",
+    }
+}
+
+pub(crate) fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn error_chain(error: &(dyn StdError + 'static)) -> String {
+    let mut parts = Vec::new();
+    let mut current = Some(error);
+    while let Some(error) = current {
+        let text = error.to_string();
+        if parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        current = error.source();
+    }
+    parts.join(": ")
+}
+
+fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
+    let chain = error_chain(&error);
+    let refused = matches!(
+        error,
+        crewdeck_store::Error::NotFound { .. }
+            | crewdeck_store::Error::InvalidTransition { .. }
+            | crewdeck_store::Error::OpenSessionExists { .. }
+            | crewdeck_store::Error::CardExpired(_)
+            | crewdeck_store::Error::Invalid(_)
+            | crewdeck_store::Error::AlreadyExists(_)
+    );
+    drop(error);
+    if refused {
+        MateToolError::Refused(chain)
+    } else {
+        MateToolError::Internal(chain)
+    }
+}
+
+fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
+    match error {
+        crewdeck_crew::Error::Worktree { .. }
+        | crewdeck_crew::Error::TaskHasOpenSession { .. }
+        | crewdeck_crew::Error::TaskFinished { .. }
+        | crewdeck_crew::Error::UnknownTask(_)
+        | crewdeck_crew::Error::UnknownSession(_)
+        | crewdeck_crew::Error::SessionNotLive(_)
+        | crewdeck_crew::Error::SessionStarting(_)
+        | crewdeck_crew::Error::ShuttingDown
+        | crewdeck_crew::Error::SessionClosed(_)
+        | crewdeck_crew::Error::WrongAgent { .. }
+        | crewdeck_crew::Error::WorktreeMismatch { .. } => {
+            MateToolError::Refused(error_chain(&error))
+        }
+        crewdeck_crew::Error::Store(source) => map_store_error(source),
+        crewdeck_crew::Error::Agent { .. } => MateToolError::Refused(error_chain(&error)),
+        crewdeck_crew::Error::Inbox(_)
+        | crewdeck_crew::Error::Mcp(_)
+        | crewdeck_crew::Error::Join(_) => MateToolError::Internal(error_chain(&error)),
+    }
+}
+
+fn require_task(reader: &Reader, task_id: TaskId) -> crewdeck_store::Result<Task> {
+    reader
+        .task(task_id)?
+        .ok_or_else(|| crewdeck_store::Error::NotFound {
+            kind: "task",
+            id: task_id.to_string(),
+        })
+}

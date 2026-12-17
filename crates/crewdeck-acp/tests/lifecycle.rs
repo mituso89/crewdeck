@@ -384,3 +384,68 @@ async fn wait_closed_resolves_when_the_agent_exits() {
             .any(|line| line["type"] == "exit")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fake_agent_can_call_an_mcp_tool_and_substitute_saved_values() {
+    let fixture = FakeFixture::new(&base_script(&json!([
+        {
+            "steps":[
+                {"type":"mcpCall","tool":"post_card","arguments":{
+                    "title":"first",
+                    "bodyHtml":"<p>one</p>",
+                    "shape":{"kind":"note"}
+                },"saveAs":"card"},
+                {"type":"mcpCall","tool":"post_card","arguments":{
+                    "title":"{{card.id}}",
+                    "bodyHtml":"<p>two</p>",
+                    "shape":{"kind":"note"}
+                }}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }
+    ])));
+    let store = std::sync::Arc::new(
+        crewdeck_store::Store::open(fixture.dir.path().join("crewdeck.db")).unwrap(),
+    );
+    let project = store
+        .writer()
+        .create_project("demo", "/tmp/demo")
+        .await
+        .unwrap();
+    let task = store
+        .writer()
+        .create_task(project.id, "work", "brief")
+        .await
+        .unwrap();
+    let server = crewdeck_mcp::McpServer::start(std::sync::Arc::clone(&store))
+        .await
+        .unwrap();
+    let grant = server.register(task.id).await.unwrap();
+    let mut request = fixture.start_request(decision_handler(
+        crewdeck_acp::PermissionDecision::AllowOnce,
+    ));
+    request.mcp_servers = vec![crewdeck_acp::McpServerSpec {
+        name: "crewdeck".to_owned(),
+        url: grant.url.clone(),
+        headers: grant.headers(),
+    }];
+    let runtime = fixture.runtime();
+    let started = runtime.new_session(request).await.unwrap();
+    started.session.prompt("work".to_owned()).await.unwrap();
+    close_session(started.session.clone()).await;
+
+    let cards = store.reader().unwrap().cards(task.id).unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].title, "first");
+    assert_eq!(cards[1].title, cards[0].id.to_string());
+    let results: Vec<_> = fixture
+        .log_lines()
+        .into_iter()
+        .filter(|line| line["type"] == "mcpResult")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["tool"], "post_card");
+    assert_eq!(results[0]["result"]["structuredContent"]["title"], "first");
+    server.shutdown().await.unwrap();
+    store.close().await;
+}

@@ -1,0 +1,162 @@
+mod backend;
+mod prompt;
+mod seat;
+mod unhandled;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use crewdeck_acp::AgentRuntime;
+use crewdeck_crew::CrewSupervisor;
+use crewdeck_mcp::McpServer;
+use crewdeck_store::Store;
+use crewdeck_types::InboxMessageId;
+use tokio::sync::broadcast;
+
+pub use seat::{MAX_RESTART_DELAY, MAX_TURN_ATTEMPTS, TURN_RETRY_DELAY};
+pub use unhandled::{INTERRUPTED_CARD_TITLE, UNHANDLED_CARD_TITLE};
+
+#[derive(Debug, Clone)]
+pub struct MateConfig {
+    pub cwd: PathBuf,
+    pub state_dir: PathBuf,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub crew_model: String,
+    pub crew_mode: Option<String>,
+    pub restart_delay: Duration,
+}
+
+pub struct FirstMate {
+    events: broadcast::Sender<MateEvent>,
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+    terminal: Arc<Mutex<Option<Error>>>,
+    down: Arc<AtomicBool>,
+}
+
+impl FirstMate {
+    pub async fn start<M, C>(
+        store: Arc<Store>,
+        mcp: Arc<McpServer>,
+        runtime: M,
+        crew: CrewSupervisor<C>,
+        config: MateConfig,
+    ) -> Result<FirstMate>
+    where
+        M: AgentRuntime + 'static,
+        M::Session: Clone + 'static,
+        C: AgentRuntime + 'static,
+        C::Session: Clone + 'static,
+    {
+        let parts = seat::start_seat(store, mcp, runtime, crew, config).await?;
+        Ok(FirstMate {
+            events: parts.events,
+            stop: parts.stop,
+            task: parts.task,
+            terminal: parts.terminal,
+            down: parts.down,
+        })
+    }
+
+    #[must_use]
+    pub fn unavailable(store: Arc<Store>, reason: String) -> FirstMate {
+        let (events, _) = broadcast::channel(16);
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let terminal = Arc::new(Mutex::new(None));
+        let task = tokio::spawn(unhandled::report_while_unavailable(
+            store,
+            reason,
+            shutdown,
+            Arc::clone(&terminal),
+        ));
+        FirstMate {
+            events,
+            stop,
+            task,
+            terminal,
+            down: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::SeqCst)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<MateEvent> {
+        self.events.subscribe()
+    }
+
+    pub async fn shutdown(self) -> Result<()> {
+        let _ = self.stop.send(true);
+        self.task.await.map_err(Error::Join)?;
+        if let Some(error) = lock(&self.terminal).take() {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MateEvent {
+    Session(crewdeck_acp::SessionEvent),
+    TurnStarted {
+        message_id: InboxMessageId,
+    },
+    TurnEnded {
+        message_id: InboxMessageId,
+        outcome: crewdeck_acp::TurnOutcome,
+    },
+    TurnFailed {
+        message_id: InboxMessageId,
+        error: String,
+        retry_at_ms: Option<i64>,
+    },
+    Restarting {
+        reason: String,
+        delay: Duration,
+    },
+    Stopped {
+        reason: String,
+    },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Store(#[from] crewdeck_store::Error),
+    #[error(transparent)]
+    Inbox(#[from] crewdeck_inbox::Error),
+    #[error(transparent)]
+    Mcp(#[from] crewdeck_mcp::Error),
+    #[error(transparent)]
+    Agent(#[from] crewdeck_acp::Error),
+    #[error("the first mate seat task failed: {0}")]
+    Join(#[from] tokio::task::JoinError),
+}
+
+#[must_use]
+pub fn could_not_start(error: &Error) -> String {
+    explain("The first mate could not start", error)
+}
+
+fn explain(lead: &str, error: &Error) -> String {
+    match error {
+        Error::Agent(crewdeck_acp::Error::NotInstalled { agent, program }) => format!(
+            "{lead}: {error}. Install {agent} so `{}` is on your PATH, then press Check again in Settings or restart crewdeck.",
+            program.display()
+        ),
+        _ => format!("{lead}: {error}"),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

@@ -359,6 +359,7 @@ impl Redact for Error {
                 program: program.redact(key),
             },
             Self::UnsupportedCredentials { agent } => Self::UnsupportedCredentials { agent },
+            Self::BuiltInToolsUnsupported { agent } => Self::BuiltInToolsUnsupported { agent },
             Self::Spawn(message) => Self::Spawn(message.redact(key)),
             Self::Closed => Self::Closed,
             Self::Rpc { code, message } => Self::Rpc {

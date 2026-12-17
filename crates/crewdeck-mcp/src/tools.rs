@@ -27,6 +27,14 @@ impl CrewdeckTools {
     }
 }
 
+pub(crate) fn crew_tool_names() -> Vec<String> {
+    CrewdeckTools::tool_router()
+        .list_all()
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect()
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PostCardInput {
@@ -35,7 +43,7 @@ pub(crate) struct PostCardInput {
     pub shape: ShapeInput,
 }
 
-#[derive(Debug, JsonSchema)]
+#[derive(Debug, Clone, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -80,7 +88,7 @@ impl<'de> Deserialize<'de> for ShapeInput {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DecisionOptionInput {
     pub id: String,
@@ -99,8 +107,6 @@ pub(crate) struct ReportStatusInput {
 pub(crate) enum ReportedState {
     Running,
     Waiting,
-    Done,
-    Failed,
 }
 
 impl From<ReportedState> for TaskState {
@@ -108,9 +114,25 @@ impl From<ReportedState> for TaskState {
         match state {
             ReportedState::Running => TaskState::Running,
             ReportedState::Waiting => TaskState::Waiting,
-            ReportedState::Done => TaskState::Done,
-            ReportedState::Failed => TaskState::Failed,
         }
+    }
+}
+
+pub(crate) fn shape_from_input(shape: ShapeInput) -> CardShape {
+    match shape {
+        ShapeInput::Note => CardShape::Note,
+        ShapeInput::Decision { options } => CardShape::Decision {
+            options: options
+                .into_iter()
+                .map(|option| DecisionOption {
+                    id: option.id,
+                    label: option.label,
+                    recommended: false,
+                })
+                .collect(),
+            answer: None,
+            expired_at_ms: None,
+        },
     }
 }
 
@@ -135,7 +157,7 @@ fn caller(context: &RequestContext<RoleServer>) -> Result<Caller, ErrorData> {
     parts.extensions.get::<Caller>().cloned().ok_or_else(fail)
 }
 
-fn tool_error(message: impl Into<String>) -> CallToolResult {
+pub(crate) fn tool_error(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
@@ -188,21 +210,7 @@ impl CrewdeckTools {
         if let Err(err) = validate::validate(&input) {
             return Ok(tool_error(err.to_string()));
         }
-        let shape = match input.shape {
-            ShapeInput::Note => CardShape::Note,
-            ShapeInput::Decision { options } => CardShape::Decision {
-                options: options
-                    .into_iter()
-                    .map(|option| DecisionOption {
-                        id: option.id,
-                        label: option.label,
-                        recommended: false,
-                    })
-                    .collect(),
-                answer: None,
-                expired_at_ms: None,
-            },
-        };
+        let shape = shape_from_input(input.shape);
         let card = if let Some(session_id) = caller.session_id {
             self.store
                 .writer()
@@ -227,7 +235,7 @@ impl CrewdeckTools {
     }
 
     #[tool(
-        description = "Report how this task is going: running, waiting for the user, done, or failed, with a short reason."
+        description = "Give a mid-work update on this task: running, or waiting for the user, with a short reason. Your final reply already reaches the first mate, who decides when the task is finished."
     )]
     async fn report_status(
         &self,
@@ -344,12 +352,20 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_is_refused_by_schema() {
-        let json = serde_json::json!({"state": "cancelled", "reason": "x"});
-        assert!(serde_json::from_value::<ReportStatusInput>(json).is_err());
-        let json = serde_json::json!({"state": "queued", "reason": "x"});
-        assert!(serde_json::from_value::<ReportStatusInput>(json).is_err());
-        let json = serde_json::json!({"state": "done", "reason": "x"});
-        assert!(serde_json::from_value::<ReportStatusInput>(json).is_ok());
+    fn only_running_and_waiting_are_accepted_by_schema() {
+        for state in ["cancelled", "queued", "done", "failed"] {
+            let json = serde_json::json!({"state": state, "reason": "x"});
+            assert!(
+                serde_json::from_value::<ReportStatusInput>(json).is_err(),
+                "{state}"
+            );
+        }
+        for state in ["running", "waiting"] {
+            let json = serde_json::json!({"state": state, "reason": "x"});
+            assert!(
+                serde_json::from_value::<ReportStatusInput>(json).is_ok(),
+                "{state}"
+            );
+        }
     }
 }

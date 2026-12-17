@@ -1,0 +1,721 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use crewdeck_acp::{
+    AgentRuntime, AgentSession, BuiltInTools, Credentials, McpServerSpec, PermissionDecision,
+    PermissionRequest, StartRequest,
+};
+use crewdeck_inbox::Inbox;
+use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
+use crewdeck_store::Store;
+use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
+use tokio::sync::{broadcast, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::backend::{CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks};
+use crate::prompt::{self, RenderContext};
+use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
+use crate::{Error, MateConfig, MateEvent, Result};
+
+pub const MAX_RESTART_DELAY: Duration = Duration::from_secs(60);
+pub const MAX_TURN_ATTEMPTS: u32 = 3;
+pub const TURN_RETRY_DELAY: Duration = Duration::from_secs(5);
+const DEATH_GRACE: Duration = Duration::from_millis(500);
+const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
+const MCP_SERVER_NAME: &str = "crewdeck";
+
+pub(crate) struct SeatParts {
+    pub(crate) events: broadcast::Sender<MateEvent>,
+    pub(crate) stop: watch::Sender<bool>,
+    pub(crate) task: JoinHandle<()>,
+    pub(crate) terminal: Arc<Mutex<Option<Error>>>,
+    pub(crate) down: Arc<AtomicBool>,
+}
+
+struct RunningSession<S: AgentSession> {
+    session: S,
+    grant: GrantId,
+    death: oneshot::Receiver<()>,
+    events: JoinHandle<()>,
+    used: bool,
+}
+
+pub(crate) async fn start_seat<M, C>(
+    store: Arc<Store>,
+    mcp: Arc<McpServer>,
+    runtime: M,
+    crew: crewdeck_crew::CrewSupervisor<C>,
+    config: MateConfig,
+) -> Result<SeatParts>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
+{
+    std::fs::create_dir_all(&config.cwd)?;
+    std::fs::create_dir_all(&config.state_dir)?;
+    let (events, _) = broadcast::channel(256);
+    let current_turn = crate::backend::current_turn_slot();
+    let backend = Arc::new(MateBackend::new(
+        Arc::clone(&store),
+        crew,
+        config.crew_model.clone(),
+        config.crew_mode.clone(),
+        Arc::clone(&current_turn),
+    ));
+    let backend: Arc<dyn FirstMateBackend> = backend;
+    let first = match open_session(&runtime, &config, &mcp, &backend, &events).await {
+        Ok(running) => Ok(running),
+        Err(error) if is_lasting(&error) => return Err(error),
+        Err(error) => {
+            tracing::warn!(%error, "the first mate could not start; retrying");
+            Err(error.to_string())
+        }
+    };
+    let terminal = Arc::new(Mutex::new(None));
+    let down = Arc::new(AtomicBool::new(false));
+    let fallback_down = Arc::clone(&down);
+    let (stop, shutdown) = watch::channel(false);
+    let fallback_shutdown = shutdown.clone();
+    let fallback_terminal = Arc::clone(&terminal);
+    let fallback_store = Arc::clone(&store);
+    let loop_events = events.clone();
+    let task = tokio::spawn(async move {
+        let Some(error) = seat_loop(
+            store,
+            mcp,
+            runtime,
+            backend,
+            config,
+            first,
+            current_turn,
+            loop_events,
+            shutdown,
+        )
+        .await
+        else {
+            return;
+        };
+        let reason = stop_reason(&error);
+        *lock(&fallback_terminal) = Some(error);
+        fallback_down.store(true, Ordering::SeqCst);
+        report_while_unavailable(fallback_store, reason, fallback_shutdown, fallback_terminal)
+            .await;
+    });
+    Ok(SeatParts {
+        events,
+        stop,
+        task,
+        terminal,
+        down,
+    })
+}
+
+async fn open_session<M>(
+    runtime: &M,
+    config: &MateConfig,
+    mcp: &Arc<McpServer>,
+    backend: &Arc<dyn FirstMateBackend>,
+    events: &broadcast::Sender<MateEvent>,
+) -> Result<RunningSession<M::Session>>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    let grant = match mcp.register_first_mate(Arc::clone(backend)) {
+        Ok(grant) => grant,
+        Err(error) => return Err(error.into()),
+    };
+    let request = StartRequest {
+        cwd: config.cwd.clone(),
+        state_dir: config.state_dir.clone(),
+        model: config.model.clone(),
+        mode: config.mode.clone(),
+        permissions: Arc::new(|request: PermissionRequest| async move { decide(&request) }),
+        credentials: Credentials::default(),
+        mcp_servers: vec![McpServerSpec {
+            name: MCP_SERVER_NAME.to_owned(),
+            url: grant.url.clone(),
+            headers: grant.headers(),
+        }],
+        built_in_tools: BuiltInTools::Disabled,
+    };
+    let started = match runtime.new_session(request).await {
+        Ok(started) => started,
+        Err(error) => {
+            mcp.revoke(grant.id);
+            return Err(error.into());
+        }
+    };
+    let death = death_watch(&started.session);
+    let forward = forward_events(started.events, events.clone());
+    Ok(RunningSession {
+        session: started.session,
+        grant: grant.id,
+        death,
+        events: forward,
+        used: false,
+    })
+}
+
+fn decide(request: &PermissionRequest) -> PermissionDecision {
+    let own_tool = request
+        .rule
+        .as_deref()
+        .and_then(|rule| rule.strip_prefix("mcp__"))
+        .and_then(|rule| rule.strip_prefix(MCP_SERVER_NAME))
+        .is_some_and(|tool| tool.starts_with("__"));
+    if own_tool {
+        PermissionDecision::AllowOnce
+    } else {
+        PermissionDecision::RejectOnce
+    }
+}
+
+fn death_watch<S>(session: &S) -> oneshot::Receiver<()>
+where
+    S: AgentSession + Clone + 'static,
+{
+    let session = session.clone();
+    let (send, receive) = oneshot::channel();
+    tokio::spawn(async move {
+        session.wait_closed().await;
+        let _ = send.send(());
+    });
+    receive
+}
+
+fn forward_events(
+    mut input: tokio::sync::mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
+    events: broadcast::Sender<MateEvent>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(event) = input.recv().await {
+            let _ = events.send(MateEvent::Session(event));
+        }
+    })
+}
+
+enum WaitOutcome {
+    Message(crewdeck_inbox::Result<InboxMessage>),
+    Death,
+    Shutdown,
+}
+
+enum TurnRace {
+    Finished(crewdeck_acp::Result<crewdeck_acp::TurnOutcome>),
+    Death,
+    Shutdown,
+}
+
+enum Restart<S: AgentSession> {
+    Running(RunningSession<S>),
+    Shutdown,
+    Failed(Error),
+}
+
+struct PendingMessage {
+    message: InboxMessage,
+    attempts: u32,
+    actions: Vec<TurnAction>,
+}
+
+fn record_attempt<'a>(
+    pending: &'a mut Option<PendingMessage>,
+    message: &InboxMessage,
+    actions: Vec<TurnAction>,
+) -> &'a mut PendingMessage {
+    if pending
+        .as_ref()
+        .is_some_and(|entry| entry.message.id != message.id)
+    {
+        *pending = None;
+    }
+    let entry = pending.get_or_insert_with(|| PendingMessage {
+        message: message.clone(),
+        attempts: 0,
+        actions: Vec::new(),
+    });
+    entry.attempts += 1;
+    for action in actions {
+        if !entry.actions.contains(&action) {
+            entry.actions.push(action);
+        }
+    }
+    entry
+}
+
+fn is_empty_response(error: &crewdeck_acp::Error) -> bool {
+    matches!(
+        error,
+        crewdeck_acp::Error::Rpc {
+            code: EMPTY_RESPONSE_RPC_CODE,
+            ..
+        }
+    )
+}
+
+fn turn_has_actions(current_turn: &CurrentTurnSlot) -> bool {
+    lock(current_turn)
+        .as_ref()
+        .is_some_and(|turn| !turn.actions.is_empty())
+}
+
+fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
+    lock(current_turn)
+        .take()
+        .map(|turn| turn.actions)
+        .unwrap_or_default()
+}
+
+async fn report_failed(
+    store: &Arc<Store>,
+    message: &InboxMessage,
+    actions: &[TurnAction],
+    reason: &str,
+) -> Result<()> {
+    let tasks = changed_tasks(actions);
+    if tasks.is_empty() {
+        report_unhandled(store, message, reason).await
+    } else {
+        report_interrupted(store, message, &tasks, reason).await
+    }
+}
+
+fn stop_reason(error: &Error) -> String {
+    crate::explain("The first mate stopped", error)
+}
+
+async fn report_pending(store: &Arc<Store>, pending: Option<PendingMessage>, error: &Error) {
+    let Some(entry) = pending.filter(|entry| !entry.actions.is_empty()) else {
+        return;
+    };
+    let reason = stop_reason(error);
+    if let Err(report_error) = report_failed(store, &entry.message, &entry.actions, &reason).await {
+        tracing::warn!(%report_error, "the first mate could not report its interrupted work");
+    }
+}
+
+fn stopped(events: &broadcast::Sender<MateEvent>, error: Error) -> Error {
+    let reason = error.to_string();
+    let _ = events.send(MateEvent::Stopped { reason });
+    error
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the seat loop owns the cooperating parts of one task"
+)]
+async fn seat_loop<M>(
+    store: Arc<Store>,
+    mcp: Arc<McpServer>,
+    runtime: M,
+    backend: Arc<dyn FirstMateBackend>,
+    config: MateConfig,
+    first: std::result::Result<RunningSession<M::Session>, String>,
+    current_turn: CurrentTurnSlot,
+    events: broadcast::Sender<MateEvent>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Option<Error>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    let inbox = Inbox::new(Arc::clone(&store));
+    let clock = store.clock();
+    let mut backoff = config.restart_delay;
+    let mut pending: Option<PendingMessage> = None;
+    let mut running = match first {
+        Ok(running) => running,
+        Err(reason) => match reopen_session(
+            &runtime,
+            &config,
+            &mcp,
+            &backend,
+            &events,
+            &mut shutdown,
+            &mut backoff,
+            reason,
+        )
+        .await
+        {
+            Restart::Running(running) => running,
+            Restart::Shutdown => return None,
+            Restart::Failed(error) => return Some(stopped(&events, error)),
+        },
+    };
+    loop {
+        let outcome = {
+            tokio::select! {
+                message = inbox.wait_for_message(&InboxRecipient::FirstMate) => WaitOutcome::Message(message),
+                _ = &mut running.death => WaitOutcome::Death,
+                changed = shutdown.changed() => {
+                    let _ = changed;
+                    WaitOutcome::Shutdown
+                }
+            }
+        };
+        let message = match outcome {
+            WaitOutcome::Shutdown => {
+                finish_session(running, &mcp, false).await;
+                return None;
+            }
+            WaitOutcome::Death => {
+                match restart_after_death(
+                    running,
+                    &runtime,
+                    &config,
+                    &mcp,
+                    &backend,
+                    &events,
+                    &mut shutdown,
+                    &mut backoff,
+                    "the agent stopped".to_owned(),
+                )
+                .await
+                {
+                    Restart::Running(restarted) => {
+                        running = restarted;
+                        continue;
+                    }
+                    Restart::Shutdown => return None,
+                    Restart::Failed(error) => {
+                        report_pending(&store, pending.take(), &error).await;
+                        return Some(stopped(&events, error));
+                    }
+                }
+            }
+            WaitOutcome::Message(Err(error)) => {
+                return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+            }
+            WaitOutcome::Message(Ok(message)) => message,
+        };
+
+        let project_id = match &message.body {
+            InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
+            _ => None,
+        };
+        *lock(&current_turn) = Some(CurrentTurn {
+            message_id: message.id,
+            project_id,
+            actions: Vec::new(),
+        });
+        let mut context = match gather_context(&store, &message).await {
+            Ok(context) => context,
+            Err(error) => {
+                return Some(fatal_stop(running, &mcp, &events, error).await);
+            }
+        };
+        if let Some(entry) = pending
+            .as_ref()
+            .filter(|entry| entry.message.id == message.id)
+        {
+            context.earlier_actions.clone_from(&entry.actions);
+        }
+        let rendered = prompt::render_message(&context);
+        let text = if running.used {
+            rendered
+        } else {
+            prompt::first_turn_prompt(&rendered)
+        };
+        let _ = events.send(MateEvent::TurnStarted {
+            message_id: message.id,
+        });
+        let race = {
+            let prompting = running.session.prompt(text);
+            tokio::select! {
+                result = prompting => TurnRace::Finished(result),
+                _ = &mut running.death => TurnRace::Death,
+                changed = shutdown.changed() => {
+                    let _ = changed;
+                    TurnRace::Shutdown
+                }
+            }
+        };
+        let race = match race {
+            TurnRace::Finished(Err(error))
+                if is_empty_response(&error) && turn_has_actions(&current_turn) =>
+            {
+                tracing::debug!(%error, "first mate turn ended without a response after acting");
+                TurnRace::Finished(Ok(crewdeck_acp::TurnOutcome {
+                    stop_reason: crewdeck_acp::StopReason::EndTurn,
+                    usage: None,
+                }))
+            }
+            other => other,
+        };
+        let death_reason = match race {
+            TurnRace::Shutdown => {
+                finish_session(running, &mcp, true).await;
+                return None;
+            }
+            TurnRace::Death => "the agent stopped during the turn".to_owned(),
+            TurnRace::Finished(Ok(outcome)) => {
+                running.used = true;
+                pending = None;
+                if let Err(error) = inbox.acknowledge(message.id).await {
+                    return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                }
+                let _ = events.send(MateEvent::TurnEnded {
+                    message_id: message.id,
+                    outcome,
+                });
+                *lock(&current_turn) = None;
+                backoff = config.restart_delay;
+                continue;
+            }
+            TurnRace::Finished(Err(error)) => {
+                let died = tokio::time::timeout(DEATH_GRACE, &mut running.death)
+                    .await
+                    .is_ok();
+                if died {
+                    error.to_string()
+                } else if matches!(error, crewdeck_acp::Error::SignInRequired { .. }) {
+                    record_attempt(&mut pending, &message, take_actions(&current_turn));
+                    let error = Error::from(error);
+                    report_pending(&store, pending.take(), &error).await;
+                    return Some(fatal_stop(running, &mcp, &events, error).await);
+                } else {
+                    let text = error.to_string();
+                    tracing::warn!(%text, "first mate turn failed");
+                    let entry = record_attempt(&mut pending, &message, take_actions(&current_turn));
+                    let retry_at_ms = (entry.actions.is_empty()
+                        && entry.attempts < MAX_TURN_ATTEMPTS)
+                        .then(|| {
+                            clock
+                                .now_ms()
+                                .saturating_add(retry_delay_ms(entry.attempts))
+                        });
+                    let _ = events.send(MateEvent::TurnFailed {
+                        message_id: message.id,
+                        error: text.clone(),
+                        retry_at_ms,
+                    });
+                    if let Some(retry_at_ms) = retry_at_ms {
+                        tokio::select! {
+                            () = clock.sleep_until(retry_at_ms) => {}
+                            changed = shutdown.changed() => {
+                                let _ = changed;
+                                finish_session(running, &mcp, false).await;
+                                return None;
+                            }
+                        }
+                    } else {
+                        let actions = pending
+                            .take()
+                            .map(|entry| entry.actions)
+                            .unwrap_or_default();
+                        if let Err(error) = report_failed(&store, &message, &actions, &text).await {
+                            return Some(fatal_stop(running, &mcp, &events, error).await);
+                        }
+                    }
+                    continue;
+                }
+            }
+        };
+        tracing::warn!(reason = %death_reason, "first mate agent stopped during a turn");
+        let entry = record_attempt(&mut pending, &message, take_actions(&current_turn));
+        if entry.attempts >= MAX_TURN_ATTEMPTS {
+            let actions = pending
+                .take()
+                .map(|entry| entry.actions)
+                .unwrap_or_default();
+            if let Err(error) = report_failed(&store, &message, &actions, &death_reason).await {
+                return Some(fatal_stop(running, &mcp, &events, error).await);
+            }
+        }
+        match restart_after_death(
+            running,
+            &runtime,
+            &config,
+            &mcp,
+            &backend,
+            &events,
+            &mut shutdown,
+            &mut backoff,
+            death_reason,
+        )
+        .await
+        {
+            Restart::Running(restarted) => running = restarted,
+            Restart::Shutdown => return None,
+            Restart::Failed(error) => {
+                report_pending(&store, pending.take(), &error).await;
+                return Some(stopped(&events, error));
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "restarting needs the seat dependencies and the backoff state together"
+)]
+async fn restart_after_death<M>(
+    old: RunningSession<M::Session>,
+    runtime: &M,
+    config: &MateConfig,
+    mcp: &Arc<McpServer>,
+    backend: &Arc<dyn FirstMateBackend>,
+    events: &broadcast::Sender<MateEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+    backoff: &mut Duration,
+    reason: String,
+) -> Restart<M::Session>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    old.events.abort();
+    mcp.revoke(old.grant);
+    drop(old.session);
+    reopen_session(
+        runtime, config, mcp, backend, events, shutdown, backoff, reason,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reopening needs the seat dependencies and the backoff state together"
+)]
+async fn reopen_session<M>(
+    runtime: &M,
+    config: &MateConfig,
+    mcp: &Arc<McpServer>,
+    backend: &Arc<dyn FirstMateBackend>,
+    events: &broadcast::Sender<MateEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+    backoff: &mut Duration,
+    mut reason: String,
+) -> Restart<M::Session>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    loop {
+        let delay = *backoff;
+        let _ = events.send(MateEvent::Restarting {
+            reason: reason.clone(),
+            delay,
+        });
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            changed = shutdown.changed() => {
+                let _ = changed;
+                return Restart::Shutdown;
+            }
+        }
+        *backoff = next_backoff(delay);
+        match open_session(runtime, config, mcp, backend, events).await {
+            Ok(running) => return Restart::Running(running),
+            Err(error) if is_lasting(&error) => return Restart::Failed(error),
+            Err(error) => reason = error.to_string(),
+        }
+    }
+}
+
+fn is_lasting(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Agent(
+            crewdeck_acp::Error::SignInRequired { .. }
+                | crewdeck_acp::Error::NotInstalled { .. }
+                | crewdeck_acp::Error::UnsupportedCredentials { .. }
+                | crewdeck_acp::Error::BuiltInToolsUnsupported { .. }
+        )
+    )
+}
+
+fn retry_delay_ms(attempt: u32) -> i64 {
+    let delay = TURN_RETRY_DELAY.saturating_mul(2_u32.saturating_pow(attempt.saturating_sub(1)));
+    i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn next_backoff(delay: Duration) -> Duration {
+    delay.saturating_mul(2).min(MAX_RESTART_DELAY)
+}
+
+async fn finish_session<S>(running: RunningSession<S>, mcp: &Arc<McpServer>, mid_turn: bool)
+where
+    S: AgentSession,
+{
+    running.events.abort();
+    mcp.revoke(running.grant);
+    let session = running.session;
+    let result = if mid_turn {
+        session.detach().await
+    } else {
+        session.close().await
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "first mate session cleanup failed");
+    }
+}
+
+async fn fatal_stop<S>(
+    running: RunningSession<S>,
+    mcp: &Arc<McpServer>,
+    events: &broadcast::Sender<MateEvent>,
+    error: Error,
+) -> Error
+where
+    S: AgentSession,
+{
+    finish_session(running, mcp, false).await;
+    stopped(events, error)
+}
+
+async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<RenderContext> {
+    let store = Arc::clone(store);
+    let message = message.clone();
+    tokio::task::spawn_blocking(move || {
+        let reader = store.reader()?;
+        let mut project = None;
+        let mut task = None;
+        let mut card = None;
+        match &message.body {
+            InboxMessageBody::UserMessage { project_id, .. } => {
+                project = reader.project(*project_id)?;
+            }
+            InboxMessageBody::CrewReport { session_id, .. }
+            | InboxMessageBody::CardPosted { session_id, .. }
+            | InboxMessageBody::StatusReported { session_id, .. }
+            | InboxMessageBody::PermissionRequested { session_id, .. }
+            | InboxMessageBody::SessionDied { session_id, .. } => {
+                let session = reader.session(*session_id)?;
+                if let Some(found) = &session {
+                    task = reader.task(found.task_id)?;
+                }
+            }
+            InboxMessageBody::DecisionAnswered { task_id, .. } => {
+                task = reader.task(*task_id)?;
+            }
+            InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
+        }
+        match &message.body {
+            InboxMessageBody::CardPosted { card_id, .. }
+            | InboxMessageBody::PermissionRequested { card_id, .. }
+            | InboxMessageBody::DecisionAnswered { card_id, .. } => {
+                card = reader.card(*card_id)?;
+            }
+            _ => {}
+        }
+        let prior_tasks = reader.tasks_from_message(message.id)?;
+        Ok(RenderContext {
+            message,
+            project,
+            task,
+            card,
+            prior_tasks,
+            earlier_actions: Vec::new(),
+        })
+    })
+    .await?
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

@@ -773,6 +773,8 @@ name = "crewdeck-acp"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "crewdeck-mcp",
+ "crewdeck-store",
  "crewdeck-types",
  "serde",
  "serde_json",
@@ -786,7 +788,10 @@ name = "crewdeck-app"
 version = "0.1.0"
 dependencies = [
  "crewdeck-acp",
+ "crewdeck-crew",
  "crewdeck-git",
+ "crewdeck-mate",
+ "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
  "keyring",
@@ -837,6 +842,25 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "crewdeck-mate"
+version = "0.1.0"
+dependencies = [
+ "crewdeck-acp",
+ "crewdeck-crew",
+ "crewdeck-git",
+ "crewdeck-inbox",
+ "crewdeck-mcp",
+ "crewdeck-store",
+ "crewdeck-types",
+ "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decisionReceipt, noteReceipt, queuedReceipt, statusLine } from "./receipt";
+import { decisionReceipt, noteReceipt, sentReceipt, statusLine } from "./receipt";
 
 describe("receipts", () => {
   it("decision receipt uses the label and task key", () => {
@@ -11,8 +11,8 @@ describe("receipts", () => {
     expect(noteReceipt("Checks passed")).toBe('Noted "Checks passed"');
   });
 
-  it("queued receipt uses the task key", () => {
-    expect(queuedReceipt("Fix the build", "CR-9")).toBe('Queued "Fix the build" as CR-9');
+  it("sent receipt names the first mate", () => {
+    expect(sentReceipt()).toBe("Sent to the first mate");
   });
 });
 

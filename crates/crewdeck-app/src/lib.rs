@@ -9,11 +9,14 @@ use std::time::Duration;
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, ApiKey, CheckRequest, Credentials, Error as AcpError, SignInState,
 };
+use crewdeck_crew::{CrewConfig, CrewSupervisor};
+use crewdeck_mate::{FirstMate, MateConfig};
+use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store, Writer};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    CardShape, ClaudeSignIn, CommandError, DecisionOption, KeyState, RemoveProject, SetAgentModel,
-    SettingsView, Snapshot, StoreChanged, SubmitText, Task, TaskId, TaskState,
+    CardShape, ClaudeSignIn, CommandError, DecisionOption, InboxMessage, KeyState, RemoveProject,
+    SetAgentModel, SettingsView, Snapshot, StoreChanged, SubmitText, TaskId, TaskState,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -25,6 +28,9 @@ const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
 const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
+const CREW_MODEL: &str = "swe-2";
+const MATE_RESTART_DELAY: Duration = Duration::from_secs(1);
+const DEMO_NO_MATE: &str = "Demo mode has no first mate running.";
 
 pub struct AppState {
     pub store: Arc<Store>,
@@ -83,6 +89,138 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
+pub struct MateSeat {
+    mate: FirstMate,
+    crew: Option<CrewSupervisor<AcpRuntime>>,
+    mcp: Option<Arc<McpServer>>,
+    dir: Option<PathBuf>,
+}
+
+impl MateSeat {
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.mate.is_down()
+    }
+
+    pub async fn retry_if_down(
+        self,
+        store: Arc<Store>,
+        mate_runtime: AcpRuntime,
+        crew_runtime: AcpRuntime,
+    ) -> MateSeat {
+        let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
+            return self;
+        };
+        let MateSeat {
+            mate,
+            crew: Some(crew),
+            mcp: Some(mcp),
+            ..
+        } = self
+        else {
+            self.shutdown().await;
+            return start_first_mate(store, &dir, mate_runtime, crew_runtime).await;
+        };
+        stop_mate(mate).await;
+        let mate = launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), &dir).await;
+        MateSeat {
+            mate,
+            crew: Some(crew),
+            mcp: Some(mcp),
+            dir: Some(dir),
+        }
+    }
+
+    pub async fn shutdown(self) {
+        stop_mate(self.mate).await;
+        if let Some(crew) = self.crew {
+            crew.shutdown().await;
+        }
+        if let Some(mcp) = self.mcp.and_then(|mcp| Arc::try_unwrap(mcp).ok())
+            && let Err(error) = mcp.shutdown().await
+        {
+            eprintln!("crewdeck: the tool server did not stop cleanly: {error}");
+        }
+    }
+}
+
+pub async fn start_first_mate(
+    store: Arc<Store>,
+    dir: &Path,
+    mate_runtime: AcpRuntime,
+    crew_runtime: AcpRuntime,
+) -> MateSeat {
+    let mcp = match McpServer::start(Arc::clone(&store)).await {
+        Ok(mcp) => Arc::new(mcp),
+        Err(error) => {
+            return MateSeat {
+                mate: FirstMate::unavailable(store, cannot_start(&error)),
+                crew: None,
+                mcp: None,
+                dir: Some(dir.to_path_buf()),
+            };
+        }
+    };
+    let crew = CrewSupervisor::new(
+        Arc::clone(&store),
+        Arc::clone(&mcp),
+        crew_runtime,
+        CrewConfig {
+            worktrees_dir: dir.join("worktrees"),
+            state_dir: dir.join("crew-state"),
+        },
+    );
+    let mate = launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), dir).await;
+    MateSeat {
+        mate,
+        crew: Some(crew),
+        mcp: Some(mcp),
+        dir: Some(dir.to_path_buf()),
+    }
+}
+
+async fn launch_mate(
+    store: Arc<Store>,
+    mcp: Arc<McpServer>,
+    mate_runtime: AcpRuntime,
+    crew: CrewSupervisor<AcpRuntime>,
+    dir: &Path,
+) -> FirstMate {
+    let config = MateConfig {
+        cwd: dir.join("first-mate"),
+        state_dir: dir.join("first-mate-state"),
+        model: None,
+        mode: None,
+        crew_model: CREW_MODEL.to_owned(),
+        crew_mode: None,
+        restart_delay: MATE_RESTART_DELAY,
+    };
+    match FirstMate::start(Arc::clone(&store), mcp, mate_runtime, crew, config).await {
+        Ok(mate) => mate,
+        Err(error) => FirstMate::unavailable(store, crewdeck_mate::could_not_start(&error)),
+    }
+}
+
+async fn stop_mate(mate: FirstMate) {
+    if let Err(error) = mate.shutdown().await {
+        eprintln!("crewdeck: the first mate stopped with an error: {error}");
+    }
+}
+
+#[must_use]
+pub fn demo_first_mate(store: Arc<Store>) -> MateSeat {
+    MateSeat {
+        mate: FirstMate::unavailable(store, DEMO_NO_MATE.to_owned()),
+        crew: None,
+        mcp: None,
+        dir: None,
+    }
+}
+
+fn cannot_start(error: &dyn std::error::Error) -> String {
+    format!("The first mate could not start: {error}")
+}
+
 fn command_error(error: &StoreError) -> CommandError {
     CommandError {
         message: error.to_string(),
@@ -107,28 +245,24 @@ pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     read(&state.store, Reader::snapshot).await
 }
 
-pub async fn submit_text(state: &AppState, input: SubmitText) -> Result<(Task, i64), CommandError> {
+pub async fn submit_text(
+    state: &AppState,
+    input: SubmitText,
+) -> Result<(InboxMessage, i64), CommandError> {
     let text = input.text.trim();
     if text.is_empty() {
         return Err(CommandError {
             message: "text must not be empty".to_owned(),
         });
     }
-    let first_line = text.lines().next().unwrap_or_default().trim();
-    let title = if first_line.chars().count() > 80 {
-        let cut: String = first_line.chars().take(77).collect();
-        format!("{cut}...")
-    } else {
-        first_line.to_owned()
-    };
-    let task = state
+    let message = state
         .store
         .writer()
-        .create_task(input.project_id, title, text)
+        .post_user_message(input.project_id, text)
         .await
         .map_err(|error| command_error(&error))?;
     let last_seq = read(&state.store, Reader::last_seq).await?;
-    Ok((task, last_seq))
+    Ok((message, last_seq))
 }
 
 pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i64), CommandError> {
@@ -645,6 +779,26 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     }
 }
 
+fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
+    tauri::async_runtime::spawn(async move {
+        let mut changes = store.subscribe_changes();
+        loop {
+            if changes.changed().await.is_err() || store.is_closed() {
+                return;
+            }
+            match read(&store, Reader::last_seq).await {
+                Ok(last_seq) => emit_changed(&app, last_seq),
+                Err(error) => {
+                    eprintln!("failed to read the store after a change: {}", error.message)
+                }
+            }
+        }
+    });
+}
+
+#[derive(Default)]
+struct SeatSlot(tokio::sync::Mutex<Option<MateSeat>>);
+
 #[tauri::command(rename = "snapshot")]
 async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot, CommandError> {
     snapshot(&state).await
@@ -655,10 +809,10 @@ async fn submit_text_command(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     input: SubmitText,
-) -> Result<Task, CommandError> {
-    let (task, last_seq) = submit_text(&state, input).await?;
+) -> Result<InboxMessage, CommandError> {
+    let (message, last_seq) = submit_text(&state, input).await?;
     emit_changed(&app, last_seq);
-    Ok(task)
+    Ok(message)
 }
 
 #[tauri::command(rename = "answer_card")]
@@ -731,9 +885,22 @@ async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>,
 
 #[tauri::command(rename = "check_agents")]
 async fn check_agents_command(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<AgentStatusView>, CommandError> {
-    Ok(check_agents(&state).await)
+    let views = check_agents(&state).await;
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn(async move {
+        let seats = app.state::<SeatSlot>();
+        let mut slot = seats.0.lock().await;
+        if let Some(seat) = slot.take() {
+            *slot = Some(
+                seat.retry_if_down(store, AcpRuntime::devin(), AcpRuntime::devin())
+                    .await,
+            );
+        }
+    });
+    Ok(views)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -766,6 +933,23 @@ pub fn run() -> tauri::Result<()> {
                 )
             };
             app.manage(state);
+            app.manage(SeatSlot::default());
+            let handle = app.handle().clone();
+            let store = Arc::clone(&app.state::<AppState>().store);
+            forward_store_changes(handle.clone(), Arc::clone(&store));
+            if demo {
+                tauri::async_runtime::spawn(async move {
+                    *handle.state::<SeatSlot>().0.lock().await = Some(demo_first_mate(store));
+                });
+            } else {
+                let dir = app.path().app_data_dir()?;
+                tauri::async_runtime::spawn(async move {
+                    let seat =
+                        start_first_mate(store, &dir, AcpRuntime::devin(), AcpRuntime::devin())
+                            .await;
+                    *handle.state::<SeatSlot>().0.lock().await = Some(seat);
+                });
+            }
             if let Some(task_id) = arrival_task {
                 let handle = app.handle().clone();
                 let store = Arc::clone(&app.state::<AppState>().store);
@@ -799,7 +983,12 @@ pub fn run() -> tauri::Result<()> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                tauri::async_runtime::block_on(app.state::<AppState>().store.close());
+                tauri::async_runtime::block_on(async {
+                    if let Some(seat) = app.state::<SeatSlot>().0.lock().await.take() {
+                        seat.shutdown().await;
+                    }
+                    app.state::<AppState>().store.close().await;
+                });
             }
         });
     Ok(())

@@ -10,6 +10,7 @@ use crewdeck_types::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::queries::CardOrigin;
 use crate::{Error, Result, queries};
 
 const QUEUE_DEPTH: usize = 256;
@@ -39,6 +40,7 @@ pub struct Writer {
     timers_version: watch::Sender<u64>,
     inbox_version: watch::Sender<u64>,
     cards_version: watch::Sender<u64>,
+    changes_version: watch::Sender<u64>,
 }
 
 impl Writer {
@@ -48,6 +50,7 @@ impl Writer {
         timers_version: watch::Sender<u64>,
         inbox_version: watch::Sender<u64>,
         cards_version: watch::Sender<u64>,
+        changes_version: watch::Sender<u64>,
     ) -> Result<Self> {
         let (queue, mut inbox) = mpsc::channel::<Message>(QUEUE_DEPTH);
         thread::Builder::new()
@@ -71,6 +74,7 @@ impl Writer {
             timers_version,
             inbox_version,
             cards_version,
+            changes_version,
         })
     }
 
@@ -101,10 +105,12 @@ impl Writer {
     {
         let (reply, response) = oneshot::channel();
         let clock = Arc::clone(&self.clock);
+        let changes_version = self.changes_version.clone();
         let job: Job = Box::new(move |conn| {
             let result = in_transaction(conn, op, clock.as_ref());
             if let Ok(value) = &result {
                 hook(value);
+                changes_version.send_modify(|version| *version += 1);
             }
             let _ = reply.send(result);
         });
@@ -233,51 +239,26 @@ impl Writer {
     ) -> Result<Task> {
         let title = required("task title", title.into())?;
         let brief = brief.into();
+        self.write(move |tx, now| insert_task_in_tx(tx, project_id, title, brief, None, now))
+            .await
+    }
+
+    pub async fn create_task_from_message(
+        &self,
+        project_id: ProjectId,
+        title: impl Into<String>,
+        brief: impl Into<String>,
+        origin: InboxMessageId,
+    ) -> Result<(Task, bool)> {
+        let title = required("task title", title.into())?;
+        let brief = brief.into();
         self.write(move |tx, now| {
-            if queries::project(tx, project_id)?.is_none() {
-                return Err(Error::NotFound {
-                    kind: "project",
-                    id: project_id.to_string(),
-                });
+            queries::require_inbox_message(tx, origin)?;
+            if let Some(existing) = queries::task_from_message_title(tx, origin, &title)? {
+                return Ok((existing, false));
             }
-            let number: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = ?1",
-                [project_id.to_string()],
-                |row| row.get(0),
-            )?;
-            let task = Task {
-                id: TaskId::new(),
-                project_id,
-                title,
-                brief,
-                state: TaskState::Queued,
-                number,
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
-            tx.execute(
-                "INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    task.id.to_string(),
-                    task.project_id.to_string(),
-                    task.title,
-                    task.brief,
-                    task.state.as_str(),
-                    task.number,
-                    task.created_at_ms,
-                    task.updated_at_ms
-                ],
-            )?;
-            queries::append_event(
-                tx,
-                task.id,
-                now,
-                TaskEventKind::Created {
-                    title: task.title.clone(),
-                },
-            )?;
-            Ok(task)
+            let task = insert_task_in_tx(tx, project_id, title, brief, Some(origin), now)?;
+            Ok((task, true))
         })
         .await
     }
@@ -299,8 +280,42 @@ impl Writer {
         body_html: impl Into<String>,
         shape: CardShape,
     ) -> Result<Card> {
-        let title = required("card title", title.into())?;
-        let body_html = body_html.into();
+        self.insert_task_card(
+            task_id,
+            title.into(),
+            body_html.into(),
+            shape,
+            CardOrigin::App,
+        )
+        .await
+    }
+
+    pub async fn post_first_mate_card(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+    ) -> Result<Card> {
+        self.insert_task_card(
+            task_id,
+            title.into(),
+            body_html.into(),
+            shape,
+            CardOrigin::FirstMate,
+        )
+        .await
+    }
+
+    async fn insert_task_card(
+        &self,
+        task_id: TaskId,
+        title: String,
+        body_html: String,
+        shape: CardShape,
+        posted_by: CardOrigin,
+    ) -> Result<Card> {
+        let title = required("card title", title)?;
         let (kind, options) = validate_card_shape(&shape)?;
         let cards_version = self.cards_version.clone();
         self.write_with_hook(
@@ -316,6 +331,7 @@ impl Writer {
                         shape,
                         kind,
                         options,
+                        posted_by,
                     },
                     now,
                 )
@@ -351,6 +367,7 @@ impl Writer {
                         shape,
                         kind,
                         options,
+                        posted_by: CardOrigin::Crewmate,
                     },
                     now,
                     |card_id| InboxMessageBody::CardPosted {
@@ -397,6 +414,7 @@ impl Writer {
                         shape,
                         kind,
                         options,
+                        posted_by: CardOrigin::Permission,
                     },
                     now,
                     |card_id| InboxMessageBody::PermissionRequested {
@@ -425,7 +443,8 @@ impl Writer {
             move |tx, now| {
                 let session = require_live_session(tx, session_id)?;
                 let current = queries::require_task(tx, session.task_id)?;
-                let task = if current.state == to {
+                let informational = !matches!(to, TaskState::Running | TaskState::Waiting);
+                let task = if current.state == to || informational {
                     current
                 } else {
                     transition_task_in_tx(tx, session.task_id, to, Some(reason.clone()), now)?
@@ -458,6 +477,7 @@ impl Writer {
         let option_id = option_id.into();
         let note = note.filter(|note| !note.trim().is_empty());
         let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
                 let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
@@ -497,6 +517,20 @@ impl Writer {
                 )?;
                 *answer = Some(option_id.clone());
                 card.resolved_at_ms = Some(now);
+                if queries::card_origin(tx, card_id)?.is_some_and(CardOrigin::wants_answers) {
+                    queries::insert_inbox_message(
+                        tx,
+                        &InboxRecipient::FirstMate,
+                        InboxMessageBody::DecisionAnswered {
+                            task_id: card.task_id,
+                            card_id,
+                            option_id: option_id.clone(),
+                            label: label.clone(),
+                            note: note.clone(),
+                        },
+                        now,
+                    )?;
+                }
                 queries::append_event(
                     tx,
                     card.task_id,
@@ -513,6 +547,7 @@ impl Writer {
             },
             move |_| {
                 cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
             },
         )
         .await
@@ -809,6 +844,35 @@ impl Writer {
         .await
     }
 
+    pub async fn post_user_message(
+        &self,
+        project_id: ProjectId,
+        text: impl Into<String>,
+    ) -> Result<InboxMessage> {
+        let text = required("user message", text.into())?;
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                if queries::project(tx, project_id)?.is_none() {
+                    return Err(Error::NotFound {
+                        kind: "project",
+                        id: project_id.to_string(),
+                    });
+                }
+                queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::FirstMate,
+                    InboxMessageBody::UserMessage { project_id, text },
+                    now,
+                )
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
     pub async fn post_user_text(
         &self,
         recipient: InboxRecipient,
@@ -817,6 +881,43 @@ impl Writer {
         let text = required("user message", text.into())?;
         self.post_inbox_message(recipient, InboxMessageBody::UserText { text })
             .await
+    }
+
+    pub async fn steer_session(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+    ) -> Result<InboxMessage> {
+        let text = required("steer text", text.into())?;
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let session = require_live_session(tx, session_id)?;
+                let message = queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::CrewSession { session_id },
+                    InboxMessageBody::UserText { text },
+                    now,
+                )?;
+                let task = queries::require_task(tx, session.task_id)?;
+                if task.state == TaskState::Waiting
+                    && queries::open_decisions(tx, task.id)?.is_empty()
+                {
+                    transition_task_in_tx(
+                        tx,
+                        task.id,
+                        TaskState::Running,
+                        Some("the crewmate was steered".to_owned()),
+                        now,
+                    )?;
+                }
+                Ok(message)
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
     }
 
     pub async fn post_crew_report(
@@ -857,22 +958,109 @@ impl Writer {
         .await
     }
 
+    pub async fn settle_task(
+        &self,
+        task_id: TaskId,
+        to: TaskState,
+        reason: String,
+        receipt_title: String,
+        receipt_body_html: String,
+    ) -> Result<(Task, Card)> {
+        if !matches!(
+            to,
+            TaskState::Done | TaskState::Failed | TaskState::Cancelled
+        ) {
+            return Err(Error::Invalid(format!(
+                "a task can only settle as done, failed, or cancelled, not {to}"
+            )));
+        }
+        let reason = required("settle reason", reason)?;
+        let receipt_title = required("receipt title", receipt_title)?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut task = queries::require_task(tx, task_id)?;
+                if task.state == TaskState::Waiting && to != TaskState::Cancelled {
+                    if !queries::open_decisions(tx, task_id)?.is_empty() {
+                        return Err(Error::Invalid(format!(
+                            "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
+                        )));
+                    }
+                    task = transition_task_in_tx(
+                        tx,
+                        task_id,
+                        TaskState::Running,
+                        Some(reason.clone()),
+                        now,
+                    )?;
+                }
+                if task.state != to {
+                    task = transition_task_in_tx(tx, task_id, to, Some(reason.clone()), now)?;
+                }
+                for card in queries::open_decisions(tx, task_id)? {
+                    expire_decision_in_tx(tx, card.id, "the task was settled", now)?;
+                }
+                let receipt = insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id,
+                        title: receipt_title,
+                        body_html: receipt_body_html,
+                        shape: CardShape::Note,
+                        kind: "note",
+                        options: None,
+                        posted_by: CardOrigin::App,
+                    },
+                    now,
+                )?;
+                Ok((task, receipt))
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
     pub async fn acknowledge_inbox_message(
         &self,
         message_id: InboxMessageId,
     ) -> Result<InboxMessage> {
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
+            move |tx, now| acknowledge_inbox_message_in_tx(tx, message_id, now),
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn acknowledge_with_crew_report(
+        &self,
+        message_id: InboxMessageId,
+        reporting_session_id: AgentSessionId,
+        report: impl Into<String>,
+    ) -> Result<(InboxMessage, InboxMessage)> {
+        let report = required("crew report", report.into())?;
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
             move |tx, now| {
-                let mut message = queries::require_inbox_message(tx, message_id)?;
-                if message.acknowledged_at_ms.is_none() {
-                    tx.execute(
-                        "UPDATE inbox_messages SET acknowledged_at_ms = ?1 WHERE id = ?2",
-                        params![now, message_id.to_string()],
-                    )?;
-                    message.acknowledged_at_ms = Some(now);
-                }
-                Ok(message)
+                let acknowledged = acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                queries::require_agent_session(tx, reporting_session_id)?;
+                let report = queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::FirstMate,
+                    InboxMessageBody::CrewReport {
+                        session_id: reporting_session_id,
+                        report,
+                    },
+                    now,
+                )?;
+                Ok((acknowledged, report))
             },
             move |_| {
                 inbox_version.send_modify(|version| *version += 1);
@@ -965,6 +1153,61 @@ impl Writer {
     }
 }
 
+fn insert_task_in_tx(
+    tx: &Transaction<'_>,
+    project_id: ProjectId,
+    title: String,
+    brief: String,
+    origin: Option<InboxMessageId>,
+    now: i64,
+) -> Result<Task> {
+    if queries::project(tx, project_id)?.is_none() {
+        return Err(Error::NotFound {
+            kind: "project",
+            id: project_id.to_string(),
+        });
+    }
+    let number: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = ?1",
+        [project_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let task = Task {
+        id: TaskId::new(),
+        project_id,
+        title,
+        brief,
+        state: TaskState::Queued,
+        number,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    tx.execute(
+        "INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms, origin_message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            task.id.to_string(),
+            task.project_id.to_string(),
+            task.title,
+            task.brief,
+            task.state.as_str(),
+            task.number,
+            task.created_at_ms,
+            task.updated_at_ms,
+            origin.map(|id| id.to_string())
+        ],
+    )?;
+    queries::append_event(
+        tx,
+        task.id,
+        now,
+        TaskEventKind::Created {
+            title: task.title.clone(),
+        },
+    )?;
+    Ok(task)
+}
+
 fn transition_task_in_tx(
     tx: &Transaction<'_>,
     task_id: TaskId,
@@ -1048,6 +1291,7 @@ struct SessionCardDraft {
     shape: CardShape,
     kind: &'static str,
     options: Option<String>,
+    posted_by: CardOrigin,
 }
 
 fn insert_session_card_in_tx(
@@ -1068,6 +1312,7 @@ fn insert_session_card_in_tx(
             shape: draft.shape,
             kind: draft.kind,
             options: draft.options,
+            posted_by: draft.posted_by,
         },
         now,
     )?;
@@ -1126,6 +1371,7 @@ struct CardDraft {
     shape: CardShape,
     kind: &'static str,
     options: Option<String>,
+    posted_by: CardOrigin,
 }
 
 fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {
@@ -1140,8 +1386,8 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         resolved_at_ms: None,
     };
     tx.execute(
-        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)",
         params![
             card.id.to_string(),
             card.task_id.to_string(),
@@ -1149,7 +1395,8 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
             card.body_html,
             draft.kind,
             draft.options,
-            card.created_at_ms
+            card.created_at_ms,
+            draft.posted_by.as_str()
         ],
     )?;
     queries::append_event(
@@ -1167,6 +1414,22 @@ fn require_live_session(tx: &Transaction<'_>, session_id: AgentSessionId) -> Res
         return Err(Error::Invalid(format!("session {session_id} is closed")));
     }
     Ok(session)
+}
+
+fn acknowledge_inbox_message_in_tx(
+    tx: &Transaction<'_>,
+    message_id: InboxMessageId,
+    now: i64,
+) -> Result<InboxMessage> {
+    let mut message = queries::require_inbox_message(tx, message_id)?;
+    if message.acknowledged_at_ms.is_none() {
+        tx.execute(
+            "UPDATE inbox_messages SET acknowledged_at_ms = ?1 WHERE id = ?2",
+            params![now, message_id.to_string()],
+        )?;
+        message.acknowledged_at_ms = Some(now);
+    }
+    Ok(message)
 }
 
 fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Result<()> {

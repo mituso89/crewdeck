@@ -7,21 +7,21 @@ import type {
   AnswerCard,
   Card,
   ClaudeSignIn,
+  InboxMessage,
   RemoveProject,
   SetAgentModel,
   SettingsView,
   Snapshot,
   StoreChanged,
   SubmitText,
-  Task,
 } from "@contract";
 
 export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
 }
 
-export function submitText(input: SubmitText): Promise<Task> {
-  return invoke<Task>("submit_text", { input });
+export function submitText(input: SubmitText): Promise<InboxMessage> {
+  return invoke<InboxMessage>("submit_text", { input });
 }
 
 export function answerCard(input: AnswerCard): Promise<Card> {

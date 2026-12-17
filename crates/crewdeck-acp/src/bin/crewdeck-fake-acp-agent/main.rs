@@ -4,7 +4,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 struct State {
@@ -13,6 +14,16 @@ struct State {
     next_turn: usize,
     permission_replies: HashMap<String, oneshot::Sender<Value>>,
     steer_waiter: Option<oneshot::Sender<Value>>,
+    mcp_servers: Vec<Value>,
+    mcp_clients: HashMap<String, McpClientState>,
+    saved: HashMap<String, Value>,
+    log_path: String,
+}
+
+struct McpClientState {
+    session_id: Option<String>,
+    initialized: bool,
+    next_id: u64,
 }
 
 type Shared = Arc<tokio::sync::Mutex<State>>;
@@ -105,6 +116,10 @@ async fn main() -> FakeResult<()> {
         next_turn: 0,
         permission_replies: HashMap::new(),
         steer_waiter: None,
+        mcp_servers: Vec::new(),
+        mcp_clients: HashMap::new(),
+        saved: HashMap::new(),
+        log_path: log_path.clone(),
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -180,6 +195,7 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/new" => {
+                remember_mcp_servers(&shared, &message).await;
                 if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
                         Some(error) => error_message(id, error),
@@ -199,6 +215,7 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/load" => {
+                remember_mcp_servers(&shared, &message).await;
                 if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
@@ -365,6 +382,15 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     )
 }
 
+async fn remember_mcp_servers(shared: &Shared, message: &Value) {
+    if let Some(servers) = message
+        .pointer("/params/mcpServers")
+        .and_then(Value::as_array)
+    {
+        shared.lock().await.mcp_servers = servers.clone();
+    }
+}
+
 async fn route_response(shared: &Shared, log: &Log, message: &Value) -> std::io::Result<()> {
     let Some(id) = message.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return Ok(());
@@ -468,26 +494,7 @@ async fn run_turn(
                 }
                 "permission" => {
                     let request_id = format!("fake-permission-{index}-{step_index}");
-                    let (reply_tx, reply_rx) = oneshot::channel();
-                    shared
-                        .lock()
-                        .await
-                        .permission_replies
-                        .insert(request_id.clone(), reply_tx);
-                    send(
-                        &outgoing,
-                        json!({
-                            "jsonrpc":"2.0",
-                            "id":request_id,
-                            "method":"session/request_permission",
-                            "params":{
-                                "sessionId":session_id,
-                                "toolCall":step.get("toolCall").cloned().unwrap_or_else(|| json!({})),
-                                "options":step.get("options").cloned().unwrap_or_else(|| json!([])),
-                            }
-                        }),
-                    );
-                    let _ = reply_rx.await;
+                    ask_permission(&shared, &outgoing, &session_id, request_id, step).await;
                 }
                 "waitForCancel" => {
                     let _ = cancel_rx.recv().await;
@@ -503,9 +510,42 @@ async fn run_turn(
                     let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(0);
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
+                "mcpCall" => {
+                    let tool = step
+                        .get("tool")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if let Some(permission) = step.get("permission") {
+                        let request_id = format!("fake-permission-{index}-{step_index}");
+                        let reply =
+                            ask_permission(&shared, &outgoing, &session_id, request_id, permission)
+                                .await;
+                        if !allows(permission, &reply) {
+                            append_log(&log, &json!({"type":"mcpRejected","tool":tool}))?;
+                            continue;
+                        }
+                    }
+                    let output = run_mcp_call(&shared, step).await;
+                    append_log(
+                        &log,
+                        &json!({"type":"mcpResult","tool":tool,"result":output.result}),
+                    )?;
+                    if let Some(save_as) = step.get("saveAs").and_then(Value::as_str) {
+                        shared
+                            .lock()
+                            .await
+                            .saved
+                            .insert(save_as.to_owned(), output.structured);
+                    }
+                }
                 "exit" => {
-                    append_log(&log, &json!({"type":"exit"}))?;
-                    std::process::exit(2);
+                    let once = step.get("once").and_then(Value::as_bool) == Some(true);
+                    let log_path = shared.lock().await.log_path.clone();
+                    if !once || !log_has_exit(&log_path)? {
+                        append_log(&log, &json!({"type":"exit"}))?;
+                        std::process::exit(2);
+                    }
                 }
                 _ => {}
             }
@@ -538,6 +578,458 @@ async fn run_turn(
         std::process::exit(2);
     }
     Ok(())
+}
+
+async fn ask_permission(
+    shared: &Shared,
+    outgoing: &Outgoing,
+    session_id: &str,
+    request_id: String,
+    request: &Value,
+) -> Value {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    shared
+        .lock()
+        .await
+        .permission_replies
+        .insert(request_id.clone(), reply_tx);
+    send(
+        outgoing,
+        json!({
+            "jsonrpc":"2.0",
+            "id":request_id,
+            "method":"session/request_permission",
+            "params":{
+                "sessionId":session_id,
+                "toolCall":request.get("toolCall").cloned().unwrap_or_else(|| json!({})),
+                "options":request.get("options").cloned().unwrap_or_else(|| json!([])),
+            }
+        }),
+    );
+    reply_rx.await.unwrap_or(Value::Null)
+}
+
+fn allows(request: &Value, reply: &Value) -> bool {
+    let Some(chosen) = reply.pointer("/outcome/optionId").and_then(Value::as_str) else {
+        return false;
+    };
+    request
+        .get("options")
+        .and_then(Value::as_array)
+        .is_some_and(|options| {
+            options.iter().any(|option| {
+                option.get("optionId").and_then(Value::as_str) == Some(chosen)
+                    && option
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.starts_with("allow"))
+            })
+        })
+}
+
+struct McpCallOutput {
+    result: Value,
+    structured: Value,
+}
+
+struct McpServerParts {
+    name: String,
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn header(&self, wanted: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+async fn run_mcp_call(shared: &Shared, step: &Value) -> McpCallOutput {
+    let tool = step
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut arguments = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let (server, substituted) = {
+        let state = shared.lock().await;
+        (
+            select_mcp_server(&state, step.get("server").and_then(Value::as_str)),
+            substitute_templates(&arguments, &state.saved),
+        )
+    };
+    arguments = substituted;
+    let Some(server) = server else {
+        return mcp_failure("no matching MCP server");
+    };
+    if let Err(message) = initialize_mcp_server(shared, &server).await {
+        return mcp_failure(&message);
+    }
+    let (session_id, request_id) = {
+        let mut state = shared.lock().await;
+        let Some(client) = state.mcp_clients.get_mut(&server.name) else {
+            return mcp_failure("the MCP client is not initialized");
+        };
+        let id = client.next_id;
+        client.next_id += 1;
+        (client.session_id.clone(), id)
+    };
+    let body = json!({
+        "jsonrpc":"2.0",
+        "id":request_id,
+        "method":"tools/call",
+        "params":{"name":tool,"arguments":arguments},
+    });
+    match post_mcp(&server, session_id.as_deref(), true, &body).await {
+        Ok(response) if (200..300).contains(&response.status) => {
+            match serde_json::from_slice::<Value>(&response.body) {
+                Ok(reply) => {
+                    let (result, structured) = if let Some(result) = reply.get("result") {
+                        (
+                            result.clone(),
+                            result
+                                .get("structuredContent")
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                        )
+                    } else {
+                        (
+                            reply.get("error").cloned().unwrap_or(Value::Null),
+                            Value::Null,
+                        )
+                    };
+                    McpCallOutput { result, structured }
+                }
+                Err(error) => mcp_failure(&format!("invalid MCP response JSON: {error}")),
+            }
+        }
+        Ok(response) => mcp_failure(&format!(
+            "MCP HTTP status {}: {}",
+            response.status,
+            String::from_utf8_lossy(&response.body)
+        )),
+        Err(message) => mcp_failure(&message),
+    }
+}
+
+fn mcp_failure(message: &str) -> McpCallOutput {
+    McpCallOutput {
+        result: json!({"code":-32603,"message":message}),
+        structured: Value::Null,
+    }
+}
+
+fn select_mcp_server(state: &State, wanted: Option<&str>) -> Option<McpServerParts> {
+    let server = state.mcp_servers.iter().find(|server| {
+        if server
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind != "http")
+        {
+            return false;
+        }
+        match wanted {
+            Some(wanted) => server.get("name").and_then(Value::as_str) == Some(wanted),
+            None => true,
+        }
+    })?;
+    let name = server.get("name").and_then(Value::as_str)?.to_owned();
+    let url = server.get("url").and_then(Value::as_str)?.to_owned();
+    let headers = server
+        .get("headers")
+        .and_then(Value::as_array)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|header| {
+                    Some((
+                        header.get("name").and_then(Value::as_str)?.to_owned(),
+                        header.get("value").and_then(Value::as_str)?.to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(McpServerParts { name, url, headers })
+}
+
+async fn initialize_mcp_server(shared: &Shared, server: &McpServerParts) -> Result<(), String> {
+    if shared
+        .lock()
+        .await
+        .mcp_clients
+        .get(&server.name)
+        .is_some_and(|client| client.initialized)
+    {
+        return Ok(());
+    }
+    let initialize = json!({
+        "jsonrpc":"2.0",
+        "id":1,
+        "method":"initialize",
+        "params":{
+            "protocolVersion":"2025-03-26",
+            "capabilities":{},
+            "clientInfo":{"name":"crewdeck-fake-acp-agent","version":"1.0"},
+        },
+    });
+    let response = post_mcp(server, None, false, &initialize).await?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!(
+            "MCP initialize HTTP status {}: {}",
+            response.status,
+            String::from_utf8_lossy(&response.body)
+        ));
+    }
+    let reply: Value = serde_json::from_slice(&response.body)
+        .map_err(|error| format!("invalid MCP initialize JSON: {error}"))?;
+    if let Some(error) = reply.get("error") {
+        return Err(format!("MCP initialize failed: {error}"));
+    }
+    let session_id = response.header("mcp-session-id").map(str::to_owned);
+    {
+        let mut state = shared.lock().await;
+        state.mcp_clients.insert(
+            server.name.clone(),
+            McpClientState {
+                session_id,
+                initialized: true,
+                next_id: 2,
+            },
+        );
+    }
+    let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let session_id = shared
+        .lock()
+        .await
+        .mcp_clients
+        .get(&server.name)
+        .and_then(|client| client.session_id.clone());
+    let response = post_mcp(server, session_id.as_deref(), true, &initialized).await?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!(
+            "MCP initialized notification HTTP status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+async fn post_mcp(
+    server: &McpServerParts,
+    session_id: Option<&str>,
+    post_initialize: bool,
+    body: &Value,
+) -> Result<HttpResponse, String> {
+    let mut headers = server.headers.clone();
+    if let Some(session_id) = session_id {
+        headers.push(("mcp-session-id".to_owned(), session_id.to_owned()));
+    }
+    if post_initialize {
+        headers.push(("MCP-Protocol-Version".to_owned(), "2025-03-26".to_owned()));
+    }
+    post_json(&server.url, &headers, body).await
+}
+
+async fn post_json(
+    url: &str,
+    headers: &[(String, String)],
+    body: &Value,
+) -> Result<HttpResponse, String> {
+    let (authority, host, port, path) = parse_http_url(url)?;
+    let payload =
+        serde_json::to_vec(body).map_err(|error| format!("MCP request JSON failed: {error}"))?;
+    let mut stream = TcpStream::connect((host.as_str(), port))
+        .await
+        .map_err(|error| format!("MCP connect failed: {error}"))?;
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|error| format!("MCP write failed: {error}"))?;
+    stream
+        .write_all(&payload)
+        .await
+        .map_err(|error| format!("MCP write failed: {error}"))?;
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .await
+        .map_err(|error| format!("MCP read failed: {error}"))?;
+    parse_http_response(&response)
+}
+
+fn parse_http_url(url: &str) -> Result<(String, String, u16, String), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "only loopback http MCP URLs are supported".to_owned())?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() => {
+            let port = port
+                .parse::<u16>()
+                .map_err(|error| format!("invalid MCP URL port: {error}"))?;
+            (host.to_owned(), port)
+        }
+        _ => (authority.to_owned(), 80),
+    };
+    if host.is_empty() {
+        return Err("the MCP URL has no host".to_owned());
+    }
+    let path = if path.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{path}")
+    };
+    Ok((authority.to_owned(), host, port, path))
+}
+
+fn parse_http_response(bytes: &[u8]) -> Result<HttpResponse, String> {
+    let Some(header_end) = find_header_end(bytes) else {
+        return Err("the MCP response has no header end".to_owned());
+    };
+    let header_text = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let mut lines = header_text.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|part| part.parse::<u16>().ok())
+        .ok_or_else(|| format!("invalid MCP response status line `{status_line}`"))?;
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+    }
+    let body = &bytes[header_end + 4..];
+    let body = if headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked")
+    }) {
+        decode_chunked(body)?
+    } else if let Some(length) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+    {
+        body.get(..length).unwrap_or(body).to_vec()
+    } else {
+        body.to_vec()
+    };
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn decode_chunked(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoded = Vec::new();
+    let mut position = 0;
+    loop {
+        let Some(line_end) = bytes[position..]
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .map(|index| position + index)
+        else {
+            return Err("a chunked MCP response ended inside a size line".to_owned());
+        };
+        let size_text = std::str::from_utf8(&bytes[position..line_end])
+            .map_err(|error| format!("invalid chunk size: {error}"))?;
+        let size_text = size_text.split(';').next().unwrap_or(size_text);
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|error| format!("invalid chunk size `{size_text}`: {error}"))?;
+        position = line_end + 2;
+        if size == 0 {
+            return Ok(decoded);
+        }
+        let end = position + size;
+        if end > bytes.len() {
+            return Err("a chunked MCP response ended inside a chunk".to_owned());
+        }
+        decoded.extend_from_slice(&bytes[position..end]);
+        position = end;
+        if bytes.get(position..position + 2) != Some(b"\r\n") {
+            return Err("a chunked MCP response is missing a chunk ending".to_owned());
+        }
+        position += 2;
+    }
+}
+
+fn substitute_templates(value: &Value, saved: &HashMap<String, Value>) -> Value {
+    match value {
+        Value::String(text) => {
+            let Some(path) = template_path(text) else {
+                return value.clone();
+            };
+            lookup_path(saved, &path)
+                .cloned()
+                .unwrap_or_else(|| value.clone())
+        }
+        Value::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|value| substitute_templates(value, saved))
+                .collect(),
+        ),
+        Value::Object(values) => Value::Object(
+            values
+                .iter()
+                .map(|(key, value)| (key.clone(), substitute_templates(value, saved)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn template_path(text: &str) -> Option<Vec<&str>> {
+    let inner = text.strip_prefix("{{")?.strip_suffix("}}")?;
+    let path: Vec<&str> = inner.split('.').collect();
+    if path.iter().any(|part| part.is_empty()) {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+fn lookup_path<'a>(saved: &'a HashMap<String, Value>, path: &[&str]) -> Option<&'a Value> {
+    let (name, parts) = path.split_first()?;
+    let mut value = saved.get(*name)?;
+    for part in parts {
+        value = if let Ok(index) = part.parse::<usize>() {
+            value.get(index)?
+        } else {
+            value.get(*part)?
+        };
+    }
+    Some(value)
+}
+
+fn log_has_exit(log_path: &str) -> std::io::Result<bool> {
+    Ok(std::fs::read_to_string(log_path)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| entry["type"] == "exit"))
 }
 
 fn selected_config_options(script: &Value, message: &Value) -> Value {

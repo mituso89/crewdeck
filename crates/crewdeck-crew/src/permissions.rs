@@ -15,6 +15,7 @@ pub(crate) struct CardPermissions {
     session_id: AgentSessionId,
     forbidden: Vec<String>,
     allow_once: Vec<String>,
+    own_tool_rules: Vec<String>,
 }
 
 impl CardPermissions {
@@ -23,12 +24,18 @@ impl CardPermissions {
         session_id: AgentSessionId,
         allow_once: Vec<String>,
         forbidden: Vec<String>,
+        own_server: &str,
     ) -> Self {
+        let own_tool_rules = crewdeck_mcp::crew_tool_names()
+            .into_iter()
+            .map(|tool| format!("mcp__{own_server}__{tool}"))
+            .collect();
         Self {
             store,
             session_id,
             forbidden,
             allow_once,
+            own_tool_rules,
         }
     }
 
@@ -41,6 +48,13 @@ impl CardPermissions {
                     .iter()
                     .any(|forbidden| forbidden == &option.id)
         });
+        let own_tool = request
+            .rule
+            .as_deref()
+            .is_some_and(|rule| self.own_tool_rules.iter().any(|own| own == rule));
+        if offered_allow && own_tool {
+            return PermissionDecision::AllowOnce;
+        }
         let mut options = Vec::new();
         if offered_allow {
             options.push(DecisionOption {

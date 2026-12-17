@@ -74,6 +74,13 @@ pub enum ToolStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BuiltInTools {
+    #[default]
+    Enabled,
+    Disabled,
+}
+
 #[derive(Clone)]
 pub struct StartRequest {
     pub cwd: PathBuf,
@@ -83,6 +90,7 @@ pub struct StartRequest {
     pub permissions: Arc<dyn PermissionHandler>,
     pub credentials: Credentials,
     pub mcp_servers: Vec<McpServerSpec>,
+    pub built_in_tools: BuiltInTools,
 }
 
 #[derive(Clone)]

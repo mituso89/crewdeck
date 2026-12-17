@@ -1,0 +1,466 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+
+use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
+use crewdeck_crew::{CrewConfig, CrewSupervisor};
+use crewdeck_mate::{FirstMate, MateConfig};
+use crewdeck_mcp::McpServer;
+use crewdeck_store::Store;
+use crewdeck_types::{InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+pub const TEST_START_MS: i64 = 10_000;
+
+pub struct Fixture {
+    pub dir: TempDir,
+    pub mate_log: PathBuf,
+    pub crew_log: PathBuf,
+    pub store: Arc<Store>,
+    pub mcp: Arc<McpServer>,
+    pub project: Project,
+    pub clock: ManualClock,
+    mate_script: PathBuf,
+    crew_script: PathBuf,
+}
+
+impl Fixture {
+    pub async fn new(mate_turns: &Value, crew_turns: &Value) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let mate_script = dir.path().join("mate-script.json");
+        let crew_script = dir.path().join("crew-script.json");
+        write_script(&mate_script, &base_script("mate-session", mate_turns));
+        write_script(&crew_script, &base_script("crew-session", crew_turns));
+        let mate_log = dir.path().join("mate.jsonl");
+        let crew_log = dir.path().join("crew.jsonl");
+        let clock = ManualClock::new(TEST_START_MS);
+        let store = Arc::new(
+            Store::open_with_clock(dir.path().join("crewdeck.db"), Arc::new(clock.clone()))
+                .expect("store"),
+        );
+        let project = store
+            .writer()
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .expect("project");
+        let mcp = Arc::new(McpServer::start(Arc::clone(&store)).await.expect("mcp"));
+        Self {
+            dir,
+            mate_log,
+            crew_log,
+            store,
+            mcp,
+            project,
+            clock,
+            mate_script,
+            crew_script,
+        }
+    }
+
+    pub fn replace_mate_script(&self, script: &Value) {
+        write_script(&self.mate_script, script);
+    }
+
+    pub fn mate_runtime(&self) -> AcpRuntime {
+        self.mate_runtime_for(AgentProfile::devin())
+    }
+
+    pub fn mate_runtime_for(&self, profile: AgentProfile) -> AcpRuntime {
+        fake_runtime(
+            profile,
+            &fake_agent_path(),
+            &self.mate_script,
+            &self.mate_log,
+        )
+    }
+
+    pub fn mate_runtime_at(&self, program: &Path) -> AcpRuntime {
+        fake_runtime(
+            AgentProfile::devin(),
+            program,
+            &self.mate_script,
+            &self.mate_log,
+        )
+    }
+
+    pub fn crew_runtime(&self) -> AcpRuntime {
+        fake_runtime(
+            AgentProfile::devin(),
+            &fake_agent_path(),
+            &self.crew_script,
+            &self.crew_log,
+        )
+    }
+
+    pub fn mate_config(&self) -> MateConfig {
+        MateConfig {
+            cwd: self.dir.path().join("mate-cwd"),
+            state_dir: self.dir.path().join("mate-state"),
+            model: Some("swe-2-1-medium".to_owned()),
+            mode: Some("ask".to_owned()),
+            crew_model: "swe-2-1-medium".to_owned(),
+            crew_mode: Some("ask".to_owned()),
+            restart_delay: std::time::Duration::from_millis(20),
+        }
+    }
+
+    pub fn supervisor(&self) -> CrewSupervisor<AcpRuntime> {
+        CrewSupervisor::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.mcp),
+            self.crew_runtime(),
+            CrewConfig {
+                worktrees_dir: self.dir.path().join("worktrees"),
+                state_dir: self.dir.path().join("crew-state"),
+            },
+        )
+    }
+
+    pub async fn start(&self) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
+        let crew = self.supervisor();
+        let mate = FirstMate::start(
+            Arc::clone(&self.store),
+            Arc::clone(&self.mcp),
+            self.mate_runtime(),
+            crew.clone(),
+            self.mate_config(),
+        )
+        .await
+        .expect("start first mate");
+        (mate, crew)
+    }
+
+    pub async fn post_user(&self, text: &str) -> InboxMessage {
+        self.store
+            .writer()
+            .post_user_message(self.project.id, text.to_owned())
+            .await
+            .expect("post user message")
+    }
+
+    pub fn first_mate_messages(&self) -> Vec<InboxMessage> {
+        self.store
+            .reader()
+            .expect("reader")
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .expect("first mate inbox")
+    }
+
+    pub fn tasks(&self) -> Vec<Task> {
+        self.store
+            .reader()
+            .expect("reader")
+            .tasks(self.project.id)
+            .expect("tasks")
+    }
+
+    pub fn sessions(&self, task_id: TaskId) -> Vec<crewdeck_types::AgentSession> {
+        self.store
+            .reader()
+            .expect("reader")
+            .sessions(task_id)
+            .expect("sessions")
+    }
+
+    pub async fn wait_for_mate_log(
+        &self,
+        predicate: impl Fn(&[Value]) -> bool + Send + 'static,
+    ) -> Vec<Value> {
+        wait_for_log(&self.mate_log, predicate).await
+    }
+
+    pub async fn wait_for_crew_log(
+        &self,
+        predicate: impl Fn(&[Value]) -> bool + Send + 'static,
+    ) -> Vec<Value> {
+        wait_for_log(&self.crew_log, predicate).await
+    }
+
+    pub async fn wait_for_crew_reports(&self, count: usize) {
+        let db = self.dir.path().join("crewdeck.db");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+            loop {
+                let connection = rusqlite::Connection::open(&db).expect("open db");
+                let found: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM inbox_messages
+                         WHERE recipient_kind = 'first_mate'
+                           AND json_extract(body, '$.type') = 'crewReport'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .expect("count crew reports");
+                if usize::try_from(found).expect("report count") >= count {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for a crew report");
+    }
+
+    pub async fn wait_for_first_mate_empty(&self) {
+        let store = Arc::clone(&self.store);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+            loop {
+                let pending = store
+                    .reader()
+                    .expect("reader")
+                    .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+                    .expect("first mate inbox");
+                if pending.is_empty() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for the first mate inbox to empty");
+    }
+
+    pub async fn stop(self, mate: FirstMate, crew: CrewSupervisor<AcpRuntime>) {
+        mate.shutdown().await.expect("first mate shutdown");
+        self.stop_without_mate(crew).await;
+    }
+
+    pub async fn stop_without_mate(self, crew: CrewSupervisor<AcpRuntime>) {
+        crew.shutdown().await;
+        drop(crew);
+        let mcp = unwrap_arc(self.mcp, "test MCP server still shared").await;
+        mcp.shutdown().await.expect("clean MCP shutdown");
+        self.store.close().await;
+    }
+}
+
+fn fake_runtime(
+    mut profile: AgentProfile,
+    program: &Path,
+    script: &Path,
+    log: &Path,
+) -> AcpRuntime {
+    profile.launch = Launch::new(program);
+    AcpRuntime::new(profile)
+        .env(
+            "CREWDECK_FAKE_ACP_SCRIPT",
+            script.to_string_lossy().into_owned(),
+        )
+        .env("CREWDECK_FAKE_ACP_LOG", log.to_string_lossy().into_owned())
+}
+
+pub fn init_repo(repo: &Path) {
+    std::fs::create_dir_all(repo).expect("repo dir");
+    run_git(repo, &["init", "-b", "main"]);
+    run_git(repo, &["config", "user.email", "crewdeck@example.test"]);
+    run_git(repo, &["config", "user.name", "crewdeck"]);
+    std::fs::write(repo.join("README.md"), "demo\n").expect("write readme");
+    run_git(repo, &["add", "README.md"]);
+    run_git(repo, &["commit", "-m", "initial"]);
+}
+
+fn run_git(repo: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+pub fn git_output(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+pub fn write_script(path: &Path, script: &Value) {
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(script).expect("script json"),
+    )
+    .expect("write script");
+}
+
+pub fn base_script(session_id: &str, turns: &Value) -> Value {
+    json!({
+        "initialize": {
+            "loadSession": true,
+            "close": true,
+            "authMethods": [],
+            "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
+        },
+        "sessionNew": {"sessionId":session_id},
+        "sessionLoad": {"requirePrompt": true},
+        "turns": turns
+    })
+}
+
+pub fn immediate_turn() -> Value {
+    json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}})
+}
+
+fn build_args(profile_dir: &Path) -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        "--locked".to_owned(),
+        "-p".to_owned(),
+        "crewdeck-acp".to_owned(),
+        "--bin".to_owned(),
+        "crewdeck-fake-acp-agent".to_owned(),
+    ];
+    if let Some(profile) = profile_dir.file_name().and_then(|name| name.to_str())
+        && profile != "debug"
+    {
+        args.push("--profile".to_owned());
+        args.push(profile.to_owned());
+    }
+    args
+}
+
+pub fn fake_agent_path() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let exe = std::env::current_exe().expect("current test executable");
+        let exe_dir = exe.parent().expect("test executable directory");
+        let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
+            exe_dir.parent().expect("test executable profile directory")
+        } else if exe_dir.file_name().is_some_and(|name| name == "out") {
+            exe_dir
+                .ancestors()
+                .nth(4)
+                .expect("test executable profile directory")
+        } else {
+            exe_dir
+                .parent()
+                .and_then(Path::parent)
+                .expect("test executable profile directory")
+        };
+        let binary = profile_dir.join(format!(
+            "crewdeck-fake-acp-agent{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        if !binary.exists() {
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let workspace = manifest
+                .parent()
+                .and_then(Path::parent)
+                .expect("workspace root");
+            let status =
+                Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+                    .current_dir(workspace)
+                    .args(build_args(profile_dir))
+                    .status()
+                    .expect("build fake agent");
+            assert!(status.success(), "fake agent build failed");
+        }
+        binary
+    })
+    .clone()
+}
+
+pub fn read_log_lines(path: &Path) -> Vec<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub async fn wait_for_log(
+    path: &Path,
+    predicate: impl Fn(&[Value]) -> bool + Send + 'static,
+) -> Vec<Value> {
+    let path = path.to_owned();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        loop {
+            let lines = read_log_lines(&path);
+            if predicate(&lines) {
+                return lines;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for fake agent log")
+}
+
+pub fn received_prompts(lines: &[Value]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/prompt")
+        .filter_map(|line| {
+            line["message"]["params"]["prompt"][0]["text"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+pub fn mcp_results(lines: &[Value], tool: &str) -> Vec<Value> {
+    lines
+        .iter()
+        .filter(|line| line["type"] == "mcpResult" && line["tool"] == tool)
+        .cloned()
+        .collect()
+}
+
+pub fn permission_step() -> Value {
+    json!({
+        "type":"permission",
+        "toolCall":{
+            "toolCallId":"call-1",
+            "title":"touch gate.txt",
+            "kind":"execute",
+            "status":"pending",
+            "_meta":{"cognition.ai/editableCommand":"touch gate.txt"}
+        },
+        "options":[
+            {"optionId":"allow_once","name":"Allow","kind":"allow_once"},
+            {"optionId":"reject_once","name":"Reject","kind":"reject_once"}
+        ]
+    })
+}
+
+pub async fn wait_until(mut check: impl FnMut() -> bool + Send) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        loop {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for condition");
+}
+
+pub async fn unwrap_arc<T>(mut shared: Arc<T>, message: &'static str) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        loop {
+            match Arc::try_unwrap(shared) {
+                Ok(value) => return value,
+                Err(returned) => shared = returned,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{message}"))
+}

@@ -6,6 +6,7 @@
 
 mod lifecycle;
 mod permissions;
+mod reports;
 mod spawn;
 mod steering;
 mod support;

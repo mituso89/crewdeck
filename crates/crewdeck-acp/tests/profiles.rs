@@ -3,8 +3,8 @@
 mod support;
 
 use crewdeck_acp::{
-    AgentProfile, AgentRuntime, AgentSession, ApiKey, Credentials, Error, PermissionDecision,
-    SessionEvent, StopReason,
+    AgentProfile, AgentRuntime, AgentSession, ApiKey, BuiltInTools, Credentials, Error,
+    PermissionDecision, SessionEvent, StopReason,
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
@@ -594,6 +594,99 @@ async fn codex_rejects_api_key_credentials_before_spawning() {
         "{error}"
     );
     assert!(!spawned);
+}
+
+struct ToolStartup {
+    lines: Vec<Value>,
+    devin_config: Option<Value>,
+}
+
+async fn start_with_tools(profile: AgentProfile, tools: BuiltInTools) -> ToolStartup {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let make_request = || {
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::RejectOnce));
+        request.built_in_tools = tools;
+        request
+    };
+    let runtime = fixture.runtime_for(profile.clone());
+    let started = runtime.new_session(make_request()).await.unwrap();
+    close_session(started.session.clone()).await;
+    let runtime = fixture.runtime_for(profile);
+    let loaded = runtime
+        .load_session(make_request(), "fake-session".to_owned())
+        .await
+        .unwrap();
+    close_session(loaded.session.clone()).await;
+    let devin_config = std::fs::read_to_string(fixture.state_dir.join("devin-config.json"))
+        .ok()
+        .map(|text| serde_json::from_str(&text).unwrap());
+    ToolStartup {
+        lines: fixture.log_lines(),
+        devin_config,
+    }
+}
+
+fn session_metas(lines: &[Value]) -> Vec<Value> {
+    ["session/new", "session/load"]
+        .into_iter()
+        .map(|method| {
+            let messages = method_messages(lines, method);
+            assert_eq!(messages.len(), 1, "{method}");
+            messages[0]["params"]["_meta"].clone()
+        })
+        .collect()
+}
+
+fn denied_rules(config: &Value) -> Vec<String> {
+    config["permissions"]["deny"]
+        .as_array()
+        .map(|rules| {
+            rules
+                .iter()
+                .filter_map(|rule| rule.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn devin_with_built_in_tools_off_writes_a_config_that_denies_every_built_in_tool() {
+    let startup = start_with_tools(AgentProfile::devin(), BuiltInTools::Disabled).await;
+    let config = startup.devin_config.unwrap();
+    let denied = denied_rules(&config);
+    for tool in ["read", "write", "edit", "exec", "fetch"] {
+        assert!(denied.iter().any(|rule| rule == tool), "{config}");
+    }
+    assert!(config["permissions"]["ask"].is_null(), "{config}");
+    assert!(config["permissions"]["allow"].is_null(), "{config}");
+    for meta in session_metas(&startup.lines) {
+        assert!(meta.is_null(), "{meta}");
+    }
+}
+
+#[tokio::test]
+async fn devin_with_built_in_tools_on_asks_before_edits_and_denies_nothing() {
+    let startup = start_with_tools(AgentProfile::devin(), BuiltInTools::Enabled).await;
+    let config = startup.devin_config.unwrap();
+    assert!(denied_rules(&config).is_empty(), "{config}");
+    assert!(config["permissions"]["ask"].is_array(), "{config}");
+}
+
+#[tokio::test]
+async fn claude_and_codex_refuse_to_turn_off_built_in_tools_before_spawning() {
+    for profile in [AgentProfile::claude(), AgentProfile::codex()] {
+        let agent = profile.agent;
+        let fixture = FakeFixture::new(&base_script(&one_turn()));
+        let runtime = fixture.runtime_for(profile);
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::RejectOnce));
+        request.built_in_tools = BuiltInTools::Disabled;
+        let error = runtime.new_session(request).await.unwrap_err();
+        assert!(
+            matches!(error, Error::BuiltInToolsUnsupported { agent: refused } if refused == agent),
+            "{error}"
+        );
+        assert!(!fixture.log.exists());
+    }
 }
 
 #[tokio::test]

@@ -18,6 +18,8 @@ pub enum Error {
     NotInstalled { agent: AgentKind, program: PathBuf },
     #[error("{agent} does not support API-key credentials")]
     UnsupportedCredentials { agent: AgentKind },
+    #[error("{agent} cannot turn off its built-in tools")]
+    BuiltInToolsUnsupported { agent: AgentKind },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent session is closed")]

@@ -1,0 +1,768 @@
+use crewdeck_types::{CardShape, SessionState, TaskState};
+use serde_json::json;
+
+use crate::support::{Fixture, git_output, immediate_turn, mcp_results, received_prompts};
+
+fn create_spawn_card_turn(title: &str) -> serde_json::Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":title,
+                "brief":"build it well"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"implement the feature"
+            }},
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "taskId":"{{created.task.id}}",
+                "title":"Started",
+                "bodyHtml":"<p>Work is under way.</p>",
+                "shape":{"kind":"note"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and_a_card() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_card_turn("Build the feature"),
+            immediate_turn()
+        ]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| {
+            mcp_results(lines, "create_task").len() == 1
+                && mcp_results(lines, "spawn_crewmate").len() == 1
+                && mcp_results(lines, "post_card").len() == 1
+                && lines.iter().any(|line| line["type"] == "turnEnd")
+        })
+        .await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let tasks = fixture.tasks();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(task.title, "Build the feature");
+    assert_eq!(task.state, TaskState::Running);
+    let sessions = fixture.sessions(task.id);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Active);
+    let worktree = sessions[0]
+        .worktree_path
+        .as_ref()
+        .expect("worktree path")
+        .clone();
+    assert_eq!(
+        git_output(
+            std::path::Path::new(&worktree),
+            &["symbolic-ref", "--quiet", "--short", "HEAD"]
+        ),
+        format!("crewdeck/task/{}", task.id)
+    );
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+    let crew_prompt = received_prompts(&crew_lines).remove(0);
+    assert!(crew_prompt.contains("implement the feature"));
+    assert!(crew_prompt.contains("Build the feature"));
+    assert!(crew_prompt.contains("report_status"));
+    assert!(crew_prompt.contains("post_card"));
+    let posts = mcp_results(&mate_lines, "post_card");
+    assert_eq!(posts[0]["result"]["structuredContent"]["title"], "Started");
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(task.id)
+        .expect("cards");
+    assert!(
+        cards
+            .iter()
+            .any(|card| { card.title == "Started" && matches!(card.shape, CardShape::Note) })
+    );
+    fixture.stop(mate, crew).await;
+}
+
+fn asking_mcp_call(server: &str, tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "type":"mcpCall",
+        "server":server,
+        "tool":tool,
+        "arguments":arguments,
+        "permission":{
+            "toolCall":{
+                "toolCallId":format!("call-{tool}"),
+                "title":format!("Calling {tool} from {server}"),
+                "_meta":{"cognition.ai/permissionRule":format!("mcp__{server}__{tool}")}
+            },
+            "options":[
+                {"optionId":"allow_once","name":"Allow","kind":"allow_once"},
+                {"optionId":"reject_once","name":"Reject","kind":"reject_once"}
+            ]
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_may_use_its_own_tools_when_the_agent_asks_permission_but_no_other_server() {
+    let mut create = asking_mcp_call(
+        "crewdeck",
+        "create_task",
+        &json!({"title":"Build the feature","brief":"build it well"}),
+    );
+    create["saveAs"] = json!("created");
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                asking_mcp_call("github", "delete_repo", &json!({"repo":"crewdeck"})),
+                create,
+                asking_mcp_call("crewdeck", "spawn_crewmate", &json!({
+                    "taskId":"{{created.task.id}}",
+                    "prompt":"implement the feature"
+                })),
+                asking_mcp_call("crewdeck", "post_card", &json!({
+                    "taskId":"{{created.task.id}}",
+                    "title":"Started",
+                    "bodyHtml":"<p>Work is under way.</p>",
+                    "shape":{"kind":"note"}
+                }))
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }, immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| lines.iter().any(|line| line["type"] == "turnEnd"))
+        .await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let rejected: Vec<_> = lines
+        .iter()
+        .filter(|line| line["type"] == "mcpRejected")
+        .map(|line| line["tool"].clone())
+        .collect();
+    assert_eq!(rejected, vec![json!("delete_repo")]);
+    assert!(mcp_results(&lines, "delete_repo").is_empty());
+    let tasks = fixture.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "Build the feature");
+    assert_eq!(tasks[0].state, TaskState::Running);
+    assert_eq!(fixture.sessions(tasks[0].id).len(), 1);
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(tasks[0].id)
+        .expect("cards");
+    assert!(
+        cards
+            .iter()
+            .any(|card| card.title == "Started" && matches!(card.shape, CardShape::Note))
+    );
+    fixture.stop(mate, crew).await;
+}
+
+fn create_spawn_turn(title: &str) -> serde_json::Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":title,
+                "brief":"build it well"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"implement the feature"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn report_turn(state: &str, reason: &str) -> serde_json::Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"report_status","arguments":{
+                "state":state,
+                "reason":reason
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn crew_reply_turn(text: &str) -> serde_json::Value {
+    json!({
+        "steps":[{"type":"update","update":{
+            "sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":text}
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmates_final_reply_reaches_the_first_mate_without_tool_calls() {
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), immediate_turn()]),
+        &json!([crew_reply_turn("the reply summary")]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| {
+            received_prompts(lines).len() >= 2
+                && lines
+                    .iter()
+                    .filter(|line| line["type"] == "turnEnd")
+                    .count()
+                    >= 2
+        })
+        .await;
+    let prompts = received_prompts(&lines);
+    assert!(prompts[1].contains("the reply summary"), "{}", prompts[1]);
+    assert!(
+        prompts[1].contains("A crewmate sent a report."),
+        "{}",
+        prompts[1]
+    );
+    fixture.wait_for_first_mate_empty().await;
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crew_report_wakes_the_first_mate_and_is_acknowledged_after_the_turn() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([report_turn("running", "work complete")]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    let prompts = received_prompts(&lines);
+    assert!(prompts[1].contains("work complete"), "{}", prompts[1]);
+    assert!(prompts[1].contains("Build the feature"), "{}", prompts[1]);
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_first_mate_empty().await;
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    let sessions = fixture.sessions(task.id);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Active);
+    fixture.stop(mate, crew).await;
+}
+
+fn settle_done_turn() -> serde_json::Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is finished"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn state_changes(
+    fixture: &Fixture,
+    task_id: crewdeck_types::TaskId,
+) -> Vec<(TaskState, TaskState)> {
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(task_id)
+        .expect("events")
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            crewdeck_types::TaskEventKind::StateChanged { from, to, .. } => Some((from, to)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_wakes_a_waiting_task_and_the_first_mate_then_settles_it_done() {
+    let steer_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "text":"the user picked sqlite"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            steer_turn,
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([
+            report_turn("waiting", "need the user to pick a database"),
+            crew_reply_turn("used sqlite; all done")
+        ]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    assert_ne!(
+        mcp_results(&lines, "steer_crewmate")[0]["result"]["isError"],
+        true
+    );
+    assert_ne!(
+        mcp_results(&lines, "settle_task")[0]["result"]["isError"],
+        true
+    );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(
+        state_changes(&fixture, task.id),
+        vec![
+            (TaskState::Queued, TaskState::Running),
+            (TaskState::Running, TaskState::Waiting),
+            (TaskState::Waiting, TaskState::Running),
+            (TaskState::Running, TaskState::Done),
+        ]
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_the_crewmate() {
+    let ask_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "title":"Postgres or SQLite?",
+                "bodyHtml":"<p>Which database should the feature use?</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"pg","label":"Postgres"},
+                    {"id":"lite","label":"SQLite"}
+                ]}
+            }},
+            {"type":"mcpCall","tool":"report_status","arguments":{
+                "state":"waiting",
+                "reason":"need the user to pick a database"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let steer_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "text":"the user picked SQLite"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn(),
+            steer_turn,
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([ask_turn, crew_reply_turn("used sqlite")]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    fixture.wait_for_crew_reports(1).await;
+    fixture
+        .wait_for_mate_log(|lines| {
+            lines
+                .iter()
+                .filter(|line| line["type"] == "turnEnd")
+                .count()
+                >= 4
+        })
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Waiting);
+    let open = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .open_decisions(task.id)
+        .expect("open decisions");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].title, "Postgres or SQLite?");
+
+    fixture
+        .store
+        .writer()
+        .answer_decision(open[0].id, "lite", None)
+        .await
+        .expect("answer decision");
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "steer_crewmate").len() == 1)
+        .await;
+    let prompts = received_prompts(&mate_lines);
+    assert!(
+        prompts[4].contains("The user answered a decision card on this task."),
+        "{}",
+        prompts[4]
+    );
+    assert!(prompts[4].contains("Postgres or SQLite?"), "{}", prompts[4]);
+    assert!(
+        prompts[4].contains("Chosen option: SQLite (lite)"),
+        "{}",
+        prompts[4]
+    );
+    assert_ne!(
+        mcp_results(&mate_lines, "steer_crewmate")[0]["result"]["isError"],
+        true
+    );
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    let crew_prompts = received_prompts(&crew_lines);
+    assert!(
+        crew_prompts[1].contains("the user picked SQLite"),
+        "{}",
+        crew_prompts[1]
+    );
+    fixture.wait_for_crew_reports(2).await;
+    fixture.wait_for_first_mate_empty().await;
+    assert_eq!(fixture.tasks().remove(0).state, TaskState::Running);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            settle_done_turn(),
+            immediate_turn()
+        ]),
+        &json!([report_turn("waiting", "need the user to pick a database")]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    assert_ne!(
+        mcp_results(&lines, "settle_task")[0]["result"]["isError"],
+        true
+    );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(
+        state_changes(&fixture, task.id),
+        vec![
+            (TaskState::Queued, TaskState::Running),
+            (TaskState::Running, TaskState::Waiting),
+            (TaskState::Waiting, TaskState::Running),
+            (TaskState::Running, TaskState::Done),
+        ]
+    );
+    let sessions = fixture.sessions(task.id);
+    assert_eq!(sessions[0].state, SessionState::Closed);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_answer() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([{
+            "steps":[crate::support::permission_step()],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    crate::support::wait_until(|| {
+        let fixture_tasks = fixture.tasks();
+        if fixture_tasks.len() != 1 {
+            return false;
+        }
+        !fixture
+            .store
+            .reader()
+            .expect("reader")
+            .open_decisions(fixture_tasks[0].id)
+            .expect("open decisions")
+            .is_empty()
+    })
+    .await;
+    let task = fixture.tasks().remove(0);
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .open_decisions(task.id)
+        .expect("open decisions");
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+    let prompts = received_prompts(&mate_lines);
+    assert!(prompts[1].contains(&card.title), "{}", prompts[1]);
+    assert!(
+        prompts[1].contains("The user answers this permission request on the card."),
+        "{}",
+        prompts[1]
+    );
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, "allow", None)
+        .await
+        .expect("answer decision");
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| {
+            lines.iter().any(|line| {
+                line["type"] == "permissionOutcome"
+                    && line["outcome"]["outcome"] == "selected"
+                    && line["outcome"]["optionId"] == "allow_once"
+            }) && lines.iter().any(|line| line["type"] == "turnEnd")
+        })
+        .await;
+    assert!(
+        crew_lines
+            .iter()
+            .any(|line| line["type"] == "permissionOutcome")
+    );
+    fixture.wait_for_first_mate_empty().await;
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settling_a_task_closes_its_crew_session_and_writes_a_state_event_and_receipt() {
+    let settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"all checks pass"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_turn,
+            immediate_turn()
+        ]),
+        &json!([report_turn("running", "implementation is ready")]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    let task = fixture.tasks().remove(0);
+    let sessions = fixture.sessions(task.id);
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Closed);
+    assert_eq!(task.state, TaskState::Done);
+    let events = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(task.id)
+        .expect("events");
+    assert!(events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            crewdeck_types::TaskEventKind::StateChanged { from, to, reason }
+                if *from == TaskState::Running
+                    && *to == TaskState::Done
+                    && reason.as_deref() == Some("all checks pass")
+        )
+    }));
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(task.id)
+        .expect("cards");
+    assert!(cards.iter().any(|card| {
+        card.title == "Done: Build the feature"
+            && card.body_html == "<p>all checks pass</p>"
+            && matches!(card.shape, CardShape::Note)
+    }));
+    fixture
+        .wait_for_crew_log(|lines| {
+            lines.iter().any(|line| {
+                line["type"] == "received" && line["message"]["method"] == "session/close"
+            })
+        })
+        .await;
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_mid_turn_redelivers_without_duplicate_tasks_or_sessions() {
+    let crashing_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Build the feature",
+                "brief":"build it well"
+            },"saveAs":"created"},
+            {"type":"exit","once":true},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"implement the feature"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([crashing_turn, immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| {
+            mcp_results(lines, "create_task").len() == 2
+                && mcp_results(lines, "spawn_crewmate").len() == 1
+                && lines.iter().any(|line| line["type"] == "turnEnd")
+        })
+        .await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_first_mate_empty().await;
+    let tasks = fixture.tasks();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    assert_eq!(fixture.sessions(task.id).len(), 1);
+    let creations = mcp_results(&lines, "create_task");
+    assert_eq!(creations[0]["result"]["structuredContent"]["created"], true);
+    assert_eq!(
+        creations[1]["result"]["structuredContent"]["created"],
+        false
+    );
+    let prompts = received_prompts(&lines);
+    assert!(prompts.len() >= 2, "{prompts:?}");
+    assert!(
+        prompts[1].contains("already being handled"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("Build the feature"), "{}", prompts[1]);
+    assert!(
+        prompts[1].contains("Do not create those tasks again"),
+        "{}",
+        prompts[1]
+    );
+    let unacknowledged = fixture.first_mate_messages();
+    assert!(unacknowledged.is_empty(), "{unacknowledged:?}");
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_rejects_permission_requests_from_its_own_agent() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[crate::support::permission_step()],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| {
+            lines.iter().any(|line| {
+                line["type"] == "permissionOutcome"
+                    && line["outcome"]["outcome"] == "selected"
+                    && line["outcome"]["optionId"] == "reject_once"
+            })
+        })
+        .await;
+    assert!(lines.iter().any(|line| line["type"] == "permissionOutcome"));
+    fixture.wait_for_first_mate_empty().await;
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_mid_turn_leaves_the_message_unacknowledged() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[{"type":"waitForCancel"}],
+            "response":{"stopReason":"cancelled","usage":null}
+        }]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture
+        .wait_for_mate_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+
+    mate.shutdown().await.expect("first mate shutdown");
+    let pending = fixture.first_mate_messages();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].acknowledged_at_ms.is_none());
+    crew.shutdown().await;
+    drop(crew);
+    let shared_mcp = fixture.mcp;
+    let store = fixture.store;
+    let mcp = crate::support::unwrap_arc(shared_mcp, "test MCP server still shared").await;
+    mcp.shutdown().await.expect("clean MCP shutdown");
+    store.close().await;
+}

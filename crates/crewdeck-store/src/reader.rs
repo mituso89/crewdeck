@@ -1,6 +1,6 @@
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxRecipient, Project, ProjectId,
-    Snapshot, Task, TaskEvent, TaskId,
+    AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxMessageId, InboxRecipient,
+    Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
 };
 use rusqlite::Connection;
 
@@ -34,6 +34,10 @@ impl Reader {
 
     pub fn tasks(&self, project_id: ProjectId) -> Result<Vec<Task>> {
         queries::tasks(&self.conn, project_id)
+    }
+
+    pub fn tasks_from_message(&self, origin: InboxMessageId) -> Result<Vec<Task>> {
+        queries::tasks_from_message(&self.conn, origin)
     }
 
     pub fn events(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {

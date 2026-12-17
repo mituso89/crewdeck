@@ -22,7 +22,10 @@ tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
 crewdeck-acp.workspace = true
+crewdeck-crew.workspace = true
 crewdeck-git.workspace = true
+crewdeck-mate.workspace = true
+crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 keyring = { version = "4.2", default-features = false, features = ["v1"] }

@@ -495,3 +495,125 @@ async fn recover_after_a_crash_expires_the_permission_card_left_waiting() {
     );
     fixture.stop(supervisor).await;
 }
+
+fn asking_mcp_turn(server: &str, tool: &str, rule: &str) -> serde_json::Value {
+    json!([{
+        "steps":[{
+            "type":"mcpCall",
+            "server":server,
+            "tool":tool,
+            "arguments":{"state":"waiting","reason":"need the user to pick a database"},
+            "permission":{
+                "toolCall":{
+                    "toolCallId":format!("call-{tool}"),
+                    "title":format!("Calling {tool} from {server}"),
+                    "_meta":{"cognition.ai/permissionRule":rule}
+                },
+                "options":options(&[("allow_once", "allow_once"), ("reject_once", "reject_once")])
+            }
+        }],
+        "response":{"stopReason":"end_turn","usage":null}
+    }])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmate_may_use_its_own_crewdeck_tools_without_a_card() {
+    let fixture = crate::support::Fixture::new(&asking_mcp_turn(
+        "crewdeck",
+        "report_status",
+        "mcp__crewdeck__report_status",
+    ))
+    .await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    assert_eq!(outcome(&lines)["optionId"], "allow_once");
+    let result = lines
+        .iter()
+        .find(|line| line["type"] == "mcpResult" && line["tool"] == "report_status")
+        .expect("report_status ran");
+    assert_eq!(
+        result["result"]["structuredContent"]["state"], "waiting",
+        "{result}"
+    );
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(fixture.task.id)
+        .expect("cards");
+    assert!(cards.is_empty(), "{cards:?}");
+    assert!(
+        fixture.first_mate_messages().iter().all(|message| {
+            !matches!(message.body, InboxMessageBody::PermissionRequested { .. })
+        })
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_tool_permission_requests_still_become_cards() {
+    for (server, tool, rule) in [
+        ("github", "delete_repo", "mcp__github__delete_repo"),
+        (
+            "crewdeckx",
+            "report_status",
+            "mcp__crewdeckx__report_status",
+        ),
+        (
+            "crewdeck_x",
+            "report_status",
+            "mcp__crewdeck_x__report_status",
+        ),
+        (
+            "crewdeck__x",
+            "report_status",
+            "mcp__crewdeck__x__report_status",
+        ),
+        (
+            "crewdeck",
+            "report_status",
+            "mcp__crewdeck__report_status_now",
+        ),
+        ("crewdeck", "report_status", "mcp__crewdeck__"),
+        ("crewdeck", "report_status", "report_status"),
+    ] {
+        let fixture = crate::support::Fixture::new(&asking_mcp_turn(server, tool, rule)).await;
+        let supervisor = fixture.supervisor();
+        let mut events = supervisor.subscribe();
+        let session = supervisor
+            .spawn(fixture.spawn_request("work"))
+            .await
+            .expect("spawn");
+        let (card_id, _) = permission_message(&fixture).await;
+        let card = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .card(card_id)
+            .expect("card")
+            .expect("card row");
+        assert!(card.body_html.contains(rule), "{rule}: {}", card.body_html);
+        fixture
+            .store
+            .writer()
+            .answer_decision(card_id, "reject", None)
+            .await
+            .expect("answer");
+        wait_for_turn(&mut events, session.id).await;
+        let lines = fixture.log_lines();
+        assert_eq!(outcome(&lines)["optionId"], "reject_once", "{rule}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line["type"] == "mcpRejected" && line["tool"] == tool),
+            "{rule}"
+        );
+        fixture.stop(supervisor).await;
+    }
+}
