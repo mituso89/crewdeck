@@ -4,7 +4,7 @@ use crewdeck_types::{
 };
 use rusqlite::Connection;
 
-use crate::{Result, queries};
+use crate::{Result, StoredSettings, queries};
 
 #[derive(Debug)]
 pub struct Reader {
@@ -18,6 +18,10 @@ impl Reader {
 
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         queries::project(&self.conn, id)
+    }
+
+    pub fn settings(&self) -> Result<StoredSettings> {
+        queries::settings(&self.conn)
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {

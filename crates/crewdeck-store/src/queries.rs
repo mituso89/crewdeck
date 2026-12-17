@@ -1,13 +1,13 @@
 use std::str::FromStr;
 
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption, InboxMessage,
-    InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task, TaskEvent,
-    TaskEventKind, TaskId, Timer,
+    AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption,
+    InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task,
+    TaskEvent, TaskEventKind, TaskId, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Error, Result};
+use crate::{Error, Result, StoredSettings};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
 const TASK_COLUMNS: &str =
@@ -172,14 +172,17 @@ fn timer_row(row: &Row<'_>) -> rusqlite::Result<Timer> {
 }
 
 pub fn project(conn: &Connection, id: ProjectId) -> Result<Option<Project>> {
-    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1");
+    let sql =
+        format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1 AND removed_at_ms IS NULL");
     Ok(conn
         .query_row(&sql, [id.to_string()], project_row)
         .optional()?)
 }
 
 pub fn projects(conn: &Connection) -> Result<Vec<Project>> {
-    let sql = format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY created_at_ms, id");
+    let sql = format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects WHERE removed_at_ms IS NULL ORDER BY created_at_ms, id"
+    );
     collect(conn, &sql, [], project_row)
 }
 
@@ -360,22 +363,50 @@ pub fn next_timer_wake_at_ms(conn: &Connection) -> Result<Option<i64>> {
 }
 
 pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
-    let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY project_id, number");
-    collect(conn, &sql, [], task_row)
+    let sql = "SELECT tasks.id, tasks.project_id, tasks.title, tasks.brief, tasks.state, tasks.number, tasks.created_at_ms, tasks.updated_at_ms FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY tasks.project_id, tasks.number";
+    collect(conn, sql, [], task_row)
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = format!(
-        "SELECT {CARD_COLUMNS} FROM cards WHERE resolved_at_ms IS NULL ORDER BY created_at_ms, id"
-    );
-    collect(conn, &sql, [], card_row)
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    collect(conn, sql, [], card_row)
 }
 
 pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
-    let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events ORDER BY seq DESC LIMIT ?1");
-    let mut events = collect(conn, &sql, [limit], event_row)?;
+    let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events JOIN tasks ON tasks.id = task_events.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
+    let mut events = collect(conn, sql, [limit], event_row)?;
     events.reverse();
     Ok(events)
+}
+
+pub fn settings(conn: &Connection) -> Result<StoredSettings> {
+    let claude_sign_in: String = conn.query_row(
+        "SELECT claude_sign_in FROM app_settings WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let agent_models = AgentKind::ALL
+        .into_iter()
+        .map(|agent| {
+            let model = rows
+                .iter()
+                .find(|(stored, _)| stored == agent.as_str())
+                .and_then(|(_, model)| model.clone());
+            AgentModel { agent, model }
+        })
+        .collect();
+    Ok(StoredSettings {
+        claude_sign_in: claude_sign_in
+            .parse()
+            .map_err(|error| Error::Corrupt(format!("claude_sign_in: {error}")))?,
+        agent_models,
+    })
 }
 
 pub fn last_event_seq(conn: &Connection) -> Result<i64> {

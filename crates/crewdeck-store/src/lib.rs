@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{Clock, SystemClock};
+use crewdeck_types::{AgentModel, ClaudeSignIn, Clock, SystemClock};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -21,6 +21,12 @@ pub use writer::{NewAgentSession, Writer};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSettings {
+    pub claude_sign_in: ClaudeSignIn,
+    pub agent_models: Vec<AgentModel>,
+}
 
 #[derive(Debug)]
 pub struct Store {

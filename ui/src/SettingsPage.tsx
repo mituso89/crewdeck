@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type { AgentKind, AgentStatusView, Project } from "@contract";
+
+import { AgentRow, AgentsSection, AnthropicKeyRow, ClaudeSignInRow } from "./SettingsAgents";
+import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
+import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { checkAgents } from "./ipc";
+import { ChevronLeft } from "./SettingsControls";
+import {
+  agentKinds,
+  escapeAction,
+  filterSettings,
+  initialSettingsUiState,
+  selectSection,
+  setSettingsQuery,
+  settingRowSpecs,
+  shouldRunAgentChecks,
+  statusForAgent,
+  type SettingsSection,
+} from "./settingsState";
+import { errorMessage, useSettingsActions } from "./useSettingsActions";
+
+function sectionTitle(name: SettingsSection): string {
+  switch (name) {
+    case "general":
+      return "General";
+    case "projects":
+      return "Projects";
+    case "agents":
+      return "Agents";
+  }
+}
+
+export function SettingsPage({ onClose }: { onClose: () => void }) {
+  const [ui, setUi] = useState(initialSettingsUiState);
+  const [statuses, setStatuses] = useState<AgentStatusView[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checksStarted, setChecksStarted] = useState(false);
+  const checkSeq = useRef(0);
+
+  const runChecks = useCallback(() => {
+    checkSeq.current += 1;
+    const seq = checkSeq.current;
+    const latest = () => seq === checkSeq.current;
+    setChecking(true);
+    setChecksStarted(true);
+    checkAgents()
+      .then((next) => {
+        if (latest()) {
+          setStatuses(next);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!latest()) {
+          return;
+        }
+        const detail = errorMessage(cause);
+        setStatuses(
+          agentKinds.map((agent) => ({
+            agent,
+            status: "checkFailed" as const,
+            detail,
+            models: [],
+          })),
+        );
+      })
+      .finally(() => {
+        if (latest()) {
+          setChecking(false);
+        }
+      });
+  }, []);
+
+  const {
+    view,
+    actionError,
+    newProjectPath,
+    addProjectError,
+    removeState,
+    keyEditorOpen,
+    keyError,
+    keyInputRef,
+    savedModels,
+    closeKeyEditor,
+    changeClaudeSignIn,
+    changeModel,
+    addProjectPath,
+    pickProjectFolder,
+    confirmRemoveProject,
+    startRemoveProject,
+    cancelRemoveProject,
+    saveKey,
+    removeKey,
+    copySignInCommand,
+    openKeyEditor,
+    setNewProjectPath,
+  } = useSettingsActions(runChecks);
+
+  const section = ui.section;
+  const query = ui.query;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      if (escapeAction(keyEditorOpen) === "close-editor") {
+        closeKeyEditor();
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [closeKeyEditor, keyEditorOpen, onClose]);
+
+  const rowSpecs = useMemo(
+    () =>
+      settingRowSpecs({
+        projects: view?.projects ?? [],
+        claudeSignIn: view?.claudeSignIn ?? "subscription",
+        statuses,
+        checking,
+      }),
+    [view, statuses, checking],
+  );
+  const searchActive = query.trim().length > 0;
+  const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
+  const agentsVisible = searchActive
+    ? groups.some((group) => group.section === "agents")
+    : section === "agents";
+
+  useEffect(() => {
+    if (shouldRunAgentChecks({ agentsVisible, started: checksStarted, running: checking })) {
+      runChecks();
+    }
+  }, [agentsVisible, checksStarted, checking, runChecks]);
+
+  const projectRowProps = {
+    removeState,
+    onConfirm: startRemoveProject,
+    onCancel: cancelRemoveProject,
+    onRemove: confirmRemoveProject,
+  };
+
+  const agentsProps = {
+    statuses,
+    checking,
+    claudeSignIn: view?.claudeSignIn ?? "subscription",
+    savedModels,
+    keyState: view?.anthropicKey ?? "missing",
+    keyEditorOpen,
+    keyError,
+    keyInputRef,
+    onModelChange: changeModel,
+    onCopyCommand: copySignInCommand,
+    onClaudeSignInChange: changeClaudeSignIn,
+    onOpenKeyEditor: openKeyEditor,
+    onCancelKeyEditor: closeKeyEditor,
+    onSaveKey: saveKey,
+    onRemoveKey: removeKey,
+  };
+
+  const renderRow = (id: string) => {
+    if (!view) {
+      return null;
+    }
+    if (id === "crew-actions") {
+      return <CrewActionsRow key={id} />;
+    }
+    if (id === "add-project") {
+      return (
+        <AddProjectRow
+          key={id}
+          path={newProjectPath}
+          error={addProjectError}
+          onPathChange={setNewProjectPath}
+          onAdd={addProjectPath}
+          onChoose={pickProjectFolder}
+        />
+      );
+    }
+    if (id === "claude-sign-in") {
+      return <ClaudeSignInRow key={id} value={view.claudeSignIn} onChange={changeClaudeSignIn} />;
+    }
+    if (id === "anthropic-key") {
+      return (
+        <AnthropicKeyRow
+          key={id}
+          keyState={view.anthropicKey ?? "missing"}
+          editorOpen={keyEditorOpen}
+          error={keyError}
+          inputRef={keyInputRef}
+          onOpen={openKeyEditor}
+          onCancel={closeKeyEditor}
+          onSave={saveKey}
+          onRemove={removeKey}
+        />
+      );
+    }
+    if (id.startsWith("project-")) {
+      const project = view.projects.find((candidate: Project) => `project-${candidate.id}` === id);
+      return project ? (
+        <ProjectRow key={id} project={project} {...projectRowProps} />
+      ) : null;
+    }
+    if (id.startsWith("agent-")) {
+      const agent = id.slice("agent-".length) as AgentKind;
+      return (
+        <AgentRow
+          key={id}
+          agent={agent}
+          status={statusForAgent(statuses, agent)}
+          checking={checking}
+          savedModel={savedModels[agent] ?? null}
+          onModelChange={changeModel}
+          onCopyCommand={copySignInCommand}
+        />
+      );
+    }
+    return null;
+  };
+
+  const sectionHeading = (name: SettingsSection) => (
+    <div className="settings-section-heading" key={`${name}-heading`}>
+      <span>{sectionTitle(name)}</span>
+      {name === "agents" && (
+        <button type="button" className="btn ghost small" disabled={checking} onClick={runChecks}>
+          Check again
+        </button>
+      )}
+    </div>
+  );
+
+  return (
+    <main className="settings-page">
+      <header className="settings-header">
+        <button type="button" className="back-btn" aria-label="Back" onClick={onClose}>
+          <ChevronLeft />
+        </button>
+        <div className="settings-title">Settings</div>
+      </header>
+      <div className="settings-body">
+        <nav className="settings-nav" aria-label="Settings sections">
+          <input
+            className="settings-input settings-find"
+            value={query}
+            placeholder="Find a setting"
+            aria-label="Find a setting"
+            onChange={(event) => setUi((current) => setSettingsQuery(current, event.target.value))}
+          />
+          {(["general", "projects", "agents"] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              className={!searchActive && section === name ? "settings-nav-item active" : "settings-nav-item"}
+              onClick={() => setUi((current) => selectSection(current, name))}
+            >
+              {sectionTitle(name)}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-content">
+          {actionError && <div className="settings-error settings-page-error">{actionError}</div>}
+          {!view && !actionError && <div className="settings-loading">Loading settings...</div>}
+          {view && searchActive && (
+            groups.length === 0 ? (
+              <div className="settings-empty">No setting matches</div>
+            ) : (
+              groups.map((group) => (
+                <div className="settings-group" key={group.section}>
+                  {sectionHeading(group.section)}
+                  {group.rows.map((row) => renderRow(row.id))}
+                </div>
+              ))
+            )
+          )}
+          {view && !searchActive && (
+            <div className="settings-group">
+              {sectionHeading(section)}
+              {section === "general" && <GeneralSection />}
+              {section === "projects" && (
+                <ProjectsSection
+                  projects={view.projects}
+                  removeState={removeState}
+                  newProjectPath={newProjectPath}
+                  addProjectError={addProjectError}
+                  onConfirmRemove={startRemoveProject}
+                  onCancelRemove={cancelRemoveProject}
+                  onRemoveProject={confirmRemoveProject}
+                  onProjectPathChange={setNewProjectPath}
+                  onAddProject={addProjectPath}
+                  onChooseFolder={pickProjectFolder}
+                />
+              )}
+              {section === "agents" && <AgentsSection {...agentsProps} />}
+            </div>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}

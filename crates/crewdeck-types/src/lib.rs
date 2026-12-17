@@ -6,6 +6,7 @@ mod inbox;
 mod ipc;
 mod project;
 mod session;
+mod settings;
 mod task;
 
 pub use card::{Card, CardShape, DecisionOption};
@@ -16,4 +17,8 @@ pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Time
 pub use ipc::{AnswerCard, CommandError, Snapshot, StoreChanged, SubmitText};
 pub use project::Project;
 pub use session::{AgentKind, AgentSession, SessionState};
+pub use settings::{
+    AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, KeyState,
+    RemoveProject, SetAgentModel, SettingsView,
+};
 pub use task::{Task, TaskState, UnknownVariant};

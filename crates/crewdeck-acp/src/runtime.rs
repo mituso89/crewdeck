@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -8,14 +9,15 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthMethod, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    FileSystemCapabilities, HttpHeader, Implementation, InitializeRequest, LoadSessionRequest,
-    McpServer, McpServerHttp, NewSessionRequest, PermissionOption,
-    PermissionOptionKind as WirePermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionValue, SessionConfigSelect,
-    SessionConfigSelectOptions, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionModeRequest, TextContent, ToolCall as WireToolCall, Usage,
+    AuthMethod, AuthState, AuthStatusRequest, CancelNotification, ClientCapabilities,
+    CloseSessionRequest, ContentBlock, DeleteSessionRequest, FileSystemCapabilities, HttpHeader,
+    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp,
+    NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
+    SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
+    Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -26,10 +28,11 @@ use crewdeck_types::AgentKind;
 
 use crate::credentials::{StreamRedactor, redact};
 use crate::{
-    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, CostSnapshot, Credentials, Error,
-    McpServerSpec, ModelSelection, PermissionDecision, PermissionOptionKind, PermissionRequest,
-    Result, SessionEvent, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo,
-    ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, CheckReport, CheckRequest, CostSnapshot,
+    Credentials, Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision,
+    PermissionOptionKind, PermissionRequest, Result, SessionEvent, SignInState, StartRequest,
+    Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome,
+    TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -110,11 +113,43 @@ impl AcpRuntime {
         self
     }
 
+    pub async fn check(&self, req: CheckRequest) -> Result<CheckReport> {
+        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
+            Error::NotInstalled {
+                agent: self.profile.agent,
+                program,
+            }
+        })?;
+        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let scrub_key = api_key.clone();
+        let mut args = self.profile.launch.args.clone();
+        if self.profile.agent == AgentKind::Devin {
+            tokio::fs::create_dir_all(&req.state_dir).await?;
+            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+            tokio::fs::write(&config, DEVIN_CONFIG).await?;
+            args.extend([
+                "--config".to_owned(),
+                config.to_string_lossy().into_owned(),
+                "acp".to_owned(),
+            ]);
+        }
+        check_connected(program, args, env, self.profile.clone(), req)
+            .await
+            .map(|report| redact(report, scrub_key.as_ref()))
+            .map_err(|error| redact(error, scrub_key.as_ref()))
+    }
+
     async fn start(
         &self,
         req: StartRequest,
         acp_session_id: Option<String>,
     ) -> Result<Started<AcpSession>> {
+        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
+            Error::NotInstalled {
+                agent: self.profile.agent,
+                program,
+            }
+        })?;
         let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -135,7 +170,7 @@ impl AcpRuntime {
             }
         }
         connect(
-            self.profile.launch.program.clone(),
+            program,
             args,
             env,
             self.profile.clone(),
@@ -199,6 +234,277 @@ fn prepare_environment(
         }
     };
     Ok((env, key))
+}
+
+fn resolve_program(program: &Path) -> std::result::Result<PathBuf, PathBuf> {
+    if program.components().count() > 1 {
+        return if launchable(program) {
+            Ok(program.to_path_buf())
+        } else {
+            Err(program.to_path_buf())
+        };
+    }
+    std::env::var_os("PATH")
+        .and_then(|paths| search_path(program, &paths))
+        .ok_or_else(|| program.to_path_buf())
+}
+
+fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(paths).find_map(|dir| {
+        path_candidates(&dir, program)
+            .into_iter()
+            .find(|candidate| launchable(candidate))
+    })
+}
+
+#[cfg(unix)]
+fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
+    vec![dir.join(program)]
+}
+
+#[cfg(windows)]
+fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if program.extension().is_none() {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+        for extension in pathext.split(';').filter(|part| !part.is_empty()) {
+            let mut name = program.as_os_str().to_owned();
+            name.push(extension);
+            candidates.push(dir.join(name));
+        }
+    }
+    candidates.push(dir.join(program));
+    candidates
+}
+
+#[cfg(unix)]
+fn launchable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn launchable(path: &Path) -> bool {
+    path.is_file()
+}
+
+struct CheckConnection {
+    cx: ConnectionTo<Agent>,
+    close_tx: Option<oneshot::Sender<()>>,
+    task: ConnectionTask,
+}
+
+impl CheckConnection {
+    async fn stop(mut self) {
+        if let Some(close) = self.close_tx.take() {
+            let _ = close.send(());
+        }
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+    }
+}
+
+async fn connect_check(
+    program: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+) -> Result<CheckConnection> {
+    let builder = Client.v1().on_receive_notification(
+        async |_notification: SessionNotification, _cx| Ok(()),
+        agent_client_protocol::on_receive_notification!(),
+    );
+    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (close_tx, close_rx) = oneshot::channel();
+    let connection_task = tokio::spawn(async move {
+        builder
+            .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                let _ = ready_tx.send(cx);
+                let _ = close_rx.await;
+                Ok(())
+            })
+            .await
+    });
+    match ready_rx.await {
+        Ok(cx) => Ok(CheckConnection {
+            cx,
+            close_tx: Some(close_tx),
+            task: connection_task,
+        }),
+        Err(_) => {
+            let message = match connection_task.await {
+                Ok(Ok(())) => "agent connection ended before startup".to_owned(),
+                Ok(Err(error)) => match error.data {
+                    Some(Value::String(data)) => format!("{}: {data}", error.message),
+                    Some(data) => format!("{}: {data}", error.message),
+                    None => error.message,
+                },
+                Err(error) => error.to_string(),
+            };
+            Err(Error::Spawn(message))
+        }
+    }
+}
+
+fn client_capabilities() -> ClientCapabilities {
+    ClientCapabilities::new()
+        .fs(FileSystemCapabilities::new()
+            .read_text_file(false)
+            .write_text_file(false))
+        .terminal(false)
+}
+
+fn initialize_request() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(client_capabilities())
+        .client_info(Implementation::new("crewdeck", env!("CARGO_PKG_VERSION")))
+}
+
+async fn check_connected(
+    program: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    profile: AgentProfile,
+    req: CheckRequest,
+) -> Result<CheckReport> {
+    let connection = connect_check(program, args, env).await?;
+    let initialize = match connection
+        .cx
+        .send_request(initialize_request())
+        .block_task()
+        .await
+    {
+        Ok(initialize) => initialize,
+        Err(error) => {
+            let error = startup_error("initialize", error, &profile, false, &[]);
+            connection.stop().await;
+            return Err(error);
+        }
+    };
+    let auth_methods = initialize
+        .auth_methods
+        .iter()
+        .map(auth_method)
+        .collect::<Vec<_>>();
+    let auth_status_applies = initialize.agent_capabilities.auth.status.is_some()
+        && matches!(req.credentials, Credentials::AgentLogin);
+    let mut sign_in_confirmed = false;
+    if auth_status_applies
+        && let Ok(status) = connection
+            .cx
+            .send_request(AuthStatusRequest::new())
+            .block_task()
+            .await
+    {
+        match status.state {
+            AuthState::Authenticated | AuthState::NotRequired => sign_in_confirmed = true,
+            AuthState::Unauthenticated => {
+                connection.stop().await;
+                return Err(Error::SignInRequired {
+                    agent: profile.agent,
+                    message: "the agent reports that sign-in is required".to_owned(),
+                    auth_methods,
+                });
+            }
+            _ => {}
+        }
+    }
+    let response = match connection
+        .cx
+        .send_request(NewSessionRequest::new(req.cwd))
+        .block_task()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            let error = startup_error("session/new", error, &profile, true, &auth_methods);
+            connection.stop().await;
+            return Err(error);
+        }
+    };
+    let session_id = response.session_id.to_string();
+    let config_options = response.config_options.unwrap_or_default();
+    let select_present = model_select(&config_options).is_some();
+    let models = model_options(&config_options);
+    let current_model = current_model(&config_options).filter(|model| !model.is_empty());
+    if initialize
+        .agent_capabilities
+        .session_capabilities
+        .delete
+        .is_some()
+    {
+        let request = connection
+            .cx
+            .send_request(DeleteSessionRequest::new(session_id.clone()));
+        let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
+    }
+    if initialize
+        .agent_capabilities
+        .session_capabilities
+        .close
+        .is_some()
+    {
+        let request = connection
+            .cx
+            .send_request(CloseSessionRequest::new(session_id));
+        let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
+    }
+    connection.stop().await;
+    if profile.agent == AgentKind::Devin
+        && !sign_in_confirmed
+        && select_present
+        && models.is_empty()
+    {
+        return Err(Error::SignInRequired {
+            agent: profile.agent,
+            message: "the agent offers no models, so it is not signed in".to_owned(),
+            auth_methods,
+        });
+    }
+    let agent_info = initialize
+        .agent_info
+        .unwrap_or_else(|| Implementation::new("unknown", "unknown"));
+    Ok(CheckReport {
+        agent: AgentInfo {
+            name: agent_info.name,
+            title: agent_info.title,
+            version: agent_info.version,
+            auth_methods,
+        },
+        models,
+        current_model,
+        signed_in: if sign_in_confirmed {
+            SignInState::Confirmed
+        } else {
+            SignInState::Unconfirmed
+        },
+    })
+}
+
+fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
+    let Some(select) = model_select(options) else {
+        return Vec::new();
+    };
+    let collect = |values: &Vec<agent_client_protocol::v1::schema::SessionConfigSelectOption>| {
+        values
+            .iter()
+            .map(|value| ModelOption {
+                id: value.value.0.to_string(),
+                name: value.name.clone(),
+                description: value.description.clone(),
+            })
+            .collect()
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(values) => collect(values),
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| collect(&group.options))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 struct Shared {
@@ -782,17 +1088,8 @@ async fn connect_inner(
         monitor_shared.flush_text();
     });
 
-    let capabilities = ClientCapabilities::new()
-        .fs(FileSystemCapabilities::new()
-            .read_text_file(false)
-            .write_text_file(false))
-        .terminal(false);
     let initialize = cx
-        .send_request(
-            InitializeRequest::new(ProtocolVersion::V1)
-                .client_capabilities(capabilities)
-                .client_info(Implementation::new("crewdeck", env!("CARGO_PKG_VERSION"))),
-        )
+        .send_request(initialize_request())
         .block_task()
         .await
         .map_err(|error| startup_error("initialize", error, &profile, false, &[]))?;
@@ -1010,6 +1307,41 @@ mod tests {
 
     fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption::new(id.to_owned(), id, kind)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_search_prefers_pathext_shims_over_extensionless_scripts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("tool"), "#!/bin/sh\n").expect("write shim");
+        std::fs::write(dir.path().join("tool.cmd"), "@echo off\r\n").expect("write cmd");
+        let paths = std::env::join_paths([dir.path()]).expect("join paths");
+
+        let resolved =
+            super::search_path(std::path::Path::new("tool"), &paths).expect("tool resolves");
+
+        assert_eq!(resolved.parent(), Some(dir.path()));
+        assert!(
+            resolved
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("tool.cmd")),
+            "resolved {}",
+            resolved.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_search_falls_back_to_the_bare_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("tool"), "").expect("write tool");
+        let paths = std::env::join_paths([dir.path()]).expect("join paths");
+
+        let resolved =
+            super::search_path(std::path::Path::new("tool"), &paths).expect("tool resolves");
+
+        assert_eq!(resolved, dir.path().join("tool"));
     }
 
     #[test]

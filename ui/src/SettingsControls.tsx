@@ -1,0 +1,76 @@
+import type { ReactNode } from "react";
+
+export function ChevronLeft() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m9.5 3-4.5 4.5 4.5 4.5" />
+    </svg>
+  );
+}
+
+function ChevronDown() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+      <path d="m2 3.5 3 3 3-3" />
+    </svg>
+  );
+}
+
+interface RowProps {
+  title: ReactNode;
+  sentence: string;
+  control?: ReactNode;
+  children?: ReactNode;
+  error?: string | null;
+  monoSentence?: boolean;
+}
+
+export function SettingsRow({ title, sentence, control, children, error, monoSentence }: RowProps) {
+  return (
+    <section className="settings-row">
+      <div className="settings-row-line">
+        <div className="settings-row-main">
+          <div className="settings-row-title">{title}</div>
+          <div className={monoSentence ? "settings-row-sentence mono" : "settings-row-sentence"}>{sentence}</div>
+          {children}
+          {error && <div className="settings-error">{error}</div>}
+        </div>
+        {control && <div className="settings-control">{control}</div>}
+      </div>
+    </section>
+  );
+}
+
+interface SelectProps {
+  value: string;
+  disabled?: boolean;
+  mono?: boolean;
+  className?: string;
+  ariaLabel: string;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}
+
+export function SettingsSelect({ value, disabled, mono, className, ariaLabel, onChange, children }: SelectProps) {
+  const classes = ["select-wrap"];
+  if (mono) {
+    classes.push("mono");
+  }
+  if (className) {
+    classes.push(className);
+  }
+  return (
+    <span className={classes.join(" ")}>
+      <select
+        className="settings-select"
+        value={value}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {children}
+      </select>
+      <ChevronDown />
+    </span>
+  );
+}

@@ -16,7 +16,7 @@ pub use profile::{
 };
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession};
 pub use types::{
-    AgentInfo, AuthMethodInfo, CostSnapshot, McpServerSpec, SessionEvent, StartRequest, Started,
-    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
-    UsageSnapshot,
+    AgentInfo, AuthMethodInfo, CheckReport, CheckRequest, CostSnapshot, McpServerSpec, ModelOption,
+    SessionEvent, SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo,
+    ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };

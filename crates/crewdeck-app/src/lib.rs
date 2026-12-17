@@ -1,25 +1,60 @@
+mod secrets;
+
+use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crewdeck_acp::{
+    AcpRuntime, AgentProfile, ApiKey, CheckRequest, Credentials, Error as AcpError, SignInState,
+};
 use crewdeck_store::{Error as StoreError, Reader, Store, Writer};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, DecisionOption, Snapshot, StoreChanged, SubmitText,
-    Task, TaskId, TaskState,
+    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
+    CardShape, ClaudeSignIn, CommandError, DecisionOption, KeyState, RemoveProject, SetAgentModel,
+    SettingsView, Snapshot, StoreChanged, SubmitText, Task, TaskId, TaskState,
 };
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const DEMO_ARRIVAL_DELAY: Duration = Duration::from_secs(12);
+const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
+const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
+const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
 
 pub struct AppState {
     pub store: Arc<Store>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub agent_profiles: HashMap<AgentKind, AgentProfile>,
+    pub check_root: PathBuf,
 }
 
 impl AppState {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let check_root = path.parent().unwrap_or_else(|| Path::new("."));
+        Self::open_with_parts(
+            path,
+            Arc::new(OsSecretStore),
+            default_agent_profiles(),
+            check_root.to_path_buf(),
+        )
+    }
+
+    pub fn open_with_parts(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        agent_profiles: HashMap<AgentKind, AgentProfile>,
+        check_root: PathBuf,
+    ) -> Result<Self, StoreError> {
         Ok(Self {
             store: Arc::new(Store::open(path)?),
+            secrets,
+            agent_profiles,
+            check_root,
         })
     }
 
@@ -30,10 +65,22 @@ impl AppState {
             Err(error) => return Err(error.into()),
         }
         std::fs::create_dir_all(dir)?;
-        let state = Self::open(&dir.join("crewdeck.db"))?;
+        let state = Self::open_with_parts(
+            &dir.join("crewdeck.db"),
+            Arc::new(MemorySecretStore::default()),
+            default_agent_profiles(),
+            dir.to_path_buf(),
+        )?;
         let arrival_task = seed_demo(&state.store.writer()).await?;
         Ok((state, arrival_task))
     }
+}
+
+fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| (agent, AgentProfile::for_agent(agent)))
+        .collect()
 }
 
 fn command_error(error: &StoreError) -> CommandError {
@@ -116,6 +163,348 @@ pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i
     };
     let last_seq = read(&state.store, Reader::last_seq).await?;
     Ok((answered, last_seq))
+}
+
+async fn anthropic_key(state: &AppState) -> Result<Option<ApiKey>, String> {
+    let secrets = Arc::clone(&state.secrets);
+    tokio::task::spawn_blocking(move || secrets.get())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    let (stored, projects) = read(&state.store, |reader| {
+        Ok((reader.settings()?, reader.projects()?))
+    })
+    .await?;
+    let anthropic_key = match stored.claude_sign_in {
+        ClaudeSignIn::Subscription => None,
+        ClaudeSignIn::ApiKey => Some(match anthropic_key(state).await {
+            Ok(Some(_)) => KeyState::Saved,
+            Ok(None) => KeyState::Missing,
+            Err(_) => KeyState::Unavailable,
+        }),
+    };
+    Ok(SettingsView {
+        claude_sign_in: stored.claude_sign_in,
+        anthropic_key,
+        agent_models: stored.agent_models,
+        projects,
+    })
+}
+
+pub async fn set_claude_sign_in(
+    state: &AppState,
+    sign_in: ClaudeSignIn,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_claude_sign_in(sign_in)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn set_agent_model(
+    state: &AppState,
+    input: SetAgentModel,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_agent_model(input.agent, input.model)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn save_anthropic_key(
+    state: &AppState,
+    key: String,
+) -> Result<SettingsView, CommandError> {
+    let key = key.trim().to_owned();
+    if key.is_empty() || key.chars().any(char::is_whitespace) {
+        return Err(CommandError {
+            message: "the Anthropic API key must not be empty or contain whitespace".to_owned(),
+        });
+    }
+    let secrets = Arc::clone(&state.secrets);
+    let scrub = key.clone();
+    tokio::task::spawn_blocking(move || secrets.set(&key))
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?
+        .map_err(|error| CommandError {
+            message: error.to_string().replace(&scrub, "[redacted]"),
+        })?;
+    settings(state).await
+}
+
+pub async fn remove_anthropic_key(state: &AppState) -> Result<SettingsView, CommandError> {
+    let secrets = Arc::clone(&state.secrets);
+    tokio::task::spawn_blocking(move || secrets.delete())
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    settings(state).await
+}
+
+pub async fn add_project(
+    state: &AppState,
+    input: AddProject,
+) -> Result<SettingsView, CommandError> {
+    let root = crewdeck_git::repo_root(Path::new(&input.path))
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| CommandError {
+            message: "the repository folder must have a name".to_owned(),
+        })?;
+    state
+        .store
+        .writer()
+        .create_project(name, root.to_string_lossy().into_owned())
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn remove_project(
+    state: &AppState,
+    input: RemoveProject,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .remove_project(input.project_id)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn choose_project_folder(app: AppHandle) -> Result<Option<String>, CommandError> {
+    let folder = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    folder
+        .map(|path| {
+            path.into_path()
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|error| CommandError {
+                    message: error.to_string(),
+                })
+        })
+        .transpose()
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sign_in_command(agent: AgentKind) -> String {
+    match agent {
+        AgentKind::Devin => "devin auth login".to_owned(),
+        AgentKind::Claude => "claude auth login".to_owned(),
+        AgentKind::Codex => "codex login".to_owned(),
+    }
+}
+
+fn status_view(
+    agent: AgentKind,
+    status: AgentStatus,
+    detail: Option<String>,
+    models: Vec<AgentModelOption>,
+    sign_in_command: Option<String>,
+) -> AgentStatusView {
+    AgentStatusView {
+        agent,
+        status,
+        detail,
+        models,
+        sign_in_command,
+    }
+}
+
+fn failed_views(detail: &str) -> Vec<AgentStatusView> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| {
+            status_view(
+                agent,
+                AgentStatus::CheckFailed,
+                Some(detail.to_owned()),
+                Vec::new(),
+                None,
+            )
+        })
+        .collect()
+}
+
+fn not_installed_detail(agent: AgentKind, program: &Path) -> String {
+    let program = program
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| agent.as_str().to_owned());
+    let program = program.strip_suffix(".cmd").unwrap_or(&program).to_owned();
+    if program == "npx" {
+        "npx (Node.js) is not on PATH".to_owned()
+    } else {
+        format!("{program} is not on PATH")
+    }
+}
+
+async fn check_one_agent(
+    state: &AppState,
+    claude_sign_in: ClaudeSignIn,
+    agent: AgentKind,
+) -> AgentStatusView {
+    let api_key_mode = agent == AgentKind::Claude && claude_sign_in == ClaudeSignIn::ApiKey;
+    let credentials = if api_key_mode {
+        match anthropic_key(state).await {
+            Ok(Some(key)) => Credentials::AnthropicApiKey(key),
+            Ok(None) => {
+                return status_view(
+                    agent,
+                    AgentStatus::NeedsSignIn,
+                    Some(ANTHROPIC_KEY_DETAIL.to_owned()),
+                    Vec::new(),
+                    None,
+                );
+            }
+            Err(error) => {
+                return status_view(
+                    agent,
+                    AgentStatus::CheckFailed,
+                    Some(one_line(&error)),
+                    Vec::new(),
+                    None,
+                );
+            }
+        }
+    } else {
+        Credentials::AgentLogin
+    };
+    let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
+        return status_view(
+            agent,
+            AgentStatus::CheckFailed,
+            Some(format!("no launch profile is configured for {agent}")),
+            Vec::new(),
+            None,
+        );
+    };
+    let scratch = state.check_root.join("agent-check").join(agent.as_str());
+    let cwd = scratch.join("cwd");
+    let state_dir = scratch.join("state");
+    for dir in [&cwd, &state_dir] {
+        if let Err(error) = tokio::fs::create_dir_all(dir).await {
+            return status_view(
+                agent,
+                AgentStatus::CheckFailed,
+                Some(one_line(&error.to_string())),
+                Vec::new(),
+                None,
+            );
+        }
+    }
+    let runtime = AcpRuntime::new(profile);
+    let request = CheckRequest {
+        cwd,
+        state_dir,
+        credentials,
+    };
+    let checked = tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request)).await;
+    match checked {
+        Err(_) => status_view(
+            agent,
+            AgentStatus::CheckFailed,
+            Some("the check timed out".to_owned()),
+            Vec::new(),
+            None,
+        ),
+        Ok(Ok(report)) => {
+            let models = report
+                .models
+                .into_iter()
+                .map(|model| AgentModelOption {
+                    id: model.id,
+                    name: model.name,
+                    description: model.description,
+                })
+                .collect();
+            if report.signed_in == SignInState::Unconfirmed {
+                status_view(
+                    agent,
+                    AgentStatus::Unknown,
+                    Some(UNKNOWN_SIGN_IN_DETAIL.to_owned()),
+                    models,
+                    None,
+                )
+            } else {
+                status_view(agent, AgentStatus::SignedIn, None, models, None)
+            }
+        }
+        Ok(Err(AcpError::SignInRequired { message, .. })) => {
+            if api_key_mode {
+                status_view(
+                    agent,
+                    AgentStatus::NeedsSignIn,
+                    Some(ANTHROPIC_KEY_REJECTED_DETAIL.to_owned()),
+                    Vec::new(),
+                    None,
+                )
+            } else {
+                status_view(
+                    agent,
+                    AgentStatus::NeedsSignIn,
+                    Some(one_line(&message)),
+                    Vec::new(),
+                    Some(sign_in_command(agent)),
+                )
+            }
+        }
+        Ok(Err(AcpError::NotInstalled { program, .. })) => status_view(
+            agent,
+            AgentStatus::NotInstalled,
+            Some(not_installed_detail(agent, &program)),
+            Vec::new(),
+            None,
+        ),
+        Ok(Err(error)) => status_view(
+            agent,
+            AgentStatus::CheckFailed,
+            Some(one_line(&error.to_string())),
+            Vec::new(),
+            None,
+        ),
+    }
+}
+
+pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
+    let claude_sign_in = match read(&state.store, |reader| reader.settings()).await {
+        Ok(stored) => stored.claude_sign_in,
+        Err(error) => return failed_views(&one_line(&error.message)),
+    };
+    let (devin, claude, codex) = tokio::join!(
+        check_one_agent(state, claude_sign_in, AgentKind::Devin),
+        check_one_agent(state, claude_sign_in, AgentKind::Claude),
+        check_one_agent(state, claude_sign_in, AgentKind::Codex),
+    );
+    vec![devin, claude, codex]
 }
 
 pub async fn seed_demo(writer: &Writer) -> Result<TaskId, StoreError> {
@@ -283,10 +672,75 @@ async fn answer_card_command(
     Ok(card)
 }
 
+#[tauri::command(rename = "settings")]
+async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsView, CommandError> {
+    settings(&state).await
+}
+
+#[tauri::command(rename = "set_claude_sign_in")]
+async fn set_claude_sign_in_command(
+    state: tauri::State<'_, AppState>,
+    sign_in: ClaudeSignIn,
+) -> Result<SettingsView, CommandError> {
+    set_claude_sign_in(&state, sign_in).await
+}
+
+#[tauri::command(rename = "set_agent_model")]
+async fn set_agent_model_command(
+    state: tauri::State<'_, AppState>,
+    input: SetAgentModel,
+) -> Result<SettingsView, CommandError> {
+    set_agent_model(&state, input).await
+}
+
+#[tauri::command(rename = "save_anthropic_key")]
+async fn save_anthropic_key_command(
+    state: tauri::State<'_, AppState>,
+    key: String,
+) -> Result<SettingsView, CommandError> {
+    save_anthropic_key(&state, key).await
+}
+
+#[tauri::command(rename = "remove_anthropic_key")]
+async fn remove_anthropic_key_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<SettingsView, CommandError> {
+    remove_anthropic_key(&state).await
+}
+
+#[tauri::command(rename = "add_project")]
+async fn add_project_command(
+    state: tauri::State<'_, AppState>,
+    input: AddProject,
+) -> Result<SettingsView, CommandError> {
+    add_project(&state, input).await
+}
+
+#[tauri::command(rename = "remove_project")]
+async fn remove_project_command(
+    state: tauri::State<'_, AppState>,
+    input: RemoveProject,
+) -> Result<SettingsView, CommandError> {
+    remove_project(&state, input).await
+}
+
+#[tauri::command(rename = "choose_project_folder")]
+async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
+    choose_project_folder(app).await
+}
+
+#[tauri::command(rename = "check_agents")]
+async fn check_agents_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<AgentStatusView>, CommandError> {
+    Ok(check_agents(&state).await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> tauri::Result<()> {
     let demo = std::env::args().any(|arg| arg == "--demo");
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let (state, arrival_task) = if demo {
                 let dir = app.path().app_cache_dir()?.join("demo");
@@ -299,7 +753,17 @@ pub fn run() -> tauri::Result<()> {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                (AppState::open(&path)?, None)
+                let cache = app.path().app_cache_dir()?;
+                std::fs::create_dir_all(&cache)?;
+                (
+                    AppState::open_with_parts(
+                        &path,
+                        Arc::new(OsSecretStore),
+                        default_agent_profiles(),
+                        cache,
+                    )?,
+                    None,
+                )
             };
             app.manage(state);
             if let Some(task_id) = arrival_task {
@@ -321,7 +785,16 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             snapshot_command,
             submit_text_command,
-            answer_card_command
+            answer_card_command,
+            settings_command,
+            set_claude_sign_in_command,
+            set_agent_model_command,
+            save_anthropic_key_command,
+            remove_anthropic_key_command,
+            add_project_command,
+            remove_project_command,
+            choose_project_folder_command,
+            check_agents_command
         ])
         .build(tauri::generate_context!())?
         .run(|app, event| {

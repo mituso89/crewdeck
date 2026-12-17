@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::thread;
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, Clock, DecisionOption,
-    FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId,
-    SessionState, Task, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, ClaudeSignIn, Clock,
+    DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
+    Project, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -123,6 +123,36 @@ impl Writer {
         let name = required("project name", name.into())?;
         let repo_path = required("repo path", repo_path.into())?;
         self.write(move |tx, now| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, created_at_ms, removed_at_ms FROM projects WHERE repo_path = ?1",
+                    [&repo_path],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((id, created_at_ms, removed_at_ms)) = existing {
+                if removed_at_ms.is_none() {
+                    return Err(Error::ProjectAlreadyAdded(repo_path));
+                }
+                tx.execute(
+                    "UPDATE projects SET name = ?1, removed_at_ms = NULL WHERE id = ?2",
+                    params![name, id],
+                )?;
+                return Ok(Project {
+                    id: id
+                        .parse::<ProjectId>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    name,
+                    repo_path,
+                    created_at_ms,
+                });
+            }
             let project = Project {
                 id: ProjectId::new(),
                 name,
@@ -139,6 +169,58 @@ impl Writer {
                 ],
             )?;
             Ok(project)
+        })
+        .await
+    }
+
+    pub async fn remove_project(&self, project_id: ProjectId) -> Result<()> {
+        self.write(move |tx, now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
+            let open: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND state IN ('queued', 'running', 'waiting')",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )?;
+            if open > 0 {
+                return Err(Error::ProjectHasOpenTasks(project_id));
+            }
+            tx.execute(
+                "UPDATE projects SET removed_at_ms = ?1 WHERE id = ?2",
+                params![now, project_id.to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_claude_sign_in(&self, sign_in: ClaudeSignIn) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET claude_sign_in = ?1 WHERE id = 1",
+                [sign_in.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_agent_model(&self, agent: AgentKind, model: Option<String>) -> Result<()> {
+        let model = model.and_then(|model| {
+            let model = model.trim().to_owned();
+            (!model.is_empty()).then_some(model)
+        });
+        self.write(move |tx, _now| {
+            tx.execute(
+                "INSERT INTO agent_settings (agent, model) VALUES (?1, ?2)
+                 ON CONFLICT (agent) DO UPDATE SET model = excluded.model",
+                params![agent.as_str(), model],
+            )?;
+            Ok(())
         })
         .await
     }

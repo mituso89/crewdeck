@@ -202,7 +202,7 @@ async fn agent_exit_at_initialize_is_a_startup_error() {
 }
 
 #[tokio::test]
-async fn missing_agent_binary_reports_the_os_reason() {
+async fn missing_agent_binary_is_not_installed() {
     let fixture = FakeFixture::new(&base_script(&json!([])));
     let mut profile = crewdeck_acp::AgentProfile::devin();
     profile.launch = crewdeck_acp::Launch::new(fixture.dir.path().join("missing-devin"));
@@ -213,10 +213,7 @@ async fn missing_agent_binary_reports_the_os_reason() {
         )))
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, Error::Spawn(ref message) if message.contains("os error")),
-        "{error:?}"
-    );
+    assert!(matches!(error, Error::NotInstalled { .. }), "{error:?}");
 }
 
 #[tokio::test]

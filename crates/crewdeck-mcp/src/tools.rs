@@ -166,6 +166,8 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
         StoreError::CardExpired(_) => "card expired",
         StoreError::Invalid(_) => "invalid",
         StoreError::AlreadyExists(_) => "already exists",
+        StoreError::ProjectHasOpenTasks(_) => "project has open tasks",
+        StoreError::ProjectAlreadyAdded(_) => "project already added",
         StoreError::Corrupt(_) => "corrupt",
         StoreError::Spawn(_) => "spawn",
         StoreError::Closed => "closed",

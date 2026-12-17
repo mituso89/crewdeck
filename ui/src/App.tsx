@@ -6,6 +6,7 @@ import { CardDeck, type EnterMotion } from "./CardDeck";
 import { ActivityDock, TasksDock } from "./Docks";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
+import { SettingsPage } from "./SettingsPage";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
 import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
@@ -27,6 +28,7 @@ export function App() {
   const [typing, setTyping] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>("none");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [leavingCard, setLeavingCard] = useState<Card | null>(null);
   const [enterMotion, setEnterMotion] = useState<EnterMotion>("rise");
   const [now, setNow] = useState(() => Date.now());
@@ -51,6 +53,11 @@ export function App() {
         setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
       });
   }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    refresh();
+  }, [refresh]);
 
   useEffect(() => {
     refresh();
@@ -206,6 +213,14 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
+      if (settingsOpen) {
+        return;
+      }
       if (mod && !event.shiftKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
         inputRef.current?.focus();
@@ -236,7 +251,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [page, answerByKey, overlay]);
+  }, [page, answerByKey, overlay, settingsOpen]);
 
   const submit = useCallback(() => {
     const text = input.trim();
@@ -254,6 +269,10 @@ export function App() {
         setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
       });
   }, [input, snap, keyOfTask]);
+
+  if (settingsOpen) {
+    return <SettingsPage onClose={closeSettings} />;
+  }
 
   if (!snap) {
     return <main className="win" />;
@@ -282,7 +301,7 @@ export function App() {
             <path d="m10 10 3.5 3.5" />
           </svg>
         </button>
-        <button type="button" className="icon-btn" aria-label="Settings">
+        <button type="button" className="icon-btn" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
           <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="7.5" cy="7.5" r="2" />
             <path d="M12.4 9.4a1.1 1.1 0 0 0 .22 1.21l.06.06a1.33 1.33 0 1 1-1.88 1.88l-.06-.06a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.17a1.33 1.33 0 1 1-2.66 0v-.09a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.06.06a1.33 1.33 0 1 1-1.88-1.88l.06-.06a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.17a1.33 1.33 0 1 1 0-2.66h.09a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.06-.06a1.33 1.33 0 1 1 1.88-1.88l.06.06a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.17a1.33 1.33 0 1 1 2.66 0v.09a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.06-.06a1.33 1.33 0 1 1 1.88 1.88l-.06.06a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.17a1.33 1.33 0 1 1 0 2.66h-.09a1.1 1.1 0 0 0-1.01.67Z" />

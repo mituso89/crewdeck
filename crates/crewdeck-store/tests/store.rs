@@ -7,8 +7,8 @@ use std::thread;
 
 use crewdeck_store::{Error, NewAgentSession, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, ProjectId, Task, TaskEventKind,
-    TaskState,
+    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, ProjectId, Task,
+    TaskEventKind, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -123,6 +123,8 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
         tables,
         [
             "agent_sessions",
+            "agent_settings",
+            "app_settings",
             "cards",
             "inbox_messages",
             "projects",
@@ -945,7 +947,7 @@ async fn writes_against_missing_rows_or_empty_input_are_refused() {
         .create_project("again", "/repos/demo")
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::AlreadyExists(_)), "{err}");
+    assert!(matches!(err, Error::ProjectAlreadyAdded(_)), "{err}");
     assert_eq!(fixture.store.reader().unwrap().projects().unwrap().len(), 1);
     let err = writer.create_task(project, " ", "").await.unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -1704,4 +1706,249 @@ async fn card_watch_wakes_for_new_cards_and_decision_answers() {
         .unwrap()
         .unwrap();
     assert!(*watch.borrow() > mid);
+}
+
+#[tokio::test]
+async fn settings_defaults_are_subscription_and_no_models() {
+    let fixture = Fixture::new();
+
+    let settings = fixture.store.reader().unwrap().settings().unwrap();
+
+    assert_eq!(settings.claude_sign_in, ClaudeSignIn::Subscription);
+    assert_eq!(settings.agent_models.len(), AgentKind::ALL.len());
+    assert!(
+        settings
+            .agent_models
+            .iter()
+            .all(|model| model.model.is_none())
+    );
+    assert_eq!(settings.agent_models[0].agent, AgentKind::Devin);
+    assert_eq!(settings.agent_models[1].agent, AgentKind::Claude);
+    assert_eq!(settings.agent_models[2].agent, AgentKind::Codex);
+}
+
+#[tokio::test]
+async fn settings_writes_persist_across_reopen() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    writer
+        .set_claude_sign_in(ClaudeSignIn::ApiKey)
+        .await
+        .unwrap();
+    writer
+        .set_agent_model(AgentKind::Claude, Some("claude-best".to_owned()))
+        .await
+        .unwrap();
+    writer
+        .set_agent_model(AgentKind::Devin, Some("devin-best".to_owned()))
+        .await
+        .unwrap();
+    let path = fixture.db_path();
+    fixture.store.close().await;
+
+    let reopened = Store::open(path).unwrap();
+    let settings = reopened.reader().unwrap().settings().unwrap();
+
+    assert_eq!(settings.claude_sign_in, ClaudeSignIn::ApiKey);
+    assert_eq!(
+        settings
+            .agent_models
+            .iter()
+            .find(|model| model.agent == AgentKind::Claude)
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("claude-best")
+    );
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn clearing_an_agent_model_with_none_or_whitespace_removes_it() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    writer
+        .set_agent_model(AgentKind::Codex, Some("gpt".to_owned()))
+        .await
+        .unwrap();
+    writer
+        .set_agent_model(AgentKind::Codex, None)
+        .await
+        .unwrap();
+    writer
+        .set_agent_model(AgentKind::Claude, Some("claude".to_owned()))
+        .await
+        .unwrap();
+    writer
+        .set_agent_model(AgentKind::Claude, Some("   ".to_owned()))
+        .await
+        .unwrap();
+
+    let settings = fixture.store.reader().unwrap().settings().unwrap();
+
+    assert!(
+        settings
+            .agent_models
+            .iter()
+            .all(|model| model.model.is_none())
+    );
+}
+
+#[tokio::test]
+async fn removing_a_project_with_an_open_task_is_refused() {
+    let fixture = Fixture::new();
+    for state in [TaskState::Queued, TaskState::Running, TaskState::Waiting] {
+        let task = fixture.task_in(state).await;
+        let error = fixture
+            .store
+            .writer()
+            .remove_project(task.project_id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "this project has open tasks; finish or cancel them first"
+        );
+        assert!(
+            matches!(error, Error::ProjectHasOpenTasks(id) if id == task.project_id),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn removing_a_project_with_only_finished_tasks_hides_it_but_keeps_rows() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer
+        .create_project("finished", "/repos/finished")
+        .await
+        .unwrap();
+    let task = writer
+        .create_task(project.id, "Done work", "brief")
+        .await
+        .unwrap();
+    writer
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+    writer
+        .emit_card(task.id, "Note", "<p>done</p>", CardShape::Note)
+        .await
+        .unwrap();
+    writer
+        .transition_task(task.id, TaskState::Done, None)
+        .await
+        .unwrap();
+
+    writer.remove_project(project.id).await.unwrap();
+
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.projects().unwrap().is_empty());
+    assert!(reader.project(project.id).unwrap().is_none());
+    let snapshot = reader.snapshot().unwrap();
+    assert!(snapshot.projects.is_empty());
+    assert!(snapshot.tasks.is_empty());
+    assert!(snapshot.open_cards.is_empty());
+    assert!(snapshot.activity.is_empty());
+    let raw = fixture.raw();
+    let projects: i64 = raw
+        .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+        .unwrap();
+    let tasks: i64 = raw
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    let events: i64 = raw
+        .query_row("SELECT COUNT(*) FROM task_events", [], |row| row.get(0))
+        .unwrap();
+    let removed: Option<i64> = raw
+        .query_row(
+            "SELECT removed_at_ms FROM projects WHERE id = ?1",
+            [project.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!((projects, tasks), (1, 1));
+    assert!(events > 0);
+    assert!(removed.is_some());
+    assert!(fixture.dir.path().exists());
+}
+
+#[tokio::test]
+async fn readding_a_removed_project_path_revives_the_same_project() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer
+        .create_project("old name", "/repos/revive")
+        .await
+        .unwrap();
+    writer.remove_project(project.id).await.unwrap();
+
+    let revived = writer
+        .create_project("new name", "/repos/revive")
+        .await
+        .unwrap();
+
+    assert_eq!(revived.id, project.id);
+    assert_eq!(revived.name, "new name");
+    assert_eq!(revived.created_at_ms, project.created_at_ms);
+    assert_eq!(
+        fixture.store.reader().unwrap().projects().unwrap(),
+        vec![revived]
+    );
+}
+
+#[tokio::test]
+async fn adding_an_active_project_path_twice_is_a_typed_error() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    writer
+        .create_project("one", "/repos/duplicate")
+        .await
+        .unwrap();
+
+    let error = writer
+        .create_project("two", "/repos/duplicate")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::ProjectAlreadyAdded(ref path) if path == "/repos/duplicate"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn migration_from_schema_five_keeps_existing_projects_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let conn = Connection::open(&path).unwrap();
+    for migration in [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+    ] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    conn.execute(
+        "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+        (
+            ProjectId::new().to_string(),
+            "schema five",
+            "/repos/schema-five",
+            1_i64,
+        ),
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).unwrap();
+
+    let projects = store.reader().unwrap().projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].name, "schema five");
+    store.close().await;
 }

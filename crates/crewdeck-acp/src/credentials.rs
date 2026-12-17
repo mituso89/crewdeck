@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::{
-    AgentInfo, AuthMethodInfo, CostSnapshot, Error, OfferedOption, PermissionRequest, SessionEvent,
-    ToolCallInfo, ToolCallUpdateInfo, UsageSnapshot,
+    AgentInfo, AuthMethodInfo, CheckReport, CostSnapshot, Error, ModelOption, OfferedOption,
+    PermissionRequest, SessionEvent, ToolCallInfo, ToolCallUpdateInfo, UsageSnapshot,
 };
 
 #[derive(Clone, Default, Debug)]
@@ -260,6 +260,27 @@ impl Redact for AgentInfo {
     }
 }
 
+impl Redact for ModelOption {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            id: self.id.redact(key),
+            name: self.name.redact(key),
+            description: self.description.redact(key),
+        }
+    }
+}
+
+impl Redact for CheckReport {
+    fn redact(self, key: &ApiKey) -> Self {
+        Self {
+            agent: self.agent.redact(key),
+            models: self.models.redact(key),
+            current_model: self.current_model.redact(key),
+            signed_in: self.signed_in,
+        }
+    }
+}
+
 impl Redact for CostSnapshot {
     fn redact(self, key: &ApiKey) -> Self {
         Self {
@@ -332,6 +353,10 @@ impl Redact for Error {
                 agent,
                 message: message.redact(key),
                 auth_methods: auth_methods.redact(key),
+            },
+            Self::NotInstalled { agent, program } => Self::NotInstalled {
+                agent,
+                program: program.redact(key),
             },
             Self::UnsupportedCredentials { agent } => Self::UnsupportedCredentials { agent },
             Self::Spawn(message) => Self::Spawn(message.redact(key)),

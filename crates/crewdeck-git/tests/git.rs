@@ -914,3 +914,70 @@ async fn parallel_task_operations_on_one_repo_all_succeed() {
     );
     assert!(!fixture.worktrees.read_dir().unwrap().any(|_| true));
 }
+
+#[tokio::test]
+async fn repo_root_returns_the_top_level_for_a_repository() {
+    let fixture = Fixture::new();
+
+    let root = crewdeck_git::repo_root(&fixture.repo).await.unwrap();
+
+    assert_eq!(
+        fs::canonicalize(root).unwrap(),
+        fs::canonicalize(&fixture.repo).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn repo_root_returns_the_top_level_for_a_subfolder() {
+    let fixture = Fixture::new();
+    let nested = fixture.repo.join("a/b");
+    fs::create_dir_all(&nested).unwrap();
+
+    let root = crewdeck_git::repo_root(&nested).await.unwrap();
+
+    assert_eq!(
+        fs::canonicalize(root).unwrap(),
+        fs::canonicalize(&fixture.repo).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn repo_root_refuses_a_plain_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let plain = temp.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+
+    let error = crewdeck_git::repo_root(&plain).await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::NotARepository(ref path) if path == &plain),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn repo_root_refuses_a_missing_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing");
+
+    let error = crewdeck_git::repo_root(&missing).await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::ProjectFolderMissing(ref path) if path == &missing),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn repo_root_refuses_a_bare_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let bare = temp.path().join("bare.git");
+    git(temp.path(), &argv!["init", "--bare", "-q", bare.clone()]);
+
+    let error = crewdeck_git::repo_root(&bare).await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::BareRepository(ref path) if path == &bare),
+        "{error}"
+    );
+}

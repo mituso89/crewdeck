@@ -85,6 +85,37 @@ pub struct StartRequest {
     pub mcp_servers: Vec<McpServerSpec>,
 }
 
+#[derive(Clone)]
+pub struct CheckRequest {
+    pub cwd: PathBuf,
+    pub state_dir: PathBuf,
+    pub credentials: Credentials,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    Confirmed,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckReport {
+    pub agent: AgentInfo,
+    pub models: Vec<ModelOption>,
+    pub current_model: Option<String>,
+    pub signed_in: SignInState,
+}
+
 #[derive(Debug)]
 pub struct Started<S> {
     pub session: S,

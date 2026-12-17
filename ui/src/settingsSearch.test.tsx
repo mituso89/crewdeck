@@ -1,0 +1,175 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import type { AgentStatusView, ClaudeSignIn, Project } from "@contract";
+
+import { AgentRow, AgentsSection } from "./SettingsAgents";
+import { GeneralSection } from "./SettingsGeneral";
+import { ProjectRow, ProjectsSection } from "./SettingsProjects";
+import {
+  clearProjectRemove,
+  confirmProjectRemove,
+  failProjectRemove,
+  filterSettings,
+  settingRowSpecs,
+  type ProjectRemoveState,
+  type SettingRowSpec,
+} from "./settingsState";
+
+const noop = () => {};
+
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", createdAtMs: 1 };
+
+const statuses: AgentStatusView[] = [
+  { agent: "devin", status: "signedIn", detail: null, models: [], signInCommand: null },
+  {
+    agent: "claude",
+    status: "checkFailed",
+    detail: "the operating system credential store is unavailable: no secret service",
+    models: [],
+    signInCommand: null,
+  },
+  { agent: "codex", status: "notInstalled", detail: "npx (Node.js) is not on PATH", models: [], signInCommand: null },
+];
+
+function decode(text: string): string {
+  return text
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function rowTexts(markup: string, className: string): string[] {
+  const pattern = new RegExp(`<div class="${className}[^"]*">(.*?)</div>`, "g");
+  return [...markup.matchAll(pattern)].map((match) => decode(match[1].replace(/<[^>]*>/g, "")));
+}
+
+function renderAll(claudeSignIn: ClaudeSignIn): string {
+  return renderToStaticMarkup(
+    <>
+      <GeneralSection />
+      <ProjectsSection
+        projects={[project]}
+        removeState={clearProjectRemove()}
+        newProjectPath=""
+        addProjectError={null}
+        onConfirmRemove={noop}
+        onCancelRemove={noop}
+        onRemoveProject={noop}
+        onProjectPathChange={noop}
+        onAddProject={noop}
+        onChooseFolder={noop}
+      />
+      <AgentsSection
+        statuses={statuses}
+        checking={false}
+        claudeSignIn={claudeSignIn}
+        savedModels={{}}
+        keyState="unavailable"
+        keyEditorOpen={false}
+        keyError={null}
+        keyInputRef={{ current: null }}
+        onModelChange={noop}
+        onCopyCommand={noop}
+        onClaudeSignInChange={noop}
+        onOpenKeyEditor={noop}
+        onCancelKeyEditor={noop}
+        onSaveKey={noop}
+        onRemoveKey={noop}
+      />
+    </>,
+  );
+}
+
+function specsFor(claudeSignIn: ClaudeSignIn): SettingRowSpec[] {
+  return settingRowSpecs({ projects: [project], claudeSignIn, statuses, checking: false });
+}
+
+function matchingIds(specs: SettingRowSpec[], query: string): string[] {
+  return filterSettings(specs, query).flatMap((group) => group.rows.map((row) => row.id));
+}
+
+describe("find a setting", () => {
+  it("indexes exactly the titles and sentences the rows show", () => {
+    for (const claudeSignIn of ["subscription", "apiKey"] as const) {
+      const markup = renderAll(claudeSignIn);
+      const specs = specsFor(claudeSignIn);
+      const sentences = rowTexts(markup, "settings-row-sentence");
+      const titles = rowTexts(markup, "settings-row-title");
+      expect(sentences.sort()).toEqual(specs.map((spec) => spec.sentence).sort());
+      for (const spec of specs) {
+        expect(titles.some((title) => title.startsWith(spec.title))).toBe(true);
+      }
+    }
+  });
+
+  it("finds a row by any word visible in its sentence", () => {
+    const specs = specsFor("apiKey");
+    const sentences = rowTexts(renderAll("apiKey"), "settings-row-sentence");
+    for (const spec of specs) {
+      const sentence = sentences.find((text) => text === spec.sentence);
+      expect(sentence).toBeDefined();
+      for (const word of (sentence ?? "").split(/[^A-Za-z]+/).filter((part) => part.length > 3)) {
+        expect(matchingIds(specs, word)).toContain(spec.id);
+      }
+    }
+  });
+
+  it("matches visible words and not hidden wording", () => {
+    const specs = specsFor("apiKey");
+    expect(matchingIds(specs, "approve")).toEqual(["crew-actions"]);
+    expect(matchingIds(specs, "PATH")).toContain("agent-codex");
+    expect(matchingIds(specs, "proves")).toEqual([]);
+  });
+});
+
+describe("agent row while checking", () => {
+  const needsSignIn: AgentStatusView = {
+    agent: "devin",
+    status: "needsSignIn",
+    detail: "the agent offers no models, so it is not signed in",
+    models: [],
+    signInCommand: "devin auth login",
+  };
+
+  function renderRow(checking: boolean): string {
+    return renderToStaticMarkup(
+      <AgentRow
+        agent="devin"
+        status={needsSignIn}
+        checking={checking}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+  }
+
+  it("shows the sign-in help only after the check returns", () => {
+    expect(renderRow(false)).toContain("devin auth login");
+    const checking = renderRow(true);
+    expect(checking).toContain("Checking sign-in and models...");
+    expect(checking).not.toContain("devin auth login");
+  });
+});
+
+describe("refused project remove", () => {
+  const refusal = "this project has open tasks; finish or cancel them first";
+
+  function renderProject(removeState: ProjectRemoveState): string {
+    return decode(
+      renderToStaticMarkup(
+        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} />,
+      ),
+    );
+  }
+
+  it("shows the refusal under the confirm row and drops it after Keep or a new confirm", () => {
+    const refused = failProjectRemove(confirmProjectRemove(project.id), project.id, refusal);
+    expect(renderProject(refused)).toContain(refusal);
+    expect(renderProject(clearProjectRemove())).not.toContain(refusal);
+    expect(renderProject(confirmProjectRemove(project.id))).not.toContain(refusal);
+  });
+});

@@ -1,7 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import type { AnswerCard, Card, Snapshot, StoreChanged, SubmitText, Task } from "@contract";
+import type {
+  AddProject,
+  AgentStatusView,
+  AnswerCard,
+  Card,
+  ClaudeSignIn,
+  RemoveProject,
+  SetAgentModel,
+  SettingsView,
+  Snapshot,
+  StoreChanged,
+  SubmitText,
+  Task,
+} from "@contract";
 
 export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
@@ -13,6 +26,42 @@ export function submitText(input: SubmitText): Promise<Task> {
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function settings(): Promise<SettingsView> {
+  return invoke<SettingsView>("settings");
+}
+
+export function setClaudeSignIn(signIn: ClaudeSignIn): Promise<SettingsView> {
+  return invoke<SettingsView>("set_claude_sign_in", { signIn });
+}
+
+export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
+  return invoke<SettingsView>("set_agent_model", { input });
+}
+
+export function saveAnthropicKey(key: string): Promise<SettingsView> {
+  return invoke<SettingsView>("save_anthropic_key", { key });
+}
+
+export function removeAnthropicKey(): Promise<SettingsView> {
+  return invoke<SettingsView>("remove_anthropic_key");
+}
+
+export function addProject(input: AddProject): Promise<SettingsView> {
+  return invoke<SettingsView>("add_project", { input });
+}
+
+export function removeProject(input: RemoveProject): Promise<SettingsView> {
+  return invoke<SettingsView>("remove_project", { input });
+}
+
+export function chooseProjectFolder(): Promise<string | null> {
+  return invoke<string | null>("choose_project_folder");
+}
+
+export function checkAgents(): Promise<AgentStatusView[]> {
+  return invoke<AgentStatusView[]>("check_agents");
 }
 
 export function onStoreChanged(

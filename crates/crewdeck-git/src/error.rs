@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crewdeck_types::TaskId;
 
 use crate::DirtyFile;
@@ -41,6 +43,14 @@ pub enum Error {
     NotFastForward { base: String, branch: String },
     #[error("kept ref `{reference}` already contains unrelated work")]
     KeptRefConflict { reference: String },
+    #[error("project folder {} does not exist", .0.display())]
+    ProjectFolderMissing(PathBuf),
+    #[error("project path {} is not a folder", .0.display())]
+    ProjectPathNotFolder(PathBuf),
+    #[error("folder {} is not inside a git repository", .0.display())]
+    NotARepository(PathBuf),
+    #[error("{} is a bare git repository; choose a working copy instead", .0.display())]
+    BareRepository(PathBuf),
     #[error("git output was malformed: {0}")]
     MalformedOutput(String),
 }

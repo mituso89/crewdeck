@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crewdeck_types::AgentKind;
 
 use crate::AuthMethodInfo;
@@ -12,6 +14,8 @@ pub enum Error {
         message: String,
         auth_methods: Vec<AuthMethodInfo>,
     },
+    #[error("{agent} is not installed: `{}` is not on PATH", program.display())]
+    NotInstalled { agent: AgentKind, program: PathBuf },
     #[error("{agent} does not support API-key credentials")]
     UnsupportedCredentials { agent: AgentKind },
     #[error("the agent failed to start: {0}")]

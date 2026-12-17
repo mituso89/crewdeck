@@ -6,6 +6,7 @@ Work comes back as cards: a decision to make or a result to see.
 
 It is written in Rust, with a Tauri 2 desktop shell and a React/TypeScript UI, and targets Linux, macOS and Windows.
 The project is at an early stage: the app window shows the main screen over typed IPC to the store, with a demo mode; agents are not wired in yet.
+Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and model, and picks how Claude signs in: your Claude Code login or an Anthropic API key, which is kept in the OS credential store.
 
 ## Layout
 
@@ -90,10 +91,10 @@ For a release build:
 
 ```sh
 cd ui && npm ci && npm run build
-cargo build --release -p crewdeck-app --features tauri/custom-protocol
+cargo build --release -p crewdeck-app
 ```
 
-The `tauri/custom-protocol` feature is what makes the binary serve the bundled UI; without it the binary tries to reach the dev server.
+The app crate turns on `tauri/custom-protocol` by default, so the binary serves the bundled UI from `ui/dist`.
 The binary lands at `target/release/crewdeck`.
 Run it with `--demo` for demo mode, or without arguments to use the real store in the app data directory.
 For checks, run it off-screen:

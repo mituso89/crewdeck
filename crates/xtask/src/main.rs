@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crewdeck_types::{
-    AgentSession, AnswerCard, Card, CommandError, InboxMessage, Project, Snapshot, StoreChanged,
-    SubmitText, Task, TaskEvent, Timer,
+    AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AnswerCard, Card,
+    CommandError, InboxMessage, Project, RemoveProject, SetAgentModel, SettingsView, Snapshot,
+    StoreChanged, SubmitText, Task, TaskEvent, Timer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -89,6 +90,13 @@ fn schema_document() -> Value {
     generator.subschema_for::<AnswerCard>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<CommandError>();
+    generator.subschema_for::<SettingsView>();
+    generator.subschema_for::<AgentModel>();
+    generator.subschema_for::<AgentModelOption>();
+    generator.subschema_for::<AgentStatusView>();
+    generator.subschema_for::<AddProject>();
+    generator.subschema_for::<RemoveProject>();
+    generator.subschema_for::<SetAgentModel>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

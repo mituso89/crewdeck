@@ -2,12 +2,61 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "crewdeck contract",
   "$defs": {
+    "AddProject": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
     "AgentKind": {
       "type": "string",
       "enum": [
         "devin",
         "claude",
         "codex"
+      ]
+    },
+    "AgentModel": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "AgentModelOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ]
     },
     "AgentSession": {
@@ -61,6 +110,50 @@
     "AgentSessionId": {
       "type": "string",
       "format": "uuid"
+    },
+    "AgentStatus": {
+      "type": "string",
+      "enum": [
+        "signedIn",
+        "needsSignIn",
+        "notInstalled",
+        "checkFailed",
+        "unknown"
+      ]
+    },
+    "AgentStatusView": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "status": {
+          "$ref": "#/$defs/AgentStatus"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModelOption"
+          }
+        },
+        "signInCommand": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "status",
+        "models"
+      ]
     },
     "AnswerCard": {
       "type": "object",
@@ -174,6 +267,13 @@
             "kind"
           ]
         }
+      ]
+    },
+    "ClaudeSignIn": {
+      "type": "string",
+      "enum": [
+        "subscription",
+        "apiKey"
       ]
     },
     "CommandError": {
@@ -422,6 +522,14 @@
         }
       ]
     },
+    "KeyState": {
+      "type": "string",
+      "enum": [
+        "saved",
+        "missing",
+        "unavailable"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -450,12 +558,75 @@
       "type": "string",
       "format": "uuid"
     },
+    "RemoveProject": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    },
     "SessionState": {
       "type": "string",
       "enum": [
         "active",
         "dead",
         "closed"
+      ]
+    },
+    "SetAgentModel": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent"
+      ]
+    },
+    "SettingsView": {
+      "type": "object",
+      "properties": {
+        "claudeSignIn": {
+          "$ref": "#/$defs/ClaudeSignIn"
+        },
+        "anthropicKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agentModels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Project"
+          }
+        }
+      },
+      "required": [
+        "claudeSignIn",
+        "agentModels",
+        "projects"
       ]
     },
     "Snapshot": {

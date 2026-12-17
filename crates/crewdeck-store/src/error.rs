@@ -23,6 +23,10 @@ pub enum Error {
     },
     #[error("card {0} has expired")]
     CardExpired(CardId),
+    #[error("this project has open tasks; finish or cancel them first")]
+    ProjectHasOpenTasks(crewdeck_types::ProjectId),
+    #[error("project {0} is already added")]
+    ProjectAlreadyAdded(String),
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error("already exists: {0}")]

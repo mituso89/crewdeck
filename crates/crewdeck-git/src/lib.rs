@@ -18,6 +18,37 @@ const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
+pub async fn repo_root(path: &Path) -> Result<PathBuf> {
+    if !path.exists() {
+        return Err(Error::ProjectFolderMissing(path.to_path_buf()));
+    }
+    if !path.is_dir() {
+        return Err(Error::ProjectPathNotFolder(path.to_path_buf()));
+    }
+    let bare = match process::execute(path, argv!["rev-parse", "--is-bare-repository"]).await {
+        Ok(output) => output,
+        Err(error) => return Err(error),
+    };
+    if !bare.status.success() {
+        return Err(Error::NotARepository(path.to_path_buf()));
+    }
+    if String::from_utf8_lossy(&bare.stdout).trim() == "true" {
+        return Err(Error::BareRepository(path.to_path_buf()));
+    }
+    let output = match process::execute(path, argv!["rev-parse", "--show-toplevel"]).await {
+        Ok(output) if output.status.success() => output,
+        Ok(_) => return Err(Error::NotARepository(path.to_path_buf())),
+        Err(error) => return Err(error),
+    };
+    let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if root.is_empty() {
+        return Err(Error::MalformedOutput(
+            "git rev-parse --show-toplevel returned an empty path".to_owned(),
+        ));
+    }
+    Ok(PathBuf::from(root))
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     repo: PathBuf,

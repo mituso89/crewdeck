@@ -45,21 +45,34 @@ type FakeResult<T> = Result<T, FakeError>;
 
 #[tokio::main]
 async fn main() -> FakeResult<()> {
-    let script_path =
-        std::env::var("CREWDECK_FAKE_ACP_SCRIPT").map_err(|source| FakeError::Env {
+    let argv: Vec<String> = std::env::args().collect();
+    let argument = |name: &str| {
+        argv.windows(2)
+            .find(|pair| pair[0] == name)
+            .map(|pair| pair[1].clone())
+    };
+    let script_path = argument("--script")
+        .or_else(|| std::env::var("CREWDECK_FAKE_ACP_SCRIPT").ok())
+        .ok_or(FakeError::Env {
             name: "CREWDECK_FAKE_ACP_SCRIPT",
-            source,
+            source: std::env::VarError::NotPresent,
         })?;
-    let log_path = std::env::var("CREWDECK_FAKE_ACP_LOG").map_err(|source| FakeError::Env {
-        name: "CREWDECK_FAKE_ACP_LOG",
-        source,
-    })?;
-    let script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    let log_path = argument("--log")
+        .or_else(|| std::env::var("CREWDECK_FAKE_ACP_LOG").ok())
+        .ok_or(FakeError::Env {
+            name: "CREWDECK_FAKE_ACP_LOG",
+            source: std::env::VarError::NotPresent,
+        })?;
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    if let Ok(key) = std::env::var("ANTHROPIC_API_KEY")
+        && !key.is_empty()
+    {
+        substitute_env_marker(&mut script, "$ANTHROPIC_API_KEY", &key);
+    }
     let mut log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)?;
-    let argv: Vec<String> = std::env::args().collect();
     let config = argv
         .windows(2)
         .find(|pair| pair[0] == "--config")
@@ -144,6 +157,28 @@ async fn main() -> FakeResult<()> {
                     send(&outgoing, initialize_response(id, &script));
                 }
             }
+            "auth/status" => {
+                if let Some(id) = message.get("id") {
+                    if script
+                        .pointer("/authStatus/methodNotFound")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                    {
+                        send(
+                            &outgoing,
+                            error_message(id, &json!({"code":-32601,"message":"Method not found"})),
+                        );
+                    } else if let Some(error) = script.pointer("/authStatus/error") {
+                        send(&outgoing, error_message(id, error));
+                    } else {
+                        let state = script
+                            .pointer("/authStatus/state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        send(&outgoing, result_message(id, &json!({"state":state})));
+                    }
+                }
+            }
             "session/new" => {
                 if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
@@ -158,6 +193,9 @@ async fn main() -> FakeResult<()> {
                         ),
                     };
                     send(&outgoing, response);
+                    if let Some(update) = script.pointer("/sessionNew/update") {
+                        send(&outgoing, update_message(&session_id, update));
+                    }
                 }
             }
             "session/load" => {
@@ -218,6 +256,11 @@ async fn main() -> FakeResult<()> {
                     );
                 }
             }
+            "session/delete" => {
+                if let Some(id) = message.get("id") {
+                    send(&outgoing, result_message(id, &json!({})));
+                }
+            }
             "session/close" => {
                 if let Some(id) = message.get("id") {
                     send(&outgoing, result_message(id, &json!({})));
@@ -264,6 +307,23 @@ fn was_prompted(log_path: &str, session_id: &str) -> FakeResult<bool> {
         }))
 }
 
+fn substitute_env_marker(value: &mut Value, marker: &str, replacement: &str) {
+    match value {
+        Value::String(text) if text == marker => *text = replacement.to_owned(),
+        Value::Array(items) => {
+            for item in items {
+                substitute_env_marker(item, marker, replacement);
+            }
+        }
+        Value::Object(object) => {
+            for item in object.values_mut() {
+                substitute_env_marker(item, marker, replacement);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn initialize_response(id: &Value, script: &Value) -> Value {
     let init = script
         .get("initialize")
@@ -277,16 +337,27 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     if init.get("close").and_then(Value::as_bool).unwrap_or(true) {
         session_capabilities["close"] = json!({});
     }
+    if init.get("delete").and_then(Value::as_bool).unwrap_or(false) {
+        session_capabilities["delete"] = json!({});
+    }
+    let mut agent_capabilities = json!({
+        "loadSession": load_session,
+        "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
+        "mcpCapabilities": {"http":init.get("mcpHttp").and_then(Value::as_bool).unwrap_or(true),"sse":false},
+        "sessionCapabilities": session_capabilities,
+    });
+    if init
+        .get("authStatus")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        agent_capabilities["auth"] = json!({"status":{}});
+    }
     result_message(
         id,
         &json!({
             "protocolVersion": init.get("protocolVersion").cloned().unwrap_or_else(|| json!(1)),
-            "agentCapabilities": {
-                "loadSession": load_session,
-                "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
-                "mcpCapabilities": {"http":init.get("mcpHttp").and_then(Value::as_bool).unwrap_or(true),"sse":false},
-                "sessionCapabilities": session_capabilities,
-            },
+            "agentCapabilities": agent_capabilities,
             "authMethods": init.get("authMethods").cloned().unwrap_or_else(|| json!([])),
             "agentInfo": init.get("agentInfo").cloned().unwrap_or_else(|| json!({"name":"fake-acp","title":"Fake ACP","version":"1.0"})),
             "_meta": init.get("_meta").cloned().unwrap_or(Value::Null),

@@ -2,7 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
+import {
+  addProject,
+  answerCard,
+  checkAgents,
+  chooseProjectFolder,
+  onStoreChanged,
+  removeAnthropicKey,
+  removeProject,
+  saveAnthropicKey,
+  setAgentModel,
+  setClaudeSignIn,
+  settings,
+  snapshot,
+  submitText,
+} from "./ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -33,6 +47,39 @@ describe("ipc", () => {
     const input = { cardId: "c", optionId: "merge" };
     await answerCard(input);
     expect(invokeMock).toHaveBeenCalledWith("answer_card", { input });
+  });
+
+  it("calls settings commands with the Rust argument names mapped by Tauri", async () => {
+    invokeMock.mockResolvedValue({});
+    await settings();
+    await setClaudeSignIn("apiKey");
+    const model = { agent: "claude" as const, model: "opus" };
+    await setAgentModel(model);
+    expect(invokeMock).toHaveBeenCalledWith("settings");
+    expect(invokeMock).toHaveBeenCalledWith("set_claude_sign_in", { signIn: "apiKey" });
+    expect(invokeMock).toHaveBeenCalledWith("set_agent_model", { input: model });
+  });
+
+  it("passes the API key as a plain key argument and removal with no arguments", async () => {
+    invokeMock.mockResolvedValue({});
+    await saveAnthropicKey("secret");
+    await removeAnthropicKey();
+    expect(invokeMock).toHaveBeenCalledWith("save_anthropic_key", { key: "secret" });
+    expect(invokeMock).toHaveBeenCalledWith("remove_anthropic_key");
+  });
+
+  it("passes project inputs and calls picker and agent check commands", async () => {
+    invokeMock.mockResolvedValue({});
+    const add = { path: "/repo" };
+    const remove = { projectId: "p" };
+    await addProject(add);
+    await removeProject(remove);
+    await chooseProjectFolder();
+    await checkAgents();
+    expect(invokeMock).toHaveBeenCalledWith("add_project", { input: add });
+    expect(invokeMock).toHaveBeenCalledWith("remove_project", { input: remove });
+    expect(invokeMock).toHaveBeenCalledWith("choose_project_folder");
+    expect(invokeMock).toHaveBeenCalledWith("check_agents");
   });
 
   it("forwards store-changed payloads to the handler", async () => {
