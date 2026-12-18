@@ -162,8 +162,14 @@ async fn execute(cli: Cli) -> Result<(), String> {
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
     let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
-    let mate_runtime = runtime_with_hook(AgentProfile::devin(), "CREWDECK_FIRST_MATE_COMMAND")?;
-    let crew_runtime = runtime_with_hook(AgentProfile::devin(), "CREWDECK_CREW_COMMAND")?;
+    let mate_profile = crewdeck_core::profile_from_env(
+        AgentProfile::devin(),
+        crewdeck_core::FIRST_MATE_COMMAND_VAR,
+    )?;
+    let crew_profile =
+        crewdeck_core::profile_from_env(AgentProfile::devin(), crewdeck_core::CREW_COMMAND_VAR)?;
+    let mate_runtime = AcpRuntime::new(mate_profile);
+    let crew_runtime = AcpRuntime::new(crew_profile);
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
     let lock = tokio::task::spawn_blocking(move || {
@@ -276,20 +282,6 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     event_printer.abort();
     Ok(())
-}
-
-fn runtime_with_hook(mut profile: AgentProfile, variable: &str) -> Result<AcpRuntime, String> {
-    if let Ok(command) = std::env::var(variable) {
-        let parts: Vec<String> = serde_json::from_str(&command)
-            .map_err(|error| format!("{variable} must be a JSON array of strings: {error}"))?;
-        let mut parts = parts.into_iter();
-        let program = parts
-            .next()
-            .ok_or_else(|| format!("{variable} must name a program"))?;
-        profile.launch.program = PathBuf::from(program);
-        profile.launch.args = parts.collect();
-    }
-    Ok(AcpRuntime::new(profile))
 }
 
 fn random_token() -> Result<String, String> {
@@ -705,6 +697,7 @@ fn empty_snapshot() -> Snapshot {
         tasks: Vec::new(),
         open_cards: Vec::new(),
         activity: Vec::new(),
+        exchange: None,
     }
 }
 

@@ -1,7 +1,7 @@
 # crewdeck
 
 Desktop AI studio in Rust: one first mate and a crew of coding agents (Devin, Claude, Codex) over ACP.
-Tauri 2 shell with a React/TypeScript UI; the app window exists with typed IPC to the store and a demo mode.
+Tauri 2 shell with a React/TypeScript UI; the app window exists with typed IPC to the store.
 
 ## Clean-room rule
 
@@ -41,7 +41,7 @@ cargo xtask contract --check
 The UI has its own checks, run in `ui/`: `npm run typecheck`, `npm run lint`, `npm test` and `npm run build`.
 
 The desktop app is only ever run off-screen for checks, never on the user's display: `xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 <command>`.
-`npm run demo` already uses that form; `npm run demo:visible` is only for a human who wants to see the window.
+`npm run app` already uses that form; `npm run app:visible` is only for a human who wants to see the window.
 Stop any process started for a check by its own PID, never by a name pattern.
 
 ## Contract

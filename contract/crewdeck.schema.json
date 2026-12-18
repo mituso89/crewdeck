@@ -306,6 +306,43 @@
         "label"
       ]
     },
+    "Exchange": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/InboxMessageId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "sentAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "handledAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "reply": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "messageId",
+        "projectId",
+        "text",
+        "sentAtMs"
+      ]
+    },
     "InboxMessage": {
       "type": "object",
       "properties": {
@@ -713,6 +750,16 @@
           "items": {
             "$ref": "#/$defs/TaskEvent"
           }
+        },
+        "exchange": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exchange"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1169,6 +1216,30 @@
             "sessionId",
             "from",
             "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "statusReported"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "state",
+            "reason"
           ]
         }
       ]

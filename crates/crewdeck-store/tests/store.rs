@@ -1834,7 +1834,16 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 1);
+    assert_eq!(
+        events_after.last().unwrap().kind,
+        TaskEventKind::StatusReported {
+            session_id: session.id,
+            state: TaskState::Running,
+            reason: "reading the code".to_owned(),
+        }
+    );
     let messages = reader
         .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
         .unwrap();
@@ -1875,7 +1884,13 @@ async fn a_crew_done_or_failed_report_leaves_the_task_open_until_the_first_mate_
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 2);
+    assert!(
+        events_after[events_before.len()..]
+            .iter()
+            .all(|event| matches!(event.kind, TaskEventKind::StatusReported { .. }))
+    );
 
     let (waiting, _) = writer
         .report_session_status(session.id, TaskState::Waiting, "needs the user".to_owned())
@@ -2754,4 +2769,142 @@ async fn migration_from_version_5_adds_the_task_origin_column() {
         .unwrap();
     assert_eq!(index, "tasks_by_origin");
     store.close().await;
+}
+
+#[tokio::test]
+async fn a_status_report_with_a_state_change_appends_only_the_state_change() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "needs an answer".to_owned())
+        .await
+        .unwrap();
+
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 1);
+    assert!(matches!(
+        events_after.last().unwrap().kind,
+        TaskEventKind::StateChanged {
+            from: TaskState::Running,
+            to: TaskState::Waiting,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn acknowledge_with_reply_stores_the_reply_and_the_snapshot_exchange_shows_its_last_line() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "please fix the build".to_owned())
+        .await
+        .unwrap();
+
+    writer
+        .acknowledge_inbox_message_with_reply(
+            message.id,
+            Some("Details.\n\nThe crew has it under way.  ".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, message.id);
+    assert_eq!(exchange.project_id, project);
+    assert_eq!(exchange.text, "please fix the build");
+    assert!(exchange.handled_at_ms.is_some());
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored.as_deref(),
+        Some("Details.\n\nThe crew has it under way.")
+    );
+}
+
+#[tokio::test]
+async fn a_pending_exchange_has_no_handled_time_and_no_reply() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "hello".to_owned())
+        .await
+        .unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, message.id);
+    assert_eq!(exchange.handled_at_ms, None);
+    assert_eq!(exchange.reply, None);
+    assert_eq!(exchange.sent_at_ms, message.created_at_ms);
+}
+
+#[tokio::test]
+async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "work".to_owned())
+        .await
+        .unwrap();
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("  \n ".to_owned()))
+        .await
+        .unwrap();
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("overwritten".to_owned()))
+        .await
+        .unwrap();
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.reply, None);
+    assert!(exchange.handled_at_ms.is_some());
 }

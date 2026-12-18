@@ -1,7 +1,6 @@
 mod secrets;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,18 +9,17 @@ use crewdeck_acp::{
     AcpRuntime, AgentProfile, ApiKey, CheckRequest, Credentials, Error as AcpError, SignInState,
 };
 use crewdeck_core::{DataDirLock, command_error, read};
-use crewdeck_store::{Error as StoreError, Reader, Store, Writer};
+use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    CardShape, ClaudeSignIn, CommandError, DecisionOption, InboxMessage, KeyState, RemoveProject,
-    SetAgentModel, SettingsView, Snapshot, StoreChanged, SubmitText, TaskId, TaskState,
+    ClaudeSignIn, CommandError, InboxMessage, KeyState, RemoveProject, SetAgentModel, SettingsView,
+    Snapshot, StoreChanged, SubmitText,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
-const DEMO_ARRIVAL_DELAY: Duration = Duration::from_secs(12);
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
 const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
@@ -58,23 +56,6 @@ impl AppState {
             check_root,
         })
     }
-
-    pub async fn demo(dir: &Path) -> Result<(Self, TaskId), StoreError> {
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        std::fs::create_dir_all(dir)?;
-        let state = Self::open_with_parts(
-            &dir.join("crewdeck.db"),
-            Arc::new(MemorySecretStore::default()),
-            default_agent_profiles(),
-            dir.to_path_buf(),
-        )?;
-        let arrival_task = seed_demo(&state.store.writer()).await?;
-        Ok((state, arrival_task))
-    }
 }
 
 fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
@@ -84,7 +65,7 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
-pub use crewdeck_core::{MateSeat, demo_first_mate, start_first_mate};
+pub use crewdeck_core::{MateSeat, start_first_mate};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
@@ -443,138 +424,6 @@ pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
     vec![devin, claude, codex]
 }
 
-pub async fn seed_demo(writer: &Writer) -> Result<TaskId, StoreError> {
-    let project = writer.create_project("crewdeck", "~/work/crewdeck").await?;
-
-    let mut waiting = Vec::new();
-    for (title, brief) in [
-        (
-            "Merge the message inbox",
-            "Finish the inbox work and bring the pull request home.",
-        ),
-        (
-            "Check the tool server",
-            "The tool server needed a full check pass before release.",
-        ),
-    ] {
-        let task = writer.create_task(project.id, title, brief).await?;
-        writer
-            .transition_task(task.id, TaskState::Running, None)
-            .await?;
-        writer
-            .transition_task(task.id, TaskState::Waiting, None)
-            .await?;
-        waiting.push(task);
-    }
-    let mut running = Vec::new();
-    for (title, brief) in [
-        (
-            "Add the project switcher",
-            "One menu to jump between projects.",
-        ),
-        ("Speed up the task list", "The task list redraws too often."),
-        (
-            "Write the Windows install notes",
-            "Short notes for the Windows build.",
-        ),
-    ] {
-        let task = writer.create_task(project.id, title, brief).await?;
-        writer
-            .transition_task(task.id, TaskState::Running, None)
-            .await?;
-        running.push(task);
-    }
-    for (title, brief) in [
-        ("Draft the settings page", "The first settings page."),
-        (
-            "Rename the export command",
-            "The export command needs a clearer name.",
-        ),
-    ] {
-        writer.create_task(project.id, title, brief).await?;
-    }
-    let done = writer
-        .create_task(project.id, "Set up the card deck", "The first card deck.")
-        .await?;
-    writer
-        .transition_task(done.id, TaskState::Running, None)
-        .await?;
-    writer
-        .transition_task(done.id, TaskState::Done, None)
-        .await?;
-
-    writer
-        .emit_card(
-            waiting[0].id,
-            "Merge the message inbox?",
-            "<p>All three checks pass. The review found nothing blocking.</p><p class=\"faint\">Messages now survive a restart and timers fire after the app was closed.</p>",
-            CardShape::Decision {
-                options: vec![
-                    DecisionOption {
-                        id: "merge".to_owned(),
-                        label: "Merge".to_owned(),
-                        recommended: true,
-                    },
-                    DecisionOption {
-                        id: "show-pr".to_owned(),
-                        label: "Show the PR".to_owned(),
-                        recommended: false,
-                    },
-                    DecisionOption {
-                        id: "not-now".to_owned(),
-                        label: "Not now".to_owned(),
-                        recommended: false,
-                    },
-                ],
-                answer: None,
-                expired_at_ms: None,
-            },
-        )
-        .await?;
-    writer
-        .emit_card(
-            waiting[1].id,
-            "Checks passed on the tool server",
-            "<p>Every check is green. The server is ready for the next step.</p>",
-            CardShape::Note,
-        )
-        .await?;
-    Ok(running[0].id)
-}
-
-pub async fn demo_arrival(store: &Arc<Store>, task_id: TaskId) -> Result<i64, CommandError> {
-    let writer = store.writer();
-    writer
-        .transition_task(task_id, TaskState::Waiting, None)
-        .await
-        .map_err(|error| command_error(&error))?;
-    writer
-        .emit_card(
-            task_id,
-            "Show counts in the project switcher?",
-            "<p>The switcher can show open work counts next to each project name.</p>",
-            CardShape::Decision {
-                options: vec![
-                    DecisionOption {
-                        id: "show-counts".to_owned(),
-                        label: "Show counts".to_owned(),
-                        recommended: true,
-                    },
-                    DecisionOption {
-                        id: "keep-plain".to_owned(),
-                        label: "Keep it plain".to_owned(),
-                        recommended: false,
-                    },
-                ],
-                answer: None,
-                expired_at_ms: None,
-            },
-        )
-        .await
-        .map_err(|error| command_error(&error))?;
-    read(store, Reader::last_seq).await
-}
-
 fn emit_changed(app: &AppHandle, last_seq: i64) {
     if let Err(error) = app.emit("store-changed", StoreChanged { last_seq }) {
         eprintln!("failed to emit store-changed: {error}");
@@ -600,6 +449,11 @@ fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
 
 #[derive(Default)]
 struct SeatSlot(tokio::sync::Mutex<Option<MateSeat>>);
+
+struct MateProfiles {
+    mate: AgentProfile,
+    crew: AgentProfile,
+}
 
 #[tauri::command(rename = "snapshot")]
 async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot, CommandError> {
@@ -692,12 +546,14 @@ async fn check_agents_command(
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
     let store = Arc::clone(&state.store);
+    let mate = app.state::<MateProfiles>().mate.clone();
+    let crew = app.state::<MateProfiles>().crew.clone();
     tauri::async_runtime::spawn(async move {
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
             *slot = Some(
-                seat.retry_if_down(store, AcpRuntime::devin(), AcpRuntime::devin())
+                seat.retry_if_down(store, AcpRuntime::new(mate), AcpRuntime::new(crew))
                     .await,
             );
         }
@@ -720,77 +576,70 @@ pub enum StartupError {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<(), StartupError> {
-    let demo = std::env::args().any(|arg| arg == "--demo");
-    let data_dir = match (demo, crewdeck_core::default_data_dir()) {
-        (true, _) => None,
-        (false, Some(dir)) => Some(dir),
-        (false, None) => {
+    let mut args = std::env::args().skip(1);
+    let mut data_dir = None;
+    while let Some(arg) = args.next() {
+        if arg == "--data-dir" {
+            let Some(dir) = args.next() else {
+                return Err(StartupError::App(
+                    "usage: crewdeck [--data-dir <DIR>] (--data-dir needs a value)".to_owned(),
+                ));
+            };
+            data_dir = Some(PathBuf::from(dir));
+        } else {
+            return Err(StartupError::App(format!(
+                "usage: crewdeck [--data-dir <DIR>] (unknown argument `{arg}`)"
+            )));
+        }
+    }
+    let data_dir = match (data_dir, crewdeck_core::default_data_dir()) {
+        (Some(dir), _) => dir,
+        (None, Some(dir)) => dir,
+        (None, None) => {
             return Err(StartupError::App(
                 "no application data folder is available on this system".to_owned(),
             ));
         }
     };
-    let data_lock = data_dir.as_deref().map(lock_data_folder).transpose()?;
+    let profiles = MateProfiles {
+        mate: crewdeck_core::profile_from_env(
+            AgentProfile::devin(),
+            crewdeck_core::FIRST_MATE_COMMAND_VAR,
+        )
+        .map_err(StartupError::App)?,
+        crew: crewdeck_core::profile_from_env(
+            AgentProfile::devin(),
+            crewdeck_core::CREW_COMMAND_VAR,
+        )
+        .map_err(StartupError::App)?,
+    };
+    let data_lock = lock_data_folder(&data_dir)?;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            let (state, arrival_task) = match &data_dir {
-                None => {
-                    let dir = app.path().app_cache_dir()?.join("demo");
-                    let (state, arrival_task) =
-                        tauri::async_runtime::block_on(AppState::demo(&dir))
-                            .map_err(std::io::Error::other)?;
-                    eprintln!("crewdeck: demo mode, seeded store in {}", dir.display());
-                    (state, Some(arrival_task))
-                }
-                Some(dir) => {
-                    let cache = app.path().app_cache_dir()?;
-                    std::fs::create_dir_all(&cache)?;
-                    (
-                        AppState::open_with_parts(
-                            &dir.join(crewdeck_core::DB_FILE),
-                            Arc::new(OsSecretStore),
-                            default_agent_profiles(),
-                            cache,
-                        )?,
-                        None,
-                    )
-                }
-            };
+            let cache = app.path().app_cache_dir()?;
+            std::fs::create_dir_all(&cache)?;
+            let state = AppState::open_with_parts(
+                &data_dir.join(crewdeck_core::DB_FILE),
+                Arc::new(OsSecretStore),
+                default_agent_profiles(),
+                cache,
+            )?;
             app.manage(state);
             app.manage(SeatSlot::default());
+            app.manage(profiles);
             let handle = app.handle().clone();
             let store = Arc::clone(&app.state::<AppState>().store);
             forward_store_changes(handle.clone(), Arc::clone(&store));
-            match data_dir {
-                None => {
-                    tauri::async_runtime::spawn(async move {
-                        *handle.state::<SeatSlot>().0.lock().await = Some(demo_first_mate(store));
-                    });
-                }
-                Some(dir) => {
-                    tauri::async_runtime::spawn(async move {
-                        let seat =
-                            start_first_mate(store, &dir, AcpRuntime::devin(), AcpRuntime::devin())
-                                .await;
-                        *handle.state::<SeatSlot>().0.lock().await = Some(seat);
-                    });
-                }
-            }
-            if let Some(task_id) = arrival_task {
-                let handle = app.handle().clone();
-                let store = Arc::clone(&app.state::<AppState>().store);
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(DEMO_ARRIVAL_DELAY).await;
-                    match demo_arrival(&store, task_id).await {
-                        Ok(last_seq) => {
-                            eprintln!("crewdeck: demo arrival emitted store-changed");
-                            emit_changed(&handle, last_seq);
-                        }
-                        Err(error) => eprintln!("demo arrival failed: {}", error.message),
-                    }
-                });
-            }
+            let mate = app.state::<MateProfiles>().mate.clone();
+            let crew = app.state::<MateProfiles>().crew.clone();
+            let dir = data_dir;
+            tauri::async_runtime::spawn(async move {
+                let seat =
+                    start_first_mate(store, &dir, AcpRuntime::new(mate), AcpRuntime::new(crew))
+                        .await;
+                *handle.state::<SeatSlot>().0.lock().await = Some(seat);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

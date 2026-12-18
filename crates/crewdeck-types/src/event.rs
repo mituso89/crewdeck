@@ -89,4 +89,9 @@ pub enum TaskEventKind {
         to: SessionState,
         reason: Option<String>,
     },
+    StatusReported {
+        session_id: AgentSessionId,
+        state: TaskState,
+        reason: String,
+    },
 }

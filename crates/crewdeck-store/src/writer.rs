@@ -592,6 +592,16 @@ impl Writer {
                 let current = queries::require_task(tx, session.task_id)?;
                 let informational = !matches!(to, TaskState::Running | TaskState::Waiting);
                 let task = if current.state == to || informational {
+                    queries::append_event(
+                        tx,
+                        current.id,
+                        now,
+                        TaskEventKind::StatusReported {
+                            session_id,
+                            state: to,
+                            reason: reason.clone(),
+                        },
+                    )?;
                     current
                 } else {
                     transition_task_in_tx(tx, session.task_id, to, Some(reason.clone()), now)?
@@ -1179,6 +1189,36 @@ impl Writer {
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| acknowledge_inbox_message_in_tx(tx, message_id, now),
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn acknowledge_inbox_message_with_reply(
+        &self,
+        message_id: InboxMessageId,
+        reply: Option<String>,
+    ) -> Result<InboxMessage> {
+        let reply = reply
+            .map(|reply| reply.trim().to_owned())
+            .filter(|reply| !reply.is_empty());
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let was_pending = queries::require_inbox_message(tx, message_id)?
+                    .acknowledged_at_ms
+                    .is_none();
+                let message = acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                if was_pending {
+                    tx.execute(
+                        "UPDATE inbox_messages SET reply = ?1 WHERE id = ?2",
+                        params![reply, message_id.to_string()],
+                    )?;
+                }
+                Ok(message)
+            },
             move |_| {
                 inbox_version.send_modify(|version| *version += 1);
             },

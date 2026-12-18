@@ -19,7 +19,6 @@ pub const DB_FILE: &str = "crewdeck.db";
 
 const CREW_MODEL: &str = "swe-2";
 const MATE_RESTART_DELAY: Duration = Duration::from_secs(1);
-const DEMO_NO_MATE: &str = "Demo mode has no first mate running.";
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -68,6 +67,26 @@ impl DataDirLock {
 #[must_use]
 pub fn default_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join(APP_IDENTIFIER))
+}
+
+pub const FIRST_MATE_COMMAND_VAR: &str = "CREWDECK_FIRST_MATE_COMMAND";
+pub const CREW_COMMAND_VAR: &str = "CREWDECK_CREW_COMMAND";
+
+pub fn profile_from_env(
+    mut profile: crewdeck_acp::AgentProfile,
+    variable: &str,
+) -> Result<crewdeck_acp::AgentProfile, String> {
+    if let Ok(command) = std::env::var(variable) {
+        let parts: Vec<String> = serde_json::from_str(&command)
+            .map_err(|error| format!("{variable} must be a JSON array of strings: {error}"))?;
+        let mut parts = parts.into_iter();
+        let program = parts
+            .next()
+            .ok_or_else(|| format!("{variable} must name a program"))?;
+        profile.launch.program = PathBuf::from(program);
+        profile.launch.args = parts.collect();
+    }
+    Ok(profile)
 }
 
 pub struct MateSeat {
@@ -205,18 +224,6 @@ async fn launch_mate(
 async fn stop_mate(mate: FirstMate) {
     if let Err(error) = mate.shutdown().await {
         eprintln!("crewdeck: the first mate stopped with an error: {error}");
-    }
-}
-
-#[must_use]
-pub fn demo_first_mate(store: Arc<Store>) -> MateSeat {
-    let reason = DEMO_NO_MATE.to_owned();
-    MateSeat {
-        mate: FirstMate::unavailable(store, reason.clone()),
-        crew: None,
-        mcp: None,
-        dir: None,
-        down_reason: Some(reason),
     }
 }
 

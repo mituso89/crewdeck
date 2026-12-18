@@ -10,7 +10,7 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::{CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks};
@@ -38,6 +38,7 @@ struct RunningSession<S: AgentSession> {
     grant: GrantId,
     death: oneshot::Receiver<()>,
     events: JoinHandle<()>,
+    turn_text: mpsc::UnboundedSender<oneshot::Sender<String>>,
     used: bool,
 }
 
@@ -150,12 +151,14 @@ where
         }
     };
     let death = death_watch(&started.session);
-    let forward = forward_events(started.events, events.clone());
+    let (turn_text, control) = mpsc::unbounded_channel();
+    let forward = forward_events(started.events, control, events.clone());
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
         death,
         events: forward,
+        turn_text,
         used: false,
     })
 }
@@ -188,14 +191,40 @@ where
 }
 
 fn forward_events(
-    mut input: tokio::sync::mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
+    mut input: mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
+    mut control: mpsc::UnboundedReceiver<oneshot::Sender<String>>,
     events: broadcast::Sender<MateEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(event) = input.recv().await {
-            let _ = events.send(MateEvent::Session(event));
+        let mut buffer = String::new();
+        loop {
+            tokio::select! {
+                biased;
+                event = input.recv() => {
+                    match event {
+                        Some(event) => {
+                            if let crewdeck_acp::SessionEvent::AgentMessageChunk { text } = &event {
+                                buffer.push_str(text);
+                            }
+                            let _ = events.send(MateEvent::Session(event));
+                        }
+                        None => return,
+                    }
+                }
+                Some(reply_to) = control.recv() => {
+                    let _ = reply_to.send(std::mem::take(&mut buffer));
+                }
+            }
         }
     })
+}
+
+async fn take_turn_text<S: AgentSession>(running: &RunningSession<S>) -> String {
+    let (send, receive) = oneshot::channel();
+    if running.turn_text.send(send).is_err() {
+        return String::new();
+    }
+    receive.await.unwrap_or_default()
 }
 
 enum WaitOutcome {
@@ -423,6 +452,7 @@ where
         let _ = events.send(MateEvent::TurnStarted {
             message_id: message.id,
         });
+        let _ = take_turn_text(&running).await;
         let race = {
             let prompting = running.session.prompt(text);
             tokio::select! {
@@ -455,7 +485,8 @@ where
             TurnRace::Finished(Ok(outcome)) => {
                 running.used = true;
                 pending = None;
-                if let Err(error) = inbox.acknowledge(message.id).await {
+                let text = take_turn_text(&running).await;
+                if let Err(error) = inbox.acknowledge_with_reply(message.id, Some(text)).await {
                     return Some(fatal_stop(running, &mcp, &events, error.into()).await);
                 }
                 let _ = events.send(MateEvent::TurnEnded {

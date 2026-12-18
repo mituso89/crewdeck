@@ -121,6 +121,7 @@ impl Reader {
             tasks: queries::all_tasks(&tx)?,
             open_cards: queries::open_cards(&tx)?,
             activity: queries::recent_events(&tx, 50)?,
+            exchange: queries::latest_exchange(&tx)?,
         };
         tx.commit()?;
         Ok(snapshot)

@@ -766,3 +766,40 @@ async fn shutdown_mid_turn_leaves_the_message_unacknowledged() {
     mcp.shutdown().await.expect("clean MCP shutdown");
     store.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_line_of_a_user_message_turn_is_stored_as_the_exchange_reply() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                {"type":"mcpCall","tool":"create_task","arguments":{
+                    "title":"Build the feature",
+                    "brief":"build it well"
+                }},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I looked at the repo and planned the work.\n\nThe crew has it under way."}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }, immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let exchange = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .snapshot()
+        .expect("snapshot")
+        .exchange
+        .expect("exchange");
+    assert_eq!(exchange.text, "please build the feature");
+    assert!(exchange.handled_at_ms.is_some());
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+    fixture.stop(mate, crew).await;
+}
