@@ -8,7 +8,8 @@ use std::thread;
 use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPoster, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskState,
+    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId,
+    TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -1127,7 +1128,7 @@ async fn writes_against_missing_rows_or_empty_input_are_refused() {
         "{err}"
     );
     let err = writer
-        .transition_task(crewdeck_types::TaskId::new(), TaskState::Running, None)
+        .transition_task(TaskId::new(), TaskState::Running, None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::NotFound { kind: "task", .. }), "{err}");
@@ -3177,4 +3178,168 @@ async fn a_direct_transition_cannot_take_a_task_out_of_waiting_while_a_decision_
         .await
         .unwrap();
     assert_eq!(cancelled.state, TaskState::Cancelled);
+}
+
+#[tokio::test]
+async fn recording_a_session_starts_a_task_that_returned_to_queued() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .task(task.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        TaskState::Queued
+    );
+
+    let session = recorded_session(&fixture, &task).await;
+
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    let events = reader.events(task.id).unwrap();
+    assert_eq!(
+        events[events.len() - 2..]
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>(),
+        [
+            TaskEventKind::SessionRecorded {
+                session_id: session.id,
+            },
+            TaskEventKind::StateChanged {
+                from: TaskState::Queued,
+                to: TaskState::Running,
+                reason: Some("crew session started".to_owned()),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn recording_a_session_for_a_finished_task_is_refused() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    for state in [TaskState::Done, TaskState::Failed, TaskState::Cancelled] {
+        let task = fixture.task_in(state).await;
+        let err = writer
+            .record_session(NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: format!("acp-{state}"),
+                worktree_path: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+        assert!(
+            fixture
+                .store
+                .reader()
+                .unwrap()
+                .sessions(task.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_prior_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("../migrations/0001_initial.sql"),
+            include_str!("../migrations/0002_inbox.sql"),
+            include_str!("../migrations/0003_ui.sql"),
+            include_str!("../migrations/0004_crew_sessions.sql"),
+            include_str!("../migrations/0005_decision_expiry.sql"),
+            include_str!("../migrations/0006_settings.sql"),
+            include_str!("../migrations/0007_first_mate.sql"),
+            include_str!("../migrations/0008_first_mate_cards.sql"),
+            include_str!("../migrations/0009_first_mate_reply.sql"),
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 1000);
+             INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms, number) VALUES
+                ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'queued decision', '', 'queued', 1000, 1000, 1),
+                ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000001', 'running permission', '', 'running', 1000, 1000, 2),
+                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000001', 'note only', '', 'running', 1000, 1000, 3);
+             INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by) VALUES
+                ('01960000-0000-7000-8000-000000000005', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{\"id\":\"a\",\"label\":\"A\",\"recommended\":false}]', NULL, 1000, 'first_mate'),
+                ('01960000-0000-7000-8000-000000000006', '01960000-0000-7000-8000-000000000003', 'Allow', '<p>?</p>', 'decision', '[{\"id\":\"allow\",\"label\":\"Allow\",\"recommended\":false}]', NULL, 1000, 'permission'),
+                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000004', 'FYI', '<p>fyi</p>', 'note', NULL, NULL, 1000, 'app');",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    let queued_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
+    let running_id: TaskId = "01960000-0000-7000-8000-000000000003".parse().unwrap();
+    let note_id: TaskId = "01960000-0000-7000-8000-000000000004".parse().unwrap();
+    let queued_card: CardId = "01960000-0000-7000-8000-000000000005".parse().unwrap();
+    let running_card: CardId = "01960000-0000-7000-8000-000000000006".parse().unwrap();
+    let task = |id: TaskId| reader.task(id).unwrap().unwrap();
+    assert_eq!(task(queued_id).state, TaskState::Waiting);
+    assert_eq!(task(running_id).state, TaskState::Waiting);
+    assert_eq!(task(note_id).state, TaskState::Running);
+    assert!(task(queued_id).updated_at_ms > 1000);
+    assert!(task(running_id).updated_at_ms > 1000);
+    assert_eq!(task(note_id).updated_at_ms, 1000);
+    for (id, from) in [
+        (queued_id, TaskState::Queued),
+        (running_id, TaskState::Running),
+    ] {
+        let events = reader.events(id).unwrap();
+        assert_eq!(state_changes(&events), [(from, TaskState::Waiting)]);
+        assert!(events.iter().any(|event| match &event.kind {
+            TaskEventKind::StateChanged {
+                from: event_from,
+                to,
+                reason,
+            } => {
+                *event_from == from
+                    && *to == TaskState::Waiting
+                    && reason.as_deref() == Some("a decision card is open")
+            }
+            _ => false,
+        }));
+    }
+    assert!(reader.events(note_id).unwrap().is_empty());
+
+    let writer = store.writer();
+    writer
+        .answer_decision(queued_card, "a", None)
+        .await
+        .unwrap();
+    writer
+        .answer_decision(running_card, "allow", None)
+        .await
+        .unwrap();
+    assert_eq!(task(queued_id).state, TaskState::Queued);
+    assert_eq!(task(running_id).state, TaskState::Running);
+    assert_eq!(task(note_id).state, TaskState::Running);
+    store.close().await;
 }

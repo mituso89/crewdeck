@@ -27,6 +27,9 @@ describe("eventWords", () => {
       eventWords(event({ type: "stateChanged", from: "waiting", to: "running" })),
     ).toBe("Resumed");
     expect(
+      eventWords(event({ type: "stateChanged", from: "waiting", to: "queued" })),
+    ).toBe("Queued");
+    expect(
       eventWords(event({ type: "stateChanged", from: "running", to: "waiting" })),
     ).toBe("Waiting on you");
     expect(
@@ -126,8 +129,8 @@ describe("eventDot", () => {
 });
 
 describe("foldedEvent", () => {
-  const resume = (seq: number, taskId = "t") =>
-    event({ type: "stateChanged", from: "waiting", to: "running" }, seq, taskId);
+  const resume = (seq: number, taskId = "t", to: "running" | "queued" = "running") =>
+    event({ type: "stateChanged", from: "waiting", to }, seq, taskId);
 
   it("is undefined with no activity", () => {
     expect(foldedEvent([])).toBeUndefined();
@@ -143,20 +146,45 @@ describe("foldedEvent", () => {
     expect(eventWords(folded!)).toBe('Chose "Merge"');
   });
 
-  it("shows the note receipt instead of the resume it caused", () => {
-    const noted = event({ type: "noteAcknowledged", cardId: "c" }, 3);
-    const folded = foldedEvent([noted, resume(4)]);
-    expect(folded).toBe(noted);
-    expect(eventWords(folded!)).toBe("Noted");
+  it("shows the decision receipt instead of the queued resume it caused", () => {
+    const answered = event(
+      { type: "decisionAnswered", cardId: "c", optionId: "merge", label: "Merge" },
+      7,
+    );
+    const folded = foldedEvent([answered, resume(8, "t", "queued")]);
+    expect(folded).toBe(answered);
+    expect(eventWords(folded!)).toBe('Chose "Merge"');
   });
 
-  it("shows a resume that no answer caused", () => {
-    const answered = event({ type: "noteAcknowledged", cardId: "c" }, 3, "other");
+  it("shows the expiry receipt instead of the resume it caused", () => {
+    const expired = event({ type: "decisionExpired", cardId: "c", reason: "withdrawn" }, 7);
+    const folded = foldedEvent([expired, resume(8)]);
+    expect(folded).toBe(expired);
+    expect(eventWords(folded!)).toBe("Card expired");
+  });
+
+  it("shows a resume that no resolution caused", () => {
+    const answered = event(
+      { type: "decisionAnswered", cardId: "c", optionId: "x", label: "X" },
+      3,
+      "other",
+    );
     const unrelated = resume(4);
     expect(foldedEvent([answered, unrelated])).toBe(unrelated);
     const late = resume(9);
-    expect(foldedEvent([event({ type: "noteAcknowledged", cardId: "c" }, 3), late])).toBe(late);
+    expect(
+      foldedEvent([
+        event({ type: "decisionAnswered", cardId: "c", optionId: "x", label: "X" }, 3),
+        late,
+      ]),
+    ).toBe(late);
     expect(foldedEvent([late])).toBe(late);
+  });
+
+  it("does not treat a note acknowledgement as a resume cause", () => {
+    const noted = event({ type: "noteAcknowledged", cardId: "c" }, 3);
+    const changed = resume(4);
+    expect(foldedEvent([noted, changed])).toBe(changed);
   });
 
   it("shows the newest event otherwise", () => {

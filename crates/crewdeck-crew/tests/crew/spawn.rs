@@ -3,7 +3,9 @@ use crate::support::{
     next_event, received_prompts, spawn_and_wait, wait_for_turn,
 };
 use crewdeck_crew::CrewEvent;
-use crewdeck_types::{InboxMessageBody, SessionState, TaskEventKind, TaskState};
+use crewdeck_types::{
+    CardShape, DecisionOption, InboxMessageBody, SessionState, TaskEventKind, TaskState,
+};
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
 
@@ -412,32 +414,58 @@ async fn concurrent_spawns_for_one_task_leave_one_live_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spawn_failure_closes_the_row_without_blocking_a_new_spawn() {
+async fn a_decision_answered_during_startup_cannot_leave_the_spawned_task_queued() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let card = fixture
+        .store
+        .writer()
+        .emit_card(
+            fixture.task.id,
+            "Pick",
+            "<p>?</p>",
+            CardShape::Decision {
+                options: vec![DecisionOption {
+                    id: "yes".to_owned(),
+                    label: "Yes".to_owned(),
+                    recommended: false,
+                }],
+                answer: None,
+                expired_at_ms: None,
+            },
+        )
+        .await
+        .expect("decision card");
+    assert_eq!(
+        crate::support::task_state(&fixture.store, fixture.task.id),
+        TaskState::Waiting
+    );
     let mut script = base_script(&json!([immediate_turn()]));
     script["initialize"]["sleepMs"] = json!(200);
     fixture.rewrite_script(&script);
     let supervisor = fixture.supervisor();
     let spawn = supervisor.spawn(fixture.spawn_request("open"));
-    let race = async {
+    let answer = async {
         fixture
             .wait_for_log(|lines| methods(lines).contains(&"initialize".to_owned()))
             .await;
         fixture
             .store
             .writer()
-            .transition_task(fixture.task.id, TaskState::Running, None)
+            .answer_decision(card.id, "yes", None)
             .await
-            .expect("move task to running");
+            .expect("answer decision");
+        assert_eq!(
+            crate::support::task_state(&fixture.store, fixture.task.id),
+            TaskState::Queued
+        );
     };
-    let (result, ()) = tokio::join!(spawn, race);
-    let error = result.expect_err("spawn should fail");
-    assert!(
-        matches!(
-            error,
-            crewdeck_crew::Error::Store(crewdeck_store::Error::InvalidTransition { .. })
-        ),
-        "{error}"
+    let (result, ()) = tokio::join!(spawn, answer);
+
+    let session = result.expect("spawn");
+    assert_eq!(session.state, SessionState::Active);
+    assert_eq!(
+        crate::support::task_state(&fixture.store, fixture.task.id),
+        TaskState::Running
     );
     let sessions = fixture
         .store
@@ -446,29 +474,7 @@ async fn a_spawn_failure_closes_the_row_without_blocking_a_new_spawn() {
         .sessions(fixture.task.id)
         .expect("sessions");
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].state, SessionState::Closed);
-    assert!(
-        fixture
-            .first_mate_messages()
-            .iter()
-            .all(|message| !matches!(message.body, InboxMessageBody::SessionDied { .. }))
-    );
-    assert!(
-        fixture
-            .store
-            .reader()
-            .expect("reader")
-            .open_sessions()
-            .expect("open sessions")
-            .is_empty()
-    );
-
-    let mut script = base_script(&json!([immediate_turn()]));
-    script["sessionNew"]["sessionId"] = json!("fake-session-two");
-    fixture.rewrite_script(&script);
-    let mut events = supervisor.subscribe();
-    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "again").await;
-    assert_eq!(session.state, SessionState::Active);
+    assert_eq!(sessions[0].state, SessionState::Active);
     fixture.stop(supervisor).await;
 }
 

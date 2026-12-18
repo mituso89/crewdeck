@@ -24,6 +24,8 @@ export function eventWords(event: TaskEvent): string {
       switch (kind.to) {
         case "running":
           return kind.from === "queued" ? "Started" : "Resumed";
+        case "queued":
+          return "Queued";
         case "waiting":
           return "Waiting on you";
         case "done":
@@ -101,11 +103,11 @@ function isAutoResume(event: TaskEvent, before: TaskEvent | undefined): boolean 
   return (
     kind.type === "stateChanged" &&
     kind.from === "waiting" &&
-    kind.to === "running" &&
+    (kind.to === "running" || kind.to === "queued") &&
     before !== undefined &&
     before.taskId === event.taskId &&
     before.seq === event.seq - 1 &&
-    (before.kind.type === "decisionAnswered" || before.kind.type === "noteAcknowledged")
+    (before.kind.type === "decisionAnswered" || before.kind.type === "decisionExpired")
   );
 }
 

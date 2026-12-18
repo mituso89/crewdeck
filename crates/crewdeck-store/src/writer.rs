@@ -836,7 +836,16 @@ impl Writer {
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         self.write(move |tx, now| {
-            queries::require_task(tx, new.task_id)?;
+            let task = queries::require_task(tx, new.task_id)?;
+            if matches!(
+                task.state,
+                TaskState::Done | TaskState::Failed | TaskState::Cancelled
+            ) {
+                return Err(Error::Invalid(format!(
+                    "task {} is already {}; it cannot start a new session",
+                    new.task_id, task.state
+                )));
+            }
             if let Some(existing) = tx
                 .query_row(
                     "SELECT id FROM agent_sessions WHERE task_id = ?1 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
@@ -883,6 +892,15 @@ impl Writer {
                 now,
                 TaskEventKind::SessionRecorded { session_id: session.id },
             )?;
+            if task.state == TaskState::Queued {
+                transition_task_in_tx(
+                    tx,
+                    new.task_id,
+                    TaskState::Running,
+                    Some("crew session started".to_owned()),
+                    now,
+                )?;
+            }
             Ok(session)
         })
         .await
