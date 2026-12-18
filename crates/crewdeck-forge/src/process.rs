@@ -1,0 +1,109 @@
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+
+const REPOSITORY_ENV: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+pub(crate) struct Executed {
+    pub(crate) command: String,
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+pub(crate) async fn execute(
+    program: &str,
+    dir: &Path,
+    args: &[OsString],
+    search_path: Option<&OsStr>,
+    disable_gh_prompts: bool,
+) -> std::io::Result<Executed> {
+    let command = display_command(program, args);
+    let mut process = match search_path {
+        Some(path) => {
+            let mut process = tokio::process::Command::new(resolve(program, path)?);
+            process.env("PATH", path);
+            process
+        }
+        None => tokio::process::Command::new(program),
+    };
+    for name in REPOSITORY_ENV {
+        process.env_remove(name);
+    }
+    process.env("GIT_TERMINAL_PROMPT", "0");
+    process.env("LC_ALL", "C");
+    if disable_gh_prompts {
+        process.env("GH_PROMPT_DISABLED", "1");
+    }
+    let output = process
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await?;
+    Ok(Executed {
+        command,
+        status: output.status,
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn resolve(program: &str, search_path: &OsStr) -> std::io::Result<PathBuf> {
+    let file = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(search_path)
+        .map(|dir| dir.join(&file))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{program} was not found on the search path"),
+            )
+        })
+}
+
+pub(crate) fn stdout_line(output: &Executed) -> crate::Result<String> {
+    let text = std::str::from_utf8(&output.stdout).map_err(|error| {
+        crate::Error::MalformedOutput(format!("command output was not UTF-8: {error}"))
+    })?;
+    let without_lf = text.strip_suffix('\n').unwrap_or(text);
+    Ok(without_lf
+        .strip_suffix('\r')
+        .unwrap_or(without_lf)
+        .to_owned())
+}
+
+pub(crate) fn display_command(program: &str, args: &[OsString]) -> String {
+    std::iter::once(program.to_owned())
+        .chain(args.iter().map(|arg| arg.to_string_lossy().into_owned()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+macro_rules! argv {
+    ($($arg:expr),* $(,)?) => {{
+        let mut args = Vec::<std::ffi::OsString>::new();
+        $(args.push(($arg).into());)*
+        args
+    }};
+}
+
+pub(crate) use argv;

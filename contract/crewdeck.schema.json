@@ -948,6 +948,162 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "pullRequestOpened"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "branch": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "url",
+            "head",
+            "number",
+            "branch"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMergeCardPosted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "url",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMerged"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "url",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMergeAccepted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "url",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMergeDropped"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "url",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMergeRefused"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "url": {
+              "type": "string"
+            },
+            "expectedHead": {
+              "type": "string"
+            },
+            "actualHead": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "url",
+            "expectedHead",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "sessionRecorded"
             },
             "sessionId": {

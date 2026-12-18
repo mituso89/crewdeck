@@ -19,6 +19,7 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
+| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI and merge cards pinned to the reviewed head |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-mate` | First mate seat: prompt, MCP tools, inbox wakes, and settle |
@@ -31,7 +32,8 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 
 Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
 SQLite is bundled, so the store crates need no extra system packages.
-`crewdeck-git`, `crewdeck-crew` and their tests need `git` on your `PATH`.
+`crewdeck-git`, `crewdeck-crew`, `crewdeck-forge` and their tests need `git` on your `PATH`.
+`crewdeck-forge` also needs the GitHub CLI (`gh`), signed in with `gh auth login`; its tests use a fake `gh` instead.
 The UI needs Node 24.
 
 On Linux the Tauri app needs the WebKitGTK development packages:

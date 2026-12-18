@@ -20,6 +20,8 @@ html { scrollbar-width: thin; scrollbar-color: rgba(150,180,255,.26) transparent
 body { font-family: "IBM Plex Sans", sans-serif; font-size: 14px; line-height: 1.55; color: #98a4bd; }
 p { margin: 0; overflow-wrap: anywhere; }
 .faint { color: #6f7b94; margin-top: 4px; }
+a { color: #7fdcff; text-decoration-color: rgba(127,220,255,.4); text-underline-offset: 2px; }
+code { font-size: 12.5px; color: #e9eef8; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 </style>
 </head>
 <body>${bodyHtml}</body>

@@ -15,6 +15,7 @@ Do not open Infinitary's source to write crewdeck code.
 - `crates/crewdeck-mcp`: loopback MCP tool server with per-session keys and card validation.
 - `crates/crewdeck-acp`: ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles, and a scripted fake ACP agent binary for tests.
 - `crates/crewdeck-git`: task git worktrees, ownership markers, local landing, discard, and kept refs through the system `git` CLI.
+- `crates/crewdeck-forge`: GitHub pull requests through the system `gh` CLI and merge cards pinned to the reviewed head.
 - `crates/crewdeck-inbox`: durable inbox service and the timer driver.
 - `crates/crewdeck-crew`: the crew supervisor: spawn, steer, interrupt, resume, permissions, and shutdown.
 - `crates/crewdeck-mate`: the first mate seat: prompt, MCP tools, inbox wakes, and settle.

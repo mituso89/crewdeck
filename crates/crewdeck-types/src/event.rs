@@ -43,6 +43,38 @@ pub enum TaskEventKind {
         card_id: CardId,
         reason: String,
     },
+    PullRequestOpened {
+        url: String,
+        head: String,
+        number: u64,
+        branch: String,
+    },
+    PullRequestMergeCardPosted {
+        card_id: CardId,
+        url: String,
+        head: String,
+    },
+    PullRequestMerged {
+        url: String,
+        head: String,
+    },
+    PullRequestMergeAccepted {
+        card_id: CardId,
+        url: String,
+        head: String,
+    },
+    PullRequestMergeDropped {
+        card_id: CardId,
+        url: String,
+        head: String,
+    },
+    PullRequestMergeRefused {
+        card_id: CardId,
+        url: String,
+        expected_head: String,
+        actual_head: Option<String>,
+        reason: String,
+    },
     SessionRecorded {
         session_id: AgentSessionId,
     },

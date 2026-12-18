@@ -172,6 +172,12 @@ export type TaskEventKind =
   | { type: "decisionAnswered"; cardId: CardId; optionId: string; label: string; note?: string | null }
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
+  | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string }
+  | { type: "pullRequestMerged"; url: string; head: string }
+  | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
+  | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }
+  | { type: "pullRequestMergeRefused"; cardId: CardId; url: string; expectedHead: string; actualHead?: string | null; reason: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null };

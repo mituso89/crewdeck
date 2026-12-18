@@ -5,7 +5,8 @@ use std::thread;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, ClaudeSignIn, Clock,
     DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    Project, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    Project, ProjectId, SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
+    TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -286,6 +287,7 @@ impl Writer {
             body_html.into(),
             shape,
             CardOrigin::App,
+            None,
         )
         .await
     }
@@ -303,6 +305,29 @@ impl Writer {
             body_html.into(),
             shape,
             CardOrigin::FirstMate,
+            None,
+        )
+        .await
+    }
+
+    pub async fn emit_pull_request_merge_card(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        url: impl Into<String>,
+        head: impl Into<String>,
+    ) -> Result<Card> {
+        let url = required("pull request URL", url.into())?;
+        let head = required("pull request head", head.into())?;
+        self.insert_task_card(
+            task_id,
+            title.into(),
+            body_html.into(),
+            shape,
+            CardOrigin::App,
+            Some((url, head)),
         )
         .await
     }
@@ -314,6 +339,7 @@ impl Writer {
         body_html: String,
         shape: CardShape,
         posted_by: CardOrigin,
+        merge_record: Option<(String, String)>,
     ) -> Result<Card> {
         let title = required("card title", title)?;
         let (kind, options) = validate_card_shape(&shape)?;
@@ -321,7 +347,7 @@ impl Writer {
         self.write_with_hook(
             move |tx, now| {
                 queries::require_task(tx, task_id)?;
-                insert_card(
+                let card = insert_card(
                     tx,
                     CardDraft {
                         id: CardId::new(),
@@ -334,12 +360,133 @@ impl Writer {
                         posted_by,
                     },
                     now,
-                )
+                )?;
+                if let Some((url, head)) = merge_record {
+                    queries::append_event(
+                        tx,
+                        task_id,
+                        now,
+                        TaskEventKind::PullRequestMergeCardPosted {
+                            card_id: card.id,
+                            url,
+                            head,
+                        },
+                    )?;
+                }
+                Ok(card)
             },
             move |_| {
                 cards_version.send_modify(|version| *version += 1);
             },
         )
+        .await
+    }
+
+    pub async fn record_pull_request_opened(
+        &self,
+        task_id: TaskId,
+        url: impl Into<String>,
+        head: impl Into<String>,
+        number: u64,
+        branch: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let url = required("pull request URL", url.into())?;
+        let head = required("pull request head", head.into())?;
+        let branch = required("pull request branch", branch.into())?;
+        if number == 0 {
+            return Err(Error::Invalid(
+                "pull request number must be positive".to_owned(),
+            ));
+        }
+        self.record_event(
+            task_id,
+            TaskEventKind::PullRequestOpened {
+                url,
+                head,
+                number,
+                branch,
+            },
+        )
+        .await
+    }
+
+    pub async fn record_pull_request_merged(
+        &self,
+        task_id: TaskId,
+        url: impl Into<String>,
+        head: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let url = required("pull request URL", url.into())?;
+        let head = required("pull request head", head.into())?;
+        self.record_event(task_id, TaskEventKind::PullRequestMerged { url, head })
+            .await
+    }
+
+    pub async fn record_pull_request_merge_accepted(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        url: impl Into<String>,
+        head: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let url = required("pull request URL", url.into())?;
+        let head = required("pull request head", head.into())?;
+        self.record_event(
+            task_id,
+            TaskEventKind::PullRequestMergeAccepted { card_id, url, head },
+        )
+        .await
+    }
+
+    pub async fn record_pull_request_merge_dropped(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        url: impl Into<String>,
+        head: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let url = required("pull request URL", url.into())?;
+        let head = required("pull request head", head.into())?;
+        self.record_event(
+            task_id,
+            TaskEventKind::PullRequestMergeDropped { card_id, url, head },
+        )
+        .await
+    }
+
+    pub async fn record_pull_request_merge_refused(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        url: impl Into<String>,
+        expected_head: impl Into<String>,
+        actual_head: Option<String>,
+        reason: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let url = required("pull request URL", url.into())?;
+        let expected_head = required("expected pull request head", expected_head.into())?;
+        if let Some(actual) = &actual_head {
+            check_required("actual pull request head", actual)?;
+        }
+        let reason = required("merge refusal reason", reason.into())?;
+        self.record_event(
+            task_id,
+            TaskEventKind::PullRequestMergeRefused {
+                card_id,
+                url,
+                expected_head,
+                actual_head,
+                reason,
+            },
+        )
+        .await
+    }
+
+    async fn record_event(&self, task_id: TaskId, kind: TaskEventKind) -> Result<TaskEvent> {
+        self.write(move |tx, now| {
+            queries::require_task(tx, task_id)?;
+            queries::append_event(tx, task_id, now, kind)
+        })
         .await
     }
 

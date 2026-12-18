@@ -63,6 +63,38 @@ describe("eventWords", () => {
     expect(
       eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "active", to: "closed" })),
     ).toBe("Agent left");
+    expect(
+      eventWords(
+        event({ type: "pullRequestOpened", url: "u", head: "h", number: 1, branch: "b" }),
+      ),
+    ).toBe("Pull request opened");
+    expect(
+      eventWords(event({ type: "pullRequestMergeCardPosted", cardId: "c", url: "u", head: "h" })),
+    ).toBe("Merge question sent");
+    expect(eventWords(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe(
+      "Pull request merged",
+    );
+    expect(eventWords(
+        event({ type: "pullRequestMergeAccepted", cardId: "c", url: "u", head: "h" }),
+      ),
+    ).toBe("Merge accepted");
+    expect(
+      eventWords(
+        event({ type: "pullRequestMergeDropped", cardId: "c", url: "u", head: "h" }),
+      ),
+    ).toBe("Merge dropped");
+    expect(
+      eventWords(
+        event({
+          type: "pullRequestMergeRefused",
+          cardId: "c",
+          url: "u",
+          expectedHead: "h",
+          actualHead: "n",
+          reason: "moved",
+        }),
+      ),
+    ).toBe("Merge refused");
   });
 });
 
@@ -75,6 +107,10 @@ describe("eventDot", () => {
     expect(eventDot(event({ type: "created", title: "x" }))).toBe("idle");
     expect(eventDot(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("accent");
     expect(eventDot(event({ type: "cardEmitted", cardId: "c" }))).toBe("hot");
+    expect(eventDot(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe("accent");
+    expect(
+      eventDot(event({ type: "pullRequestMergeAccepted", cardId: "c", url: "u", head: "h" })),
+    ).toBe("accent");
   });
 });
 

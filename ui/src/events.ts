@@ -43,6 +43,18 @@ export function eventWords(event: TaskEvent): string {
       return "Noted";
     case "decisionExpired":
       return "Card expired";
+    case "pullRequestOpened":
+      return "Pull request opened";
+    case "pullRequestMergeCardPosted":
+      return "Merge question sent";
+    case "pullRequestMerged":
+      return "Pull request merged";
+    case "pullRequestMergeAccepted":
+      return "Merge accepted";
+    case "pullRequestMergeRefused":
+      return "Merge refused";
+    case "pullRequestMergeDropped":
+      return "Merge dropped";
     case "sessionRecorded":
       return "Agent joined";
     case "sessionSettingsChanged":
@@ -69,7 +81,9 @@ export function eventDot(event: TaskEvent): EventDot {
   if (
     (kind.type === "stateChanged" && (kind.to === "running" || kind.to === "done")) ||
     kind.type === "decisionAnswered" ||
-    kind.type === "noteAcknowledged"
+    kind.type === "noteAcknowledged" ||
+    kind.type === "pullRequestMerged" ||
+    kind.type === "pullRequestMergeAccepted"
   ) {
     return "accent";
   }
