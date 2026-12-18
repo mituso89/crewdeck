@@ -56,17 +56,6 @@ pub(crate) async fn execute_with_env(
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Executed> {
-    execute_with_input(dir, args, environment, None).await
-}
-
-pub(crate) async fn execute_with_input(
-    dir: &Path,
-    args: Vec<OsString>,
-    environment: &[(&str, &std::ffi::OsStr)],
-    input: Option<&[u8]>,
-) -> Result<Executed> {
-    use tokio::io::AsyncWriteExt;
-
     let command = display_command(&args);
     let mut git = tokio::process::Command::new("git");
     for name in REPOSITORY_ENV {
@@ -78,47 +67,20 @@ pub(crate) async fn execute_with_input(
     git.current_dir(dir)
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = git.spawn().map_err(|source| Error::Process {
+    let child = git.spawn().map_err(|source| Error::Process {
         command: command.clone(),
         source,
     })?;
-    let output = if let Some(input) = input {
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| Error::MalformedOutput("git stdin was not piped".to_owned()))?;
-        let writing = async move {
-            let mut stdin = stdin;
-            let result = stdin.write_all(input).await;
-            drop(stdin);
-            result
-        };
-        let (written, waited) = tokio::join!(writing, child.wait_with_output());
-        let output = waited.map_err(|source| Error::Process {
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|source| Error::Process {
             command: command.clone(),
             source,
         })?;
-        written.map_err(|source| Error::Process {
-            command: command.clone(),
-            source,
-        })?;
-        output
-    } else {
-        child
-            .wait_with_output()
-            .await
-            .map_err(|source| Error::Process {
-                command: command.clone(),
-                source,
-            })?
-    };
     Ok(Executed {
         command,
         status: output.status,

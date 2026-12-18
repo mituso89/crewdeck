@@ -90,7 +90,9 @@ export function eventDot(event: TaskEvent): EventDot {
   if (
     (kind.type === "stateChanged" && kind.to === "waiting") ||
     (kind.type === "statusReported" && kind.state === "waiting") ||
-    kind.type === "cardEmitted"
+    kind.type === "cardEmitted" ||
+    kind.type === "pullRequestMergeCardPosted" ||
+    kind.type === "localMergeCardPosted"
   ) {
     return "hot";
   }

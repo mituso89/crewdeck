@@ -1,7 +1,7 @@
 mod error;
 mod process;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 
@@ -311,16 +311,8 @@ impl Git {
         let artifacts = self
             .verify_cleanup_ownership(worktree, Some(&worktree.base))
             .await?;
-        let actual = self
-            .cleanup_head(worktree, artifacts)
-            .await?
-            .unwrap_or_else(|| head.to_owned());
-        if actual != head {
-            return Err(Error::HeadMoved {
-                expected: head.to_owned(),
-                actual,
-            });
-        }
+        self.verify_pinned_cleanup_head(worktree, artifacts, head)
+            .await?;
         self.discard_verified(worktree, head, uncommitted, artifacts)
             .await
     }
@@ -360,16 +352,8 @@ impl Git {
             base,
         };
         let artifacts = self.verify_cleanup_ownership(&worktree, None).await?;
-        let actual = self
-            .cleanup_head(&worktree, artifacts)
-            .await?
-            .unwrap_or_else(|| head.to_owned());
-        if actual != head {
-            return Err(Error::HeadMoved {
-                expected: head.to_owned(),
-                actual,
-            });
-        }
+        self.verify_pinned_cleanup_head(&worktree, artifacts, head)
+            .await?;
         Ok((worktree, artifacts))
     }
 
@@ -388,6 +372,37 @@ impl Git {
             ));
         }
         Ok(None)
+    }
+
+    async fn verify_pinned_cleanup_head(
+        &self,
+        worktree: &TaskWorktree,
+        artifacts: TaskArtifacts,
+        head: &str,
+    ) -> Result<()> {
+        let actual = self
+            .cleanup_head(worktree, artifacts)
+            .await?
+            .unwrap_or_else(|| head.to_owned());
+        if actual == head {
+            return Ok(());
+        }
+        if !artifacts.worktree_exists {
+            let kept = Self::kept_ref(worktree.task_id);
+            if let Some(kept_head) = self.commit_of(&kept).await?
+                && self.is_ancestor(&self.repo, head, &kept_head).await?
+            {
+                return Err(Error::PartialCleanupHeadMoved {
+                    expected: head.to_owned(),
+                    actual,
+                    kept,
+                });
+            }
+        }
+        Err(Error::HeadMoved {
+            expected: head.to_owned(),
+            actual,
+        })
     }
 
     async fn discard_verified(
@@ -763,35 +778,29 @@ impl Git {
     async fn ignored_existing_paths(
         &self,
         checkout: &Path,
-        paths: &[String],
+        incoming: &[String],
     ) -> Result<Vec<String>> {
-        if paths.is_empty() {
+        if incoming.is_empty() {
             return Ok(Vec::new());
         }
-        let mut input = Vec::new();
-        for path in paths {
-            input.extend_from_slice(path.as_bytes());
-            input.push(0);
-        }
-        let output = process::execute_with_input(
+        let output = process::run(
             checkout,
-            argv!["check-ignore", "-z", "--stdin"],
-            &[],
-            Some(&input),
+            argv![
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+            ],
         )
         .await?;
-        if output.status.code() == Some(1) {
-            return Ok(Vec::new());
-        }
-        if !output.status.success() {
-            return Err(output.failure());
-        }
+        let incoming = incoming.iter().map(String::as_str).collect::<HashSet<_>>();
         Ok(output
             .stdout
             .split(|byte| *byte == 0)
             .filter(|field| !field.is_empty())
             .map(|field| String::from_utf8_lossy(field).into_owned())
-            .filter(|path| std::fs::symlink_metadata(checkout.join(path)).is_ok())
+            .filter(|path| replaces_path(&incoming, path))
             .collect())
     }
 
@@ -1136,6 +1145,20 @@ async fn commit_tree(dir: &Path, tree: String, parents: &[&str], message: &str) 
     args.push(message.into());
     args.push(tree.into());
     stdout_line(process::run(dir, args).await?)
+}
+
+fn replaces_path(incoming: &HashSet<&str>, ignored: &str) -> bool {
+    if incoming.contains(ignored) {
+        return true;
+    }
+    let mut path = ignored;
+    while let Some((parent, _)) = path.rsplit_once('/') {
+        if incoming.contains(parent) {
+            return true;
+        }
+        path = parent;
+    }
+    false
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

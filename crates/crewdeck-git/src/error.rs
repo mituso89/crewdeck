@@ -56,6 +56,14 @@ pub enum Error {
     #[error("task branch head moved before landing: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
     #[error(
+        "the task worktree was already removed; the task branch now points at {actual} instead of the reviewed commit {expected} and was left untouched; the reviewed head is recoverable from `{kept}`"
+    )]
+    PartialCleanupHeadMoved {
+        expected: String,
+        actual: String,
+        kept: String,
+    },
+    #[error(
         "the task worktree is gone but cleanup did not finish; the work is kept at `{kept}`: {source}"
     )]
     CleanupIncomplete {

@@ -1204,6 +1204,129 @@ async fn a_partially_cleaned_discard_is_retried_without_a_false_refusal() {
 }
 
 #[tokio::test]
+async fn a_partially_cleaned_discard_with_a_moved_branch_refuses_accurately() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"finish the answered discard"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = committed ] || exit 0\n\
+             grep -q ' refs/crewdeck/kept/{task}$' || exit 0\n\
+             late=$(git commit-tree -p {head} -m late {head}^{{tree}})\n\
+             git update-ref refs/heads/{branch} \"$late\" {head}\n",
+            task = started.task.id,
+            head = started.head,
+            branch = started.branch,
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    answer(fixture, &started.card, "discard").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        },
+        "the moved-branch refusal",
+    )
+    .await;
+
+    let late = git_output(
+        &repo,
+        &["rev-parse", &format!("refs/heads/{}", started.branch)],
+    );
+    assert_ne!(late, started.head);
+    assert!(!worktree.exists());
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    let refusal = events(fixture, started.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused {
+                expected_head,
+                actual_head,
+                reason,
+                ..
+            } => Some((expected_head, actual_head, reason)),
+            _ => None,
+        })
+        .expect("refusal event");
+    assert_eq!(refusal.0, started.head);
+    assert_eq!(refusal.1.as_deref(), Some(late.as_str()));
+    assert!(
+        refusal.2.contains("the task worktree was already removed"),
+        "{}",
+        refusal.2
+    );
+    assert!(
+        refusal.2.contains(&format!("now points at {late}")),
+        "{}",
+        refusal.2
+    );
+    assert!(refusal.2.contains("was left untouched"), "{}", refusal.2);
+    assert!(
+        refusal.2.contains(&kept_ref(started.task.id)),
+        "{}",
+        refusal.2
+    );
+    let note = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.title == format!("Could not merge {}", started.task.title))
+        .expect("refusal note");
+    assert!(
+        note.body_html
+            .contains("the task worktree was already removed"),
+        "{}",
+        note.body_html
+    );
+    assert!(
+        note.body_html
+            .contains("branch and its current commits were left untouched"),
+        "{}",
+        note.body_html
+    );
+    assert!(
+        !note.body_html.contains("Nothing was merged or deleted"),
+        "{}",
+        note.body_html
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn a_redelivered_land_after_partial_cleanup_removes_the_remaining_branch() {
     let started = start_merge_card().await;
     let fixture = &started.fixture;

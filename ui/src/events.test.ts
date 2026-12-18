@@ -152,6 +152,12 @@ describe("eventDot", () => {
     ).toBe("idle");
     expect(eventDot(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("accent");
     expect(eventDot(event({ type: "cardEmitted", cardId: "c" }))).toBe("hot");
+    expect(
+      eventDot(event({ type: "pullRequestMergeCardPosted", cardId: "c", url: "u", head: "h" })),
+    ).toBe("hot");
+    expect(
+      eventDot(event({ type: "localMergeCardPosted", cardId: "c", branch: "b", base: "main", head: "h" })),
+    ).toBe("hot");
     expect(eventDot(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe("accent");
     expect(
       eventDot(event({ type: "pullRequestMergeAccepted", cardId: "c", url: "u", head: "h" })),

@@ -43,6 +43,12 @@ pub(crate) enum LocalMergeAnswer {
     Refused,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusalAftermath {
+    Unchanged,
+    WorktreeAlreadyRemoved,
+}
+
 struct LocalState {
     task: Task,
     project: Project,
@@ -297,13 +303,32 @@ where
                 let (worktree, inspection) = match prepared {
                     Ok(prepared) => prepared,
                     Err((reason, actual_head)) => {
-                        return self.refuse(&state, card, record, actual_head, reason).await;
+                        return self
+                            .refuse(
+                                &state,
+                                card,
+                                record,
+                                actual_head,
+                                reason,
+                                RefusalAftermath::Unchanged,
+                            )
+                            .await;
                     }
                 };
                 if let Err(error) = git.land_at(&worktree, &record.head).await {
                     let reason = error_chain(&error);
+                    let actual_head = moved_actual_head(&error)
+                        .map(str::to_owned)
+                        .unwrap_or(inspection.head);
                     return self
-                        .refuse(&state, card, record, Some(inspection.head), reason)
+                        .refuse(
+                            &state,
+                            card,
+                            record,
+                            Some(actual_head),
+                            reason,
+                            RefusalAftermath::Unchanged,
+                        )
                         .await;
                 }
             }
@@ -348,19 +373,31 @@ where
             let git = self.git(&state.project);
             if let Err(error) = git.validate_discard(state.task.id, &record.head).await {
                 let reason = error_chain(&error);
-                let actual_head = if let crewdeck_git::Error::HeadMoved { actual, .. } = &error {
-                    Some(actual.clone())
-                } else {
-                    None
-                };
-                return self.refuse(&state, card, record, actual_head, reason).await;
+                let actual_head = moved_actual_head(&error).map(str::to_owned);
+                return self
+                    .refuse(
+                        &state,
+                        card,
+                        record,
+                        actual_head,
+                        reason,
+                        refusal_aftermath(&error),
+                    )
+                    .await;
             }
             if let Err(error) = self.close_crew(&state.sessions).await {
                 let reason = match error {
                     MateToolError::Refused(reason) | MateToolError::Internal(reason) => reason,
                 };
                 return self
-                    .refuse(&state, card, record, Some(record.head.clone()), reason)
+                    .refuse(
+                        &state,
+                        card,
+                        record,
+                        Some(record.head.clone()),
+                        reason,
+                        RefusalAftermath::Unchanged,
+                    )
                     .await;
             }
             let report = match git
@@ -373,13 +410,17 @@ where
                     if matches!(error, crewdeck_git::Error::CleanupIncomplete { .. }) {
                         return Err(MateToolError::Internal(reason));
                     }
-                    let actual_head = if let crewdeck_git::Error::HeadMoved { actual, .. } = &error
-                    {
-                        Some(actual.clone())
-                    } else {
-                        None
-                    };
-                    return self.refuse(&state, card, record, actual_head, reason).await;
+                    let actual_head = moved_actual_head(&error).map(str::to_owned);
+                    return self
+                        .refuse(
+                            &state,
+                            card,
+                            record,
+                            actual_head,
+                            reason,
+                            refusal_aftermath(&error),
+                        )
+                        .await;
                 }
             };
             let kept_ref = report.kept.reference;
@@ -439,6 +480,7 @@ where
         record: &LocalMergeCard,
         actual_head: Option<String>,
         reason: String,
+        aftermath: RefusalAftermath,
     ) -> Result<LocalMergeAnswer, MateToolError> {
         self.store
             .writer()
@@ -451,10 +493,15 @@ where
             )
             .await
             .map_err(map_store_error)?;
-        let body = format!(
-            "<p>{}</p><p>Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone. The first mate was told and will ask again once the branch is ready.</p>",
-            escape_html(&reason)
-        );
+        let state_detail = match aftermath {
+            RefusalAftermath::Unchanged => {
+                "Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone. The first mate was told and will ask again once the branch is ready."
+            }
+            RefusalAftermath::WorktreeAlreadyRemoved => {
+                "The task stays waiting. The first mate was told that the branch and its current commits were left untouched."
+            }
+        };
+        let body = format!("<p>{}</p><p>{state_detail}</p>", escape_html(&reason));
         self.store
             .writer()
             .emit_card_without_resume(
@@ -490,7 +537,7 @@ where
 
     async fn settle_discard(&self, task_id: TaskId, kept_ref: &str) -> Result<(), MateToolError> {
         let body = format!(
-            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work, including any uncommitted changes, from kept ref <code>{}</code>.</p>",
+            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files; ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)
@@ -618,6 +665,22 @@ where
             project.repo_path.clone(),
             self.crew.worktrees_dir().to_path_buf(),
         )
+    }
+}
+
+fn moved_actual_head(error: &crewdeck_git::Error) -> Option<&str> {
+    match error {
+        crewdeck_git::Error::HeadMoved { actual, .. }
+        | crewdeck_git::Error::PartialCleanupHeadMoved { actual, .. } => Some(actual),
+        _ => None,
+    }
+}
+
+fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {
+    if matches!(error, crewdeck_git::Error::PartialCleanupHeadMoved { .. }) {
+        RefusalAftermath::WorktreeAlreadyRemoved
+    } else {
+        RefusalAftermath::Unchanged
     }
 }
 
@@ -779,7 +842,7 @@ fn merge_card_body(
     }
     let short_head = head.chars().take(SHORT_HEAD_CHARS).collect::<String>();
     format!(
-        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine. Discarding removes the task branch and worktree. Either way the work stays recoverable from a kept ref.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
+        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine. Discarding removes the task branch and worktree. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files, while ignored files are removed with the worktree.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
         escape_html(base),
         commit_count,
         plural(commit_count, "commit", "commits"),

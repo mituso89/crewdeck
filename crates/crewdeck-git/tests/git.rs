@@ -1323,6 +1323,46 @@ async fn land_refuses_to_replace_an_ignored_target_file() {
 }
 
 #[tokio::test]
+async fn land_refuses_when_a_directory_typechange_would_remove_an_ignored_file() {
+    let fixture = Fixture::new();
+    fixture.commit_file(
+        &fixture.repo,
+        ".gitignore",
+        "a/unrelated\n",
+        "ignore generated files",
+    );
+    fixture.commit_file(&fixture.repo, "a/b", "base\n", "add nested base file");
+    let base_before = fixture.head();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(&worktree.path, &argv!["rm", "-q", "a/b"]);
+    let task_directory = worktree.path.join("a");
+    if task_directory.exists() {
+        fs::remove_dir(&task_directory).unwrap();
+    }
+    write_file(&worktree.path, "a", "from task\n");
+    fixture.commit_all(&worktree.path, "replace the directory with a file");
+    fs::write(fixture.repo.join("a/unrelated"), "local ignored work\n").unwrap();
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+
+    match error {
+        Error::BaseCheckoutIgnored { base, files, .. } => {
+            assert_eq!(base, "main");
+            assert_eq!(files, vec!["a/unrelated".to_owned()]);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(fixture.head(), base_before);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("a/unrelated")).unwrap(),
+        "local ignored work\n"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
 async fn a_failed_discard_preserves_the_worktree_index() {
     let fixture = Fixture::new();
     let task = TaskId::new();
