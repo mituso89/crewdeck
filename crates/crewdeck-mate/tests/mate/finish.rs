@@ -461,9 +461,8 @@ async fn a_landed_task_keeps_its_ref_and_the_first_mate_can_finish_after_cleanup
     stop_started(started).await;
 }
 
-#[tokio::test]
-async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
-    let started = start_merge_card_with(&json!([
+async fn start_settle_race() -> StartedMerge {
+    start_merge_card_with(&json!([
         create_spawn_turn(),
         settle_turn(),
         {
@@ -481,21 +480,30 @@ async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
         immediate_turn(),
         immediate_turn()
     ]))
-    .await;
-    let fixture = &started.fixture;
-    let repo = fixture.dir.path().join("repo");
-    let worktree = session_worktree(&started);
+    .await
+}
 
+async fn answer_while_the_first_mate_settles(started: &StartedMerge, choice: &str) -> Value {
+    let fixture = &started.fixture;
     fixture.post_user("finish the hello task").await;
     fixture
         .wait_for_mate_log(|lines| received_prompts(lines).len() >= 3)
         .await;
-    answer(fixture, &started.card, "land").await;
+    answer(fixture, &started.card, choice).await;
     let lines = fixture
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
+    mcp_results(&lines, "settle_task")[1]["result"].clone()
+}
 
-    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+#[tokio::test]
+async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+
+    let settled = &answer_while_the_first_mate_settles(&started, "land").await;
     assert_ne!(settled["isError"], true, "{settled}");
     assert_eq!(
         settled["structuredContent"]["finishedByLocalMerge"], true,
@@ -521,6 +529,80 @@ async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
         .filter(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
         .count();
     assert_eq!(merged, 1);
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_a_dirty_task_while_a_discard_answer_waits_keeps_the_uncommitted_work() {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    std::fs::write(worktree.join("scratch.txt"), "not committed\n").unwrap();
+
+    let settled = &answer_while_the_first_mate_settles(&started, "discard").await;
+
+    assert_ne!(settled["isError"], true, "{settled}");
+    assert_eq!(
+        settled["structuredContent"]["finishedByLocalMerge"], true,
+        "{settled}"
+    );
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Done);
+    let kept = kept_ref(started.task.id);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &format!("{kept}^")]),
+        started.head
+    );
+    assert_eq!(
+        git_output(&repo, &["show", &format!("{kept}:scratch.txt")]),
+        "not committed"
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert!(!worktree.exists());
+    fixture.wait_for_first_mate_empty().await;
+    let discarded = events(fixture, started.task.id)
+        .iter()
+        .filter(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+        .count();
+    assert_eq!(discarded, 1);
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearly() {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    std::fs::write(worktree.join("scratch.txt"), "not committed\n").unwrap();
+
+    let settled = &answer_while_the_first_mate_settles(&started, "land").await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("could not do it"), "{text}");
+    assert!(text.contains("uncommitted changes"), "{text}");
+    assert!(text.contains("scratch.txt"), "{text}");
+    let refusals = events(fixture, started.task.id)
+        .iter()
+        .filter(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        .count();
+    assert_eq!(refusals, 1);
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("scratch.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert!(!ref_exists(&repo, &kept_ref(started.task.id)));
 
     stop_started(started).await;
 }

@@ -101,6 +101,9 @@ where
             .inspect(&worktree)
             .await
             .map_err(|error| map_git_error(&error))?;
+        if let Some(card_id) = answered_without_outcome(&state, &inspection.head) {
+            return self.finish_answered(task_id, card_id).await;
+        }
         if !inspection.dirty_files.is_empty() {
             return Ok(PrepareLocalMerge::DirtyWorktree {
                 files: inspection.dirty_files,
@@ -151,21 +154,6 @@ where
                 card,
                 posted: false,
             });
-        }
-
-        if let Some(card_id) = records.iter().rev().find_map(|record| {
-            state
-                .cards
-                .iter()
-                .find(|card| card.id == record.card_id)
-                .filter(|card| {
-                    record.head == inspection.head
-                        && matches!(decision_answer(card), Some(LAND_OPTION | DISCARD_OPTION))
-                        && !has_local_outcome(&state.events, record.card_id)
-                })
-                .map(|card| card.id)
-        }) {
-            return self.finish_answered(task_id, card_id).await;
         }
 
         let summary = git
@@ -698,6 +686,20 @@ fn has_local_merged(events: &[TaskEvent], card_id: CardId) -> bool {
 
 fn has_local_refusal(events: &[TaskEvent], card_id: CardId) -> bool {
     local_refusal_reason(events, card_id).is_some()
+}
+
+fn answered_without_outcome(state: &LocalState, head: &str) -> Option<CardId> {
+    local_merge_cards(&state.events)
+        .into_iter()
+        .rev()
+        .filter(|record| record.head == head && !has_local_outcome(&state.events, record.card_id))
+        .find(|record| {
+            state.cards.iter().any(|card| {
+                card.id == record.card_id
+                    && matches!(decision_answer(card), Some(LAND_OPTION | DISCARD_OPTION))
+            })
+        })
+        .map(|record| record.card_id)
 }
 
 fn local_refusal_reason(events: &[TaskEvent], card_id: CardId) -> Option<String> {
