@@ -37,6 +37,12 @@ tokio-util = "0.7.20"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 uuid = { version = "1.29.1", features = ["v7", "serde"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
