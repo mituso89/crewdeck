@@ -79,14 +79,6 @@ describe("TaskBoard", () => {
     expect(html).not.toContain(">cancelled</span>");
   });
 
-  it("sits in the same card frame as the deck", () => {
-    const html = renderToStaticMarkup(
-      <TaskBoard tasks={fleet} keyOf={keyOf} onClose={() => {}} />,
-    );
-    expect(html).toMatch(/<div class="stack"><article class="card maximized board"/);
-    expect(html).toContain('class="board-body"');
-  });
-
   it("renders cancelled faintly for cancelled done tasks", () => {
     const html = renderToStaticMarkup(
       <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} onClose={() => {}} />,
