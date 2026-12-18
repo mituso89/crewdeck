@@ -461,6 +461,7 @@ where
             WaitOutcome::Message(Ok(message)) => message,
         };
 
+        let mut local_merge_failure = None;
         if let InboxMessageBody::DecisionAnswered { card_id, .. } = &message.body {
             match backend.answer_local_merge(*card_id).await {
                 Ok(LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused) => {}
@@ -470,16 +471,10 @@ where
                     }
                     continue;
                 }
-                Err(error) => {
-                    let reason = match error {
-                        crewdeck_mcp::MateToolError::Refused(reason)
-                        | crewdeck_mcp::MateToolError::Internal(reason) => reason,
-                    };
-                    if let Err(error) = report_unhandled(&store, &message, &reason).await {
-                        return Some(fatal_stop(running, &mcp, &events, error).await);
-                    }
-                    continue;
-                }
+                Err(
+                    crewdeck_mcp::MateToolError::Refused(reason)
+                    | crewdeck_mcp::MateToolError::Internal(reason),
+                ) => local_merge_failure = Some(reason),
             }
         }
 
@@ -498,6 +493,7 @@ where
                 return Some(fatal_stop(running, &mcp, &events, error).await);
             }
         };
+        context.local_merge_failure = local_merge_failure;
         if let Some(entry) = pending
             .as_ref()
             .filter(|entry| entry.message.id == message.id)
@@ -826,6 +822,7 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
             task,
             card,
             local_merge_refusal,
+            local_merge_failure: None,
             prior_tasks,
             earlier_actions: Vec::new(),
         })

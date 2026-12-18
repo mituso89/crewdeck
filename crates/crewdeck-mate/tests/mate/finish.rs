@@ -371,7 +371,28 @@ async fn a_landed_task_keeps_its_ref_even_when_cleanup_after_the_merge_fails() {
         "the merge to be recorded",
     )
     .await;
+    let marker = format!("({})", started.task.id);
+    let lines = fixture
+        .wait_for_mate_log(move |lines| {
+            received_prompts(lines).iter().any(|prompt| {
+                prompt.contains("crewdeck could not finish it") && prompt.contains(&marker)
+            })
+        })
+        .await;
+    let prompt = received_prompts(&lines)
+        .into_iter()
+        .find(|prompt| prompt.contains("crewdeck could not finish it"))
+        .expect("failure prompt");
+    assert!(prompt.contains("Chosen option: Land (land)"), "{prompt}");
+    assert!(prompt.contains("uncommitted changes"), "{prompt}");
     fixture.wait_for_first_mate_empty().await;
+    assert!(
+        cards(fixture, started.task.id)
+            .iter()
+            .all(|card| card.title != crewdeck_mate::UNHANDLED_CARD_TITLE),
+        "{:?}",
+        cards(fixture, started.task.id)
+    );
 
     assert!(stray.is_file());
     assert_eq!(

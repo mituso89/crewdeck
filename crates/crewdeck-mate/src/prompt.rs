@@ -8,6 +8,7 @@ pub(crate) struct RenderContext {
     pub(crate) task: Option<Task>,
     pub(crate) card: Option<Card>,
     pub(crate) local_merge_refusal: Option<String>,
+    pub(crate) local_merge_failure: Option<String>,
     pub(crate) prior_tasks: Vec<Task>,
     pub(crate) earlier_actions: Vec<TurnAction>,
 }
@@ -114,12 +115,16 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 .as_ref()
                 .map(|card| card.title.as_str())
                 .unwrap_or("unknown card");
-            let mut text = match &context.local_merge_refusal {
-                Some(reason) => format!(
+            let mut text = match (&context.local_merge_failure, &context.local_merge_refusal) {
+                (Some(error), _) => format!(
+                    "The user answered the local merge card on this task, but crewdeck could not finish it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nError: {error}\nPart of the choice may already be done: the target branch may already hold the work, or the task worktree may already be gone. Use read_state to check the task's events.\nFix what blocked it, for example use recover_crewmate and have the crewmate commit or remove leftover files in its worktree, then call settle_task with outcome done to clean up and finish the task.\nIf it is something only the user can fix, tell the user with post_card.",
+                    task_context(context)
+                ),
+                (None, Some(reason)) => format!(
                     "The user answered the local merge card on this task, but crewdeck could not do it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nReason: {reason}\nNothing was merged or deleted, and the task is still waiting with its worktree and branch.\nIf the target branch moved or the task branch is not a fast-forward of it, use steer_crewmate (or recover_crewmate if the crewmate stopped) to have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again to post a fresh merge card.\nIf the task branch moved after the card was posted, call settle_task with outcome done again to post a fresh merge card for the new head.\nIf something outside the task blocks it, such as uncommitted changes in the target checkout, tell the user with post_card.",
                     task_context(context)
                 ),
-                None => format!(
+                (None, None) => format!(
                     "The user answered a decision card on this task.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nIf a crewmate asked this question, pass the answer on with steer_crewmate.",
                     task_context(context)
                 ),
@@ -250,6 +255,7 @@ mod tests {
             task: None,
             card: None,
             local_merge_refusal: None,
+            local_merge_failure: None,
             prior_tasks: Vec::new(),
             earlier_actions: Vec::new(),
         }
