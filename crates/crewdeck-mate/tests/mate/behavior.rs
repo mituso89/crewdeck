@@ -508,6 +508,66 @@ async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_settles_a_task_with_an_open_crew_decision_as_done_and_expires_it() {
+    let ask_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "title":"Also add docs?",
+                "bodyHtml":"<p>Optional follow-up.</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"yes","label":"Yes"},
+                    {"id":"no","label":"No"}
+                ]}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([ask_turn]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    assert_ne!(
+        mcp_results(&lines, "settle_task")[0]["result"]["isError"],
+        true
+    );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(
+        state_changes(&fixture, task.id),
+        vec![
+            (TaskState::Queued, TaskState::Running),
+            (TaskState::Running, TaskState::Waiting),
+            (TaskState::Waiting, TaskState::Running),
+            (TaskState::Running, TaskState::Done),
+        ]
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .open_decisions(task.id)
+            .expect("open decisions")
+            .is_empty()
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_answer() {
     let fixture = Fixture::new(
         &json!([

@@ -8,7 +8,7 @@ use std::thread;
 use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPoster, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
+    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -534,7 +534,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
     );
 
     writer
-        .set_session_state(first.id, crewdeck_types::SessionState::Dead, None)
+        .set_session_state(first.id, SessionState::Dead, None)
         .await
         .unwrap();
     let after_death = writer
@@ -1643,7 +1643,7 @@ async fn migration_from_version_two_defaults_existing_sessions_to_active() {
         .session("00000000-0000-7000-8000-000000000003".parse().unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(session.state, crewdeck_types::SessionState::Active);
+    assert_eq!(session.state, SessionState::Active);
     assert_eq!(session.worktree_path, None);
     assert_eq!(reader.open_sessions().unwrap().len(), 1);
     store.close().await;
@@ -1656,7 +1656,7 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     let writer = fixture.store.writer();
     let session = recorded_session(&fixture, &task).await;
     let same = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Active, None)
+        .set_session_state(session.id, SessionState::Active, None)
         .await
         .unwrap();
     assert_eq!(same, session);
@@ -1665,12 +1665,12 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     let dead = writer
         .set_session_state(
             session.id,
-            crewdeck_types::SessionState::Dead,
+            SessionState::Dead,
             Some("process exited".to_owned()),
         )
         .await
         .unwrap();
-    assert_eq!(dead.state, crewdeck_types::SessionState::Dead);
+    assert_eq!(dead.state, SessionState::Dead);
     let reader = fixture.store.reader().unwrap();
     let events = reader.events(task.id).unwrap();
     assert_eq!(events.len(), before_events.len() + 1);
@@ -1678,8 +1678,8 @@ async fn session_state_transitions_write_events_and_dead_messages() {
         events.last().unwrap().kind,
         TaskEventKind::SessionStateChanged {
             session_id: session.id,
-            from: crewdeck_types::SessionState::Active,
-            to: crewdeck_types::SessionState::Dead,
+            from: SessionState::Active,
+            to: SessionState::Dead,
             reason: Some("process exited".to_owned()),
         }
     );
@@ -1696,22 +1696,18 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     );
 
     let revived = writer
-        .set_session_state(
-            session.id,
-            crewdeck_types::SessionState::Active,
-            Some("resumed".to_owned()),
-        )
+        .set_session_state(session.id, SessionState::Active, Some("resumed".to_owned()))
         .await
         .unwrap();
-    assert_eq!(revived.state, crewdeck_types::SessionState::Active);
+    assert_eq!(revived.state, SessionState::Active);
     let closed = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+        .set_session_state(session.id, SessionState::Closed, None)
         .await
         .unwrap();
-    assert_eq!(closed.state, crewdeck_types::SessionState::Closed);
+    assert_eq!(closed.state, SessionState::Closed);
     assert_eq!(reader.open_sessions().unwrap().len(), 0);
     let err = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Active, None)
+        .set_session_state(session.id, SessionState::Active, None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -2008,44 +2004,20 @@ async fn steering_a_task_waiting_on_an_open_decision_keeps_it_waiting() {
 }
 
 #[tokio::test]
-async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open() {
+async fn settling_a_waiting_task_as_done_expires_its_open_decision_and_goes_through_running() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
-    let session = recorded_session(&fixture, &task).await;
     let reader = fixture.store.reader().unwrap();
-    writer
-        .report_session_status(session.id, TaskState::Waiting, "pick one".to_owned())
-        .await
-        .unwrap();
     let card = writer
         .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a", "b"]))
         .await
         .unwrap();
-    let events_before = reader.events(task.id).unwrap();
-
-    let err = writer
-        .settle_task(
-            task.id,
-            TaskState::Done,
-            "finished".to_owned(),
-            "Done".to_owned(),
-            "<p>finished</p>".to_owned(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Invalid(_)), "{err}");
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Waiting
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
-    assert_eq!(reader.open_decisions(task.id).unwrap().len(), 1);
 
-    writer
-        .expire_decision(card.id, "no longer needed".to_owned())
-        .await
-        .unwrap();
     let (settled, _) = writer
         .settle_task(
             task.id,
@@ -2056,7 +2028,14 @@ async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open(
         )
         .await
         .unwrap();
+
     assert_eq!(settled.state, TaskState::Done);
+    assert!(reader.open_decisions(task.id).unwrap().is_empty());
+    let CardShape::Decision { expired_at_ms, .. } = reader.card(card.id).unwrap().unwrap().shape
+    else {
+        panic!("still a decision");
+    };
+    assert!(expired_at_ms.is_some());
     let changes = state_changes(&reader.events(task.id).unwrap());
     assert_eq!(
         changes[changes.len() - 2..],
@@ -2064,6 +2043,55 @@ async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open(
             (TaskState::Waiting, TaskState::Running),
             (TaskState::Running, TaskState::Done)
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_task_whose_crewmate_died_with_an_open_decision_settles_as_failed() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let session = recorded_session(&fixture, &task).await;
+    let (card, _) = writer
+        .post_session_card(
+            session.id,
+            "Which DB?",
+            "<p>?</p>",
+            decision(&["lite", "pg"]),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_session_state(session.id, SessionState::Dead, Some("crashed".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+
+    let (settled, receipt) = writer
+        .settle_task(
+            task.id,
+            TaskState::Failed,
+            "the crewmate died".to_owned(),
+            "Failed".to_owned(),
+            "<p>the crewmate died</p>".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(settled.state, TaskState::Failed);
+    assert_eq!(receipt.shape, CardShape::Note);
+    assert!(reader.open_decisions(task.id).unwrap().is_empty());
+    assert!(
+        reader
+            .card(card.id)
+            .unwrap()
+            .unwrap()
+            .resolved_at_ms
+            .is_some()
     );
 }
 
@@ -2123,7 +2151,7 @@ async fn session_scoped_writes_refuse_a_closed_session() {
     let writer = fixture.store.writer();
     let session = recorded_session(&fixture, &task).await;
     writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+        .set_session_state(session.id, SessionState::Closed, None)
         .await
         .unwrap();
     let err = writer
@@ -2579,17 +2607,17 @@ async fn settle_task_transitions_expires_decisions_and_writes_a_receipt_in_one_w
     let (settled, receipt) = writer
         .settle_task(
             task.id,
-            TaskState::Cancelled,
+            TaskState::Done,
             "work is complete".to_owned(),
-            format!("Cancelled: {}", task.title),
+            format!("Done: {}", task.title),
             "<p>work is complete</p>".to_owned(),
         )
         .await
         .unwrap();
 
-    assert_eq!(settled.state, TaskState::Cancelled);
+    assert_eq!(settled.state, TaskState::Done);
     assert_eq!(receipt.task_id, task.id);
-    assert_eq!(receipt.title, format!("Cancelled: {}", task.title));
+    assert_eq!(receipt.title, format!("Done: {}", task.title));
     assert_eq!(receipt.shape, CardShape::Note);
     let reader = fixture.store.reader().unwrap();
     assert!(reader.open_decisions(task.id).unwrap().is_empty());
@@ -2602,8 +2630,8 @@ async fn settle_task_transitions_expires_decisions_and_writes_a_receipt_in_one_w
     assert!(events.iter().any(|event| matches!(
         event.kind,
         TaskEventKind::StateChanged {
-            from: TaskState::Waiting,
-            to: TaskState::Cancelled,
+            from: TaskState::Running,
+            to: TaskState::Done,
             reason: Some(ref reason),
         } if reason == "work is complete"
     )));
@@ -3075,4 +3103,78 @@ async fn a_note_never_makes_a_task_wait_or_holds_it_waiting() {
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
     );
+}
+
+#[tokio::test]
+async fn a_running_report_keeps_a_task_waiting_while_a_decision_is_open() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let session = recorded_session(&fixture, &task).await;
+    let card = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+
+    let (reported, message) = writer
+        .report_session_status(session.id, TaskState::Running, "still going".to_owned())
+        .await
+        .unwrap();
+
+    assert_eq!(reported.state, TaskState::Waiting);
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(
+        message.body,
+        InboxMessageBody::StatusReported {
+            session_id: session.id,
+            state: TaskState::Running,
+            reason: "still going".to_owned(),
+        }
+    );
+    assert!(matches!(
+        reader.events(task.id).unwrap().last().unwrap().kind,
+        TaskEventKind::StatusReported {
+            state: TaskState::Running,
+            ..
+        }
+    ));
+
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+}
+
+#[tokio::test]
+async fn a_direct_transition_cannot_take_a_task_out_of_waiting_while_a_decision_is_open() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    for to in [TaskState::Running, TaskState::Queued] {
+        let err = writer.transition_task(task.id, to, None).await.unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(reader.events(task.id).unwrap(), events_before);
+
+    let cancelled = writer
+        .transition_task(task.id, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, TaskState::Cancelled);
 }

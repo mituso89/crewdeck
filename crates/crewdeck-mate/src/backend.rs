@@ -351,12 +351,8 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, MateToolError> {
-        let (task, sessions, open_decisions) = read_store(&self.store, move |reader| {
-            Ok((
-                require_task(reader, task_id)?,
-                reader.sessions(task_id)?,
-                reader.open_decisions(task_id)?,
-            ))
+        let (task, sessions) = read_store(&self.store, move |reader| {
+            Ok((require_task(reader, task_id)?, reader.sessions(task_id)?))
         })
         .await?;
         let to = TaskState::from(outcome);
@@ -369,11 +365,6 @@ where
         let through_running = task.state == TaskState::Waiting
             && !task.state.can_transition_to(to)
             && TaskState::Running.can_transition_to(to);
-        if through_running && !open_decisions.is_empty() {
-            return Err(MateToolError::Refused(format!(
-                "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
-            )));
-        }
         if !is_finished(task.state) && !through_running && !task.state.can_transition_to(to) {
             return Err(MateToolError::Refused(format!(
                 "task {task_id} is {} and cannot become {to}; cancel it instead",

@@ -270,8 +270,16 @@ impl Writer {
         to: TaskState,
         reason: Option<String>,
     ) -> Result<Task> {
-        self.write(move |tx, now| transition_task_in_tx(tx, task_id, to, reason, now))
-            .await
+        self.write(move |tx, now| {
+            let task = queries::require_task(tx, task_id)?;
+            if holds_waiting(tx, &task, to)? {
+                return Err(Error::Invalid(format!(
+                    "task {task_id} is waiting on an open decision card; it stays waiting until the card is answered"
+                )));
+            }
+            transition_task_in_tx(tx, task_id, to, reason, now)
+        })
+        .await
     }
 
     pub async fn emit_card(
@@ -590,7 +598,8 @@ impl Writer {
             move |tx, now| {
                 let session = require_live_session(tx, session_id)?;
                 let current = queries::require_task(tx, session.task_id)?;
-                let informational = !matches!(to, TaskState::Running | TaskState::Waiting);
+                let informational = !matches!(to, TaskState::Running | TaskState::Waiting)
+                    || holds_waiting(tx, &current, to)?;
                 let task = if current.state == to || informational {
                     queries::append_event(
                         tx,
@@ -1057,7 +1066,7 @@ impl Writer {
                 )?;
                 let task = queries::require_task(tx, session.task_id)?;
                 if task.state == TaskState::Waiting
-                    && queries::open_decisions(tx, task.id)?.is_empty()
+                    && !holds_waiting(tx, &task, TaskState::Running)?
                 {
                     transition_task_in_tx(
                         tx,
@@ -1138,11 +1147,6 @@ impl Writer {
             move |tx, now| {
                 let mut task = queries::require_task(tx, task_id)?;
                 if task.state == TaskState::Waiting && to != TaskState::Cancelled {
-                    if !queries::open_decisions(tx, task_id)?.is_empty() {
-                        return Err(Error::Invalid(format!(
-                            "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
-                        )));
-                    }
                     task = transition_task_in_tx(
                         tx,
                         task_id,
@@ -1637,6 +1641,12 @@ fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Resul
         queries::require_agent_session(tx, *session_id)?;
     }
     Ok(())
+}
+
+fn holds_waiting(tx: &Transaction<'_>, task: &Task, to: TaskState) -> Result<bool> {
+    Ok(task.state == TaskState::Waiting
+        && matches!(to, TaskState::Running | TaskState::Queued)
+        && !queries::open_decisions(tx, task.id)?.is_empty())
 }
 
 fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
