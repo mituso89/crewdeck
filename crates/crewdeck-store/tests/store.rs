@@ -2898,6 +2898,42 @@ async fn a_pending_exchange_has_no_handled_time_and_no_reply() {
 }
 
 #[tokio::test]
+async fn a_removed_projects_message_is_not_the_snapshot_exchange() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let active = writer
+        .create_project("active", "/repos/active")
+        .await
+        .unwrap();
+    let removed = writer
+        .create_project("removed", "/repos/removed")
+        .await
+        .unwrap();
+    let active_message = writer
+        .post_user_message(active.id, "active work".to_owned())
+        .await
+        .unwrap();
+    writer
+        .post_user_message(removed.id, "removed work".to_owned())
+        .await
+        .unwrap();
+
+    writer.remove_project(removed.id).await.unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, active_message.id);
+    assert_eq!(exchange.project_id, active.id);
+    assert_eq!(exchange.text, "active work");
+}
+
+#[tokio::test]
 async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
     let fixture = Fixture::new();
     let project = fixture.project().await;

@@ -522,9 +522,13 @@ pub fn reply_line(text: &str) -> Option<String> {
 pub fn latest_exchange(conn: &Connection) -> Result<Option<Exchange>> {
     let row = conn
         .query_row(
-            "SELECT id, body, created_at_ms, acknowledged_at_ms, reply FROM inbox_messages
-             WHERE recipient_kind = 'first_mate' AND json_extract(body, '$.type') = 'userMessage'
-             ORDER BY seq DESC LIMIT 1",
+            "SELECT inbox_messages.id, inbox_messages.body, inbox_messages.created_at_ms, inbox_messages.acknowledged_at_ms, inbox_messages.reply
+             FROM inbox_messages
+             JOIN projects ON projects.id = json_extract(inbox_messages.body, '$.projectId')
+             WHERE inbox_messages.recipient_kind = 'first_mate'
+               AND json_extract(inbox_messages.body, '$.type') = 'userMessage'
+               AND projects.removed_at_ms IS NULL
+             ORDER BY inbox_messages.seq DESC LIMIT 1",
             [],
             |row| {
                 Ok((
