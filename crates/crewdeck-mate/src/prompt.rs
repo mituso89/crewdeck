@@ -117,7 +117,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 .unwrap_or("unknown card");
             let mut text = match (&context.local_merge_failure, &context.local_merge_refusal) {
                 (Some(error), _) => format!(
-                    "The user answered the local merge card on this task, but crewdeck could not finish it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nError: {error}\nPart of the choice may already be done: the target branch may already hold the work, or the task worktree may already be gone. Use read_state to check the task's events.\nFix what blocked it, for example use recover_crewmate and have the crewmate commit or remove leftover files in its worktree, then call settle_task with outcome done to clean up and finish the task.\nIf it is something only the user can fix, tell the user with post_card.",
+                    "The user answered the local merge card on this task, but crewdeck could not finish it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nError: {error}\nPart of the choice may already be done: the target branch may already hold the work, or the task worktree may already be gone. Use read_state to check the task's events.\nFix what blocked it, for example have a crewmate commit or remove leftover files in the task worktree: use spawn_crewmate when the task has no open crewmate session (its crewmate was closed), or recover_crewmate when its crewmate stopped. Then call settle_task with outcome done to clean up and finish the task.\nIf it is something only the user can fix, tell the user with post_card.",
                     task_context(context)
                 ),
                 (None, Some(reason)) => format!(

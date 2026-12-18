@@ -384,6 +384,9 @@ where
                         "posted": posted,
                     }));
                 }
+                PrepareLocalMerge::Finished { task } => {
+                    return Ok(json!({"task": task, "finishedByLocalMerge": true}));
+                }
                 PrepareLocalMerge::DirtyWorktree { files } => {
                     return Err(MateToolError::Refused(format!(
                         "the task worktree has uncommitted changes: {}; ask the crewmate to commit or remove them before settling",

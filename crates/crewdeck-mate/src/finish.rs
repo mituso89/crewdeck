@@ -31,6 +31,9 @@ pub(crate) enum PrepareLocalMerge {
     DirtyWorktree {
         files: Vec<DirtyFile>,
     },
+    Finished {
+        task: Task,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,7 +153,7 @@ where
             });
         }
 
-        if let Some((card, _)) = records.iter().rev().find_map(|record| {
+        if let Some(card_id) = records.iter().rev().find_map(|record| {
             state
                 .cards
                 .iter()
@@ -160,14 +163,9 @@ where
                         && matches!(decision_answer(card), Some(LAND_OPTION | DISCARD_OPTION))
                         && !has_local_outcome(&state.events, record.card_id)
                 })
-                .map(|card| (Box::new(card.clone()), record.clone()))
+                .map(|card| card.id)
         }) {
-            let task = self.ensure_waiting(state.task).await?;
-            return Ok(PrepareLocalMerge::Waiting {
-                task,
-                card,
-                posted: false,
-            });
+            return self.finish_answered(task_id, card_id).await;
         }
 
         let summary = git
@@ -201,6 +199,26 @@ where
             card: Box::new(card),
             posted: true,
         })
+    }
+
+    async fn finish_answered(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+    ) -> Result<PrepareLocalMerge, MateToolError> {
+        let answer = self.answer_card(card_id).await?;
+        let state = self.state(task_id).await?;
+        if matches!(
+            answer,
+            LocalMergeAnswer::Landed | LocalMergeAnswer::Discarded
+        ) {
+            return Ok(PrepareLocalMerge::Finished { task: state.task });
+        }
+        let reason = local_refusal_reason(&state.events, card_id)
+            .unwrap_or_else(|| "it was not carried out".to_owned());
+        Err(MateToolError::Refused(format!(
+            "the user already answered local merge card {card_id}, but crewdeck could not do it: {reason}"
+        )))
     }
 
     pub(crate) async fn cleanup_landed(&self, task_id: TaskId) -> Result<(), MateToolError> {
@@ -679,11 +697,17 @@ fn has_local_merged(events: &[TaskEvent], card_id: CardId) -> bool {
 }
 
 fn has_local_refusal(events: &[TaskEvent], card_id: CardId) -> bool {
-    events.iter().any(|event| {
-        matches!(
-            &event.kind,
-            TaskEventKind::LocalMergeRefused { card_id: event_card, .. } if *event_card == card_id
-        )
+    local_refusal_reason(events, card_id).is_some()
+}
+
+fn local_refusal_reason(events: &[TaskEvent], card_id: CardId) -> Option<String> {
+    events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::LocalMergeRefused {
+            card_id: refused,
+            reason,
+            ..
+        } if *refused == card_id => Some(reason.clone()),
+        _ => None,
     })
 }
 
