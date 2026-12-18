@@ -215,10 +215,15 @@ where
             .inspect(&worktree)
             .await
             .map_err(|error| map_git_error(&error))?;
-        if inspection.landed && inspection.dirty_files.is_empty() {
-            git.discard(&worktree, DiscardUncommitted::No)
+        if inspection.landed {
+            git.keep(task_id, &inspection.head)
                 .await
                 .map_err(|error| map_git_error(&error))?;
+            if inspection.dirty_files.is_empty() {
+                git.discard(&worktree, DiscardUncommitted::No)
+                    .await
+                    .map_err(|error| map_git_error(&error))?;
+            }
         }
         Ok(())
     }
@@ -272,16 +277,12 @@ where
                 .task_branch_exists(state.task.id)
                 .await
                 .map_err(|error| map_git_error(&error))?;
-            if missing_cleanup
+            let already_merged = missing_cleanup
                 && matches!(
                     git.base_contains(&record.base, &record.head).await,
                     Ok(true)
-                )
-            {
-                git.keep(state.task.id, &record.head)
-                    .await
-                    .map_err(|error| map_git_error(&error))?;
-            } else {
+                );
+            if !already_merged {
                 let prepared = self
                     .prepare_answered_worktree(&git, state.task.id, record, true)
                     .await;
@@ -298,6 +299,14 @@ where
                         .await;
                 }
             }
+            git.keep(state.task.id, &record.head)
+                .await
+                .map_err(|error| {
+                    MateToolError::Internal(format!(
+                        "the work merged but keeping its ref failed: {}",
+                        error_chain(&error)
+                    ))
+                })?;
             self.store
                 .writer()
                 .record_local_merged(state.task.id, card.id, local_merge_details(record))

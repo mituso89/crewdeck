@@ -338,6 +338,55 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
 }
 
 #[tokio::test]
+async fn a_landed_task_keeps_its_ref_even_when_cleanup_after_the_merge_fails() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    let stray = worktree.join("stray.txt");
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-merge");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho stray > '{}'\n",
+            stray.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    answer(fixture, &started.card, "land").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+        },
+        "the merge to be recorded",
+    )
+    .await;
+    fixture.wait_for_first_mate_empty().await;
+
+    assert!(stray.is_file());
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.head
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn a_redelivered_land_answer_after_the_merge_was_recorded_still_cleans_up() {
     let started = start_merge_card().await;
     let fixture = &started.fixture;
