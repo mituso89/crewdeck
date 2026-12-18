@@ -14,9 +14,10 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
-const SNAPSHOT_AUTHOR: &str = "crewdeck";
-const SNAPSHOT_EMAIL: &str = "crewdeck@localhost";
+const KEPT_AUTHOR: &str = "crewdeck";
+const KEPT_EMAIL: &str = "crewdeck@localhost";
 const SNAPSHOT_MESSAGE: &str = "crewdeck: uncommitted changes kept at discard";
+const JOIN_MESSAGE: &str = "crewdeck: earlier kept work joined with the new head";
 
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
@@ -567,48 +568,47 @@ impl Git {
     async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
         process::run(path, argv!["add", "--all"]).await?;
         let tree = stdout_line(process::run(path, argv!["write-tree"]).await?)?;
-        stdout_line(
-            process::run(
-                path,
-                argv![
-                    "-c",
-                    format!("user.name={SNAPSHOT_AUTHOR}"),
-                    "-c",
-                    format!("user.email={SNAPSHOT_EMAIL}"),
-                    "commit-tree",
-                    "--no-gpg-sign",
-                    "-p",
-                    head.to_owned(),
-                    "-m",
-                    SNAPSHOT_MESSAGE,
-                    tree,
-                ],
-            )
-            .await?,
-        )
+        commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
     }
 
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
         let reference = Self::kept_ref(task_id);
-        if let Some(old) = self.commit_of(&reference).await? {
-            if old != head && !self.is_ancestor(&self.repo, &old, head).await? {
-                return Err(Error::KeptRefConflict { reference });
-            }
-            process::run(
-                &self.repo,
-                argv!["update-ref", reference.clone(), head.to_owned(), old],
-            )
-            .await?;
-        } else {
+        let Some(old) = self.commit_of(&reference).await? else {
             process::run(
                 &self.repo,
                 argv!["update-ref", reference.clone(), head.to_owned()],
             )
             .await?;
+            return Ok(KeptRef {
+                reference,
+                head: head.to_owned(),
+            });
+        };
+        if self.is_ancestor(&self.repo, head, &old).await? {
+            return Ok(KeptRef {
+                reference,
+                head: old,
+            });
         }
+        let kept = if self.is_ancestor(&self.repo, &old, head).await? {
+            head.to_owned()
+        } else {
+            commit_tree(
+                &self.repo,
+                format!("{head}^{{tree}}"),
+                &[&old, head],
+                JOIN_MESSAGE,
+            )
+            .await?
+        };
+        process::run(
+            &self.repo,
+            argv!["update-ref", reference.clone(), kept.clone(), old],
+        )
+        .await?;
         Ok(KeptRef {
             reference,
-            head: head.to_owned(),
+            head: kept,
         })
     }
 
@@ -847,6 +847,25 @@ pub struct DiscardReport {
 pub struct KeptRef {
     pub reference: String,
     pub head: String,
+}
+
+async fn commit_tree(dir: &Path, tree: String, parents: &[&str], message: &str) -> Result<String> {
+    let mut args = argv![
+        "-c",
+        format!("user.name={KEPT_AUTHOR}"),
+        "-c",
+        format!("user.email={KEPT_EMAIL}"),
+        "commit-tree",
+        "--no-gpg-sign",
+    ];
+    for parent in parents {
+        args.push("-p".into());
+        args.push((*parent).into());
+    }
+    args.push("-m".into());
+    args.push(message.into());
+    args.push(tree.into());
+    stdout_line(process::run(dir, args).await?)
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

@@ -55,8 +55,6 @@ pub enum Error {
     },
     #[error("task branch head moved before landing: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
-    #[error("kept ref `{reference}` already contains unrelated work")]
-    KeptRefConflict { reference: String },
     #[error("project folder {} does not exist", .0.display())]
     ProjectFolderMissing(PathBuf),
     #[error("project path {} is not a folder", .0.display())]
