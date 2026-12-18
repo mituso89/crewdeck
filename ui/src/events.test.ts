@@ -165,7 +165,7 @@ describe("eventDot", () => {
           branch: "b",
           base: "main",
           head: "h",
-          keptRef: null,
+          keptRef: "refs/crewdeck/kept/t",
         }),
       ),
     ).toBe("accent");

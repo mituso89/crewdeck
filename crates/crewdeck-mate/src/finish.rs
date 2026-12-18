@@ -246,6 +246,9 @@ where
                 self.ensure_waiting(state.task).await?;
                 Ok(LocalMergeAnswer::Kept)
             }
+            LAND_OPTION | DISCARD_OPTION if has_local_refusal(&state.events, card_id) => {
+                Ok(LocalMergeAnswer::Refused)
+            }
             LAND_OPTION => self.land_answered(state, &card, &record).await,
             DISCARD_OPTION => self.discard_answered(state, &card, &record).await,
             other => Err(MateToolError::Internal(format!(
@@ -260,8 +263,8 @@ where
         card: &Card,
         record: &LocalMergeCard,
     ) -> Result<LocalMergeAnswer, MateToolError> {
+        let git = self.git(&state.project);
         if !has_local_merged(&state.events, card.id) {
-            let git = self.git(&state.project);
             let missing_cleanup = matches!(
                 git.open_worktree(state.task.id).await,
                 Err(crewdeck_git::Error::NotFound(_))
@@ -275,43 +278,34 @@ where
                     Ok(true)
                 )
             {
-                self.store
-                    .writer()
-                    .record_local_merged(state.task.id, card.id, local_merge_details(record))
+                git.keep(state.task.id, &record.head)
                     .await
-                    .map_err(map_store_error)?;
-                self.close_crew(&state.sessions).await?;
-                self.settle_land(state.task.id).await?;
-                return Ok(LocalMergeAnswer::Landed);
-            }
-            let prepared = self
-                .prepare_answered_worktree(&git, state.task.id, record, true)
-                .await;
-            let (worktree, inspection) = match prepared {
-                Ok(prepared) => prepared,
-                Err((reason, actual_head)) => {
-                    return self.refuse(&state, card, record, actual_head, reason).await;
-                }
-            };
-            if let Err(error) = git.land_at(&worktree, &record.head).await {
-                let reason = error_chain(&error);
-                return self
-                    .refuse(&state, card, record, Some(inspection.head), reason)
+                    .map_err(|error| map_git_error(&error))?;
+            } else {
+                let prepared = self
+                    .prepare_answered_worktree(&git, state.task.id, record, true)
                     .await;
+                let (worktree, inspection) = match prepared {
+                    Ok(prepared) => prepared,
+                    Err((reason, actual_head)) => {
+                        return self.refuse(&state, card, record, actual_head, reason).await;
+                    }
+                };
+                if let Err(error) = git.land_at(&worktree, &record.head).await {
+                    let reason = error_chain(&error);
+                    return self
+                        .refuse(&state, card, record, Some(inspection.head), reason)
+                        .await;
+                }
             }
             self.store
                 .writer()
                 .record_local_merged(state.task.id, card.id, local_merge_details(record))
                 .await
                 .map_err(map_store_error)?;
-            self.close_crew(&state.sessions).await?;
-            if let Err(error) = git.discard(&worktree, DiscardUncommitted::No).await {
-                return Err(MateToolError::Internal(format!(
-                    "the work merged but cleaning the task worktree failed: {}",
-                    error_chain(&error)
-                )));
-            }
         }
+        self.close_crew(&state.sessions).await?;
+        remove_landed_worktree(&git, state.task.id).await?;
         self.settle_land(state.task.id).await?;
         Ok(LocalMergeAnswer::Landed)
     }
@@ -324,6 +318,7 @@ where
     ) -> Result<LocalMergeAnswer, MateToolError> {
         let existing = local_discarded_kept_ref(&state.events, card.id);
         let kept_ref = if let Some(kept_ref) = existing {
+            self.close_crew(&state.sessions).await?;
             kept_ref
         } else {
             let git = self.git(&state.project);
@@ -334,35 +329,25 @@ where
                 .task_branch_exists(state.task.id)
                 .await
                 .map_err(|error| map_git_error(&error))?;
-            if missing_cleanup {
-                let recovered = match git.kept(state.task.id).await {
-                    Ok(Some(kept)) if kept.head == record.head => Some(Some(kept.reference)),
-                    Ok(_)
-                        if matches!(
-                            git.base_contains(&record.base, &record.head).await,
-                            Ok(true)
-                        ) =>
-                    {
-                        Some(None)
-                    }
-                    Ok(_) => None,
-                    Err(error) => return Err(map_git_error(&error)),
-                };
-                if let Some(kept_ref) = recovered {
-                    self.store
-                        .writer()
-                        .record_local_discarded(
-                            state.task.id,
-                            card.id,
-                            local_merge_details(record),
-                            kept_ref.clone(),
-                        )
-                        .await
-                        .map_err(map_store_error)?;
-                    self.close_crew(&state.sessions).await?;
-                    self.settle_discard(state.task.id, kept_ref).await?;
-                    return Ok(LocalMergeAnswer::Discarded);
-                }
+            if missing_cleanup
+                && let Some(kept) = git
+                    .kept_containing(state.task.id, &record.head)
+                    .await
+                    .map_err(|error| map_git_error(&error))?
+            {
+                self.store
+                    .writer()
+                    .record_local_discarded(
+                        state.task.id,
+                        card.id,
+                        local_merge_details(record),
+                        kept.reference.clone(),
+                    )
+                    .await
+                    .map_err(map_store_error)?;
+                self.close_crew(&state.sessions).await?;
+                self.settle_discard(state.task.id, &kept.reference).await?;
+                return Ok(LocalMergeAnswer::Discarded);
             }
             let prepared = self
                 .prepare_answered_worktree(&git, state.task.id, record, false)
@@ -396,7 +381,7 @@ where
                     return self.refuse(&state, card, record, actual_head, reason).await;
                 }
             };
-            let kept_ref = report.kept.map(|kept| kept.reference);
+            let kept_ref = report.kept.reference;
             self.store
                 .writer()
                 .record_local_discarded(
@@ -409,7 +394,7 @@ where
                 .map_err(map_store_error)?;
             kept_ref
         };
-        self.settle_discard(state.task.id, kept_ref).await?;
+        self.settle_discard(state.task.id, &kept_ref).await?;
         Ok(LocalMergeAnswer::Discarded)
     }
 
@@ -455,21 +440,19 @@ where
         actual_head: Option<String>,
         reason: String,
     ) -> Result<LocalMergeAnswer, MateToolError> {
-        if !has_local_refusal(&state.events, card.id) {
-            self.store
-                .writer()
-                .record_local_merge_refused(
-                    state.task.id,
-                    card.id,
-                    local_merge_details(record),
-                    actual_head,
-                    reason.clone(),
-                )
-                .await
-                .map_err(map_store_error)?;
-        }
+        self.store
+            .writer()
+            .record_local_merge_refused(
+                state.task.id,
+                card.id,
+                local_merge_details(record),
+                actual_head,
+                reason.clone(),
+            )
+            .await
+            .map_err(map_store_error)?;
         let body = format!(
-            "<p>{}</p><p>Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone.</p>",
+            "<p>{}</p><p>Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone. The first mate was told and will ask again once the branch is ready.</p>",
             escape_html(&reason)
         );
         self.store
@@ -497,30 +480,18 @@ where
     }
 
     async fn settle_land(&self, task_id: TaskId) -> Result<(), MateToolError> {
-        let body = "<p>The task branch was fast-forwarded into the target branch on this machine, and the task worktree was cleaned up.</p>".to_owned();
+        let body = format!(
+            "<p>The task branch was fast-forwarded into the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>.</p>",
+            escape_html(&Git::kept_ref(task_id))
+        );
         self.settle_done(task_id, "Merged", "the user chose Land", body)
             .await
     }
 
-    async fn settle_discard(
-        &self,
-        task_id: TaskId,
-        kept_ref: Option<String>,
-    ) -> Result<(), MateToolError> {
-        let recovery = kept_ref
-            .as_deref()
-            .map(|reference| {
-                format!(
-                    "<p>Recover the work from kept ref <code>{}</code>.</p>",
-                    escape_html(reference)
-                )
-            })
-            .unwrap_or_else(|| {
-                "<p>No kept ref was needed because the commit was already in the target branch.</p>"
-                    .to_owned()
-            });
+    async fn settle_discard(&self, task_id: TaskId, kept_ref: &str) -> Result<(), MateToolError> {
         let body = format!(
-            "<p>The task worktree and branch were removed without merging them.</p>{recovery}"
+            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work, including any uncommitted changes, from kept ref <code>{}</code>.</p>",
+            escape_html(kept_ref)
         );
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)
             .await
@@ -678,7 +649,7 @@ fn local_merge_cards(events: &[TaskEvent]) -> Vec<LocalMergeCard> {
         .collect()
 }
 
-fn local_discarded_kept_ref(events: &[TaskEvent], card_id: CardId) -> Option<Option<String>> {
+fn local_discarded_kept_ref(events: &[TaskEvent], card_id: CardId) -> Option<String> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::LocalDiscarded {
             card_id: event_card,
@@ -786,7 +757,7 @@ fn merge_card_body(
     }
     let short_head = head.chars().take(SHORT_HEAD_CHARS).collect::<String>();
     format!(
-        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine. Discarding removes the task branch and keeps a recoverable ref when one is needed.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
+        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine. Discarding removes the task branch and worktree. Either way the work stays recoverable from a kept ref.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
         escape_html(base),
         commit_count,
         plural(commit_count, "commit", "commits"),
@@ -814,6 +785,23 @@ pub(crate) fn dirty_file_list(files: &[DirtyFile]) -> String {
         shown.push(format!("and {} more", files.len() - MAX_LISTED_DIRTY_FILES));
     }
     shown.join(", ")
+}
+
+async fn remove_landed_worktree(git: &Git, task_id: TaskId) -> Result<(), MateToolError> {
+    let removed = match git.open_worktree(task_id).await {
+        Ok(worktree) => git
+            .discard(&worktree, DiscardUncommitted::No)
+            .await
+            .map(drop),
+        Err(crewdeck_git::Error::NotFound(_)) => Ok(()),
+        Err(error) => Err(error),
+    };
+    removed.map_err(|error| {
+        MateToolError::Internal(format!(
+            "the work merged but cleaning the task worktree failed: {}",
+            error_chain(&error)
+        ))
+    })
 }
 
 fn map_git_error(error: &crewdeck_git::Error) -> MateToolError {

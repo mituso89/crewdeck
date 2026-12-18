@@ -14,6 +14,9 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
+const SNAPSHOT_AUTHOR: &str = "crewdeck";
+const SNAPSHOT_EMAIL: &str = "crewdeck@localhost";
+const SNAPSHOT_MESSAGE: &str = "crewdeck: uncommitted changes kept at discard";
 
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
@@ -189,15 +192,23 @@ impl Git {
             });
         }
         if let Some(checkout) = self.base_checkout(&base_ref).await? {
-            let dirty_files = self.dirty_files(&checkout).await?;
-            if !dirty_files.is_empty() {
+            let changed_files = self.tracked_changes(&checkout).await?;
+            if !changed_files.is_empty() {
                 return Err(Error::BaseCheckoutDirty {
                     base: worktree.base.clone(),
                     path: checkout,
-                    files: dirty_files,
+                    files: changed_files,
                 });
             }
-            process::run(&checkout, argv!["merge", "--ff-only", head.to_owned()]).await?;
+            let merged =
+                process::execute(&checkout, argv!["merge", "--ff-only", head.to_owned()]).await?;
+            if !merged.status.success() {
+                return Err(Error::BaseCheckoutRefused {
+                    base: worktree.base.clone(),
+                    path: checkout,
+                    reason: merged.stderr.trim().to_owned(),
+                });
+            }
         } else {
             process::run(
                 &self.repo,
@@ -303,12 +314,12 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let kept = if self.base_contains(&worktree.base, head).await? {
-            self.release_kept(worktree.task_id, head).await?;
-            None
+        let kept_head = if dirty_files.is_empty() {
+            head.to_owned()
         } else {
-            Some(self.keep_head(worktree.task_id, head).await?)
+            self.snapshot(&worktree.path, head).await?
         };
+        let kept = self.keep_head(worktree.task_id, &kept_head).await?;
         let mut remove = argv!["worktree", "remove"];
         if uncommitted == DiscardUncommitted::Yes {
             remove.push("--force".into());
@@ -342,12 +353,23 @@ impl Git {
         self.branch_exists(&Self::branch_name(task_id)).await
     }
 
-    pub async fn kept(&self, task_id: TaskId) -> Result<Option<KeptRef>> {
+    pub async fn keep(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
+        let _writing = self.lock_writes().await?;
+        self.keep_head(task_id, head).await
+    }
+
+    pub async fn kept_containing(&self, task_id: TaskId, head: &str) -> Result<Option<KeptRef>> {
         let reference = Self::kept_ref(task_id);
-        Ok(self
-            .commit_of(&reference)
-            .await?
-            .map(|head| KeptRef { reference, head }))
+        let Some(kept) = self.commit_of(&reference).await? else {
+            return Ok(None);
+        };
+        if !self.is_ancestor(&self.repo, head, &kept).await? {
+            return Ok(None);
+        }
+        Ok(Some(KeptRef {
+            reference,
+            head: kept,
+        }))
     }
 
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
@@ -526,12 +548,44 @@ impl Git {
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
+        self.status(path, "--untracked-files=all").await
+    }
+
+    async fn tracked_changes(&self, path: &Path) -> Result<Vec<DirtyFile>> {
+        self.status(path, "--untracked-files=no").await
+    }
+
+    async fn status(&self, path: &Path, untracked: &str) -> Result<Vec<DirtyFile>> {
         let output = process::run(
             path,
-            argv!["status", "--porcelain=v1", "--untracked-files=all", "-z",],
+            argv!["status", "--porcelain=v1", untracked.to_owned(), "-z"],
         )
         .await?;
         parse_dirty_files(&output.stdout)
+    }
+
+    async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
+        process::run(path, argv!["add", "--all"]).await?;
+        let tree = stdout_line(process::run(path, argv!["write-tree"]).await?)?;
+        stdout_line(
+            process::run(
+                path,
+                argv![
+                    "-c",
+                    format!("user.name={SNAPSHOT_AUTHOR}"),
+                    "-c",
+                    format!("user.email={SNAPSHOT_EMAIL}"),
+                    "commit-tree",
+                    "--no-gpg-sign",
+                    "-p",
+                    head.to_owned(),
+                    "-m",
+                    SNAPSHOT_MESSAGE,
+                    tree,
+                ],
+            )
+            .await?,
+        )
     }
 
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
@@ -556,16 +610,6 @@ impl Git {
             reference,
             head: head.to_owned(),
         })
-    }
-
-    async fn release_kept(&self, task_id: TaskId, head: &str) -> Result<()> {
-        let reference = Self::kept_ref(task_id);
-        if let Some(old) = self.commit_of(&reference).await?
-            && self.is_ancestor(&self.repo, &old, head).await?
-        {
-            process::run(&self.repo, argv!["update-ref", "-d", reference, old]).await?;
-        }
-        Ok(())
     }
 
     pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
@@ -730,7 +774,8 @@ impl Git {
         format!("{TASK_MARKER_PREFIX}{task_id}")
     }
 
-    fn kept_ref(task_id: TaskId) -> String {
+    #[must_use]
+    pub fn kept_ref(task_id: TaskId) -> String {
         format!("{KEPT_PREFIX}{task_id}")
     }
 
@@ -795,7 +840,7 @@ pub enum DiscardUncommitted {
 pub struct DiscardReport {
     pub task_id: TaskId,
     pub removed_path: PathBuf,
-    pub kept: Option<KeptRef>,
+    pub kept: KeptRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

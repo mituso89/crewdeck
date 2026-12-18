@@ -100,7 +100,7 @@ pub enum TaskEventKind {
         branch: String,
         base: String,
         head: String,
-        kept_ref: Option<String>,
+        kept_ref: String,
     },
     SessionRecorded {
         session_id: AgentSessionId,

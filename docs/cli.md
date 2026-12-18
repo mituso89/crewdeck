@@ -111,7 +111,10 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the first mate posts a local merge card whose choices are `land`, `discard`, and `keep`.
-`land` fast-forwards the project's target branch, `discard` removes the task worktree and branch after keeping a recovery ref, and `keep` leaves the task waiting with its worktree and branch intact.
+`land` fast-forwards the project's target branch, `discard` removes the task worktree and branch, and `keep` leaves the task waiting with its worktree and branch intact.
+Both `land` and `discard` keep the task's work at `refs/crewdeck/kept/<task-id>`; for `discard`, uncommitted changes in the task worktree are saved there as a snapshot commit.
+`land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when git would overwrite an untracked file there.
+When `land` or `discard` is refused, the task stays waiting and the first mate is told why, so it can have the crewmate rebase and post a fresh merge card.
 A running `crewdeck-cli run` process is required.
 The success output is:
 

@@ -638,14 +638,12 @@ impl Writer {
         task_id: TaskId,
         card_id: CardId,
         merge: LocalMergeDetails,
-        kept_ref: Option<String>,
+        kept_ref: impl Into<String>,
     ) -> Result<TaskEvent> {
         let branch = required("local discard branch", merge.branch)?;
         let base = required("local discard base", merge.base)?;
         let head = required("local discard head", merge.head)?;
-        if let Some(kept) = &kept_ref {
-            check_required("local discard kept ref", kept)?;
-        }
+        let kept_ref = required("local discard kept ref", kept_ref.into())?;
         self.record_event(
             task_id,
             TaskEventKind::LocalDiscarded {

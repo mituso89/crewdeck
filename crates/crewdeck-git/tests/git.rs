@@ -330,9 +330,10 @@ async fn land_refuses_a_diverged_base_without_changing_either_ref() {
 async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded() {
     let fixture = Fixture::new();
     let task = TaskId::new();
+    let base = fixture.head();
     let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
     write_file(&worktree.path, "initial.txt", "dirty\n");
-    write_file(&worktree.path, "untracked.txt", "dirty\n");
+    write_file(&worktree.path, "untracked.txt", "untracked\n");
 
     let err = fixture
         .git
@@ -357,7 +358,30 @@ async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded
         .discard(&worktree, DiscardUncommitted::Yes)
         .await
         .unwrap();
-    assert_eq!(report.kept, None);
+    let kept = format!("refs/crewdeck/kept/{task}");
+    assert_eq!(report.kept.reference, kept);
+    assert_eq!(fixture.ref_value(&kept), report.kept.head);
+    assert_ne!(report.kept.head, base);
+    assert_eq!(
+        git(&fixture.repo, &argv!["rev-parse", format!("{kept}^")]),
+        base
+    );
+    assert_eq!(
+        git(&fixture.repo, &argv!["show", format!("{kept}:initial.txt")]),
+        "dirty"
+    );
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["show", format!("{kept}:untracked.txt")]
+        ),
+        "untracked"
+    );
+    assert_eq!(fixture.head(), base);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("initial.txt")).unwrap(),
+        "initial\n"
+    );
     assert!(!worktree.path.exists());
     assert!(!fixture.branch_exists(&worktree.branch));
     assert!(!fixture.marker_exists(task));
@@ -377,7 +401,7 @@ async fn discard_keeps_the_exact_head_of_unlanded_commits() {
         .await
         .unwrap();
 
-    let kept = report.kept.unwrap();
+    let kept = report.kept;
     assert_eq!(kept.reference, format!("refs/crewdeck/kept/{task}"));
     assert_eq!(kept.head, head);
     assert_eq!(fixture.ref_value(&kept.reference), head);
@@ -475,7 +499,10 @@ async fn inherited_repository_variables_do_not_redirect_git() {
             .discard(&worktree, DiscardUncommitted::No)
             .await
             .unwrap();
-        assert_eq!(fixture.crewdeck_refs(), "");
+        assert_eq!(
+            fixture.crewdeck_refs(),
+            format!("{head} commit\trefs/crewdeck/kept/{task}")
+        );
         assert!(!fixture.base_recorded(task));
         return;
     }
@@ -513,11 +540,11 @@ async fn inherited_repository_variables_do_not_redirect_git() {
 }
 
 #[tokio::test]
-async fn discard_does_not_keep_a_branch_that_already_landed() {
+async fn discard_keeps_the_head_of_a_branch_that_already_landed() {
     let fixture = Fixture::new();
     let task = TaskId::new();
     let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
-    fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
     fixture.git.land(&worktree).await.unwrap();
 
     let report = fixture
@@ -526,16 +553,13 @@ async fn discard_does_not_keep_a_branch_that_already_landed() {
         .await
         .unwrap();
 
-    assert_eq!(report.kept, None);
-    assert!(!git_status(
-        &fixture.repo,
-        &argv![
-            "show-ref",
-            "--verify",
-            "--quiet",
-            format!("refs/crewdeck/kept/{task}"),
-        ],
-    ));
+    assert_eq!(report.kept.reference, format!("refs/crewdeck/kept/{task}"));
+    assert_eq!(report.kept.head, head);
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        head
+    );
+    assert!(!fixture.branch_exists(&worktree.branch));
 }
 
 #[tokio::test]
@@ -706,7 +730,7 @@ async fn a_task_whose_base_was_deleted_can_still_be_discarded_and_its_work_kept(
         .await
         .unwrap();
 
-    assert_eq!(report.kept.unwrap().head, head);
+    assert_eq!(report.kept.head, head);
     assert_eq!(
         fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
         head
@@ -718,7 +742,7 @@ async fn a_task_whose_base_was_deleted_can_still_be_discarded_and_its_work_kept(
 }
 
 #[tokio::test]
-async fn discarding_a_landed_task_releases_its_earlier_kept_ref() {
+async fn discarding_a_landed_task_moves_its_earlier_kept_ref_to_the_landed_head() {
     let fixture = Fixture::new();
     let task = TaskId::new();
     let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
@@ -740,7 +764,7 @@ async fn discarding_a_landed_task_releases_its_earlier_kept_ref() {
         &fixture.repo,
         &argv!["worktree", "unlock", worktree.path.clone()],
     );
-    fixture.commit_file(&worktree.path, "second.txt", "second\n", "second");
+    let second = fixture.commit_file(&worktree.path, "second.txt", "second\n", "second");
     fixture.git.land(&worktree).await.unwrap();
 
     let report = fixture
@@ -749,9 +773,16 @@ async fn discarding_a_landed_task_releases_its_earlier_kept_ref() {
         .await
         .unwrap();
 
-    assert_eq!(report.kept, None);
-    assert_eq!(fixture.crewdeck_refs(), "");
-    fixture.git.create_worktree(task, "main").await.unwrap();
+    assert_eq!(report.kept.head, second);
+    assert_eq!(
+        fixture.crewdeck_refs(),
+        format!("{second} commit\trefs/crewdeck/kept/{task}")
+    );
+    let err = fixture.git.create_worktree(task, "main").await.unwrap_err();
+    assert!(
+        matches!(err, Error::KeptWorkExists { task_id, .. } if task_id == task),
+        "{err}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1002,7 +1033,7 @@ async fn land_refuses_a_dirty_target_checkout_without_touching_it() {
     let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
     fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
     let base_before = fixture.head();
-    fs::write(fixture.repo.join("dirty.txt"), "do not touch\n").unwrap();
+    fs::write(fixture.repo.join("initial.txt"), "do not touch\n").unwrap();
 
     let error = fixture.git.land(&worktree).await.unwrap_err();
 
@@ -1010,15 +1041,71 @@ async fn land_refuses_a_dirty_target_checkout_without_touching_it() {
         matches!(
             error,
             Error::BaseCheckoutDirty { ref base, ref files, .. }
-                if base == "main" && files.iter().any(|file| file.path == "dirty.txt")
+                if base == "main" && files.iter().map(|file| file.path.as_str()).eq(["initial.txt"])
         ),
         "{error}"
     );
     assert_eq!(fixture.head(), base_before);
     assert!(!fixture.repo.join("task.txt").exists());
     assert_eq!(
-        fs::read_to_string(fixture.repo.join("dirty.txt")).unwrap(),
+        fs::read_to_string(fixture.repo.join("initial.txt")).unwrap(),
         "do not touch\n"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
+async fn land_leaves_untracked_files_in_the_target_checkout_alone() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    fs::write(fixture.repo.join("scratch.txt"), "my notes\n").unwrap();
+
+    let report = fixture.git.land(&worktree).await.unwrap();
+
+    assert_eq!(report.base_after, head);
+    assert_eq!(fixture.head(), head);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("task.txt")).unwrap(),
+        "task\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("scratch.txt")).unwrap(),
+        "my notes\n"
+    );
+}
+
+#[tokio::test]
+async fn land_reports_git_refusing_to_overwrite_an_untracked_target_file() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let base_before = fixture.head();
+    fs::write(fixture.repo.join("task.txt"), "mine\n").unwrap();
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::BaseCheckoutRefused { ref base, ref reason, .. }
+                if base == "main" && reason.contains("untracked") && reason.contains("task.txt")
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("git refused to update its checkout"),
+        "{error}"
+    );
+    assert_eq!(fixture.head(), base_before);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("task.txt")).unwrap(),
+        "mine\n"
     );
     assert!(worktree.path.is_dir());
     assert!(fixture.branch_exists(&worktree.branch));

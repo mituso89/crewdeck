@@ -1260,10 +1260,7 @@
               "type": "string"
             },
             "keptRef": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
           "required": [
@@ -1271,7 +1268,8 @@
             "cardId",
             "branch",
             "base",
-            "head"
+            "head",
+            "keptRef"
           ]
         },
         {

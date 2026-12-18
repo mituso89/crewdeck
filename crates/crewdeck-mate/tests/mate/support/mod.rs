@@ -64,6 +64,10 @@ impl Fixture {
         write_script(&self.mate_script, script);
     }
 
+    pub fn replace_crew_script(&self, script: &Value) {
+        write_script(&self.crew_script, script);
+    }
+
     pub fn mate_runtime(&self) -> AcpRuntime {
         self.mate_runtime_for(AgentProfile::devin())
     }

@@ -28,7 +28,7 @@ pub enum Error {
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]
     AlreadyExists(TaskId),
-    #[error("task {task_id} has unlanded work kept at `{reference}`")]
+    #[error("task {task_id} already has work kept at `{reference}`")]
     KeptWorkExists { task_id: TaskId, reference: String },
     #[error("worktree for task {0} was not found")]
     NotFound(TaskId),
@@ -46,6 +46,12 @@ pub enum Error {
         base: String,
         path: PathBuf,
         files: Vec<DirtyFile>,
+    },
+    #[error("cannot land into `{base}`: git refused to update its checkout at {}: {reason}", .path.display())]
+    BaseCheckoutRefused {
+        base: String,
+        path: PathBuf,
+        reason: String,
     },
     #[error("task branch head moved before landing: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },

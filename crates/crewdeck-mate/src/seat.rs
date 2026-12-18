@@ -9,7 +9,7 @@ use crewdeck_acp::{
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
+use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -463,7 +463,7 @@ where
 
         if let InboxMessageBody::DecisionAnswered { card_id, .. } = &message.body {
             match backend.answer_local_merge(*card_id).await {
-                Ok(LocalMergeAnswer::NotLocal) => {}
+                Ok(LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused) => {}
                 Ok(_) => {
                     if let Err(error) = inbox.acknowledge(message.id).await {
                         return Some(fatal_stop(running, &mcp, &events, error.into()).await);
@@ -777,6 +777,7 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
         let mut project = None;
         let mut task = None;
         let mut card = None;
+        let mut local_merge_refusal = None;
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
@@ -791,8 +792,22 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
                     task = reader.task(found.task_id)?;
                 }
             }
-            InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            InboxMessageBody::DecisionAnswered {
+                task_id, card_id, ..
+            } => {
                 task = reader.task(*task_id)?;
+                local_merge_refusal =
+                    reader
+                        .events(*task_id)?
+                        .into_iter()
+                        .find_map(|event| match event.kind {
+                            TaskEventKind::LocalMergeRefused {
+                                card_id: refused,
+                                reason,
+                                ..
+                            } if refused == *card_id => Some(reason),
+                            _ => None,
+                        });
             }
             InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
         }
@@ -810,6 +825,7 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
             project,
             task,
             card,
+            local_merge_refusal,
             prior_tasks,
             earlier_actions: Vec::new(),
         })
