@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Barrier;
 use std::thread;
 
-use crewdeck_store::{Error, NewAgentSession, SCHEMA_VERSION, Store, Writer};
+use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
     InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
@@ -180,6 +180,69 @@ fn concurrent_opens_of_a_fresh_database_all_succeed() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn a_read_only_reader_sees_committed_rows_while_the_writer_stays_open() {
+    let fx = Fixture::new();
+    let project = fx
+        .store
+        .writer()
+        .create_project("p", "/repo")
+        .await
+        .unwrap();
+    let task = fx
+        .store
+        .writer()
+        .create_task(project.id, "Read me", "")
+        .await
+        .unwrap();
+
+    let snapshot = Reader::open(fx.db_path()).unwrap().snapshot().unwrap();
+
+    assert_eq!(snapshot.projects.len(), 1);
+    assert_eq!(snapshot.tasks.len(), 1);
+    assert_eq!(snapshot.tasks[0].id, task.id);
+    fx.store.close().await;
+}
+
+#[test]
+fn a_read_only_reader_refuses_an_older_schema_and_never_migrates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+        .unwrap();
+
+    let err = Reader::open(&path).unwrap_err();
+
+    assert!(
+        matches!(err, Error::DatabaseTooOld { found, known } if found == SCHEMA_VERSION - 1 && known == SCHEMA_VERSION),
+        "{err}"
+    );
+    let version: i64 = Connection::open(&path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION - 1);
+}
+
+#[test]
+fn a_read_only_reader_refuses_a_newer_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+
+    let err = Reader::open(&path).unwrap_err();
+
+    assert!(
+        matches!(err, Error::DatabaseTooNew { found, known } if found == SCHEMA_VERSION + 1 && known == SCHEMA_VERSION),
+        "{err}"
+    );
 }
 
 #[tokio::test]

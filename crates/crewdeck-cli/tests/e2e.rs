@@ -1,0 +1,343 @@
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
+mod support;
+
+use crewdeck_store::Store;
+use crewdeck_types::InboxRecipient;
+use serde_json::{Value, json};
+use support::{
+    git_output, immediate_turn, init_repo, mcp_results, read_log_lines, received_prompts, run_cli,
+    start_core, wait_for,
+};
+
+fn create_spawn_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt",
+                "brief":"add hello.txt to the repository"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"create hello.txt and commit it"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn post_decision_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "taskId":"{{created.task.id}}",
+                "title":"Ship hello.txt?",
+                "bodyHtml":"<p>The commit is ready.</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"ack","label":"Ship it"},
+                    {"id":"hold","label":"Hold"}
+                ]}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn settle_done_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"hello.txt was committed"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn crew_commit_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"writeFile","path":"hello.txt","contents":"hello\n"},
+            {"type":"run","program":"git","args":["add","hello.txt"]},
+            {"type":"run","program":"git","args":[
+                "-c","user.name=crewdeck-test",
+                "-c","user.email=test@example.invalid",
+                "commit","-m","Add hello.txt"
+            ]},
+            {"type":"update","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"committed hello.txt"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn tasks_json(data: &std::path::Path, repo: &std::path::Path) -> Vec<Value> {
+    let repo = repo.to_string_lossy().into_owned();
+    let output = run_cli(data, &["tasks", "--json", "--project", &repo]);
+    assert!(
+        output.status.success(),
+        "tasks failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("tasks json")
+}
+
+fn cards_json(data: &std::path::Path, repo: &std::path::Path) -> Vec<Value> {
+    let repo = repo.to_string_lossy().into_owned();
+    let output = run_cli(data, &["cards", "--json", "--project", &repo]);
+    assert!(
+        output.status.success(),
+        "cards failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("cards json")
+}
+
+fn say(data: &std::path::Path, repo: &std::path::Path, text: &str) -> String {
+    let repo = repo.to_string_lossy().into_owned();
+    let output = run_cli(data, &["say", text, "--project", &repo]);
+    assert!(
+        output.status.success(),
+        "say failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .split_whitespace()
+        .nth(2)
+        .expect("message id in say output")
+        .to_owned()
+}
+
+fn answer(data: &std::path::Path, card_id: &str, choice: &str) {
+    let output = run_cli(data, &["answer", card_id, choice]);
+    assert!(
+        output.status.success(),
+        "answer failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+fn interrupt_core(core: &mut support::CoreRun) -> std::process::ExitStatus {
+    let status = std::process::Command::new("kill")
+        .arg("-INT")
+        .arg(core.child.id().to_string())
+        .status()
+        .expect("send SIGINT");
+    assert!(status.success());
+    let deadline = std::time::Instant::now() + support::DEADLINE;
+    loop {
+        if let Some(status) = core.child.try_wait().expect("poll core") {
+            return status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = core.child.kill();
+            let _ = core.child.wait();
+            panic!(
+                "core did not stop within {:?} after SIGINT\nstdout:\n{}\nstderr:\n{}",
+                support::DEADLINE,
+                core.stdout(),
+                core.stderr()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(unix))]
+fn interrupt_core(core: &mut support::CoreRun) {
+    core.child.kill().expect("kill core");
+    core.child.wait().expect("wait for core");
+}
+
+#[test]
+fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_after_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    let mate_turns = json!([
+        create_spawn_turn(),
+        post_decision_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
+    let mut core = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+
+    say(&data, &repo, "add hello.txt");
+    wait_for(|| !cards_json(&data, &repo).is_empty(), "the decision card");
+    let cards = cards_json(&data, &repo);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["title"], "Ship hello.txt?");
+    assert_eq!(cards[0]["shape"]["kind"], "decision");
+    let card_id = cards[0]["id"].as_str().expect("card id").to_owned();
+
+    let tasks = tasks_json(&data, &repo);
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
+    let plain = run_cli(&data, &["tasks", "--project", &repo.to_string_lossy()]);
+    assert!(plain.status.success());
+    let plain_text = String::from_utf8_lossy(&plain.stdout);
+    assert!(plain_text.contains(&task_id), "{plain_text}");
+    assert!(plain_text.contains("Add hello.txt"), "{plain_text}");
+    let branch = format!("crewdeck/task/{task_id}");
+    assert_eq!(
+        git_output(&repo, &["log", "-1", "--format=%s", &branch]),
+        "Add hello.txt"
+    );
+    assert_eq!(
+        git_output(&repo, &["show", &format!("{branch}:hello.txt")]),
+        "hello"
+    );
+
+    answer(&data, &card_id, "ack");
+    wait_for(
+        || {
+            tasks_json(&data, &repo)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to settle",
+    );
+    let mate_lines = read_log_lines(&dir.path().join("mate.jsonl"));
+    let prompts = received_prompts(&mate_lines);
+    assert!(
+        prompts
+            .iter()
+            .any(|prompt| prompt.contains("The user answered a decision card")),
+        "prompts: {prompts:?}"
+    );
+    let open = cards_json(&data, &repo);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["shape"]["kind"], "note");
+    assert_eq!(open[0]["title"], "Done: Add hello.txt");
+    let receipt_id = open[0]["id"].as_str().expect("receipt id").to_owned();
+
+    answer(&data, &receipt_id, "ack");
+    assert_eq!(cards_json(&data, &repo), Vec::<Value>::new());
+
+    #[cfg(unix)]
+    {
+        let status = interrupt_core(&mut core);
+        assert!(status.success(), "core exit status: {status}");
+        assert!(
+            core.stdout().contains("crewdeck core stopped"),
+            "stdout:\n{}",
+            core.stdout()
+        );
+        assert!(!data.join("cli-control.json").exists());
+    }
+    #[cfg(not(unix))]
+    interrupt_core(&mut core);
+}
+
+#[test]
+fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    let crashing_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt",
+                "brief":"add hello.txt to the repository"
+            },"saveAs":"created"},
+            {"type":"sleepMs","ms":60000,"once":true},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"create hello.txt and commit it"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mate_turns = json!([crashing_turn, immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([immediate_turn(), immediate_turn()]);
+    let mut first = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+
+    let message_id = say(&data, &repo, "add hello.txt");
+    wait_for(
+        || {
+            let lines = read_log_lines(&dir.path().join("mate.jsonl"));
+            mcp_results(&lines, "create_task").len() == 1
+                && lines.iter().any(|line| line["type"] == "once")
+        },
+        "the first mate to enter the once sleep",
+    );
+    first.child.kill().expect("kill the first core");
+    first.child.wait().expect("wait for the first core");
+    drop(first);
+
+    let mut second = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+    let turn_ended = format!("first mate turn ended for message {message_id}");
+    wait_for(
+        || {
+            let lines = read_log_lines(&dir.path().join("mate.jsonl"));
+            second.stdout().contains(&turn_ended)
+                && mcp_results(&lines, "create_task").len() == 2
+                && mcp_results(&lines, "spawn_crewmate").len() == 1
+        },
+        "the redelivered message to finish",
+    );
+
+    let mate_lines = read_log_lines(&dir.path().join("mate.jsonl"));
+    let creations = mcp_results(&mate_lines, "create_task");
+    assert_eq!(creations.len(), 2, "{creations:?}");
+    assert_eq!(creations[0]["result"]["structuredContent"]["created"], true);
+    assert_eq!(
+        creations[1]["result"]["structuredContent"]["created"],
+        false
+    );
+    assert_eq!(mcp_results(&mate_lines, "spawn_crewmate").len(), 1);
+    let tasks = tasks_json(&data, &repo);
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
+
+    #[cfg(unix)]
+    {
+        let status = interrupt_core(&mut second);
+        assert!(status.success(), "core exit status: {status}");
+    }
+    #[cfg(not(unix))]
+    interrupt_core(&mut second);
+    drop(second);
+
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).expect("open store");
+    let reader = store.reader().expect("store reader");
+    let task_id = task_id.parse().expect("task id");
+    assert_eq!(reader.sessions(task_id).expect("sessions").len(), 1);
+    let cards = reader.cards(task_id).expect("cards");
+    assert!(
+        !cards.iter().any(|card| {
+            card.title == "The first mate could not handle this"
+                || card.title == "The first mate hit an error during this work"
+        }),
+        "cards: {cards:?}"
+    );
+    assert!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .expect("first mate inbox")
+            .iter()
+            .all(|message| message.id.to_string() != message_id)
+    );
+    drop(reader);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(store.close());
+}

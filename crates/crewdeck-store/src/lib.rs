@@ -106,12 +106,7 @@ impl Store {
     }
 
     pub fn reader(&self) -> Result<Reader> {
-        let conn = Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Reader::new(conn))
+        open_read_only(&self.path).map(Reader::new)
     }
 
     pub async fn close(&self) {
@@ -122,6 +117,15 @@ impl Store {
         self.cards_version.send_modify(|version| *version += 1);
         self.changes_version.send_modify(|version| *version += 1);
     }
+}
+
+fn open_read_only(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(conn)
 }
 
 fn enable_wal(conn: &Connection) -> Result<()> {

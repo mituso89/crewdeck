@@ -8,6 +8,10 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error("database schema version {found} is newer than this build supports ({known})")]
     DatabaseTooNew { found: i64, known: i64 },
+    #[error(
+        "database schema version {found} is older than this build reads ({known}); start crewdeck once to upgrade it"
+    )]
+    DatabaseTooOld { found: i64, known: i64 },
     #[error("{kind} {id} not found")]
     NotFound { kind: &'static str, id: String },
     #[error("task {task_id}: transition {from} -> {to} is not allowed")]

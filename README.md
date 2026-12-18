@@ -23,10 +23,16 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-mate` | First mate seat: prompt, MCP tools, inbox wakes, and settle |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, and command operations |
+| `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
 | `ui/` | The React/TypeScript UI (Vite) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
+
+The headless CLI is documented in [docs/cli.md](docs/cli.md).
+It runs the same Devin first mate and Devin crewmates as the app, without a window.
+The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time: whichever starts second exits with `crewdeck is already running on this data folder`.
 
 ## Build and test
 

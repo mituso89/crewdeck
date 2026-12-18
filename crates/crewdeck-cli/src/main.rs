@@ -1,0 +1,741 @@
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use clap::{Parser, Subcommand};
+use crewdeck_acp::{AcpRuntime, AgentProfile};
+use crewdeck_core::{DataDirLock, MateEvent};
+use crewdeck_store::{Reader, Store};
+use crewdeck_types::{
+    AnswerCard, Card, CardId, CardShape, CommandError, InboxMessage, Project, Snapshot, SubmitText,
+};
+use serde::{Deserialize, Serialize};
+
+const CONTROL_FILE: &str = "cli-control.json";
+const CONTROL_POLL: Duration = Duration::from_millis(25);
+const CONTROL_WAIT: Duration = Duration::from_secs(5);
+const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Parser)]
+#[command(
+    name = "crewdeck-cli",
+    version,
+    about = "Run and control a headless crewdeck core"
+)]
+struct Cli {
+    #[arg(long, global = true, value_name = "DIR")]
+    project: Option<PathBuf>,
+    #[arg(long, global = true, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Run,
+    Say {
+        text: String,
+    },
+    Tasks {
+        #[arg(long)]
+        json: bool,
+    },
+    Cards {
+        #[arg(long)]
+        json: bool,
+    },
+    Answer {
+        card_id: String,
+        choice: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Control {
+    url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SayRequest {
+    project_path: String,
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerRequest {
+    card_id: CardId,
+    choice: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SayResponse {
+    message: InboxMessage,
+    project: Project,
+}
+
+#[derive(Clone)]
+struct ControlState {
+    store: Arc<Store>,
+    token: Arc<str>,
+}
+
+struct ApiError(StatusCode, CommandError);
+
+struct ControlFile {
+    path: PathBuf,
+}
+
+impl ControlFile {
+    fn write(data_dir: &Path, control: &Control) -> std::io::Result<Self> {
+        write_control_file(data_dir, control)?;
+        Ok(Self {
+            path: data_dir.join(CONTROL_FILE),
+        })
+    }
+}
+
+impl Drop for ControlFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(self.1)).into_response()
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let rendered = error.to_string();
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                print!("{rendered}");
+                std::process::exit(0);
+            }
+            eprintln!("{}", rendered.lines().next().unwrap_or("invalid arguments"));
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = execute(cli).await {
+        eprintln!("crewdeck-cli: {}", one_line(&error));
+        std::process::exit(1);
+    }
+}
+
+async fn execute(cli: Cli) -> Result<(), String> {
+    let data_dir = cli
+        .data_dir
+        .or_else(crewdeck_core::default_data_dir)
+        .ok_or_else(|| {
+            "no default data folder is available on this system; pass --data-dir".to_owned()
+        })?;
+    match cli.command {
+        Command::Run => run_core(&data_dir, cli.project).await,
+        Command::Say { text } => say(&data_dir, cli.project, &text).await,
+        Command::Tasks { json } => tasks(&data_dir, cli.project, json).await,
+        Command::Cards { json } => cards(&data_dir, cli.project, json).await,
+        Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
+    }
+}
+
+async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
+    let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let mate_runtime = runtime_with_hook(AgentProfile::devin(), "CREWDECK_FIRST_MATE_COMMAND")?;
+    let crew_runtime = runtime_with_hook(AgentProfile::devin(), "CREWDECK_CREW_COMMAND")?;
+    fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
+    let lock_dir = data_dir.to_path_buf();
+    let lock = tokio::task::spawn_blocking(move || {
+        DataDirLock::acquire_within(&lock_dir, crewdeck_core::LOCK_WAIT)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    remove_if_exists(&data_dir.join(CONTROL_FILE)).map_err(|error| error.to_string())?;
+    remove_if_exists(&control_temp_path(data_dir)).map_err(|error| error.to_string())?;
+    let store = Arc::new(
+        Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
+    );
+    if let Some(project) = project {
+        crewdeck_core::ensure_project(&store, &project)
+            .await
+            .map_err(|error| error.message)?;
+    }
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let token = random_token()?;
+    let control = Control {
+        url: format!("http://{address}"),
+        token,
+    };
+    let app = Router::new()
+        .route("/ping", get(ping_handler))
+        .route("/say", post(say_handler))
+        .route("/answer", post(answer_handler))
+        .with_state(ControlState {
+            store: Arc::clone(&store),
+            token: Arc::from(control.token.as_str()),
+        });
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+        if let Err(error) = result {
+            eprintln!("crewdeck-cli: the control server stopped with an error: {error}");
+        }
+    });
+    let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
+    let seat =
+        crewdeck_core::start_first_mate(Arc::clone(&store), data_dir, mate_runtime, crew_runtime)
+            .await;
+    if seat.is_down()
+        && let Some(reason) = seat.down_reason()
+    {
+        eprintln!("crewdeck-cli: the first mate is down: {reason}");
+    }
+    let mut events = seat.subscribe();
+    let event_printer = tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(MateEvent::TurnStarted { message_id }) => {
+                    println!("first mate turn started for message {message_id}");
+                }
+                Ok(MateEvent::TurnEnded { message_id, .. }) => {
+                    println!("first mate turn ended for message {message_id}");
+                }
+                Ok(MateEvent::TurnFailed {
+                    message_id, error, ..
+                }) => {
+                    println!(
+                        "first mate turn failed for message {message_id}: {}",
+                        one_line(&error)
+                    );
+                }
+                Ok(MateEvent::Restarting { reason, .. }) => {
+                    println!("first mate restarting: {}", one_line(&reason));
+                }
+                Ok(MateEvent::Stopped { reason }) => {
+                    println!("first mate stopped: {}", one_line(&reason));
+                }
+                Ok(MateEvent::Session(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                    println!("missed {count} first mate events");
+                }
+            }
+        }
+    });
+    let ready = format!(
+        "crewdeck core running with data folder {}; press Ctrl-C to stop",
+        data_dir.display()
+    );
+    println!("{ready}");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+
+    ctrl_c
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    drop(control_file);
+    let _ = stop_tx.send(());
+    let _ = server.await;
+    seat.shutdown().await;
+    store.close().await;
+    drop(lock);
+    println!("crewdeck core stopped");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    event_printer.abort();
+    Ok(())
+}
+
+fn runtime_with_hook(mut profile: AgentProfile, variable: &str) -> Result<AcpRuntime, String> {
+    if let Ok(command) = std::env::var(variable) {
+        let parts: Vec<String> = serde_json::from_str(&command)
+            .map_err(|error| format!("{variable} must be a JSON array of strings: {error}"))?;
+        let mut parts = parts.into_iter();
+        let program = parts
+            .next()
+            .ok_or_else(|| format!("{variable} must name a program"))?;
+        profile.launch.program = PathBuf::from(program);
+        profile.launch.args = parts.collect();
+    }
+    Ok(AcpRuntime::new(profile))
+}
+
+fn random_token() -> Result<String, String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+    let mut token = String::with_capacity(64);
+    for byte in bytes {
+        write!(&mut token, "{byte:02x}").map_err(|error| error.to_string())?;
+    }
+    Ok(token)
+}
+
+fn control_temp_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(format!("{CONTROL_FILE}.tmp"))
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn write_control_file(data_dir: &Path, control: &Control) -> std::io::Result<()> {
+    let temporary = control_temp_path(data_dir);
+    let bytes = serde_json::to_vec(control)?;
+    {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&temporary, data_dir.join(CONTROL_FILE))?;
+    Ok(())
+}
+
+fn authorized(headers: &HeaderMap, expected: &str) -> bool {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    let Some(token) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
+    constant_time_eq(token.as_bytes(), expected.as_bytes())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |different, (left, right)| different | (left ^ right))
+        == 0
+}
+
+fn control_auth(headers: &HeaderMap, token: &str) -> Result<(), ApiError> {
+    if authorized(headers, token) {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            CommandError {
+                message: "unauthorized".to_owned(),
+            },
+        ))
+    }
+}
+
+async fn ping_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    control_auth(&headers, &state.token)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn say_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<SayRequest>,
+) -> Result<Json<SayResponse>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let project = crewdeck_core::ensure_project(&state.store, Path::new(&input.project_path))
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    let (message, _) = crewdeck_core::submit_text(
+        &state.store,
+        SubmitText {
+            project_id: project.id,
+            text: input.text,
+        },
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(SayResponse { message, project }))
+}
+
+async fn answer_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<AnswerRequest>,
+) -> Result<Json<Card>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let card_id = input.card_id;
+    let card = crewdeck_core::read(&state.store, move |reader| reader.card(card_id))
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                CommandError {
+                    message: format!("card {card_id} not found"),
+                },
+            )
+        })?;
+    let option_id = match card.shape {
+        CardShape::Note if input.choice == "ack" => None,
+        _ => Some(input.choice),
+    };
+    let (card, _) = crewdeck_core::answer_card(
+        &state.store,
+        AnswerCard {
+            card_id,
+            option_id,
+            note: None,
+        },
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(card))
+}
+
+async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<(), String> {
+    let control = require_running_core(data_dir).await?;
+    let project_path = absolute_project_path(project)?;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Request<'a> {
+        project_path: String,
+        text: &'a str,
+    }
+    let response = client()?
+        .post(format!("{}/say", control.url))
+        .bearer_auth(&control.token)
+        .json(&Request { project_path, text })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let response = checked_response(response).await?;
+    let body: SayResponse = response.json().await.map_err(|error| error.to_string())?;
+    println!(
+        "sent message {} to the first mate for project {}",
+        body.message.id, body.project.name
+    );
+    Ok(())
+}
+
+async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), String> {
+    let control = require_running_core(data_dir).await?;
+    let card_id: CardId = card_id
+        .parse()
+        .map_err(|error| format!("card id {card_id} is not a valid id: {error}"))?;
+    let response = client()?
+        .post(format!("{}/answer", control.url))
+        .bearer_auth(&control.token)
+        .json(&AnswerRequest {
+            card_id,
+            choice: choice.to_owned(),
+        })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let response = checked_response(response).await?;
+    let card: Card = response.json().await.map_err(|error| error.to_string())?;
+    println!("answered card {} with {choice}", card.id);
+    Ok(())
+}
+
+async fn tasks(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let snapshot = read_snapshot(data_dir).await?;
+    let snapshot = filter_snapshot(snapshot, project).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&snapshot.tasks).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    if snapshot.tasks.is_empty() {
+        println!("No tasks.");
+        return Ok(());
+    }
+    for task in &snapshot.tasks {
+        let project_name = snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == task.project_id)
+            .map(|project| project.name.as_str())
+            .unwrap_or("unknown");
+        println!(
+            "{}  {}  {}  {}",
+            task.id,
+            task.state,
+            clean_line(project_name),
+            clean_line(&task.title)
+        );
+    }
+    Ok(())
+}
+
+async fn cards(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<(), String> {
+    let snapshot = read_snapshot(data_dir).await?;
+    let snapshot = filter_snapshot(snapshot, project).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&snapshot.open_cards).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    if snapshot.open_cards.is_empty() {
+        println!("No open cards.");
+        return Ok(());
+    }
+    for card in &snapshot.open_cards {
+        let task_title = snapshot
+            .tasks
+            .iter()
+            .find(|task| task.id == card.task_id)
+            .map(|task| task.title.as_str())
+            .unwrap_or("unknown");
+        let kind = match card.shape {
+            CardShape::Decision { .. } => "decision",
+            CardShape::Note => "note",
+        };
+        println!(
+            "{}  {}  {}  {}",
+            card.id,
+            kind,
+            clean_line(task_title),
+            clean_line(&card.title)
+        );
+        if let CardShape::Decision { options, .. } = &card.shape {
+            let rendered = options
+                .iter()
+                .map(|option| {
+                    if option.recommended {
+                        format!(
+                            "{} ({}) recommended",
+                            clean_line(&option.id),
+                            clean_line(&option.label)
+                        )
+                    } else {
+                        format!("{} ({})", clean_line(&option.id), clean_line(&option.label))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  options: {rendered}");
+        }
+        println!(
+            "  body: {}",
+            clean_text(&card.body_html).replace('\n', "\n  ")
+        );
+    }
+    Ok(())
+}
+
+async fn read_snapshot(data_dir: &Path) -> Result<Snapshot, String> {
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    if !database.exists() {
+        return Ok(empty_snapshot());
+    }
+    tokio::task::spawn_blocking(move || Reader::open(&database)?.snapshot())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+async fn filter_snapshot(
+    mut snapshot: Snapshot,
+    project: Option<PathBuf>,
+) -> Result<Snapshot, String> {
+    let Some(project) = project else {
+        return Ok(snapshot);
+    };
+    let root = crewdeck_git::repo_root(&project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let root = root.to_string_lossy().into_owned();
+    let Some(registered) = snapshot
+        .projects
+        .iter()
+        .find(|project| project.repo_path == root)
+    else {
+        return Err(format!("no project is registered for {root}"));
+    };
+    let project_id = registered.id;
+    snapshot.tasks.retain(|task| task.project_id == project_id);
+    let task_ids = snapshot
+        .tasks
+        .iter()
+        .map(|task| task.id)
+        .collect::<std::collections::HashSet<_>>();
+    snapshot
+        .open_cards
+        .retain(|card| task_ids.contains(&card.task_id));
+    Ok(snapshot)
+}
+
+async fn require_running_core(data_dir: &Path) -> Result<Control, String> {
+    if !data_dir.exists() {
+        return Err(format!(
+            "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
+            data_dir.display()
+        ));
+    }
+    match DataDirLock::acquire(data_dir) {
+        Ok(lock) => {
+            drop(lock);
+            Err(format!(
+                "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
+                data_dir.display()
+            ))
+        }
+        Err(crewdeck_core::Error::Busy(_)) => read_control(data_dir).await,
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+async fn read_control(data_dir: &Path) -> Result<Control, String> {
+    let path = data_dir.join(CONTROL_FILE);
+    let client = client()?;
+    let deadline = Instant::now() + CONTROL_WAIT;
+    loop {
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                if let Ok(control) = serde_json::from_str::<Control>(&text)
+                    && control_answers(&client, &control).await
+                {
+                    return Ok(control);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "the control file for data folder {} is unavailable: {error}",
+                    data_dir.display()
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "crewdeck is already running on this data folder ({}) without a CLI control server; use the desktop app, or close it and start crewdeck-cli run",
+                data_dir.display()
+            ));
+        }
+        tokio::time::sleep(CONTROL_POLL).await;
+    }
+}
+
+async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
+    client
+        .get(format!("{}/ping", control.url))
+        .bearer_auth(&control.token)
+        .timeout(CONTROL_PROBE_TIMEOUT)
+        .send()
+        .await
+        .is_ok_and(|response| response.status() == StatusCode::NO_CONTENT)
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(CONTROL_WAIT)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+async fn checked_response(response: reqwest::Response) -> Result<reqwest::Response, String> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    match response.json::<CommandError>().await {
+        Ok(error) => Err(error.message),
+        Err(_) => Err(format!("the control server returned {status}")),
+    }
+}
+
+fn absolute_project_path(project: Option<PathBuf>) -> Result<String, String> {
+    let path = match project {
+        Some(path) => path,
+        None => std::env::current_dir().map_err(|error| error.to_string())?,
+    };
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn empty_snapshot() -> Snapshot {
+    Snapshot {
+        last_seq: 0,
+        projects: Vec::new(),
+        tasks: Vec::new(),
+        open_cards: Vec::new(),
+        activity: Vec::new(),
+    }
+}
+
+fn clean_text(text: &str) -> String {
+    let mut clean = String::new();
+    for character in text.chars() {
+        if character == '\n' || !character.is_control() {
+            clean.push(character);
+        } else {
+            clean.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
+        }
+    }
+    clean
+}
+
+fn clean_line(text: &str) -> String {
+    let mut clean = String::new();
+    for character in text.chars() {
+        match character {
+            '\n' => clean.push_str("\\n"),
+            '\r' => clean.push_str("\\r"),
+            '\t' => clean.push_str("\\t"),
+            character if character.is_control() => {
+                clean.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
+            }
+            character => clean.push(character),
+        }
+    }
+    clean
+}
+
+fn one_line(text: &str) -> String {
+    text.lines().next().unwrap_or("").to_owned()
+}

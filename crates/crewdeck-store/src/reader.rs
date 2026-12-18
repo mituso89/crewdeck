@@ -2,9 +2,12 @@ use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxMessageId, InboxRecipient,
     Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
 };
+use std::cmp::Ordering;
+use std::path::Path;
+
 use rusqlite::Connection;
 
-use crate::{Result, StoredSettings, queries};
+use crate::{Error, Result, SCHEMA_VERSION, StoredSettings, queries};
 
 #[derive(Debug)]
 pub struct Reader {
@@ -14,6 +17,22 @@ pub struct Reader {
 impl Reader {
     pub(crate) fn new(conn: Connection) -> Self {
         Self { conn }
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = crate::open_read_only(path.as_ref())?;
+        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match found.cmp(&SCHEMA_VERSION) {
+            Ordering::Equal => Ok(Self::new(conn)),
+            Ordering::Greater => Err(Error::DatabaseTooNew {
+                found,
+                known: SCHEMA_VERSION,
+            }),
+            Ordering::Less => Err(Error::DatabaseTooOld {
+                found,
+                known: SCHEMA_VERSION,
+            }),
+        }
     }
 
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {

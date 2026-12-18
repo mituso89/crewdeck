@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Write;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +21,7 @@ struct State {
     mcp_clients: HashMap<String, McpClientState>,
     saved: HashMap<String, Value>,
     log_path: String,
+    session_cwd: PathBuf,
 }
 
 struct McpClientState {
@@ -25,6 +29,8 @@ struct McpClientState {
     initialized: bool,
     next_id: u64,
 }
+
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Shared = Arc<tokio::sync::Mutex<State>>;
 type Log = Arc<Mutex<std::fs::File>>;
@@ -120,6 +126,7 @@ async fn main() -> FakeResult<()> {
         mcp_clients: HashMap::new(),
         saved: HashMap::new(),
         log_path: log_path.clone(),
+        session_cwd: PathBuf::from("."),
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -166,7 +173,7 @@ async fn main() -> FakeResult<()> {
                     .pointer("/initialize/sleepMs")
                     .and_then(Value::as_u64)
                 {
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
                 if let Some(id) = message.get("id") {
                     send(&outgoing, initialize_response(id, &script));
@@ -195,7 +202,7 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/new" => {
-                remember_mcp_servers(&shared, &message).await;
+                remember_session_request(&shared, &message).await;
                 if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
                         Some(error) => error_message(id, error),
@@ -215,7 +222,7 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/load" => {
-                remember_mcp_servers(&shared, &message).await;
+                remember_session_request(&shared, &message).await;
                 if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
@@ -309,7 +316,10 @@ async fn main() -> FakeResult<()> {
         }
     }
     drop(outgoing);
-    writer.await.map_err(FakeError::Task)??;
+    match tokio::time::timeout(Duration::from_millis(100), writer).await {
+        Ok(result) => result.map_err(FakeError::Task)??,
+        Err(_) => std::process::exit(0),
+    }
     Ok(())
 }
 
@@ -382,12 +392,16 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     )
 }
 
-async fn remember_mcp_servers(shared: &Shared, message: &Value) {
+async fn remember_session_request(shared: &Shared, message: &Value) {
+    let mut state = shared.lock().await;
     if let Some(servers) = message
         .pointer("/params/mcpServers")
         .and_then(Value::as_array)
     {
-        shared.lock().await.mcp_servers = servers.clone();
+        state.mcp_servers = servers.clone();
+    }
+    if let Some(cwd) = message.pointer("/params/cwd").and_then(Value::as_str) {
+        state.session_cwd = PathBuf::from(cwd);
     }
 }
 
@@ -459,16 +473,10 @@ async fn run_turn(
     mut response_ids: Vec<Value>,
     index: usize,
     steer_rx: Option<oneshot::Receiver<Value>>,
-    drive: TurnDrive,
+    mut drive: TurnDrive,
 ) -> std::io::Result<()> {
-    let TurnDrive {
-        shared,
-        outgoing,
-        mut cancel_rx,
-        log,
-    } = drive;
     let (session_id, turn) = {
-        let state = shared.lock().await;
+        let state = drive.shared.lock().await;
         (
             state.session_id.clone(),
             state.script.pointer(&format!("/turns/{index}")).cloned(),
@@ -477,86 +485,51 @@ async fn run_turn(
     let Some(turn) = turn else {
         for id in response_ids {
             send(
-                &outgoing,
+                &drive.outgoing,
                 error_message(&id, &json!({"code":-32603,"message":"no scripted turn"})),
             );
         }
         return Ok(());
     };
     let mut steer_rx = steer_rx;
-    if let Some(steps) = turn.get("steps").and_then(Value::as_array) {
-        for (step_index, step) in steps.iter().enumerate() {
-            match step.get("type").and_then(Value::as_str).unwrap_or("") {
-                "update" => {
-                    if let Some(update) = step.get("update") {
-                        send(&outgoing, update_message(&session_id, update));
-                    }
-                }
-                "permission" => {
-                    let request_id = format!("fake-permission-{index}-{step_index}");
-                    ask_permission(&shared, &outgoing, &session_id, request_id, step).await;
-                }
-                "waitForCancel" => {
-                    let _ = cancel_rx.recv().await;
-                }
-                "waitForSteer" => {
-                    if let Some(rx) = steer_rx.take()
-                        && let Ok(id) = rx.await
-                    {
-                        response_ids.push(id);
-                    }
-                }
-                "sleepMs" => {
-                    let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(0);
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                }
-                "mcpCall" => {
-                    let tool = step
-                        .get("tool")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    if let Some(permission) = step.get("permission") {
-                        let request_id = format!("fake-permission-{index}-{step_index}");
-                        let reply =
-                            ask_permission(&shared, &outgoing, &session_id, request_id, permission)
-                                .await;
-                        if !allows(permission, &reply) {
-                            append_log(&log, &json!({"type":"mcpRejected","tool":tool}))?;
-                            continue;
-                        }
-                    }
-                    let output = run_mcp_call(&shared, step).await;
-                    append_log(
-                        &log,
-                        &json!({"type":"mcpResult","tool":tool,"result":output.result}),
-                    )?;
-                    if let Some(save_as) = step.get("saveAs").and_then(Value::as_str) {
-                        shared
-                            .lock()
-                            .await
-                            .saved
-                            .insert(save_as.to_owned(), output.structured);
-                    }
-                }
-                "exit" => {
-                    let once = step.get("once").and_then(Value::as_bool) == Some(true);
-                    let log_path = shared.lock().await.log_path.clone();
-                    if !once || !log_has_exit(&log_path)? {
-                        append_log(&log, &json!({"type":"exit"}))?;
-                        std::process::exit(2);
-                    }
-                }
-                _ => {}
-            }
+    let step_result = match turn.get("steps").and_then(Value::as_array) {
+        Some(steps) => {
+            run_steps(
+                steps,
+                index,
+                &mut response_ids,
+                &mut steer_rx,
+                &mut drive,
+                &session_id,
+            )
+            .await
         }
+        None => Ok(()),
+    };
+    if let Err(error) = step_result {
+        let message = error.to_string();
+        let _ = append_log(
+            &drive.log,
+            &json!({"type":"stepFailed","turn":index,"error":message}),
+        );
+        let _ = write_stderr(&format!("fake agent step failed: {message}"));
+        for id in response_ids {
+            send(
+                &drive.outgoing,
+                error_message(
+                    &id,
+                    &json!({"code":-32603,"message":format!("fake agent step failed: {message}")}),
+                ),
+            );
+        }
+        return Ok(());
     }
     let response = turn
         .get("response")
         .cloned()
         .unwrap_or_else(|| json!({"stopReason":"cancelled","usage":null}));
     let error = turn.get("error").cloned();
-    append_log(&log, &json!({"type":"turnEnd","index":index}))?;
+    append_log(&drive.log, &json!({"type":"turnEnd","index":index}))?;
     let exit_after = turn
         .get("exitAfterResponse")
         .and_then(Value::as_bool)
@@ -568,16 +541,203 @@ async fn run_turn(
             None => result_message(&id, &response),
         };
         if exit_after && position + 1 == count {
-            send_and_wait(&outgoing, message).await;
+            send_and_wait(&drive.outgoing, message).await;
         } else {
-            send(&outgoing, message);
+            send(&drive.outgoing, message);
         }
     }
     if exit_after {
-        append_log(&log, &json!({"type":"exit"}))?;
+        append_log(&drive.log, &json!({"type":"exit"}))?;
         std::process::exit(2);
     }
     Ok(())
+}
+
+async fn run_steps(
+    steps: &[Value],
+    index: usize,
+    response_ids: &mut Vec<Value>,
+    steer_rx: &mut Option<oneshot::Receiver<Value>>,
+    drive: &mut TurnDrive,
+    session_id: &str,
+) -> std::io::Result<()> {
+    for (step_index, step) in steps.iter().enumerate() {
+        if step.get("once").and_then(Value::as_bool) == Some(true) {
+            let log_path = drive.shared.lock().await.log_path.clone();
+            if once_logged(&log_path, index, step_index)? {
+                continue;
+            }
+            append_log(
+                &drive.log,
+                &json!({"type":"once","turn":index,"step":step_index}),
+            )?;
+        }
+        match step.get("type").and_then(Value::as_str).unwrap_or("") {
+            "update" => {
+                if let Some(update) = step.get("update") {
+                    send(&drive.outgoing, update_message(session_id, update));
+                }
+            }
+            "permission" => {
+                let request_id = format!("fake-permission-{index}-{step_index}");
+                ask_permission(&drive.shared, &drive.outgoing, session_id, request_id, step)
+                    .await?;
+            }
+            "waitForCancel" => {
+                if tokio::time::timeout(STEP_TIMEOUT, drive.cancel_rx.recv())
+                    .await
+                    .is_err()
+                {
+                    return Err(step_timeout("waitForCancel"));
+                }
+            }
+            "waitForSteer" => {
+                if let Some(rx) = steer_rx.take() {
+                    match tokio::time::timeout(STEP_TIMEOUT, rx).await {
+                        Err(_) => return Err(step_timeout("waitForSteer")),
+                        Ok(Ok(id)) => response_ids.push(id),
+                        Ok(Err(_)) => {}
+                    }
+                }
+            }
+            "sleepMs" => {
+                let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(0);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            "writeFile" => {
+                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let relative = step
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let path = cwd.join(&relative);
+                let contents = step
+                    .get("contents")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                tokio::fs::write(&path, contents).await?;
+                append_log(
+                    &drive.log,
+                    &json!({"type":"wroteFile","path":path.to_string_lossy()}),
+                )?;
+            }
+            "run" => {
+                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let program = step
+                    .get("program")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let args = step
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|args| {
+                        args.iter()
+                            .filter_map(|arg| arg.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let command = std::iter::once(program.clone())
+                    .chain(args.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let output = tokio::time::timeout(
+                    STEP_TIMEOUT,
+                    tokio::process::Command::new(&program)
+                        .args(&args)
+                        .current_dir(cwd)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await
+                .map_err(|_elapsed| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "run step `{command}` timed out after {}s",
+                            STEP_TIMEOUT.as_secs()
+                        ),
+                    )
+                })?
+                .map_err(|error| {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("run step `{command}` failed: {error}"),
+                    )
+                })?;
+                append_log(
+                    &drive.log,
+                    &json!({
+                        "type":"runResult",
+                        "program":program,
+                        "args":args,
+                        "status":output.status.code(),
+                        "stdout":String::from_utf8_lossy(&output.stdout),
+                        "stderr":String::from_utf8_lossy(&output.stderr),
+                    }),
+                )?;
+            }
+            "mcpCall" => {
+                let tool = step
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if let Some(permission) = step.get("permission") {
+                    let request_id = format!("fake-permission-{index}-{step_index}");
+                    let reply = ask_permission(
+                        &drive.shared,
+                        &drive.outgoing,
+                        session_id,
+                        request_id,
+                        permission,
+                    )
+                    .await?;
+                    if !allows(permission, &reply) {
+                        append_log(&drive.log, &json!({"type":"mcpRejected","tool":tool}))?;
+                        continue;
+                    }
+                }
+                let output = tokio::time::timeout(STEP_TIMEOUT, run_mcp_call(&drive.shared, step))
+                    .await
+                    .map_err(|_elapsed| step_timeout("mcpCall"))?;
+                append_log(
+                    &drive.log,
+                    &json!({"type":"mcpResult","tool":tool,"result":output.result}),
+                )?;
+                if let Some(save_as) = step.get("saveAs").and_then(Value::as_str) {
+                    drive
+                        .shared
+                        .lock()
+                        .await
+                        .saved
+                        .insert(save_as.to_owned(), output.structured);
+                }
+            }
+            "exit" => {
+                let once = step.get("once").and_then(Value::as_bool) == Some(true);
+                let log_path = drive.shared.lock().await.log_path.clone();
+                if !once || !log_has_exit(&log_path)? {
+                    append_log(&drive.log, &json!({"type":"exit"}))?;
+                    std::process::exit(2);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn step_timeout(step: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("step `{step}` timed out after {}s", STEP_TIMEOUT.as_secs()),
+    )
 }
 
 async fn ask_permission(
@@ -586,7 +746,7 @@ async fn ask_permission(
     session_id: &str,
     request_id: String,
     request: &Value,
-) -> Value {
+) -> std::io::Result<Value> {
     let (reply_tx, reply_rx) = oneshot::channel();
     shared
         .lock()
@@ -606,7 +766,10 @@ async fn ask_permission(
             }
         }),
     );
-    reply_rx.await.unwrap_or(Value::Null)
+    match tokio::time::timeout(STEP_TIMEOUT, reply_rx).await {
+        Err(_) => Err(step_timeout("permission")),
+        Ok(reply) => Ok(reply.unwrap_or(Value::Null)),
+    }
 }
 
 fn allows(request: &Value, reply: &Value) -> bool {
@@ -1023,6 +1186,13 @@ fn lookup_path<'a>(saved: &'a HashMap<String, Value>, path: &[&str]) -> Option<&
         };
     }
     Some(value)
+}
+
+fn once_logged(log_path: &str, turn: usize, step: usize) -> std::io::Result<bool> {
+    Ok(std::fs::read_to_string(log_path)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| entry["type"] == "once" && entry["turn"] == turn && entry["step"] == step))
 }
 
 fn log_has_exit(log_path: &str) -> std::io::Result<bool> {

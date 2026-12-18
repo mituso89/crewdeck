@@ -182,6 +182,7 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
     match err {
         StoreError::Sqlite(_) => "sqlite",
         StoreError::DatabaseTooNew { .. } => "database too new",
+        StoreError::DatabaseTooOld { .. } => "database too old",
         StoreError::NotFound { .. } => "not found",
         StoreError::InvalidTransition { .. } => "invalid transition",
         StoreError::OpenSessionExists { .. } => "open session exists",

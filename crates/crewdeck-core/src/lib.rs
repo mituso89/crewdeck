@@ -1,0 +1,349 @@
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crewdeck_acp::AcpRuntime;
+use crewdeck_crew::{CrewConfig, CrewSupervisor};
+pub use crewdeck_mate::MateEvent;
+use crewdeck_mate::{FirstMate, MateConfig};
+use crewdeck_mcp::McpServer;
+use crewdeck_store::{Error as StoreError, Reader, Store};
+use crewdeck_types::{
+    AnswerCard, Card, CardShape, CommandError, InboxMessage, Snapshot, SubmitText,
+};
+use tokio::sync::broadcast;
+
+pub const APP_IDENTIFIER: &str = "dev.crewdeck.app";
+pub const DB_FILE: &str = "crewdeck.db";
+
+const CREW_MODEL: &str = "swe-2";
+const MATE_RESTART_DELAY: Duration = Duration::from_secs(1);
+const DEMO_NO_MATE: &str = "Demo mode has no first mate running.";
+const LOCK_FILE: &str = "core.lock";
+const LOCK_RETRY: Duration = Duration::from_millis(25);
+pub const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("crewdeck is already running on this data folder ({0})")]
+    Busy(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub struct DataDirLock {
+    _file: File,
+}
+
+impl DataDirLock {
+    pub fn acquire(dir: &Path) -> Result<Self, Error> {
+        let path = dir.join(LOCK_FILE);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(Error::Busy(dir.to_string_lossy().into_owned())),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub fn acquire_within(dir: &Path, wait: Duration) -> Result<Self, Error> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match Self::acquire(dir) {
+                Err(Error::Busy(_)) if Instant::now() < deadline => {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+#[must_use]
+pub fn default_data_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join(APP_IDENTIFIER))
+}
+
+pub struct MateSeat {
+    mate: FirstMate,
+    crew: Option<CrewSupervisor<AcpRuntime>>,
+    mcp: Option<Arc<McpServer>>,
+    dir: Option<PathBuf>,
+    down_reason: Option<String>,
+}
+
+impl MateSeat {
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.mate.is_down()
+    }
+
+    #[must_use]
+    pub fn down_reason(&self) -> Option<&str> {
+        self.down_reason.as_deref()
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<MateEvent> {
+        self.mate.subscribe()
+    }
+
+    pub async fn retry_if_down(
+        self,
+        store: Arc<Store>,
+        mate_runtime: AcpRuntime,
+        crew_runtime: AcpRuntime,
+    ) -> MateSeat {
+        let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
+            return self;
+        };
+        let MateSeat {
+            mate,
+            crew: Some(crew),
+            mcp: Some(mcp),
+            ..
+        } = self
+        else {
+            self.shutdown().await;
+            return start_first_mate(store, &dir, mate_runtime, crew_runtime).await;
+        };
+        stop_mate(mate).await;
+        let (mate, down_reason) =
+            launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), &dir).await;
+        MateSeat {
+            mate,
+            crew: Some(crew),
+            mcp: Some(mcp),
+            dir: Some(dir),
+            down_reason,
+        }
+    }
+
+    pub async fn shutdown(self) {
+        stop_mate(self.mate).await;
+        if let Some(crew) = self.crew {
+            crew.shutdown().await;
+        }
+        if let Some(mcp) = self.mcp.and_then(|mcp| Arc::try_unwrap(mcp).ok())
+            && let Err(error) = mcp.shutdown().await
+        {
+            eprintln!("crewdeck: the tool server did not stop cleanly: {error}");
+        }
+    }
+}
+
+pub async fn start_first_mate(
+    store: Arc<Store>,
+    dir: &Path,
+    mate_runtime: AcpRuntime,
+    crew_runtime: AcpRuntime,
+) -> MateSeat {
+    let mcp = match McpServer::start(Arc::clone(&store)).await {
+        Ok(mcp) => Arc::new(mcp),
+        Err(error) => {
+            let reason = cannot_start(&error);
+            return MateSeat {
+                mate: FirstMate::unavailable(store, reason.clone()),
+                crew: None,
+                mcp: None,
+                dir: Some(dir.to_path_buf()),
+                down_reason: Some(reason),
+            };
+        }
+    };
+    let crew = CrewSupervisor::new(
+        Arc::clone(&store),
+        Arc::clone(&mcp),
+        crew_runtime,
+        CrewConfig {
+            worktrees_dir: dir.join("worktrees"),
+            state_dir: dir.join("crew-state"),
+        },
+    );
+    let (mate, down_reason) =
+        launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), dir).await;
+    MateSeat {
+        mate,
+        crew: Some(crew),
+        mcp: Some(mcp),
+        dir: Some(dir.to_path_buf()),
+        down_reason,
+    }
+}
+
+async fn launch_mate(
+    store: Arc<Store>,
+    mcp: Arc<McpServer>,
+    mate_runtime: AcpRuntime,
+    crew: CrewSupervisor<AcpRuntime>,
+    dir: &Path,
+) -> (FirstMate, Option<String>) {
+    let config = MateConfig {
+        cwd: dir.join("first-mate"),
+        state_dir: dir.join("first-mate-state"),
+        model: None,
+        mode: None,
+        crew_model: CREW_MODEL.to_owned(),
+        crew_mode: None,
+        restart_delay: MATE_RESTART_DELAY,
+    };
+    match FirstMate::start(Arc::clone(&store), mcp, mate_runtime, crew, config).await {
+        Ok(mate) => (mate, None),
+        Err(error) => {
+            let reason = crewdeck_mate::could_not_start(&error);
+            (FirstMate::unavailable(store, reason.clone()), Some(reason))
+        }
+    }
+}
+
+async fn stop_mate(mate: FirstMate) {
+    if let Err(error) = mate.shutdown().await {
+        eprintln!("crewdeck: the first mate stopped with an error: {error}");
+    }
+}
+
+#[must_use]
+pub fn demo_first_mate(store: Arc<Store>) -> MateSeat {
+    let reason = DEMO_NO_MATE.to_owned();
+    MateSeat {
+        mate: FirstMate::unavailable(store, reason.clone()),
+        crew: None,
+        mcp: None,
+        dir: None,
+        down_reason: Some(reason),
+    }
+}
+
+fn cannot_start(error: &dyn std::error::Error) -> String {
+    format!("The first mate could not start: {error}")
+}
+
+pub async fn ensure_project(
+    store: &Arc<Store>,
+    path: &Path,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let root = crewdeck_git::repo_root(path)
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    let repo_path = root.to_string_lossy().into_owned();
+    if let Some(project) = registered_project(store, &repo_path).await? {
+        return Ok(project);
+    }
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| CommandError {
+            message: "the repository folder must have a name".to_owned(),
+        })?;
+    match store.writer().create_project(name, repo_path.clone()).await {
+        Ok(project) => Ok(project),
+        Err(error @ StoreError::ProjectAlreadyAdded(_)) => registered_project(store, &repo_path)
+            .await?
+            .ok_or_else(|| command_error(&error)),
+        Err(error) => Err(command_error(&error)),
+    }
+}
+
+async fn registered_project(
+    store: &Arc<Store>,
+    repo_path: &str,
+) -> Result<Option<crewdeck_types::Project>, CommandError> {
+    let lookup = repo_path.to_owned();
+    read(store, move |reader| {
+        Ok(reader
+            .projects()?
+            .into_iter()
+            .find(|project| project.repo_path == lookup))
+    })
+    .await
+}
+
+#[must_use]
+pub fn command_error(error: &StoreError) -> CommandError {
+    CommandError {
+        message: error.to_string(),
+    }
+}
+
+pub async fn read<T, F>(store: &Arc<Store>, query: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Reader) -> Result<T, StoreError> + Send + 'static,
+{
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || store.reader().and_then(|reader| query(&reader)))
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn snapshot(store: &Arc<Store>) -> Result<Snapshot, CommandError> {
+    read(store, Reader::snapshot).await
+}
+
+pub async fn submit_text(
+    store: &Arc<Store>,
+    input: SubmitText,
+) -> Result<(InboxMessage, i64), CommandError> {
+    let text = input.text.trim();
+    if text.is_empty() {
+        return Err(CommandError {
+            message: "text must not be empty".to_owned(),
+        });
+    }
+    let message = store
+        .writer()
+        .post_user_message(input.project_id, text)
+        .await
+        .map_err(|error| command_error(&error))?;
+    let last_seq = read(store, Reader::last_seq).await?;
+    Ok((message, last_seq))
+}
+
+pub async fn answer_card(
+    store: &Arc<Store>,
+    input: AnswerCard,
+) -> Result<(Card, i64), CommandError> {
+    let writer = store.writer();
+    let card_id = input.card_id;
+    let card = read(store, move |reader| reader.card(card_id))
+        .await?
+        .ok_or_else(|| CommandError {
+            message: format!("card {card_id} not found"),
+        })?;
+    let answered = match card.shape {
+        CardShape::Decision { .. } => {
+            let option_id = input.option_id.ok_or_else(|| CommandError {
+                message: "a decision card needs an option".to_owned(),
+            })?;
+            writer
+                .answer_decision(card_id, option_id, input.note)
+                .await
+                .map_err(|error| command_error(&error))?
+        }
+        CardShape::Note => {
+            if input.option_id.is_some() {
+                return Err(CommandError {
+                    message: "a note card takes no option".to_owned(),
+                });
+            }
+            writer
+                .acknowledge_note(card_id)
+                .await
+                .map_err(|error| command_error(&error))?
+        }
+    };
+    let last_seq = read(store, Reader::last_seq).await?;
+    Ok((answered, last_seq))
+}

@@ -968,3 +968,38 @@ async fn demo_input_comes_back_as_a_note_card_that_says_no_first_mate_runs() {
     seat.shutdown().await;
     state.store.close().await;
 }
+
+#[test]
+fn the_tauri_identifier_matches_the_core_data_folder_identifier() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"),
+    )
+    .unwrap();
+    let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        config["identifier"].as_str().unwrap(),
+        crewdeck_core::APP_IDENTIFIER
+    );
+}
+
+#[test]
+fn the_app_data_folder_lock_refuses_a_second_app_and_any_other_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let lock = crewdeck_app::lock_data_folder(&data).unwrap();
+
+    let second = crewdeck_app::lock_data_folder(&data).err().unwrap();
+
+    assert!(
+        second
+            .to_string()
+            .contains("crewdeck is already running on this data folder"),
+        "{second}"
+    );
+    assert!(matches!(
+        crewdeck_core::DataDirLock::acquire(&data),
+        Err(crewdeck_core::Error::Busy(_))
+    ));
+    drop(lock);
+    assert!(crewdeck_app::lock_data_folder(&data).is_ok());
+}

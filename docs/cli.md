@@ -1,0 +1,182 @@
+# crewdeck-cli
+
+`crewdeck-cli` is the headless command line interface to the crewdeck core.
+It starts and controls the same store, inbox, MCP tool server, crew supervisor, and first mate seat as the desktop app, without Tauri, WebKit, or a display.
+
+## Build and run
+
+Build or run it through Cargo:
+
+```sh
+cargo run -p crewdeck-cli -- --help
+cargo build -p crewdeck-cli
+```
+
+The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `target/release/crewdeck-cli`.
+
+## Global flags
+
+`--project <DIR>` selects the project repository.
+`--data-dir <DIR>` selects the crewdeck data folder.
+When `--data-dir` is not given, the desktop app's data folder is used.
+The first mate and the crewmates are Devin, the same as in the desktop app, and crewmates use the `swe-2` model.
+The global flags may be placed before or after the subcommand.
+
+## Commands
+
+### `run`
+
+```sh
+crewdeck-cli --data-dir ./data run
+```
+
+`run` starts the core and serves it until Ctrl-C.
+The control interface becomes available before the first mate finishes starting.
+It prints one ready line after the first mate seat has started or reported why it is down:
+
+```text
+crewdeck core running with data folder ./data; press Ctrl-C to stop
+```
+
+It then prints one line for each first mate turn start, turn end, turn failure, restart, or stop.
+On Ctrl-C it removes the control file, stops the control server, shuts down the first mate and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+
+### `say <TEXT>`
+
+```sh
+crewdeck-cli --data-dir ./data say --project ~/src/example "add hello.txt"
+```
+
+`say` sends one user message to the first mate through the same core path as the desktop UI input.
+The project is `--project` or the current directory.
+The CLI makes the path absolute, and the core resolves its git root and registers the project when needed.
+A running `crewdeck-cli run` process is required.
+The success output is:
+
+```text
+sent message <message-id> to the first mate for project <name>
+```
+
+### `tasks [--json]`
+
+```sh
+crewdeck-cli --data-dir ./data tasks --project ~/src/example
+crewdeck-cli --data-dir ./data tasks --json
+```
+
+`tasks` prints the task board.
+Without `--project`, it includes every registered project.
+With `--project`, the CLI resolves the repository root and keeps only that project.
+Plain output is one line per task:
+
+```text
+<task-id>  <state>  <project-name>  <title>
+```
+
+Project names and task titles show newlines, carriage returns, and tabs as the visible escapes `\n`, `\r`, and `\t`, so each task stays on one line.
+An empty board prints `No tasks.`.
+`--json` prints a JSON array of `Task` values.
+
+### `cards [--json]`
+
+```sh
+crewdeck-cli --data-dir ./data cards
+crewdeck-cli --data-dir ./data cards --json
+```
+
+`cards` prints the open cards.
+Plain output is one line per card, followed by an indented options line for a decision card and an indented body line:
+
+```text
+<card-id>  <decision|note>  <task title>  <card title>
+  options: ship (Ship it) recommended, hold (Hold)
+  body: <card body as raw text>
+```
+
+Card titles, option labels, and bodies are untrusted agent-provided text.
+The plain output never parses or renders the HTML and visibly escapes control characters.
+Task titles, card titles, and option ids and labels show newlines, carriage returns, and tabs as `\n`, `\r`, and `\t`, so each card head and options line stays one line.
+Only the body line keeps real newlines, each continued with the same indent; other control characters in the body are escaped.
+With no open cards, plain output prints `No open cards.`.
+`--json` prints a JSON array of open `Card` values with the raw, unescaped text.
+
+### `answer <CARD_ID> <CHOICE>`
+
+```sh
+crewdeck-cli --data-dir ./data answer 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 ship
+crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
+```
+
+`answer` answers an open card through the same core path as the desktop UI.
+For a decision card, including a permission card, `<CHOICE>` is the option id.
+For a note card, `<CHOICE>` must be `ack`.
+A running `crewdeck-cli run` process is required.
+The success output is:
+
+```text
+answered card <card-id> with <choice>
+```
+
+## Process model
+
+One core owns one data folder at a time, and only that core writes to the database.
+Ownership is held through `<data>/core.lock`.
+Both `crewdeck-cli run` and the desktop app take this lock before they open the store.
+A second app or `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
+Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
+While `run` owns the lock, it removes any stale control files, starts a private loopback control API, and writes `<data>/cli-control.json` with its URL and bearer token.
+The control API is available while the first mate is still starting, so messages and answers queue durably in the inbox.
+The control file is written atomically and is private to the user on Unix.
+`run` removes the control file on every exit path it controls, including startup errors after the file is written.
+The token is never printed in command output or errors.
+
+`say` and `answer` require a running `crewdeck-cli run` core and call its control API.
+They never open the database themselves.
+They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
+When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
+
+`tasks` and `cards` never take the lock and never write.
+They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
+They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
+When the database does not exist, they print an empty board and create neither the data folder nor the database.
+
+## Exit codes
+
+Exit code 0 means success.
+Exit code 1 is a runtime error and prints exactly one line of the form `crewdeck-cli: <error>` on stderr.
+Exit code 2 is a command line usage error and prints the first line of the clap error on stderr.
+Help and version output print normally and exit with status 0.
+
+## Test hooks
+
+`CREWDECK_FIRST_MATE_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
+Each value is a JSON array of strings, with the program first and its arguments after it:
+
+```sh
+CREWDECK_FIRST_MATE_COMMAND='["/path/to/crewdeck-fake-acp-agent","--script","/tmp/mate.json","--log","/tmp/mate.jsonl"]'
+```
+
+These hooks exist for tests and development.
+Invalid JSON is a one-line startup error.
+
+## Known limits
+
+Crewmate sessions are not automatically resumed after a core restart.
+A restart can finish a first mate turn that was in progress, but crew work that was already running needs the follow-up resume path.
+
+## Live Devin smoke run
+
+Use a scratch git repository and a scratch data folder, never a project clone with a remote and never the default application data folder.
+Build `crewdeck-cli` before starting the run, then do not build while the run is live.
+
+1. Create the scratch repository with `git init -b main`, add one initial commit, and do not configure a remote.
+2. Start the core with `env -u DISPLAY -u WAYLAND_DISPLAY crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> run` in the background.
+3. Wait for the ready line and check stderr for a first-mate startup failure.
+4. Send one small task with `crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> say "<task>"`.
+5. Poll `tasks`, `cards`, and `git -C <scratch-repo> branch --list 'crewdeck/*'` about every twenty seconds.
+6. Inspect permission cards before answering them, and answer only commands that are safe for the scratch repository.
+7. When the final decision card is open, save the plain and JSON card output, inspect the task branch and commit, and answer the accepting option.
+8. Wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
+9. Stop the core with SIGINT, check its output and child processes, and scan the saved artifacts before writing the record.
+
+The 2026-12-18 record is in [docs/verification/2026-12-18-l3-devin-smoke.md](verification/2026-12-18-l3-devin-smoke.md).
