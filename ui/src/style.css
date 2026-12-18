@@ -974,6 +974,11 @@ button:focus-visible, input:focus-visible {
   color: var(--faint);
 }
 
+.card.board {
+  height: auto;
+  max-height: calc(100vh - 260px);
+}
+
 .board-heading {
   font: 500 11px "IBM Plex Mono", ui-monospace, monospace;
   letter-spacing: .08em;

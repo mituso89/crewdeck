@@ -84,6 +84,7 @@ describe("TaskBoard", () => {
       <TaskBoard tasks={fleet} keyOf={keyOf} onClose={() => {}} />,
     );
     expect(html).toMatch(/<div class="stack"><article class="card maximized board"/);
+    expect(html).toContain('class="board-body"');
   });
 
   it("renders cancelled faintly for cancelled done tasks", () => {
