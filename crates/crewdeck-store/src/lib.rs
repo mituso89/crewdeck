@@ -17,7 +17,7 @@ use tokio::sync::watch;
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
-pub use writer::{NewAgentSession, Writer};
+pub use writer::{LocalMergeDetails, NewAgentSession, Writer};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);

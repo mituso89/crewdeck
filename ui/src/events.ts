@@ -57,6 +57,14 @@ export function eventWords(event: TaskEvent): string {
       return "Merge refused";
     case "pullRequestMergeDropped":
       return "Merge dropped";
+    case "localMergeCardPosted":
+      return "Merge question sent";
+    case "localMerged":
+      return "Merged";
+    case "localMergeRefused":
+      return "Merge refused";
+    case "localDiscarded":
+      return "Discarded";
     case "sessionRecorded":
       return "Crewmate joined";
     case "sessionSettingsChanged":
@@ -91,7 +99,9 @@ export function eventDot(event: TaskEvent): EventDot {
     kind.type === "decisionAnswered" ||
     kind.type === "noteAcknowledged" ||
     kind.type === "pullRequestMerged" ||
-    kind.type === "pullRequestMergeAccepted"
+    kind.type === "pullRequestMergeAccepted" ||
+    kind.type === "localMerged" ||
+    kind.type === "localDiscarded"
   ) {
     return "accent";
   }

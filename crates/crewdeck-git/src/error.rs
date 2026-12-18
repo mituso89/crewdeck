@@ -41,6 +41,14 @@ pub enum Error {
     },
     #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
     NotFastForward { base: String, branch: String },
+    #[error("cannot land into `{base}` because its checkout at {} has uncommitted changes", .path.display())]
+    BaseCheckoutDirty {
+        base: String,
+        path: PathBuf,
+        files: Vec<DirtyFile>,
+    },
+    #[error("task branch head moved before landing: expected {expected}, found {actual}")]
+    HeadMoved { expected: String, actual: String },
     #[error("kept ref `{reference}` already contains unrelated work")]
     KeptRefConflict { reference: String },
     #[error("project folder {} does not exist", .0.display())]

@@ -152,10 +152,28 @@ impl Git {
         let _writing = self.lock_writes().await?;
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        self.land_verified(worktree, &head).await
+    }
+
+    pub async fn land_at(&self, worktree: &TaskWorktree, head: &str) -> Result<LandReport> {
+        let _writing = self.lock_writes().await?;
+        self.verify(worktree).await?;
+        self.validate_base(&worktree.base).await?;
+        let actual = self.rev_parse(&worktree.path, "HEAD").await?;
+        if actual != head {
+            return Err(Error::HeadMoved {
+                expected: head.to_owned(),
+                actual,
+            });
+        }
+        self.land_verified(worktree, head).await
+    }
+
+    async fn land_verified(&self, worktree: &TaskWorktree, head: &str) -> Result<LandReport> {
         let base_ref = Self::base_ref(&worktree.base);
         let base_before = self.rev_parse(&self.repo, &base_ref).await?;
-        let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        if self.is_ancestor(&worktree.path, &head, &base_ref).await? {
+        if self.is_ancestor(&worktree.path, head, &base_ref).await? {
             return Ok(LandReport {
                 base: worktree.base.clone(),
                 branch: worktree.branch.clone(),
@@ -164,21 +182,29 @@ impl Git {
                 already_landed: true,
             });
         }
-        if !self.is_ancestor(&worktree.path, &base_ref, &head).await? {
+        if !self.is_ancestor(&worktree.path, &base_ref, head).await? {
             return Err(Error::NotFastForward {
                 base: worktree.base.clone(),
                 branch: worktree.branch.clone(),
             });
         }
         if let Some(checkout) = self.base_checkout(&base_ref).await? {
-            process::run(&checkout, argv!["merge", "--ff-only", head.clone()]).await?;
+            let dirty_files = self.dirty_files(&checkout).await?;
+            if !dirty_files.is_empty() {
+                return Err(Error::BaseCheckoutDirty {
+                    base: worktree.base.clone(),
+                    path: checkout,
+                    files: dirty_files,
+                });
+            }
+            process::run(&checkout, argv!["merge", "--ff-only", head.to_owned()]).await?;
         } else {
             process::run(
                 &self.repo,
                 argv![
                     "update-ref",
                     base_ref.clone(),
-                    head.clone(),
+                    head.to_owned(),
                     base_before.clone(),
                 ],
             )
@@ -200,6 +226,41 @@ impl Git {
         })
     }
 
+    pub async fn change_summary(&self, worktree: &TaskWorktree) -> Result<ChangeSummary> {
+        self.verify(worktree).await?;
+        self.validate_base(&worktree.base).await?;
+        let base_ref = Self::base_ref(&worktree.base);
+        let numstat = process::run(
+            &worktree.path,
+            argv![
+                "diff",
+                "--numstat",
+                "-z",
+                "--no-renames",
+                format!("{base_ref}...HEAD"),
+            ],
+        )
+        .await?;
+        let (files, insertions, deletions) = parse_numstat(&numstat.stdout)?;
+        let log = process::run(
+            &worktree.path,
+            argv!["log", "--format=%s", "-z", format!("{base_ref}..HEAD")],
+        )
+        .await?;
+        let subjects = log
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty())
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect();
+        Ok(ChangeSummary {
+            files,
+            insertions,
+            deletions,
+            subjects,
+        })
+    }
+
     pub async fn discard(
         &self,
         worktree: &TaskWorktree,
@@ -207,6 +268,34 @@ impl Git {
     ) -> Result<DiscardReport> {
         let _writing = self.lock_writes().await?;
         self.verify(worktree).await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        self.discard_verified(worktree, &head, uncommitted).await
+    }
+
+    pub async fn discard_at(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        uncommitted: DiscardUncommitted,
+    ) -> Result<DiscardReport> {
+        let _writing = self.lock_writes().await?;
+        self.verify(worktree).await?;
+        let actual = self.rev_parse(&worktree.path, "HEAD").await?;
+        if actual != head {
+            return Err(Error::HeadMoved {
+                expected: head.to_owned(),
+                actual,
+            });
+        }
+        self.discard_verified(worktree, head, uncommitted).await
+    }
+
+    async fn discard_verified(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        uncommitted: DiscardUncommitted,
+    ) -> Result<DiscardReport> {
         let dirty_files = self.dirty_files(&worktree.path).await?;
         if !dirty_files.is_empty() && uncommitted == DiscardUncommitted::No {
             return Err(Error::WorktreeDirty {
@@ -214,12 +303,11 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        let kept = if self.base_contains(&worktree.base, &head).await? {
-            self.release_kept(worktree.task_id, &head).await?;
+        let kept = if self.base_contains(&worktree.base, head).await? {
+            self.release_kept(worktree.task_id, head).await?;
             None
         } else {
-            Some(self.keep_head(worktree.task_id, &head).await?)
+            Some(self.keep_head(worktree.task_id, head).await?)
         };
         let mut remove = argv!["worktree", "remove"];
         if uncommitted == DiscardUncommitted::Yes {
@@ -229,7 +317,12 @@ impl Git {
         process::run(&self.repo, remove).await?;
         process::run(
             &self.repo,
-            argv!["update-ref", "-d", Self::branch_ref(&worktree.branch), head,],
+            argv![
+                "update-ref",
+                "-d",
+                Self::branch_ref(&worktree.branch),
+                head.to_owned(),
+            ],
         )
         .await?;
         process::run(
@@ -243,6 +336,18 @@ impl Git {
             removed_path: worktree.path.clone(),
             kept,
         })
+    }
+
+    pub async fn task_branch_exists(&self, task_id: TaskId) -> Result<bool> {
+        self.branch_exists(&Self::branch_name(task_id)).await
+    }
+
+    pub async fn kept(&self, task_id: TaskId) -> Result<Option<KeptRef>> {
+        let reference = Self::kept_ref(task_id);
+        Ok(self
+            .commit_of(&reference)
+            .await?
+            .map(|head| KeptRef { reference, head }))
     }
 
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
@@ -463,7 +568,13 @@ impl Git {
         Ok(())
     }
 
-    async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
+    pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
+        self.validate_base_name(base).await?;
+        if !(4..=64).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(Error::Invalid(
+                "head must be a hexadecimal commit id".to_owned(),
+            ));
+        }
         match self.commit_of(&Self::base_ref(base)).await? {
             Some(base_head) => self.is_ancestor(&self.repo, head, &base_head).await,
             None => Ok(false),
@@ -471,6 +582,14 @@ impl Git {
     }
 
     async fn validate_base(&self, base: &str) -> Result<()> {
+        self.validate_base_name(base).await?;
+        if self.commit_of(&Self::base_ref(base)).await?.is_none() {
+            return Err(Error::BaseNotFound(base.to_owned()));
+        }
+        Ok(())
+    }
+
+    async fn validate_base_name(&self, base: &str) -> Result<()> {
         if base.is_empty() || base.starts_with('-') || base.chars().any(char::is_control) {
             return Err(Error::Invalid(
                 "base must be a local branch name without control characters".to_owned(),
@@ -488,9 +607,6 @@ impl Git {
             return Err(Error::Invalid(format!(
                 "base `{base}` is not a valid git branch name"
             )));
-        }
-        if self.commit_of(&reference).await?.is_none() {
-            return Err(Error::BaseNotFound(base.to_owned()));
         }
         Ok(())
     }
@@ -653,6 +769,14 @@ pub struct DirtyFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSummary {
+    pub files: Vec<String>,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub subjects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandReport {
     pub base: String,
     pub branch: String,
@@ -688,6 +812,44 @@ fn stdout_line(output: process::Executed) -> Result<String> {
         .strip_suffix('\r')
         .unwrap_or(without_lf)
         .to_owned())
+}
+
+fn parse_numstat(bytes: &[u8]) -> Result<(Vec<String>, u64, u64)> {
+    let mut files = Vec::new();
+    let mut insertions = 0_u64;
+    let mut deletions = 0_u64;
+    for field in bytes.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let first_tab = field
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
+        let second_offset = field[first_tab + 1..]
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
+        let second_tab = first_tab + 1 + second_offset;
+        let added = parse_numstat_count(&field[..first_tab])?;
+        let removed = parse_numstat_count(&field[first_tab + 1..second_tab])?;
+        insertions = insertions.saturating_add(added);
+        deletions = deletions.saturating_add(removed);
+        files.push(String::from_utf8_lossy(&field[second_tab + 1..]).into_owned());
+    }
+    Ok((files, insertions, deletions))
+}
+
+fn parse_numstat_count(field: &[u8]) -> Result<u64> {
+    if field == b"-" {
+        return Ok(0);
+    }
+    let text = std::str::from_utf8(field).map_err(|error| {
+        Error::MalformedOutput(format!("git numstat count was not UTF-8: {error}"))
+    })?;
+    text.parse::<u64>().map_err(|error| {
+        Error::MalformedOutput(format!("invalid git numstat count `{text}`: {error}"))
+    })
 }
 
 fn parse_dirty_files(bytes: &[u8]) -> Result<Vec<DirtyFile>> {

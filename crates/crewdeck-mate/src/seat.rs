@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::backend::{
     ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
 };
+use crate::finish::LocalMergeAnswer;
 use crate::prompt::{self, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{Error, MateConfig, MateEvent, Result};
@@ -69,7 +70,6 @@ where
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
     ));
-    let backend: Arc<dyn FirstMateBackend> = backend;
     let first = match open_session(&runtime, &config, &mcp, &backend, &events).await {
         Ok(running) => Ok(running),
         Err(error) if is_lasting(&error) => return Err(error),
@@ -117,18 +117,21 @@ where
     })
 }
 
-async fn open_session<M>(
+async fn open_session<M, C>(
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
 ) -> Result<RunningSession<M::Session>>
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
-    let grant = match mcp.register_first_mate(Arc::clone(backend)) {
+    let backend: Arc<dyn FirstMateBackend> = Arc::<MateBackend<C>>::clone(backend);
+    let grant = match mcp.register_first_mate(backend) {
         Ok(grant) => grant,
         Err(error) => return Err(error.into()),
     };
@@ -371,11 +374,11 @@ fn stopped(events: &broadcast::Sender<MateEvent>, error: Error) -> Error {
     clippy::too_many_arguments,
     reason = "the seat loop owns the cooperating parts of one task"
 )]
-async fn seat_loop<M>(
+async fn seat_loop<M, C>(
     store: Arc<Store>,
     mcp: Arc<McpServer>,
     runtime: M,
-    backend: Arc<dyn FirstMateBackend>,
+    backend: Arc<MateBackend<C>>,
     config: MateConfig,
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
@@ -385,6 +388,8 @@ async fn seat_loop<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     let inbox = Inbox::new(Arc::clone(&store));
     let clock = store.clock();
@@ -455,6 +460,28 @@ where
             }
             WaitOutcome::Message(Ok(message)) => message,
         };
+
+        if let InboxMessageBody::DecisionAnswered { card_id, .. } = &message.body {
+            match backend.answer_local_merge(*card_id).await {
+                Ok(LocalMergeAnswer::NotLocal) => {}
+                Ok(_) => {
+                    if let Err(error) = inbox.acknowledge(message.id).await {
+                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    let reason = match error {
+                        crewdeck_mcp::MateToolError::Refused(reason)
+                        | crewdeck_mcp::MateToolError::Internal(reason) => reason,
+                    };
+                    if let Err(error) = report_unhandled(&store, &message, &reason).await {
+                        return Some(fatal_stop(running, &mcp, &events, error).await);
+                    }
+                    continue;
+                }
+            }
+        }
 
         let project_id = match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
@@ -623,12 +650,12 @@ where
     clippy::too_many_arguments,
     reason = "restarting needs the seat dependencies and the backoff state together"
 )]
-async fn restart_after_death<M>(
+async fn restart_after_death<M, C>(
     old: RunningSession<M::Session>,
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
@@ -637,6 +664,8 @@ async fn restart_after_death<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     old.events.abort();
     mcp.revoke(old.grant);
@@ -651,11 +680,11 @@ where
     clippy::too_many_arguments,
     reason = "reopening needs the seat dependencies and the backoff state together"
 )]
-async fn reopen_session<M>(
+async fn reopen_session<M, C>(
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
@@ -664,6 +693,8 @@ async fn reopen_session<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     loop {
         let delay = *backoff;

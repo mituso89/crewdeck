@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Barrier;
 use std::thread;
 
-use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
+use crewdeck_store::{
+    Error, LocalMergeDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
+};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
     InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState,
@@ -1514,6 +1516,68 @@ async fn answering_the_last_open_decision_moves_a_waiting_task_back_to_running()
 }
 
 #[tokio::test]
+async fn answering_a_local_merge_card_leaves_the_task_waiting() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let card = writer
+        .emit_local_merge_card(
+            task.id,
+            "Merge Fix the bug?",
+            "<p>ready</p>",
+            decision(&["land", "discard", "keep"]),
+            LocalMergeDetails {
+                branch: "crewdeck/task/test".to_owned(),
+                base: "main".to_owned(),
+                head: "0123456789abcdef".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    writer.answer_decision(card.id, "keep", None).await.unwrap();
+
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(
+                event.kind,
+                TaskEventKind::StateChanged {
+                    from: TaskState::Waiting,
+                    to: TaskState::Running,
+                    ..
+                }
+            ))
+    );
+}
+
+#[tokio::test]
+async fn acknowledging_a_card_marked_not_to_resume_leaves_the_task_waiting() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let note = writer
+        .emit_card_without_resume(task.id, "Note", "", CardShape::Note)
+        .await
+        .unwrap();
+
+    writer.acknowledge_note(note.id).await.unwrap();
+
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+}
+
+#[tokio::test]
 async fn resolving_a_card_leaves_a_task_that_is_not_waiting_alone() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -2705,6 +2769,15 @@ async fn migration_from_version_7_records_who_posted_each_card() {
         "permission"
     );
     assert_eq!(posted_by("00000000-0000-7000-8000-000000000013"), "app");
+    let resume_on_resolve: bool = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT resume_on_resolve FROM cards WHERE id = '00000000-0000-7000-8000-000000000013'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(resume_on_resolve);
 
     let writer = store.writer();
     let reader = store.reader().unwrap();

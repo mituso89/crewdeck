@@ -75,6 +75,33 @@ pub enum TaskEventKind {
         actual_head: Option<String>,
         reason: String,
     },
+    LocalMergeCardPosted {
+        card_id: CardId,
+        branch: String,
+        base: String,
+        head: String,
+    },
+    LocalMerged {
+        card_id: CardId,
+        branch: String,
+        base: String,
+        head: String,
+    },
+    LocalMergeRefused {
+        card_id: CardId,
+        branch: String,
+        base: String,
+        expected_head: String,
+        actual_head: Option<String>,
+        reason: String,
+    },
+    LocalDiscarded {
+        card_id: CardId,
+        branch: String,
+        base: String,
+        head: String,
+        kept_ref: Option<String>,
+    },
     SessionRecorded {
         session_id: AgentSessionId,
     },

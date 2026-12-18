@@ -23,6 +23,31 @@ enum Message {
     Stop(oneshot::Sender<()>),
 }
 
+enum MergeCardRecord {
+    PullRequest {
+        url: String,
+        head: String,
+    },
+    Local {
+        branch: String,
+        base: String,
+        head: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CardContent {
+    title: String,
+    body_html: String,
+    shape: CardShape,
+}
+
+pub struct LocalMergeDetails {
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAgentSession {
     pub id: AgentSessionId,
@@ -291,11 +316,35 @@ impl Writer {
     ) -> Result<Card> {
         self.insert_task_card(
             task_id,
-            title.into(),
-            body_html.into(),
-            shape,
+            CardContent {
+                title: title.into(),
+                body_html: body_html.into(),
+                shape,
+            },
             CardOrigin::App,
             None,
+            true,
+        )
+        .await
+    }
+
+    pub async fn emit_card_without_resume(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+    ) -> Result<Card> {
+        self.insert_task_card(
+            task_id,
+            CardContent {
+                title: title.into(),
+                body_html: body_html.into(),
+                shape,
+            },
+            CardOrigin::App,
+            None,
+            false,
         )
         .await
     }
@@ -309,11 +358,14 @@ impl Writer {
     ) -> Result<Card> {
         self.insert_task_card(
             task_id,
-            title.into(),
-            body_html.into(),
-            shape,
+            CardContent {
+                title: title.into(),
+                body_html: body_html.into(),
+                shape,
+            },
             CardOrigin::FirstMate,
             None,
+            true,
         )
         .await
     }
@@ -331,11 +383,39 @@ impl Writer {
         let head = required("pull request head", head.into())?;
         self.insert_task_card(
             task_id,
-            title.into(),
-            body_html.into(),
-            shape,
+            CardContent {
+                title: title.into(),
+                body_html: body_html.into(),
+                shape,
+            },
             CardOrigin::App,
-            Some((url, head)),
+            Some(MergeCardRecord::PullRequest { url, head }),
+            true,
+        )
+        .await
+    }
+
+    pub async fn emit_local_merge_card(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        merge: LocalMergeDetails,
+    ) -> Result<Card> {
+        let branch = required("local merge branch", merge.branch)?;
+        let base = required("local merge base", merge.base)?;
+        let head = required("local merge head", merge.head)?;
+        self.insert_task_card(
+            task_id,
+            CardContent {
+                title: title.into(),
+                body_html: body_html.into(),
+                shape,
+            },
+            CardOrigin::FirstMate,
+            Some(MergeCardRecord::Local { branch, base, head }),
+            false,
         )
         .await
     }
@@ -343,12 +423,16 @@ impl Writer {
     async fn insert_task_card(
         &self,
         task_id: TaskId,
-        title: String,
-        body_html: String,
-        shape: CardShape,
+        content: CardContent,
         posted_by: CardOrigin,
-        merge_record: Option<(String, String)>,
+        merge_record: Option<MergeCardRecord>,
+        resume_on_resolve: bool,
     ) -> Result<Card> {
+        let CardContent {
+            title,
+            body_html,
+            shape,
+        } = content;
         let title = required("card title", title)?;
         let (kind, options) = validate_card_shape(&shape)?;
         let cards_version = self.cards_version.clone();
@@ -366,20 +450,29 @@ impl Writer {
                         kind,
                         options,
                         posted_by,
+                        resume_on_resolve,
                     },
                     now,
                 )?;
-                if let Some((url, head)) = merge_record {
-                    queries::append_event(
-                        tx,
-                        task_id,
-                        now,
-                        TaskEventKind::PullRequestMergeCardPosted {
-                            card_id: card.id,
-                            url,
-                            head,
-                        },
-                    )?;
+                if let Some(record) = merge_record {
+                    let kind = match record {
+                        MergeCardRecord::PullRequest { url, head } => {
+                            TaskEventKind::PullRequestMergeCardPosted {
+                                card_id: card.id,
+                                url,
+                                head,
+                            }
+                        }
+                        MergeCardRecord::Local { branch, base, head } => {
+                            TaskEventKind::LocalMergeCardPosted {
+                                card_id: card.id,
+                                branch,
+                                base,
+                                head,
+                            }
+                        }
+                    };
+                    queries::append_event(tx, task_id, now, kind)?;
                 }
                 Ok(card)
             },
@@ -485,6 +578,82 @@ impl Writer {
                 expected_head,
                 actual_head,
                 reason,
+            },
+        )
+        .await
+    }
+
+    pub async fn record_local_merged(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        merge: LocalMergeDetails,
+    ) -> Result<TaskEvent> {
+        let branch = required("local merge branch", merge.branch)?;
+        let base = required("local merge base", merge.base)?;
+        let head = required("local merge head", merge.head)?;
+        self.record_event(
+            task_id,
+            TaskEventKind::LocalMerged {
+                card_id,
+                branch,
+                base,
+                head,
+            },
+        )
+        .await
+    }
+
+    pub async fn record_local_merge_refused(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        merge: LocalMergeDetails,
+        actual_head: Option<String>,
+        reason: impl Into<String>,
+    ) -> Result<TaskEvent> {
+        let branch = required("local merge branch", merge.branch)?;
+        let base = required("local merge base", merge.base)?;
+        let expected_head = required("expected local merge head", merge.head)?;
+        if let Some(actual) = &actual_head {
+            check_required("actual local merge head", actual)?;
+        }
+        let reason = required("local merge refusal reason", reason.into())?;
+        self.record_event(
+            task_id,
+            TaskEventKind::LocalMergeRefused {
+                card_id,
+                branch,
+                base,
+                expected_head,
+                actual_head,
+                reason,
+            },
+        )
+        .await
+    }
+
+    pub async fn record_local_discarded(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        merge: LocalMergeDetails,
+        kept_ref: Option<String>,
+    ) -> Result<TaskEvent> {
+        let branch = required("local discard branch", merge.branch)?;
+        let base = required("local discard base", merge.base)?;
+        let head = required("local discard head", merge.head)?;
+        if let Some(kept) = &kept_ref {
+            check_required("local discard kept ref", kept)?;
+        }
+        self.record_event(
+            task_id,
+            TaskEventKind::LocalDiscarded {
+                card_id,
+                branch,
+                base,
+                head,
+                kept_ref,
             },
         )
         .await
@@ -708,7 +877,9 @@ impl Writer {
                         note,
                     },
                 )?;
-                resume_when_clear(tx, card.task_id, now)?;
+                if card_resumes_on_resolve(tx, card_id)? {
+                    resume_when_clear(tx, card.task_id, now)?;
+                }
                 Ok(card)
             },
             move |_| {
@@ -747,6 +918,9 @@ impl Writer {
                     now,
                     TaskEventKind::NoteAcknowledged { card_id },
                 )?;
+                if card_resumes_on_resolve(tx, card_id)? {
+                    resume_when_clear(tx, card.task_id, now)?;
+                }
                 Ok(Card {
                     resolved_at_ms: Some(now),
                     ..card
@@ -1190,6 +1364,7 @@ impl Writer {
                         kind: "note",
                         options: None,
                         posted_by: CardOrigin::App,
+                        resume_on_resolve: true,
                     },
                     now,
                 )?;
@@ -1481,7 +1656,9 @@ fn expire_decision_in_tx(
             reason: reason.to_owned(),
         },
     )?;
-    resume_when_clear(tx, card.task_id, now)?;
+    if card_resumes_on_resolve(tx, card_id)? {
+        resume_when_clear(tx, card.task_id, now)?;
+    }
     tx.execute(
         "UPDATE inbox_messages SET acknowledged_at_ms = ?1
          WHERE recipient_kind = 'first_mate'
@@ -1522,6 +1699,7 @@ fn insert_session_card_in_tx(
             kind: draft.kind,
             options: draft.options,
             posted_by: draft.posted_by,
+            resume_on_resolve: true,
         },
         now,
     )?;
@@ -1581,6 +1759,7 @@ struct CardDraft {
     kind: &'static str,
     options: Option<String>,
     posted_by: CardOrigin,
+    resume_on_resolve: bool,
 }
 
 fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {
@@ -1595,8 +1774,8 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         resolved_at_ms: None,
     };
     tx.execute(
-        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)",
+        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, resume_on_resolve)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
         params![
             card.id.to_string(),
             card.task_id.to_string(),
@@ -1605,7 +1784,8 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
             draft.kind,
             draft.options,
             card.created_at_ms,
-            draft.posted_by.as_str()
+            draft.posted_by.as_str(),
+            draft.resume_on_resolve,
         ],
     )?;
     queries::append_event(
@@ -1664,6 +1844,14 @@ fn holds_waiting(tx: &Transaction<'_>, task: &Task, to: TaskState) -> Result<boo
     Ok(task.state == TaskState::Waiting
         && matches!(to, TaskState::Running | TaskState::Queued)
         && !queries::open_decisions(tx, task.id)?.is_empty())
+}
+
+fn card_resumes_on_resolve(conn: &Connection, card_id: CardId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT resume_on_resolve FROM cards WHERE id = ?1",
+        [card_id.to_string()],
+        |row| row.get::<_, bool>(0),
+    )?)
 }
 
 fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {

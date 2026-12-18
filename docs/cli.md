@@ -110,6 +110,8 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
+When finished work is ready to leave its task branch, the first mate posts a local merge card whose choices are `land`, `discard`, and `keep`.
+`land` fast-forwards the project's target branch, `discard` removes the task worktree and branch after keeping a recovery ref, and `keep` leaves the task waiting with its worktree and branch intact.
 A running `crewdeck-cli run` process is required.
 The success output is:
 
@@ -176,8 +178,8 @@ Build `crewdeck-cli` before starting the run, then do not build while the run is
 4. Send one small task with `crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> say "<task>"`.
 5. Poll `tasks`, `cards`, and `git -C <scratch-repo> branch --list 'crewdeck/*'` about every twenty seconds.
 6. Inspect permission cards before answering them, and answer only commands that are safe for the scratch repository.
-7. When the final decision card is open, save the plain and JSON card output, inspect the task branch and commit, and answer the accepting option.
-8. Wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
+7. When the final local merge card is open, save the plain and JSON card output, inspect the task branch and commit, and answer `land`, `discard`, or `keep`.
+8. After `land` or `discard`, wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
 9. Stop the core with SIGINT, check its output and child processes, and scan the saved artifacts before writing the record.
 
 The 2026-12-18 record is in [docs/verification/2026-12-18-l3-devin-smoke.md](verification/2026-12-18-l3-devin-smoke.md).

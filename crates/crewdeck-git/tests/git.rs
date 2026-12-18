@@ -994,3 +994,103 @@ async fn current_branch_names_the_checked_out_branch_and_refuses_a_detached_head
     let err = fixture.git.current_branch().await.unwrap_err();
     assert!(matches!(err, Error::DetachedHead), "{err}");
 }
+
+#[tokio::test]
+async fn land_refuses_a_dirty_target_checkout_without_touching_it() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let base_before = fixture.head();
+    fs::write(fixture.repo.join("dirty.txt"), "do not touch\n").unwrap();
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::BaseCheckoutDirty { ref base, ref files, .. }
+                if base == "main" && files.iter().any(|file| file.path == "dirty.txt")
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.head(), base_before);
+    assert!(!fixture.repo.join("task.txt").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("dirty.txt")).unwrap(),
+        "do not touch\n"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
+async fn land_at_refuses_when_the_branch_head_moved() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let reviewed = fixture.commit_file(&worktree.path, "one.txt", "one\n", "one");
+    fixture.commit_file(&worktree.path, "two.txt", "two\n", "two");
+    let base_before = fixture.head();
+
+    let error = fixture.git.land_at(&worktree, &reviewed).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::HeadMoved { ref expected, .. } if expected == &reviewed
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.head(), base_before);
+    assert!(!fixture.repo.join("one.txt").exists());
+}
+
+#[tokio::test]
+async fn change_summary_reports_subjects_files_and_line_counts() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "initial.txt", "changed\n", "change initial");
+    fixture.commit_file(
+        &worktree.path,
+        "nested/new file.txt",
+        "one\ntwo\n",
+        "add nested file",
+    );
+
+    let summary = fixture.git.change_summary(&worktree).await.unwrap();
+
+    assert_eq!(summary.subjects, vec!["add nested file", "change initial"]);
+    assert_eq!(
+        summary.files,
+        vec!["initial.txt".to_owned(), "nested/new file.txt".to_owned()]
+    );
+    assert_eq!(summary.insertions, 3);
+    assert_eq!(summary.deletions, 1);
+}
+
+#[tokio::test]
+async fn discard_at_refuses_when_the_branch_head_moved() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let reviewed = fixture.commit_file(&worktree.path, "one.txt", "one\n", "one");
+    fixture.commit_file(&worktree.path, "two.txt", "two\n", "two");
+
+    let error = fixture
+        .git
+        .discard_at(&worktree, &reviewed, DiscardUncommitted::No)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::HeadMoved { ref expected, .. } if expected == &reviewed
+        ),
+        "{error}"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}

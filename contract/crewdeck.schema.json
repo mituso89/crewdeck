@@ -1151,6 +1151,134 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "localMergeCardPosted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "base": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "branch",
+            "base",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "localMerged"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "base": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "branch",
+            "base",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "localMergeRefused"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "base": {
+              "type": "string"
+            },
+            "expectedHead": {
+              "type": "string"
+            },
+            "actualHead": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "branch",
+            "base",
+            "expectedHead",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "localDiscarded"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "base": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "keptRef": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "branch",
+            "base",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "sessionRecorded"
             },
             "sessionId": {
