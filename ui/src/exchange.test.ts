@@ -65,6 +65,22 @@ describe("aboveInput", () => {
     });
   });
 
+  it("a receipt newer than the reply wins over the handled exchange", () => {
+    const receipt = { text: 'Chose "Merge" on CR-1', error: false, atMs: 5_000 };
+    const handled = exchange({ sentAtMs: 1_000, handledAtMs: 2_000, reply: "Under way." });
+    expect(aboveInput(handled, receipt, now).kind).toBe("receipt");
+  });
+
+  it("a reply that lands after a receipt from the same turn is shown", () => {
+    const receipt = { text: 'Chose "Merge" on CR-1', error: false, atMs: 10_000 };
+    const handled = exchange({ sentAtMs: 1_000, handledAtMs: 40_000, reply: "Merged it." });
+    expect(aboveInput(handled, receipt, now)).toEqual({
+      kind: "exchange",
+      text: "please fix the build",
+      reply: "Merged it.",
+    });
+  });
+
   it("the newer exchange wins over the receipt", () => {
     const receipt = { text: "done", error: false, atMs: 500 };
     expect(aboveInput(exchange({ sentAtMs: 1_000 }), receipt, now).kind).toBe("exchange");

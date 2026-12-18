@@ -17,7 +17,6 @@ import { projectKey, taskKey } from "./keys";
 import { decisionOptions } from "./options";
 import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
-import { withOpenDecisions } from "./waiting";
 import { createRefresher } from "./refresher";
 
 export function App() {
@@ -241,17 +240,23 @@ export function App() {
       }
       if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
         event.preventDefault();
-        page(1);
+        if (overlay !== "board") {
+          page(1);
+        }
         return;
       }
       if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
         event.preventDefault();
-        page(-1);
+        if (overlay !== "board") {
+          page(-1);
+        }
         return;
       }
       if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
         event.preventDefault();
-        answerByKey(Number(event.key));
+        if (overlay !== "board") {
+          answerByKey(Number(event.key));
+        }
         return;
       }
       if (event.key === "Escape") {
@@ -294,8 +299,7 @@ export function App() {
     return <main className="win" />;
   }
 
-  const shownTasks = withOpenDecisions(snap.tasks, snap.openCards);
-  const counts = countTasksByState(shownTasks);
+  const counts = countTasksByState(snap.tasks);
   const waitingCount = counts.waiting ?? 0;
   const workingCount = counts.running ?? 0;
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
@@ -336,10 +340,10 @@ export function App() {
         </button>
       </div>
       <div className="center">
-        <Figure tasks={shownTasks} typing={typing} dimmed={shownCard !== null} pulseKey={pulseKey} />
+        <Figure tasks={snap.tasks} typing={typing} dimmed={shownCard !== null} pulseKey={pulseKey} />
       </div>
       {overlay === "board" && (
-        <TaskBoard tasks={shownTasks} keyOf={keyOfTask} onClose={() => setOverlay("none")} />
+        <TaskBoard tasks={snap.tasks} keyOf={keyOfTask} onClose={() => setOverlay("none")} />
       )}
       {overlay !== "board" && shownCard && (
         <CardDeck
@@ -387,7 +391,7 @@ export function App() {
         now={now}
       />
       <TasksDock
-        tasks={shownTasks}
+        tasks={snap.tasks}
         keyOf={keyOfTask}
         expanded={overlay === "tasks"}
         onToggle={() => setOverlay((value) => toggleOverlay(value, "tasks"))}

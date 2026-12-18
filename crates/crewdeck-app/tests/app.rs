@@ -45,7 +45,7 @@ async fn seeded() -> Fixture {
     }
 }
 
-async fn waiting_task_with_card(fixture: &Fixture, title: &str, shape: CardShape) -> (Task, Card) {
+async fn running_task_with_card(fixture: &Fixture, title: &str, shape: CardShape) -> (Task, Card) {
     let writer = fixture.state.store.writer();
     let task = writer
         .create_task(fixture.project, title, "brief")
@@ -53,10 +53,6 @@ async fn waiting_task_with_card(fixture: &Fixture, title: &str, shape: CardShape
         .unwrap();
     writer
         .transition_task(task.id, TaskState::Running, None)
-        .await
-        .unwrap();
-    writer
-        .transition_task(task.id, TaskState::Waiting, None)
         .await
         .unwrap();
     let card = writer
@@ -149,13 +145,23 @@ async fn submit_text_refuses_an_unknown_project() {
 async fn answer_card_handles_decisions_and_notes() {
     let fixture = seeded().await;
     let state = &fixture.state;
-    let (_, decision_card) = waiting_task_with_card(
+    let (decision_task, decision_card) = running_task_with_card(
         &fixture,
         "Merge the inbox?",
         decision_shape(&["merge", "not-now"]),
     )
     .await;
-    let (_, note_card) = waiting_task_with_card(&fixture, "Checks passed", CardShape::Note).await;
+    let (note_task, note_card) =
+        running_task_with_card(&fixture, "Checks passed", CardShape::Note).await;
+    let state_of = |snap: &crewdeck_types::Snapshot, task: &Task| {
+        snap.tasks
+            .iter()
+            .find(|candidate| candidate.id == task.id)
+            .map(|candidate| candidate.state)
+    };
+    let before = snapshot(state).await.unwrap();
+    assert_eq!(state_of(&before, &decision_task), Some(TaskState::Waiting));
+    assert_eq!(state_of(&before, &note_task), Some(TaskState::Running));
 
     let err = answer_card(
         state,
@@ -211,12 +217,8 @@ async fn answer_card_handles_decisions_and_notes() {
 
     let after = snapshot(state).await.unwrap();
     assert!(after.open_cards.is_empty());
-    assert!(
-        after
-            .tasks
-            .iter()
-            .all(|task| task.state != TaskState::Waiting)
-    );
+    assert_eq!(state_of(&after, &decision_task), Some(TaskState::Running));
+    assert_eq!(state_of(&after, &note_task), Some(TaskState::Running));
     assert!(after.activity.iter().any(|event| matches!(
         &event.kind,
         TaskEventKind::DecisionAnswered { card_id, .. }
@@ -594,7 +596,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
     assert_eq!(sessions[0].state, SessionState::Active);
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,
-        TaskState::Running
+        TaskState::Waiting
     );
 
     answer_card(
@@ -613,6 +615,10 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
             .any(|prompt| prompt.contains("work complete"))
     })
     .await;
+    assert_ne!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
     let crew_lines = std::fs::read_to_string(&crew_log).unwrap();
     assert!(crew_lines.contains("\"allow_once\""), "{crew_lines}");
     seat.shutdown().await;

@@ -1,12 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Card, Task } from "@contract";
+import type { Task } from "@contract";
 
 import { TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { TaskBoard } from "./TaskBoard";
-import { withOpenDecisions } from "./waiting";
 
 function task(state: Task["state"], number: number, title = `Task ${number}`, updatedAtMs = number): Task {
   return {
@@ -66,19 +65,25 @@ describe("TasksDock", () => {
 });
 
 describe("TaskBoard", () => {
-  it("renders the waiting strip and the three columns with counts", () => {
+  it("renders the waiting group and the three columns with counts", () => {
     const html = renderToStaticMarkup(
       <TaskBoard tasks={fleet} keyOf={keyOf} onClose={() => {}} />,
     );
     expect(html).toContain("Task board");
-    expect(html).toContain("Waiting on you");
+    expect(html).toContain("Waiting on you · 1");
     expect(html).toContain("CR-2");
-    expect(html).toContain("Queued");
-    expect(html).toContain("Working");
-    expect(html).toContain("Done");
-    expect(html).toContain(">3</span>");
+    expect(html).toContain("Queued · 3");
+    expect(html).toContain("Working · 1");
+    expect(html).toContain("Done · 2");
     expect(html).toContain(">failed</span>");
     expect(html).not.toContain(">cancelled</span>");
+  });
+
+  it("sits in the same card frame as the deck", () => {
+    const html = renderToStaticMarkup(
+      <TaskBoard tasks={fleet} keyOf={keyOf} onClose={() => {}} />,
+    );
+    expect(html).toMatch(/<div class="stack"><article class="card maximized board"/);
   });
 
   it("renders cancelled faintly for cancelled done tasks", () => {
@@ -108,38 +113,5 @@ describe("ExchangeLine", () => {
   it("renders no reply line without a reply", () => {
     const html = renderToStaticMarkup(<ExchangeLine text="hi" reply={null} />);
     expect(html).not.toContain("exchange-reply-text");
-  });
-});
-
-function openDecision(taskId: string): Card {
-  return {
-    id: `card-${taskId}`,
-    taskId,
-    title: "Ship it?",
-    bodyHtml: "",
-    postedBy: "crewmate",
-    createdAtMs: 1,
-    shape: { kind: "decision", options: [], answer: null, expiredAtMs: null },
-  };
-}
-
-describe("withOpenDecisions in the docks and board", () => {
-  const running = task("running", 1);
-  const shown = withOpenDecisions([running], [openDecision(running.id)]);
-
-  it("renders a running task with an open decision under WAITING ON YOU in the dock", () => {
-    const html = renderToStaticMarkup(
-      <TasksDock tasks={shown} keyOf={keyOf} expanded={true} onToggle={() => {}} />,
-    );
-    expect(html).toContain("WAITING ON YOU · 1");
-    expect(html).not.toContain("WORKING · 1");
-  });
-
-  it("renders it in the board waiting strip", () => {
-    const html = renderToStaticMarkup(
-      <TaskBoard tasks={shown} keyOf={keyOf} onClose={() => {}} />,
-    );
-    expect(html).toContain("Waiting on you");
-    expect(html).toContain("CR-1");
   });
 });

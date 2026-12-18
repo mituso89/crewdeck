@@ -2,32 +2,29 @@ import type { Task } from "@contract";
 
 import { groupTasks } from "./groups";
 
-export interface BoardColumns {
-  waiting: Task[];
-  queued: Task[];
-  working: Task[];
-  done: Task[];
-}
-
-export function boardColumns(tasks: Task[]): BoardColumns {
-  const groups = groupTasks(tasks);
-  return {
-    waiting: groups.waiting,
-    queued: groups.queued,
-    working: groups.working,
-    done: groups.done,
-  };
-}
-
 interface TaskBoardProps {
   tasks: Task[];
   keyOf: (task: Task) => string;
   onClose: () => void;
 }
 
-function Tile({ task, keyOf }: { task: Task; keyOf: (task: Task) => string }) {
+function markClass(state: Task["state"]): string {
+  if (state === "waiting") {
+    return "mark waiting";
+  }
+  if (state === "running") {
+    return "mark working";
+  }
+  if (state === "queued") {
+    return "mark queued";
+  }
+  return "mark done";
+}
+
+function Row({ task, keyOf }: { task: Task; keyOf: (task: Task) => string }) {
   return (
-    <div className={`board-tile ${task.state}`}>
+    <div className="board-row" role="listitem">
+      <span className={markClass(task.state)} />
       <span className="key">{keyOf(task)}</span>
       <span className="title">{task.title}</span>
       {(task.state === "failed" || task.state === "cancelled") && (
@@ -37,54 +34,52 @@ function Tile({ task, keyOf }: { task: Task; keyOf: (task: Task) => string }) {
   );
 }
 
-export function TaskBoard({ tasks, keyOf, onClose }: TaskBoardProps) {
-  const columns = boardColumns(tasks);
+function Group({ label, tasks, keyOf }: { label: string; tasks: Task[]; keyOf: (task: Task) => string }) {
   return (
-    <div className="board-card" role="dialog" aria-label="Task board">
-      <div className="board-head">
-        <span className="board-heading">Task board</span>
-        <button type="button" className="icon-btn" aria-label="Close task board" onClick={onClose}>
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-            <path d="m2 2 9 9M11 2l-9 9" />
-          </svg>
-        </button>
+    <div className="board-group">
+      <div className="board-label">
+        {label} &middot; {tasks.length}
       </div>
-      {tasks.length === 0 ? (
-        <div className="board-empty">No tasks yet.</div>
-      ) : (
-        <div className="board-body">
-          {columns.waiting.length > 0 && (
-            <div className="board-strip">
-              <div className="board-label">Waiting on you</div>
-              <div className="board-tiles">
-                {columns.waiting.map((task) => (
-                  <Tile key={task.id} task={task} keyOf={keyOf} />
-                ))}
-              </div>
-            </div>
-          )}
-          <div className="board-columns">
-            {(
-              [
-                ["Queued", columns.queued],
-                ["Working", columns.working],
-                ["Done", columns.done],
-              ] as const
-            ).map(([label, list]) => (
-              <div className="board-column" key={label}>
-                <div className="board-label">
-                  {label} <span className="mono count">{list.length}</span>
-                </div>
-                <div className="board-tiles">
-                  {list.map((task) => (
-                    <Tile key={task.id} task={task} keyOf={keyOf} />
-                  ))}
-                </div>
-              </div>
-            ))}
+      <div role="list" aria-label={label}>
+        {tasks.map((task) => (
+          <Row key={task.id} task={task} keyOf={keyOf} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function TaskBoard({ tasks, keyOf, onClose }: TaskBoardProps) {
+  const groups = groupTasks(tasks);
+  return (
+    <div className="stack">
+      <article className="card maximized board" role="dialog" aria-label="Task board">
+        <div className="row">
+          <span className="board-heading">Task board</span>
+          <span style={{ flex: 1 }} />
+          <div className="card-tools">
+            <button type="button" className="tool-btn" aria-label="Close task board" onClick={onClose}>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="m2 2 8 8M10 2l-8 8" />
+              </svg>
+            </button>
           </div>
         </div>
-      )}
+        {tasks.length === 0 ? (
+          <div className="board-empty">No tasks yet.</div>
+        ) : (
+          <div className="board-body">
+            {groups.waiting.length > 0 && (
+              <Group label="Waiting on you" tasks={groups.waiting} keyOf={keyOf} />
+            )}
+            <div className="board-columns">
+              <Group label="Queued" tasks={groups.queued} keyOf={keyOf} />
+              <Group label="Working" tasks={groups.working} keyOf={keyOf} />
+              <Group label="Done" tasks={groups.done} keyOf={keyOf} />
+            </div>
+          </div>
+        )}
+      </article>
     </div>
   );
 }

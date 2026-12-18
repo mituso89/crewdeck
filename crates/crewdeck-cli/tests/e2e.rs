@@ -190,11 +190,15 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
 
     let tasks = tasks_json(&data, &repo);
     assert_eq!(tasks.len(), 1, "{tasks:?}");
+    assert_eq!(tasks[0]["state"], "waiting", "{tasks:?}");
     let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
     let plain = run_cli(&data, &["tasks", "--project", &repo.to_string_lossy()]);
     assert!(plain.status.success());
     let plain_text = String::from_utf8_lossy(&plain.stdout);
-    assert!(plain_text.contains(&task_id), "{plain_text}");
+    assert!(
+        plain_text.contains(&format!("{task_id}  waiting  ")),
+        "{plain_text}"
+    );
     assert!(plain_text.contains("Add hello.txt"), "{plain_text}");
     let branch = format!("crewdeck/task/{task_id}");
     assert_eq!(

@@ -3,7 +3,7 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPoster, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, Timer,
+    Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -230,6 +230,21 @@ pub fn task_from_message_title(
 pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE task_id = ?1 ORDER BY seq");
     collect(conn, &sql, [task_id.to_string()], event_row)
+}
+
+pub fn state_before_waiting(conn: &Connection, task_id: TaskId) -> Result<TaskState> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(body, '$.from') FROM task_events
+             WHERE task_id = ?1
+               AND json_extract(body, '$.type') = 'stateChanged'
+               AND json_extract(body, '$.to') = 'waiting'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id.to_string()],
+            |row| parse(row, 0),
+        )
+        .optional()?
+        .unwrap_or(TaskState::Running))
 }
 
 pub fn card(conn: &Connection, id: CardId) -> Result<Option<Card>> {
