@@ -1569,6 +1569,7 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         title: draft.title,
         body_html: draft.body_html,
         shape: draft.shape,
+        posted_by: draft.posted_by.into(),
         created_at_ms: now,
         resolved_at_ms: None,
     };

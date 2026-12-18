@@ -53,11 +53,14 @@ export interface Card {
   title: string;
   bodyHtml: string;
   shape: CardShape;
+  postedBy: CardPoster;
   createdAtMs: number;
   resolvedAtMs?: number | null;
 }
 
 export type CardId = string;
+
+export type CardPoster = "app" | "firstMate" | "crewmate" | "permission";
 
 export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }

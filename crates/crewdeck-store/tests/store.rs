@@ -7,8 +7,8 @@ use std::thread;
 
 use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
-    InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPoster, CardShape, ClaudeSignIn, DecisionOption,
+    InboxMessageBody, InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -2907,4 +2907,31 @@ async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
         .unwrap();
     assert_eq!(exchange.reply, None);
     assert!(exchange.handled_at_ms.is_some());
+}
+
+#[tokio::test]
+async fn cards_read_back_who_posted_them() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let mate_card = writer
+        .post_first_mate_card(task.id, "Mate", "<p>m</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let (crew_card, _) = writer
+        .post_session_card(session.id, "Crew", "<p>c</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let app_card = writer
+        .emit_card(task.id, "App", "<p>a</p>", CardShape::Note)
+        .await
+        .unwrap();
+
+    let reader = fixture.store.reader().unwrap();
+    let cards = reader.cards(task.id).unwrap();
+    let poster_of = |id: CardId| cards.iter().find(|card| card.id == id).unwrap().posted_by;
+    assert_eq!(poster_of(mate_card.id), CardPoster::FirstMate);
+    assert_eq!(poster_of(crew_card.id), CardPoster::Crewmate);
+    assert_eq!(poster_of(app_card.id), CardPoster::App);
 }

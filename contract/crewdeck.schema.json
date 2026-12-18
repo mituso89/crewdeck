@@ -196,6 +196,9 @@
         "shape": {
           "$ref": "#/$defs/CardShape"
         },
+        "postedBy": {
+          "$ref": "#/$defs/CardPoster"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -214,12 +217,22 @@
         "title",
         "bodyHtml",
         "shape",
+        "postedBy",
         "createdAtMs"
       ]
     },
     "CardId": {
       "type": "string",
       "format": "uuid"
+    },
+    "CardPoster": {
+      "type": "string",
+      "enum": [
+        "app",
+        "firstMate",
+        "crewmate",
+        "permission"
+      ]
     },
     "CardShape": {
       "oneOf": [
