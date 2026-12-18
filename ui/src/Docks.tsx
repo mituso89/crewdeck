@@ -25,6 +25,11 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) 
     <>
       {expanded && (
         <div className="dock-list right" role="list" aria-label="Tasks">
+          {tasks.length === 0 && (
+            <div className="dock-row faint" role="listitem">
+              <span className="title">No tasks yet</span>
+            </div>
+          )}
           {(
             [
               ["WAITING ON YOU", groups.waiting],
@@ -35,7 +40,9 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) 
             .filter(([, list]) => list.length > 0)
             .map(([label, list]) => (
               <div key={label}>
-                <div className="group-label">{label}</div>
+                <div className="group-label">
+                  {label} &middot; {list.length}
+                </div>
                 {list.map((task) => (
                   <div className="dock-row" key={task.id} role="listitem">
                     <span
@@ -47,13 +54,23 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) 
                 ))}
               </div>
             ))}
+          {groups.done.length > 0 && (
+            <div>
+              <div className="group-label">DONE &middot; {groups.done.length}</div>
+            </div>
+          )}
         </div>
       )}
       <div className="dock right">
         <button
           type="button"
           className="dock-line"
-          onClick={onToggle}
+          onClick={(event) => {
+            if (event.detail > 0) {
+              event.currentTarget.blur();
+            }
+            onToggle();
+          }}
           aria-expanded={expanded}
           aria-label="Tasks"
         >
@@ -95,7 +112,12 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
         <button
           type="button"
           className="dock-line"
-          onClick={onToggle}
+          onClick={(event) => {
+            if (event.detail > 0) {
+              event.currentTarget.blur();
+            }
+            onToggle();
+          }}
           aria-expanded={expanded}
           aria-label="Activity"
         >

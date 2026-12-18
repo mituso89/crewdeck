@@ -48,7 +48,7 @@ export function eventWords(event: TaskEvent): string {
     case "pullRequestMergeCardPosted":
       return "Merge question sent";
     case "pullRequestMerged":
-      return "Pull request merged";
+      return "Merged";
     case "pullRequestMergeAccepted":
       return "Merge accepted";
     case "pullRequestMergeRefused":
@@ -56,17 +56,19 @@ export function eventWords(event: TaskEvent): string {
     case "pullRequestMergeDropped":
       return "Merge dropped";
     case "sessionRecorded":
-      return "Agent joined";
+      return "Crewmate joined";
     case "sessionSettingsChanged":
       return `Switched to ${kind.model}`;
+    case "statusReported":
+      return `Reported: ${kind.reason}`;
     case "sessionStateChanged":
       switch (kind.to) {
         case "active":
-          return "Agent resumed";
+          return "Crewmate resumed";
         case "dead":
-          return "Agent stopped";
+          return "Crewmate stopped";
         case "closed":
-          return "Agent left";
+          return "Crewmate left";
       }
   }
 }
@@ -75,7 +77,11 @@ export type EventDot = "hot" | "accent" | "idle";
 
 export function eventDot(event: TaskEvent): EventDot {
   const kind = event.kind;
-  if ((kind.type === "stateChanged" && kind.to === "waiting") || kind.type === "cardEmitted") {
+  if (
+    (kind.type === "stateChanged" && kind.to === "waiting") ||
+    (kind.type === "statusReported" && kind.state === "waiting") ||
+    kind.type === "cardEmitted"
+  ) {
     return "hot";
   }
   if (

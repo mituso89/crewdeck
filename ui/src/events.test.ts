@@ -46,7 +46,7 @@ describe("eventWords", () => {
     ).toBe('Chose "Merge"');
     expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("Noted");
     expect(eventWords(event({ type: "sessionRecorded", sessionId: "s" }))).toBe(
-      "Agent joined",
+      "Crewmate joined",
     );
     expect(
       eventWords(event({ type: "sessionSettingsChanged", sessionId: "s", model: "opus" })),
@@ -56,13 +56,13 @@ describe("eventWords", () => {
     ).toBe("Card expired");
     expect(
       eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "dead", to: "active" })),
-    ).toBe("Agent resumed");
+    ).toBe("Crewmate resumed");
     expect(
       eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "active", to: "dead" })),
-    ).toBe("Agent stopped");
+    ).toBe("Crewmate stopped");
     expect(
       eventWords(event({ type: "sessionStateChanged", sessionId: "s", from: "active", to: "closed" })),
-    ).toBe("Agent left");
+    ).toBe("Crewmate left");
     expect(
       eventWords(
         event({ type: "pullRequestOpened", url: "u", head: "h", number: 1, branch: "b" }),
@@ -72,7 +72,7 @@ describe("eventWords", () => {
       eventWords(event({ type: "pullRequestMergeCardPosted", cardId: "c", url: "u", head: "h" })),
     ).toBe("Merge question sent");
     expect(eventWords(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe(
-      "Pull request merged",
+      "Merged",
     );
     expect(eventWords(
         event({ type: "pullRequestMergeAccepted", cardId: "c", url: "u", head: "h" }),
@@ -95,6 +95,11 @@ describe("eventWords", () => {
         }),
       ),
     ).toBe("Merge refused");
+    expect(
+      eventWords(
+        event({ type: "statusReported", sessionId: "s", state: "waiting", reason: "needs an answer" }),
+      ),
+    ).toBe("Reported: needs an answer");
   });
 });
 
@@ -105,6 +110,12 @@ describe("eventDot", () => {
     expect(eventDot(event({ type: "stateChanged", from: "running", to: "done" }))).toBe("accent");
     expect(eventDot(event({ type: "decisionAnswered", cardId: "c", optionId: "x", label: "X" }))).toBe("accent");
     expect(eventDot(event({ type: "created", title: "x" }))).toBe("idle");
+    expect(
+      eventDot(event({ type: "statusReported", sessionId: "s", state: "waiting", reason: "r" })),
+    ).toBe("hot");
+    expect(
+      eventDot(event({ type: "statusReported", sessionId: "s", state: "running", reason: "r" })),
+    ).toBe("idle");
     expect(eventDot(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("accent");
     expect(eventDot(event({ type: "cardEmitted", cardId: "c" }))).toBe("hot");
     expect(eventDot(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe("accent");
