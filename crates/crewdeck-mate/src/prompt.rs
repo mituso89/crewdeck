@@ -195,8 +195,8 @@ fn card_context(card: Option<&Card>, card_id: crewdeck_types::CardId) -> String 
 #[cfg(test)]
 mod tests {
     use crewdeck_types::{
-        AgentSessionId, CardId, CardPoster, DecisionOption, InboxRecipient, ProjectId, TaskId,
-        TaskState, TimerId,
+        AgentSessionId, CardId, DecisionOption, InboxRecipient, ProjectId, TaskId, TaskState,
+        TimerId,
     };
 
     use super::*;
@@ -297,7 +297,6 @@ mod tests {
                 answer: None,
                 expired_at_ms: None,
             },
-            posted_by: CardPoster::Crewmate,
             created_at_ms: 1,
             resolved_at_ms: None,
         };
@@ -332,7 +331,6 @@ mod tests {
                 answer: None,
                 expired_at_ms: None,
             },
-            posted_by: CardPoster::Crewmate,
             created_at_ms: 1,
             resolved_at_ms: None,
         };
@@ -426,7 +424,6 @@ mod tests {
             title: "Which database?".to_owned(),
             body_html: "<p>Pick one.</p>".to_owned(),
             shape: CardShape::Note,
-            posted_by: CardPoster::Crewmate,
             created_at_ms: 1,
             resolved_at_ms: Some(2),
         });

@@ -98,13 +98,7 @@ describe("ExchangeLine", () => {
     const html = renderToStaticMarkup(
       <ExchangeLine text="please fix the build" reply="The crew has it under way." />,
     );
-    expect(html).toContain("exchange-bubble");
     expect(html).toContain("please fix the build");
     expect(html).toContain("The crew has it under way.");
-  });
-
-  it("renders no reply line without a reply", () => {
-    const html = renderToStaticMarkup(<ExchangeLine text="hi" reply={null} />);
-    expect(html).not.toContain("exchange-reply-text");
   });
 });

@@ -7,9 +7,8 @@ use std::thread;
 
 use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardPoster, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId,
-    TaskState,
+    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
+    InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -2938,6 +2937,37 @@ async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
 }
 
 #[tokio::test]
+async fn acknowledge_with_reply_does_not_store_text_on_a_crew_report() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let session = recorded_session(&fixture, &task).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_crew_report(
+            InboxRecipient::FirstMate,
+            session.id,
+            "a long report".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("the mate replied".to_owned()))
+        .await
+        .unwrap();
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+}
+
+#[tokio::test]
 async fn cards_read_back_who_posted_them() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -2956,12 +2986,18 @@ async fn cards_read_back_who_posted_them() {
         .await
         .unwrap();
 
-    let reader = fixture.store.reader().unwrap();
-    let cards = reader.cards(task.id).unwrap();
-    let poster_of = |id: CardId| cards.iter().find(|card| card.id == id).unwrap().posted_by;
-    assert_eq!(poster_of(mate_card.id), CardPoster::FirstMate);
-    assert_eq!(poster_of(crew_card.id), CardPoster::Crewmate);
-    assert_eq!(poster_of(app_card.id), CardPoster::App);
+    let raw = fixture.raw();
+    let poster_of = |id: CardId| {
+        raw.query_row(
+            "SELECT posted_by FROM cards WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(poster_of(mate_card.id), "first_mate");
+    assert_eq!(poster_of(crew_card.id), "crewmate");
+    assert_eq!(poster_of(app_card.id), "app");
 }
 
 #[tokio::test]
@@ -3285,11 +3321,19 @@ async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_pr
              INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms, number) VALUES
                 ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'queued decision', '', 'queued', 1000, 1000, 1),
                 ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000001', 'running permission', '', 'running', 1000, 1000, 2),
-                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000001', 'note only', '', 'running', 1000, 1000, 3);
+                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000001', 'note only', '', 'running', 1000, 1000, 3),
+                ('01960000-0000-7000-8000-000000000008', '01960000-0000-7000-8000-000000000001', 'running held by note', '', 'waiting', 1000, 1000, 4),
+                ('01960000-0000-7000-8000-000000000009', '01960000-0000-7000-8000-000000000001', 'queued held by note', '', 'waiting', 1000, 1000, 5),
+                ('01960000-0000-7000-8000-000000000010', '01960000-0000-7000-8000-000000000001', 'unrecorded waiting', '', 'waiting', 1000, 1000, 6);
              INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by) VALUES
                 ('01960000-0000-7000-8000-000000000005', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{\"id\":\"a\",\"label\":\"A\",\"recommended\":false}]', NULL, 1000, 'first_mate'),
                 ('01960000-0000-7000-8000-000000000006', '01960000-0000-7000-8000-000000000003', 'Allow', '<p>?</p>', 'decision', '[{\"id\":\"allow\",\"label\":\"Allow\",\"recommended\":false}]', NULL, 1000, 'permission'),
-                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000004', 'FYI', '<p>fyi</p>', 'note', NULL, NULL, 1000, 'app');",
+                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000004', 'FYI', '<p>fyi</p>', 'note', NULL, NULL, 1000, 'app'),
+                ('01960000-0000-7000-8000-000000000011', '01960000-0000-7000-8000-000000000008', 'Progress note', '<p>note</p>', 'note', NULL, NULL, 1000, 'crewmate'),
+                ('01960000-0000-7000-8000-000000000012', '01960000-0000-7000-8000-000000000010', 'Old note', '<p>note</p>', 'note', NULL, NULL, 1000, 'crewmate');
+             INSERT INTO task_events (task_id, at_ms, body) VALUES
+                ('01960000-0000-7000-8000-000000000008', 1100, '{\"type\":\"stateChanged\",\"from\":\"running\",\"to\":\"waiting\",\"reason\":\"waiting for the report\"}'),
+                ('01960000-0000-7000-8000-000000000009', 1100, '{\"type\":\"stateChanged\",\"from\":\"queued\",\"to\":\"waiting\",\"reason\":\"waiting for the report\"}');",
         )
         .unwrap();
     }
@@ -3299,14 +3343,23 @@ async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_pr
     let queued_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
     let running_id: TaskId = "01960000-0000-7000-8000-000000000003".parse().unwrap();
     let note_id: TaskId = "01960000-0000-7000-8000-000000000004".parse().unwrap();
+    let running_held_id: TaskId = "01960000-0000-7000-8000-000000000008".parse().unwrap();
+    let queued_held_id: TaskId = "01960000-0000-7000-8000-000000000009".parse().unwrap();
+    let unrecorded_id: TaskId = "01960000-0000-7000-8000-000000000010".parse().unwrap();
     let queued_card: CardId = "01960000-0000-7000-8000-000000000005".parse().unwrap();
     let running_card: CardId = "01960000-0000-7000-8000-000000000006".parse().unwrap();
     let task = |id: TaskId| reader.task(id).unwrap().unwrap();
     assert_eq!(task(queued_id).state, TaskState::Waiting);
     assert_eq!(task(running_id).state, TaskState::Waiting);
     assert_eq!(task(note_id).state, TaskState::Running);
+    assert_eq!(task(running_held_id).state, TaskState::Running);
+    assert_eq!(task(queued_held_id).state, TaskState::Queued);
+    assert_eq!(task(unrecorded_id).state, TaskState::Running);
     assert!(task(queued_id).updated_at_ms > 1000);
     assert!(task(running_id).updated_at_ms > 1000);
+    assert!(task(running_held_id).updated_at_ms > 1000);
+    assert!(task(queued_held_id).updated_at_ms > 1000);
+    assert!(task(unrecorded_id).updated_at_ms > 1000);
     assert_eq!(task(note_id).updated_at_ms, 1000);
     for (id, from) in [
         (queued_id, TaskState::Queued),
@@ -3328,6 +3381,27 @@ async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_pr
         }));
     }
     assert!(reader.events(note_id).unwrap().is_empty());
+    for (id, before, after) in [
+        (running_held_id, TaskState::Running, TaskState::Running),
+        (queued_held_id, TaskState::Queued, TaskState::Queued),
+        (unrecorded_id, TaskState::Waiting, TaskState::Running),
+    ] {
+        let events = reader.events(id).unwrap();
+        let mut expected = vec![];
+        if before != TaskState::Waiting {
+            expected.push((before, TaskState::Waiting));
+        }
+        expected.push((TaskState::Waiting, after));
+        assert_eq!(state_changes(&events), expected);
+        assert_eq!(
+            events.last().unwrap().kind,
+            TaskEventKind::StateChanged {
+                from: TaskState::Waiting,
+                to: after,
+                reason: None,
+            }
+        );
+    }
 
     let writer = store.writer();
     writer
@@ -3341,5 +3415,8 @@ async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_pr
     assert_eq!(task(queued_id).state, TaskState::Queued);
     assert_eq!(task(running_id).state, TaskState::Running);
     assert_eq!(task(note_id).state, TaskState::Running);
+    assert_eq!(task(running_held_id).state, TaskState::Running);
+    assert_eq!(task(queued_held_id).state, TaskState::Queued);
+    assert_eq!(task(unrecorded_id).state, TaskState::Running);
     store.close().await;
 }

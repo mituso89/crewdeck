@@ -3,15 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CardId, TaskId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum CardPoster {
-    App,
-    FirstMate,
-    Crewmate,
-    Permission,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
@@ -20,7 +11,6 @@ pub struct Card {
     pub title: String,
     pub body_html: String,
     pub shape: CardShape,
-    pub posted_by: CardPoster,
     pub created_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
 }

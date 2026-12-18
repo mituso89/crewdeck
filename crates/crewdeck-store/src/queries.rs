@@ -1,9 +1,9 @@
 use std::str::FromStr;
 
 use crewdeck_types::{
-    AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPoster, CardShape,
-    DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
+    AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption,
+    Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId,
+    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -13,7 +13,7 @@ const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, posted_by";
+const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms";
 const SESSION_COLUMNS: &str =
     "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms";
 const INBOX_COLUMNS: &str =
@@ -129,7 +129,6 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         title: row.get(2)?,
         body_html: row.get(3)?,
         shape,
-        posted_by: poster_row(row, 10)?,
         created_at_ms: row.get(8)?,
         resolved_at_ms: row.get(9)?,
     })
@@ -282,30 +281,6 @@ impl CardOrigin {
             .find(|origin| origin.as_str() == value)
             .ok_or_else(|| Error::Corrupt(format!("unknown card origin {value}")))
     }
-}
-
-impl From<CardOrigin> for CardPoster {
-    fn from(origin: CardOrigin) -> Self {
-        match origin {
-            CardOrigin::App => Self::App,
-            CardOrigin::FirstMate => Self::FirstMate,
-            CardOrigin::Crewmate => Self::Crewmate,
-            CardOrigin::Permission => Self::Permission,
-        }
-    }
-}
-
-fn poster_row(row: &Row<'_>, index: usize) -> rusqlite::Result<CardPoster> {
-    let text: String = row.get(index)?;
-    CardOrigin::parse(&text)
-        .map(CardPoster::from)
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })
 }
 
 pub(crate) fn card_origin(conn: &Connection, id: CardId) -> Result<Option<CardOrigin>> {
@@ -468,7 +443,7 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.posted_by FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
     collect(conn, sql, [], card_row)
 }
 

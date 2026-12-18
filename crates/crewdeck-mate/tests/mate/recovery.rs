@@ -779,7 +779,7 @@ async fn next_turn_end(events: &mut broadcast::Receiver<MateEvent>) -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_response_after_the_first_mate_acted_ends_the_turn_without_an_error_card() {
+async fn an_empty_response_after_the_first_mate_acted_gets_a_reply_built_from_its_actions() {
     let acted_then_empty = json!({
         "steps":[
             {"type":"mcpCall","tool":"create_task","arguments":{
@@ -817,6 +817,18 @@ async fn an_empty_response_after_the_first_mate_acted_ends_the_turn_without_an_e
     assert_eq!(
         received_prompts(&read_log_lines(&fixture.mate_log)).len(),
         1
+    );
+    let exchange = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .snapshot()
+        .expect("snapshot")
+        .exchange
+        .expect("exchange");
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("Created Record the checkpoint.")
     );
     fixture.stop(mate, crew).await;
 }

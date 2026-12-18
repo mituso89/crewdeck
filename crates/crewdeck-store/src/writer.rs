@@ -1232,7 +1232,7 @@ impl Writer {
                     .acknowledged_at_ms
                     .is_none();
                 let message = acknowledge_inbox_message_in_tx(tx, message_id, now)?;
-                if was_pending {
+                if was_pending && matches!(&message.body, InboxMessageBody::UserMessage { .. }) {
                     tx.execute(
                         "UPDATE inbox_messages SET reply = ?1 WHERE id = ?2",
                         params![reply, message_id.to_string()],
@@ -1591,7 +1591,6 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         title: draft.title,
         body_html: draft.body_html,
         shape: draft.shape,
-        posted_by: draft.posted_by.into(),
         created_at_ms: now,
         resolved_at_ms: None,
     };

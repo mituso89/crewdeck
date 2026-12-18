@@ -26,18 +26,6 @@ interface CardDeckProps {
   onPutAside: () => void;
 }
 
-export function posterLabel(poster: Card["postedBy"]): string {
-  switch (poster) {
-    case "firstMate":
-      return "first mate";
-    case "crewmate":
-    case "permission":
-      return "crewmate";
-    case "app":
-      return "crewdeck";
-  }
-}
-
 export function CardDeck({
   card,
   taskKeyLabel,
@@ -93,7 +81,7 @@ export function CardDeck({
             <span className={isDecision ? "kind" : "kind note"}>
               {"\u25CF"} {isDecision ? "DECISION" : "NOTE"}
             </span>
-            <span className="key">{taskKeyLabel} &middot; {posterLabel(card.postedBy)}</span>
+            <span className="key">{taskKeyLabel}</span>
             <span style={{ flex: 1 }} />
             <div className="card-tools">
               <button

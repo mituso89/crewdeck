@@ -13,7 +13,9 @@ use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::backend::{CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks};
+use crate::backend::{
+    ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
+};
 use crate::prompt::{self, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{Error, MateConfig, MateEvent, Result};
@@ -23,6 +25,7 @@ pub const MAX_TURN_ATTEMPTS: u32 = 3;
 pub const TURN_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DEATH_GRACE: Duration = Duration::from_millis(500);
 const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
+const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
 
 pub(crate) struct SeatParts {
@@ -299,6 +302,37 @@ fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
         .unwrap_or_default()
 }
 
+fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
+    let first = actions.first()?;
+    if let ActionKind::CreatedTask { title } = &first.kind
+        && actions.iter().any(|action| {
+            action.task_id == first.task_id && matches!(&action.kind, ActionKind::SpawnedCrewmate)
+        })
+    {
+        return Some(format!("Started {}.", reply_title(title)));
+    }
+    Some(match &first.kind {
+        ActionKind::CreatedTask { title } => format!("Created {}.", reply_title(title)),
+        ActionKind::SpawnedCrewmate => "Started the crewmate.".to_owned(),
+        ActionKind::SteeredCrewmate { .. } => "Steered the crewmate.".to_owned(),
+        ActionKind::InterruptedCrewmate => "Interrupted the crewmate.".to_owned(),
+        ActionKind::RecoveredCrewmate => "Restarted the crewmate.".to_owned(),
+        ActionKind::PostedCard { title } => {
+            format!("Posted \"{}\" for you.", reply_title(title))
+        }
+        ActionKind::SettledTask { .. } => "Settled the task.".to_owned(),
+    })
+}
+
+fn reply_title(title: &str) -> String {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = line.chars().take(FALLBACK_TITLE_LIMIT).collect();
+    if line.chars().count() > FALLBACK_TITLE_LIMIT {
+        short.push_str("...");
+    }
+    short
+}
+
 async fn report_failed(
     store: &Arc<Store>,
     message: &InboxMessage,
@@ -485,7 +519,13 @@ where
             TurnRace::Finished(Ok(outcome)) => {
                 running.used = true;
                 pending = None;
+                let actions = take_actions(&current_turn);
                 let text = take_turn_text(&running).await;
+                let text = if text.trim().is_empty() {
+                    fallback_reply(&actions).unwrap_or(text)
+                } else {
+                    text
+                };
                 if let Err(error) = inbox.acknowledge_with_reply(message.id, Some(text)).await {
                     return Some(fatal_stop(running, &mcp, &events, error.into()).await);
                 }
@@ -493,7 +533,6 @@ where
                     message_id: message.id,
                     outcome,
                 });
-                *lock(&current_turn) = None;
                 backoff = config.restart_delay;
                 continue;
             }
