@@ -16,7 +16,6 @@ use crate::backend::{
 
 pub(crate) const LAND_OPTION: &str = "land";
 pub(crate) const DISCARD_OPTION: &str = "discard";
-pub(crate) const KEEP_OPTION: &str = "keep";
 const SHORT_HEAD_CHARS: usize = 12;
 const MAX_LISTED_COMMITS: usize = 4;
 const MAX_LISTED_DIRTY_FILES: usize = 5;
@@ -39,7 +38,6 @@ pub(crate) enum PrepareLocalMerge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalMergeAnswer {
     NotLocal,
-    Kept,
     Landed,
     Discarded,
     Refused,
@@ -81,6 +79,10 @@ where
     ) -> Result<PrepareLocalMerge, MateToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
+        if let Some(card_id) = answered_without_outcome(&state) {
+            return self.finish_answered(task_id, card_id).await;
+        }
+        let has_local_merge = latest_local_merged_head(&state.events).is_some();
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
             Err(crewdeck_git::Error::NotFound(_)) => {
@@ -88,6 +90,7 @@ where
                     .task_branch_exists(task_id)
                     .await
                     .map_err(|error| map_git_error(&error))?
+                    && !has_local_merge
                 {
                     return Err(MateToolError::Refused(format!(
                         "the task worktree is missing but its branch still exists for task {task_id}; restore the worktree or remove the branch before settling"
@@ -97,13 +100,13 @@ where
             }
             Err(error) => return Err(map_git_error(&error)),
         };
-        let inspection = git
-            .inspect(&worktree)
-            .await
-            .map_err(|error| map_git_error(&error))?;
-        if let Some(card_id) = answered_without_outcome(&state, &inspection.head) {
-            return self.finish_answered(task_id, card_id).await;
-        }
+        let inspection = match git.inspect(&worktree).await {
+            Ok(inspection) => inspection,
+            Err(crewdeck_git::Error::BaseNotFound(_)) if has_local_merge => {
+                return Ok(PrepareLocalMerge::Ready);
+            }
+            Err(error) => return Err(map_git_error(&error)),
+        };
         if !inspection.dirty_files.is_empty() {
             return Ok(PrepareLocalMerge::DirtyWorktree {
                 files: inspection.dirty_files,
@@ -157,7 +160,7 @@ where
         }
 
         let summary = git
-            .change_summary(&worktree)
+            .change_summary(&worktree, &inspection.base_head, &inspection.head)
             .await
             .map_err(|error| map_git_error(&error))?;
         let card = self
@@ -212,6 +215,12 @@ where
     pub(crate) async fn cleanup_landed(&self, task_id: TaskId) -> Result<(), MateToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
+        if let Some(head) = latest_local_merged_head(&state.events) {
+            git.discard_task(task_id, &head, DiscardUncommitted::No)
+                .await
+                .map_err(|error| map_git_error(&error))?;
+            return Ok(());
+        }
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
             Err(crewdeck_git::Error::NotFound(_)) => return Ok(()),
@@ -226,7 +235,7 @@ where
                 .await
                 .map_err(|error| map_git_error(&error))?;
             if inspection.dirty_files.is_empty() {
-                git.discard(&worktree, DiscardUncommitted::No)
+                git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
                     .await
                     .map_err(|error| map_git_error(&error))?;
             }
@@ -253,10 +262,6 @@ where
             )));
         };
         match answer {
-            KEEP_OPTION => {
-                self.ensure_waiting(state.task).await?;
-                Ok(LocalMergeAnswer::Kept)
-            }
             LAND_OPTION | DISCARD_OPTION if has_local_refusal(&state.events, card_id) => {
                 Ok(LocalMergeAnswer::Refused)
             }
@@ -276,21 +281,18 @@ where
     ) -> Result<LocalMergeAnswer, MateToolError> {
         let git = self.git(&state.project);
         if !has_local_merged(&state.events, card.id) {
-            let missing_cleanup = matches!(
+            let worktree_missing = matches!(
                 git.open_worktree(state.task.id).await,
                 Err(crewdeck_git::Error::NotFound(_))
-            ) && !git
-                .task_branch_exists(state.task.id)
-                .await
-                .map_err(|error| map_git_error(&error))?;
-            let already_merged = missing_cleanup
+            );
+            let already_merged = worktree_missing
                 && matches!(
                     git.base_contains(&record.base, &record.head).await,
                     Ok(true)
                 );
             if !already_merged {
                 let prepared = self
-                    .prepare_answered_worktree(&git, state.task.id, record, true)
+                    .prepare_answered_worktree(&git, state.task.id, record)
                     .await;
                 let (worktree, inspection) = match prepared {
                     Ok(prepared) => prepared,
@@ -320,7 +322,14 @@ where
                 .map_err(map_store_error)?;
         }
         self.close_crew(&state.sessions).await?;
-        remove_landed_worktree(&git, state.task.id).await?;
+        git.discard_task(state.task.id, &record.head, DiscardUncommitted::No)
+            .await
+            .map_err(|error| {
+                MateToolError::Internal(format!(
+                    "the work merged but cleaning the task worktree failed: {}",
+                    error_chain(&error)
+                ))
+            })?;
         self.settle_land(state.task.id).await?;
         Ok(LocalMergeAnswer::Landed)
     }
@@ -337,62 +346,39 @@ where
             kept_ref
         } else {
             let git = self.git(&state.project);
-            let missing_cleanup = matches!(
-                git.open_worktree(state.task.id).await,
-                Err(crewdeck_git::Error::NotFound(_))
-            ) && !git
-                .task_branch_exists(state.task.id)
-                .await
-                .map_err(|error| map_git_error(&error))?;
-            if missing_cleanup
-                && let Some(kept) = git
-                    .kept_containing(state.task.id, &record.head)
-                    .await
-                    .map_err(|error| map_git_error(&error))?
-            {
-                self.store
-                    .writer()
-                    .record_local_discarded(
-                        state.task.id,
-                        card.id,
-                        local_merge_details(record),
-                        kept.reference.clone(),
-                    )
-                    .await
-                    .map_err(map_store_error)?;
-                self.close_crew(&state.sessions).await?;
-                self.settle_discard(state.task.id, &kept.reference).await?;
-                return Ok(LocalMergeAnswer::Discarded);
+            if let Err(error) = git.validate_discard(state.task.id, &record.head).await {
+                let reason = error_chain(&error);
+                let actual_head = if let crewdeck_git::Error::HeadMoved { actual, .. } = &error {
+                    Some(actual.clone())
+                } else {
+                    None
+                };
+                return self.refuse(&state, card, record, actual_head, reason).await;
             }
-            let prepared = self
-                .prepare_answered_worktree(&git, state.task.id, record, false)
-                .await;
-            let report = match prepared {
-                Ok((worktree, _)) => {
-                    if let Err(error) = self.close_crew(&state.sessions).await {
-                        let reason = match error {
-                            MateToolError::Refused(reason) | MateToolError::Internal(reason) => {
-                                reason
-                            }
-                        };
-                        return self
-                            .refuse(&state, card, record, Some(record.head.clone()), reason)
-                            .await;
+            if let Err(error) = self.close_crew(&state.sessions).await {
+                let reason = match error {
+                    MateToolError::Refused(reason) | MateToolError::Internal(reason) => reason,
+                };
+                return self
+                    .refuse(&state, card, record, Some(record.head.clone()), reason)
+                    .await;
+            }
+            let report = match git
+                .discard_task(state.task.id, &record.head, DiscardUncommitted::Yes)
+                .await
+            {
+                Ok(report) => report,
+                Err(error) => {
+                    let reason = error_chain(&error);
+                    if matches!(error, crewdeck_git::Error::CleanupIncomplete { .. }) {
+                        return Err(MateToolError::Internal(reason));
                     }
-                    match git
-                        .discard_at(&worktree, &record.head, DiscardUncommitted::Yes)
-                        .await
+                    let actual_head = if let crewdeck_git::Error::HeadMoved { actual, .. } = &error
                     {
-                        Ok(report) => report,
-                        Err(error) => {
-                            let reason = error_chain(&error);
-                            return self
-                                .refuse(&state, card, record, Some(record.head.clone()), reason)
-                                .await;
-                        }
-                    }
-                }
-                Err((reason, actual_head)) => {
+                        Some(actual.clone())
+                    } else {
+                        None
+                    };
                     return self.refuse(&state, card, record, actual_head, reason).await;
                 }
             };
@@ -418,7 +404,6 @@ where
         git: &Git,
         task_id: TaskId,
         record: &LocalMergeCard,
-        require_clean: bool,
     ) -> Result<(crewdeck_git::TaskWorktree, crewdeck_git::Inspection), (String, Option<String>)>
     {
         let worktree = match git.open_worktree(task_id).await {
@@ -435,7 +420,7 @@ where
                 Some(inspection.head),
             ));
         }
-        if require_clean && !inspection.dirty_files.is_empty() {
+        if !inspection.dirty_files.is_empty() {
             return Err((
                 format!(
                     "the task worktree has uncommitted changes: {}",
@@ -675,6 +660,13 @@ fn local_discarded_kept_ref(events: &[TaskEvent], card_id: CardId) -> Option<Str
     })
 }
 
+fn latest_local_merged_head(events: &[TaskEvent]) -> Option<String> {
+    events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::LocalMerged { head, .. } => Some(head.clone()),
+        _ => None,
+    })
+}
+
 fn has_local_merged(events: &[TaskEvent], card_id: CardId) -> bool {
     events.iter().any(|event| {
         matches!(
@@ -688,11 +680,11 @@ fn has_local_refusal(events: &[TaskEvent], card_id: CardId) -> bool {
     local_refusal_reason(events, card_id).is_some()
 }
 
-fn answered_without_outcome(state: &LocalState, head: &str) -> Option<CardId> {
+fn answered_without_outcome(state: &LocalState) -> Option<CardId> {
     local_merge_cards(&state.events)
         .into_iter()
         .rev()
-        .filter(|record| record.head == head && !has_local_outcome(&state.events, record.card_id))
+        .filter(|record| !has_local_outcome(&state.events, record.card_id))
         .find(|record| {
             state.cards.iter().any(|card| {
                 card.id == record.card_id
@@ -758,11 +750,6 @@ fn merge_card_shape() -> CardShape {
                 label: "Discard".to_owned(),
                 recommended: false,
             },
-            DecisionOption {
-                id: KEEP_OPTION.to_owned(),
-                label: "Keep for later".to_owned(),
-                recommended: false,
-            },
         ],
         answer: None,
         expired_at_ms: None,
@@ -822,26 +809,11 @@ pub(crate) fn dirty_file_list(files: &[DirtyFile]) -> String {
     shown.join(", ")
 }
 
-async fn remove_landed_worktree(git: &Git, task_id: TaskId) -> Result<(), MateToolError> {
-    let removed = match git.open_worktree(task_id).await {
-        Ok(worktree) => git
-            .discard(&worktree, DiscardUncommitted::No)
-            .await
-            .map(drop),
-        Err(crewdeck_git::Error::NotFound(_)) => Ok(()),
-        Err(error) => Err(error),
-    };
-    removed.map_err(|error| {
-        MateToolError::Internal(format!(
-            "the work merged but cleaning the task worktree failed: {}",
-            error_chain(&error)
-        ))
-    })
-}
-
 fn map_git_error(error: &crewdeck_git::Error) -> MateToolError {
     match error {
-        crewdeck_git::Error::Process { .. } | crewdeck_git::Error::Io(_) => {
+        crewdeck_git::Error::Process { .. }
+        | crewdeck_git::Error::Io(_)
+        | crewdeck_git::Error::CleanupIncomplete { .. } => {
             MateToolError::Internal(error_chain(error))
         }
         _ => MateToolError::Refused(error_chain(error)),

@@ -1526,7 +1526,7 @@ async fn answering_a_local_merge_card_leaves_the_task_waiting() {
             task.id,
             "Merge Fix the bug?",
             "<p>ready</p>",
-            decision(&["land", "discard", "keep"]),
+            decision(&["land", "discard"]),
             LocalMergeDetails {
                 branch: "crewdeck/task/test".to_owned(),
                 base: "main".to_owned(),
@@ -1536,7 +1536,7 @@ async fn answering_a_local_merge_card_leaves_the_task_waiting() {
         .await
         .unwrap();
 
-    writer.answer_decision(card.id, "keep", None).await.unwrap();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
 
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,

@@ -201,6 +201,15 @@ impl Git {
                     files: changed_files,
                 });
             }
+            let incoming = self.incoming_paths(&checkout, &base_before, head).await?;
+            let ignored = self.ignored_existing_paths(&checkout, &incoming).await?;
+            if !ignored.is_empty() {
+                return Err(Error::BaseCheckoutIgnored {
+                    base: worktree.base.clone(),
+                    path: checkout,
+                    files: ignored,
+                });
+            }
             let merged =
                 process::execute(&checkout, argv!["merge", "--ff-only", head.to_owned()]).await?;
             if !merged.status.success() {
@@ -238,10 +247,13 @@ impl Git {
         })
     }
 
-    pub async fn change_summary(&self, worktree: &TaskWorktree) -> Result<ChangeSummary> {
+    pub async fn change_summary(
+        &self,
+        worktree: &TaskWorktree,
+        base_head: &str,
+        head: &str,
+    ) -> Result<ChangeSummary> {
         self.verify(worktree).await?;
-        self.validate_base(&worktree.base).await?;
-        let base_ref = Self::base_ref(&worktree.base);
         let numstat = process::run(
             &worktree.path,
             argv![
@@ -249,14 +261,14 @@ impl Git {
                 "--numstat",
                 "-z",
                 "--no-renames",
-                format!("{base_ref}...HEAD"),
+                format!("{base_head}...{head}"),
             ],
         )
         .await?;
         let (files, insertions, deletions) = parse_numstat(&numstat.stdout)?;
         let log = process::run(
             &worktree.path,
-            argv!["log", "--format=%s", "-z", format!("{base_ref}..HEAD")],
+            argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
         )
         .await?;
         let subjects = log
@@ -279,9 +291,14 @@ impl Git {
         uncommitted: DiscardUncommitted,
     ) -> Result<DiscardReport> {
         let _writing = self.lock_writes().await?;
-        self.verify(worktree).await?;
-        let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        self.discard_verified(worktree, &head, uncommitted).await
+        let artifacts = self
+            .verify_cleanup_ownership(worktree, Some(&worktree.base))
+            .await?;
+        let Some(head) = self.cleanup_head(worktree, artifacts).await? else {
+            return Err(Error::NotFound(worktree.task_id));
+        };
+        self.discard_verified(worktree, &head, uncommitted, artifacts)
+            .await
     }
 
     pub async fn discard_at(
@@ -291,15 +308,86 @@ impl Git {
         uncommitted: DiscardUncommitted,
     ) -> Result<DiscardReport> {
         let _writing = self.lock_writes().await?;
-        self.verify(worktree).await?;
-        let actual = self.rev_parse(&worktree.path, "HEAD").await?;
+        let artifacts = self
+            .verify_cleanup_ownership(worktree, Some(&worktree.base))
+            .await?;
+        let actual = self
+            .cleanup_head(worktree, artifacts)
+            .await?
+            .unwrap_or_else(|| head.to_owned());
         if actual != head {
             return Err(Error::HeadMoved {
                 expected: head.to_owned(),
                 actual,
             });
         }
-        self.discard_verified(worktree, head, uncommitted).await
+        self.discard_verified(worktree, head, uncommitted, artifacts)
+            .await
+    }
+
+    pub async fn validate_discard(&self, task_id: TaskId, head: &str) -> Result<()> {
+        let _writing = self.lock_writes().await?;
+        self.verify_discard_task(task_id, head).await?;
+        Ok(())
+    }
+
+    pub async fn discard_task(
+        &self,
+        task_id: TaskId,
+        head: &str,
+        uncommitted: DiscardUncommitted,
+    ) -> Result<DiscardReport> {
+        let _writing = self.lock_writes().await?;
+        let (worktree, artifacts) = self.verify_discard_task(task_id, head).await?;
+        self.discard_verified(&worktree, head, uncommitted, artifacts)
+            .await
+    }
+
+    async fn verify_discard_task(
+        &self,
+        task_id: TaskId,
+        head: &str,
+    ) -> Result<(TaskWorktree, TaskArtifacts)> {
+        let branch = Self::branch_name(task_id);
+        let base = self
+            .configured_base_if_present(&branch)
+            .await?
+            .unwrap_or_default();
+        let worktree = TaskWorktree {
+            task_id,
+            path: self.worktree_path(task_id),
+            branch,
+            base,
+        };
+        let artifacts = self.verify_cleanup_ownership(&worktree, None).await?;
+        let actual = self
+            .cleanup_head(&worktree, artifacts)
+            .await?
+            .unwrap_or_else(|| head.to_owned());
+        if actual != head {
+            return Err(Error::HeadMoved {
+                expected: head.to_owned(),
+                actual,
+            });
+        }
+        Ok((worktree, artifacts))
+    }
+
+    async fn cleanup_head(
+        &self,
+        worktree: &TaskWorktree,
+        artifacts: TaskArtifacts,
+    ) -> Result<Option<String>> {
+        if artifacts.worktree_exists {
+            return Ok(Some(self.rev_parse(&worktree.path, "HEAD").await?));
+        }
+        if artifacts.branch_exists {
+            return Ok(Some(
+                self.rev_parse(&self.repo, &Self::branch_ref(&worktree.branch))
+                    .await?,
+            ));
+        }
+        Ok(None)
     }
 
     async fn discard_verified(
@@ -307,8 +395,13 @@ impl Git {
         worktree: &TaskWorktree,
         head: &str,
         uncommitted: DiscardUncommitted,
+        artifacts: TaskArtifacts,
     ) -> Result<DiscardReport> {
-        let dirty_files = self.dirty_files(&worktree.path).await?;
+        let dirty_files = if artifacts.worktree_exists {
+            self.dirty_files(&worktree.path).await?
+        } else {
+            Vec::new()
+        };
         if !dirty_files.is_empty() && uncommitted == DiscardUncommitted::No {
             return Err(Error::WorktreeDirty {
                 task_id: worktree.task_id,
@@ -321,33 +414,57 @@ impl Git {
             self.snapshot(&worktree.path, head).await?
         };
         let kept = self.keep_head(worktree.task_id, &kept_head).await?;
-        let mut remove = argv!["worktree", "remove"];
-        if uncommitted == DiscardUncommitted::Yes {
-            remove.push("--force".into());
+        if artifacts.worktree_exists {
+            let mut remove = argv!["worktree", "remove"];
+            if uncommitted == DiscardUncommitted::Yes {
+                remove.push("--force".into());
+            }
+            remove.push(worktree.path.clone().into());
+            process::run(&self.repo, remove).await?;
         }
-        remove.push(worktree.path.clone().into());
-        process::run(&self.repo, remove).await?;
-        process::run(
-            &self.repo,
-            argv![
-                "update-ref",
-                "-d",
-                Self::branch_ref(&worktree.branch),
-                head.to_owned(),
-            ],
-        )
-        .await?;
-        process::run(
-            &self.repo,
-            argv!["symbolic-ref", "-d", Self::marker_ref(worktree.task_id)],
-        )
-        .await?;
-        self.remove_base_record(&worktree.branch).await?;
+        if let Err(source) = self.remove_task_artifacts(worktree, head, artifacts).await {
+            return Err(Error::CleanupIncomplete {
+                task_id: worktree.task_id,
+                kept: kept.reference.clone(),
+                source: Box::new(source),
+            });
+        }
         Ok(DiscardReport {
             task_id: worktree.task_id,
             removed_path: worktree.path.clone(),
             kept,
         })
+    }
+
+    async fn remove_task_artifacts(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        artifacts: TaskArtifacts,
+    ) -> Result<()> {
+        if artifacts.branch_exists {
+            process::run(
+                &self.repo,
+                argv![
+                    "update-ref",
+                    "-d",
+                    Self::branch_ref(&worktree.branch),
+                    head.to_owned(),
+                ],
+            )
+            .await?;
+        }
+        if artifacts.marker_exists {
+            process::run(
+                &self.repo,
+                argv!["symbolic-ref", "-d", Self::marker_ref(worktree.task_id)],
+            )
+            .await?;
+        }
+        if artifacts.base_recorded {
+            self.remove_base_record(&worktree.branch).await?;
+        }
+        Ok(())
     }
 
     pub async fn task_branch_exists(&self, task_id: TaskId) -> Result<bool> {
@@ -357,20 +474,6 @@ impl Git {
     pub async fn keep(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
         let _writing = self.lock_writes().await?;
         self.keep_head(task_id, head).await
-    }
-
-    pub async fn kept_containing(&self, task_id: TaskId, head: &str) -> Result<Option<KeptRef>> {
-        let reference = Self::kept_ref(task_id);
-        let Some(kept) = self.commit_of(&reference).await? else {
-            return Ok(None);
-        };
-        if !self.is_ancestor(&self.repo, head, &kept).await? {
-            return Ok(None);
-        }
-        Ok(Some(KeptRef {
-            reference,
-            head: kept,
-        }))
     }
 
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
@@ -488,6 +591,20 @@ impl Git {
                 reason: "the task branch is missing".to_owned(),
             });
         }
+        self.verify_checked_out(worktree).await?;
+        let configured = self
+            .configured_base(&worktree.branch, worktree.task_id)
+            .await?;
+        if configured != worktree.base {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the recorded base does not match the caller".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn verify_checked_out(&self, worktree: &TaskWorktree) -> Result<()> {
         let checked_out = process::execute(
             &worktree.path,
             argv!["symbolic-ref", "-q", "--short", "HEAD"],
@@ -508,16 +625,77 @@ impl Git {
                 reason: "the worktree is on another branch".to_owned(),
             });
         }
-        let configured = self
-            .configured_base(&worktree.branch, worktree.task_id)
-            .await?;
-        if configured != worktree.base {
+        Ok(())
+    }
+
+    async fn verify_cleanup_ownership(
+        &self,
+        worktree: &TaskWorktree,
+        expected_base: Option<&str>,
+    ) -> Result<TaskArtifacts> {
+        let expected_path = self.worktree_path(worktree.task_id);
+        let expected_branch = Self::branch_name(worktree.task_id);
+        if worktree.path != expected_path || worktree.branch != expected_branch {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the path or branch does not match the task id".to_owned(),
+            });
+        }
+        if std::fs::symlink_metadata(&worktree.path).is_ok() && !worktree.path.is_dir() {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the worktree path is not a directory".to_owned(),
+            });
+        }
+        let worktree_exists = worktree.path.is_dir();
+        let branch_exists = self.branch_exists(&worktree.branch).await?;
+        let marker_ref = Self::marker_ref(worktree.task_id);
+        let marker =
+            process::execute(&self.repo, argv!["symbolic-ref", "-q", marker_ref.clone()]).await?;
+        let marker_exists = if marker.status.success() {
+            if stdout_line(marker)? != Self::branch_ref(&worktree.branch) {
+                return Err(Error::NotOwned {
+                    task_id: worktree.task_id,
+                    reason: "the branch marker points elsewhere".to_owned(),
+                });
+            }
+            true
+        } else if marker.status.code() == Some(1) {
+            if self.ref_exists(&marker_ref).await? {
+                return Err(Error::NotOwned {
+                    task_id: worktree.task_id,
+                    reason: "the branch marker is not symbolic".to_owned(),
+                });
+            }
+            false
+        } else {
+            return Err(marker.failure());
+        };
+        let configured = self.configured_base_if_present(&worktree.branch).await?;
+        if let (Some(expected), Some(configured)) = (expected_base, configured.as_deref())
+            && configured != expected
+        {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
                 reason: "the recorded base does not match the caller".to_owned(),
             });
         }
-        Ok(())
+        let base_recorded = configured.is_some();
+        if !marker_exists && !base_recorded && (worktree_exists || branch_exists) {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the branch marker and recorded base are missing".to_owned(),
+            });
+        }
+        if worktree_exists {
+            self.verify_checked_out(worktree).await?;
+        }
+        Ok(TaskArtifacts {
+            worktree_exists,
+            branch_exists,
+            marker_exists,
+            base_recorded,
+        })
     }
 
     async fn inspect_verified(&self, worktree: &TaskWorktree) -> Result<Inspection> {
@@ -527,14 +705,14 @@ impl Git {
         let base_head = self.rev_parse(&self.repo, &base_ref).await?;
         let ahead_output = process::run(
             &worktree.path,
-            argv!["rev-list", "--count", format!("{base_ref}..HEAD")],
+            argv!["rev-list", "--count", format!("{base_head}..{head}")],
         )
         .await?;
         let ahead_text = stdout_line(ahead_output)?;
         let ahead_of_base = ahead_text.parse::<usize>().map_err(|e| {
             Error::MalformedOutput(format!("invalid ahead count `{ahead_text}`: {e}"))
         })?;
-        let landed = self.is_ancestor(&worktree.path, "HEAD", &base_ref).await?;
+        let landed = self.is_ancestor(&worktree.path, &head, &base_head).await?;
         Ok(Inspection {
             task_id: worktree.task_id,
             path: worktree.path.clone(),
@@ -556,6 +734,67 @@ impl Git {
         self.status(path, "--untracked-files=no").await
     }
 
+    async fn incoming_paths(
+        &self,
+        checkout: &Path,
+        before: &str,
+        head: &str,
+    ) -> Result<Vec<String>> {
+        let output = process::run(
+            checkout,
+            argv![
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                before.to_owned(),
+                head.to_owned(),
+            ],
+        )
+        .await?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty())
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect())
+    }
+
+    async fn ignored_existing_paths(
+        &self,
+        checkout: &Path,
+        paths: &[String],
+    ) -> Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        let output = process::execute_with_input(
+            checkout,
+            argv!["check-ignore", "-z", "--stdin"],
+            &[],
+            Some(&input),
+        )
+        .await?;
+        if output.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+        if !output.status.success() {
+            return Err(output.failure());
+        }
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty())
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .filter(|path| std::fs::symlink_metadata(checkout.join(path)).is_ok())
+            .collect())
+    }
+
     async fn status(&self, path: &Path, untracked: &str) -> Result<Vec<DirtyFile>> {
         let output = process::run(
             path,
@@ -566,8 +805,25 @@ impl Git {
     }
 
     async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
-        process::run(path, argv!["add", "--all"]).await?;
-        let tree = stdout_line(process::run(path, argv!["write-tree"]).await?)?;
+        let index =
+            stdout_line(process::run(path, argv!["rev-parse", "--git-path", "index"]).await?)?;
+        let index = PathBuf::from(index);
+        let index = if index.is_absolute() {
+            index
+        } else {
+            path.join(index)
+        };
+        let temporary = tempfile::Builder::new()
+            .prefix("crewdeck-index-")
+            .tempdir()?;
+        let temporary_index = temporary.path().join("index");
+        if index.exists() {
+            std::fs::copy(&index, &temporary_index)?;
+        }
+        let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        process::run_with_env(path, argv!["add", "--all"], &environment).await?;
+        let tree =
+            stdout_line(process::run_with_env(path, argv!["write-tree"], &environment).await?)?;
         commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
     }
 
@@ -676,18 +932,24 @@ impl Git {
     }
 
     async fn configured_base(&self, branch: &str, task_id: TaskId) -> Result<String> {
-        let output =
-            process::execute(&self.repo, argv!["config", "--get", Self::base_key(branch)]).await?;
-        if !output.status.success() {
-            if output.status.code() != Some(1) {
-                return Err(output.failure());
-            }
-            return Err(Error::NotOwned {
+        self.configured_base_if_present(branch)
+            .await?
+            .ok_or_else(|| Error::NotOwned {
                 task_id,
                 reason: "the recorded base is missing".to_owned(),
-            });
+            })
+    }
+
+    async fn configured_base_if_present(&self, branch: &str) -> Result<Option<String>> {
+        let output =
+            process::execute(&self.repo, argv!["config", "--get", Self::base_key(branch)]).await?;
+        if output.status.success() {
+            return Ok(Some(stdout_line(output)?));
         }
-        stdout_line(output)
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        Err(output.failure())
     }
 
     async fn base_checkout(&self, base_ref: &str) -> Result<Option<PathBuf>> {
@@ -782,6 +1044,14 @@ impl Git {
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TaskArtifacts {
+    worktree_exists: bool,
+    branch_exists: bool,
+    marker_exists: bool,
+    base_recorded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

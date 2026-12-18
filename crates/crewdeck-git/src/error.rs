@@ -55,6 +55,21 @@ pub enum Error {
     },
     #[error("task branch head moved before landing: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
+    #[error(
+        "the task worktree is gone but cleanup did not finish; the work is kept at `{kept}`: {source}"
+    )]
+    CleanupIncomplete {
+        task_id: TaskId,
+        kept: String,
+        #[source]
+        source: Box<Error>,
+    },
+    #[error("cannot land into `{base}` because its checkout at {} already has ignored files that landing would replace: {}", .path.display(), .files.join(", "))]
+    BaseCheckoutIgnored {
+        base: String,
+        path: PathBuf,
+        files: Vec<String>,
+    },
     #[error("project folder {} does not exist", .0.display())]
     ProjectFolderMissing(PathBuf),
     #[error("project path {} is not a folder", .0.display())]

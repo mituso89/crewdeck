@@ -48,24 +48,77 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+    execute_with_env(dir, args, &[]).await
+}
+
+pub(crate) async fn execute_with_env(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Result<Executed> {
+    execute_with_input(dir, args, environment, None).await
+}
+
+pub(crate) async fn execute_with_input(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+    input: Option<&[u8]>,
+) -> Result<Executed> {
+    use tokio::io::AsyncWriteExt;
+
     let command = display_command(&args);
     let mut git = tokio::process::Command::new("git");
     for name in REPOSITORY_ENV {
         git.env_remove(name);
     }
-    let output = git
-        .current_dir(dir)
+    for (name, value) in environment {
+        git.env(name, value);
+    }
+    git.current_dir(dir)
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .map_err(|source| Error::Process {
+        .stderr(Stdio::piped());
+    let mut child = git.spawn().map_err(|source| Error::Process {
+        command: command.clone(),
+        source,
+    })?;
+    let output = if let Some(input) = input {
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::MalformedOutput("git stdin was not piped".to_owned()))?;
+        let writing = async move {
+            let mut stdin = stdin;
+            let result = stdin.write_all(input).await;
+            drop(stdin);
+            result
+        };
+        let (written, waited) = tokio::join!(writing, child.wait_with_output());
+        let output = waited.map_err(|source| Error::Process {
             command: command.clone(),
             source,
         })?;
+        written.map_err(|source| Error::Process {
+            command: command.clone(),
+            source,
+        })?;
+        output
+    } else {
+        child
+            .wait_with_output()
+            .await
+            .map_err(|source| Error::Process {
+                command: command.clone(),
+                source,
+            })?
+    };
     Ok(Executed {
         command,
         status: output.status,
@@ -76,6 +129,16 @@ pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed>
 
 pub(crate) async fn run(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
     execute(dir, args).await?.require_success()
+}
+
+pub(crate) async fn run_with_env(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Result<Executed> {
+    execute_with_env(dir, args, environment)
+        .await?
+        .require_success()
 }
 
 fn display_command(args: &[OsString]) -> String {

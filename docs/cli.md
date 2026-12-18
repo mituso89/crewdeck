@@ -110,10 +110,11 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
-When finished work is ready to leave its task branch, the first mate posts a local merge card whose choices are `land`, `discard`, and `keep`.
-`land` fast-forwards the project's target branch and then removes the task worktree and branch, `discard` removes the task worktree and branch without merging, and `keep` leaves the task waiting with its worktree and branch intact.
+When finished work is ready to leave its task branch, the first mate posts a local merge card whose choices are `land` and `discard`.
+`land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
+Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
 Both `land` and `discard` keep the task's work at `refs/crewdeck/kept/<task-id>`; for `discard`, uncommitted changes in the task worktree are saved there as a snapshot commit.
-`land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when git would overwrite an untracked file there.
+`land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when landing would overwrite an untracked or ignored file there.
 When `land` or `discard` is refused, the task stays waiting and the first mate is told why, so it can have the crewmate rebase and post a fresh merge card.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the first mate is told the error so it can fix the cause and finish the task.
 A running `crewdeck-cli run` process is required.
@@ -182,7 +183,7 @@ Build `crewdeck-cli` before starting the run, then do not build while the run is
 4. Send one small task with `crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> say "<task>"`.
 5. Poll `tasks`, `cards`, and `git -C <scratch-repo> branch --list 'crewdeck/*'` about every twenty seconds.
 6. Inspect permission cards before answering them, and answer only commands that are safe for the scratch repository.
-7. When the final local merge card is open, save the plain and JSON card output, inspect the task branch and commit, and answer `land`, `discard`, or `keep`.
+7. When the final local merge card is open, save the plain and JSON card output, inspect the task branch and commit, and answer `land` or `discard`.
 8. After `land` or `discard`, wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
 9. Stop the core with SIGINT, check its output and child processes, and scan the saved artifacts before writing the record.
 

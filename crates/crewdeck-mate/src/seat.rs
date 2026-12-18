@@ -17,7 +17,7 @@ use crate::backend::{
     ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
 };
 use crate::finish::LocalMergeAnswer;
-use crate::prompt::{self, RenderContext};
+use crate::prompt::{self, LocalMergeOutcome, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{Error, MateConfig, MateEvent, Result};
 
@@ -462,14 +462,38 @@ where
         };
 
         let mut local_merge_failure = None;
-        if let InboxMessageBody::DecisionAnswered { card_id, .. } = &message.body {
+        let mut local_merge_outcome = None;
+        if let InboxMessageBody::DecisionAnswered {
+            card_id,
+            task_id,
+            note,
+            ..
+        } = &message.body
+        {
+            let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             match backend.answer_local_merge(*card_id).await {
-                Ok(LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused) => {}
-                Ok(_) => {
-                    if let Err(error) = inbox.acknowledge(message.id).await {
-                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                Ok(answer) => {
+                    let outcome = match answer {
+                        LocalMergeAnswer::Landed => Some(LocalMergeOutcome::Landed {
+                            kept_ref: crewdeck_git::Git::kept_ref(*task_id),
+                        }),
+                        LocalMergeAnswer::Discarded => Some(LocalMergeOutcome::Discarded {
+                            kept_ref: crewdeck_git::Git::kept_ref(*task_id),
+                        }),
+                        LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        if has_note {
+                            local_merge_outcome = Some(outcome);
+                        } else {
+                            if let Err(error) = inbox.acknowledge(message.id).await {
+                                return Some(
+                                    fatal_stop(running, &mcp, &events, error.into()).await,
+                                );
+                            }
+                            continue;
+                        }
                     }
-                    continue;
                 }
                 Err(
                     crewdeck_mcp::MateToolError::Refused(reason)
@@ -494,6 +518,7 @@ where
             }
         };
         context.local_merge_failure = local_merge_failure;
+        context.local_merge_outcome = local_merge_outcome;
         if let Some(entry) = pending
             .as_ref()
             .filter(|entry| entry.message.id == message.id)
@@ -823,6 +848,7 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
             card,
             local_merge_refusal,
             local_merge_failure: None,
+            local_merge_outcome: None,
             prior_tasks,
             earlier_actions: Vec::new(),
         })

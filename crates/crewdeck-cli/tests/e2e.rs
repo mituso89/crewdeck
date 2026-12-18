@@ -173,7 +173,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         .iter()
         .map(|option| option["id"].as_str().expect("option id"))
         .collect::<Vec<_>>();
-    assert_eq!(choices, vec!["land", "discard", "keep"]);
+    assert_eq!(choices, vec!["land", "discard"]);
     let card_id = cards[0]["id"].as_str().expect("card id").to_owned();
 
     let tasks = tasks_json(&data, &repo);
