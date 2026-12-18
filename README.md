@@ -100,7 +100,7 @@ Use `--data-dir <DIR>` for a separate data folder, for example `npm run app -- -
 Without it the app uses the default application data folder, shared with `crewdeck-cli run`; only one of them can own it at a time.
 
 The first mate and the crewmates launch the `devin` CLI by default.
-`CREWDECK_FIRST_MATE_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role; each value is a JSON array of strings, the program first and its arguments after it.
+To launch something else, set the test hooks described in [docs/cli.md](docs/cli.md#test-hooks).
 
 For a release build:
 
