@@ -9,8 +9,9 @@ use crewdeck_store::{
     Error, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
-    InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
+    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId,
+    TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -3537,4 +3538,143 @@ async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_pr
     assert_eq!(task(queued_held_id).state, TaskState::Queued);
     assert_eq!(task(unrecorded_id).state, TaskState::Running);
     store.close().await;
+}
+
+#[tokio::test]
+async fn card_purpose_follows_the_insert_path() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let task = fixture.task_in(TaskState::Running).await;
+    let plain = writer
+        .emit_card(task.id, "Plain", "body", decision(&["yes"]))
+        .await
+        .unwrap();
+    let note = writer
+        .emit_card(task.id, "Note", "body", CardShape::Note)
+        .await
+        .unwrap();
+    let pull_request = writer
+        .emit_pull_request_merge_card(
+            task.id,
+            "Merge pull request",
+            "body",
+            decision(&["merge", "decline"]),
+            "https://example.test/pr/1",
+            "head",
+        )
+        .await
+        .unwrap();
+    let local = writer
+        .emit_local_merge_card(
+            task.id,
+            "Land branch",
+            "body",
+            decision(&["land", "discard"]),
+            LocalMergeCardDetails {
+                branch: "task".to_owned(),
+                base: "main".to_owned(),
+                base_head: "base".to_owned(),
+                head: "head".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let session = recorded_session(&fixture, &task).await;
+    let (permission, _) = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Permission",
+            "body",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow once".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plain.purpose, CardPurpose::Decision);
+    assert_eq!(note.purpose, CardPurpose::Note);
+    assert_eq!(pull_request.purpose, CardPurpose::PullRequestMerge);
+    assert_eq!(local.purpose, CardPurpose::LocalMerge);
+    assert_eq!(permission.purpose, CardPurpose::Permission);
+
+    let reader = fixture.store.reader().unwrap();
+    for (card, purpose) in [
+        (plain, CardPurpose::Decision),
+        (note, CardPurpose::Note),
+        (pull_request, CardPurpose::PullRequestMerge),
+        (local, CardPurpose::LocalMerge),
+        (permission, CardPurpose::Permission),
+    ] {
+        assert_eq!(reader.card(card.id).unwrap().unwrap().purpose, purpose);
+    }
+}
+
+#[tokio::test]
+async fn migration_from_version_11_backfills_card_purposes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let conn = Connection::open(&path).unwrap();
+    for migration in [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+        include_str!("../migrations/0006_settings.sql"),
+        include_str!("../migrations/0007_first_mate.sql"),
+        include_str!("../migrations/0008_first_mate_cards.sql"),
+        include_str!("../migrations/0009_first_mate_reply.sql"),
+        include_str!("../migrations/0010_waiting_decisions.sql"),
+        include_str!("../migrations/0011_card_resume.sql"),
+    ] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 11).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES ('00000000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 10);
+         INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms) VALUES ('00000000-0000-7000-8000-000000000002', '00000000-0000-7000-8000-000000000001', 'task', 'brief', 'running', 1, 10, 10);
+         INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms, posted_by) VALUES
+             ('00000000-0000-7000-8000-000000000011', '00000000-0000-7000-8000-000000000002', 'Plain', '', 'decision', '[{"id":"yes","label":"Yes","recommended":false}]', 10, 'app'),
+             ('00000000-0000-7000-8000-000000000012', '00000000-0000-7000-8000-000000000002', 'Note', '', 'note', NULL, 10, 'app'),
+             ('00000000-0000-7000-8000-000000000013', '00000000-0000-7000-8000-000000000002', 'Permission', '', 'decision', '[{"id":"allow","label":"Allow","recommended":false}]', 10, 'permission'),
+             ('00000000-0000-7000-8000-000000000014', '00000000-0000-7000-8000-000000000002', 'Pull merge', '', 'decision', '[{"id":"merge","label":"Merge","recommended":false}]', 10, 'app'),
+             ('00000000-0000-7000-8000-000000000015', '00000000-0000-7000-8000-000000000002', 'Local merge', '', 'decision', '[{"id":"land","label":"Land","recommended":false}]', 10, 'first_mate');
+         INSERT INTO task_events (task_id, at_ms, body) VALUES
+             ('00000000-0000-7000-8000-000000000002', 10, '{"type":"pullRequestMergeCardPosted","cardId":"00000000-0000-7000-8000-000000000014","url":"https://example.test/pr/1","head":"aaaa"}'),
+             ('00000000-0000-7000-8000-000000000002', 10, '{"type":"localMergeCardPosted","cardId":"00000000-0000-7000-8000-000000000015","branch":"task","base":"main","baseHead":"bbbb","head":"aaaa"}');"#
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    for (id, purpose) in [
+        (
+            "00000000-0000-7000-8000-000000000011",
+            CardPurpose::Decision,
+        ),
+        ("00000000-0000-7000-8000-000000000012", CardPurpose::Note),
+        (
+            "00000000-0000-7000-8000-000000000013",
+            CardPurpose::Permission,
+        ),
+        (
+            "00000000-0000-7000-8000-000000000014",
+            CardPurpose::PullRequestMerge,
+        ),
+        (
+            "00000000-0000-7000-8000-000000000015",
+            CardPurpose::LocalMerge,
+        ),
+    ] {
+        assert_eq!(
+            reader.card(id.parse().unwrap()).unwrap().unwrap().purpose,
+            purpose,
+            "{id}"
+        );
+    }
 }

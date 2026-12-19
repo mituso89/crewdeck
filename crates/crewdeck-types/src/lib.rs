@@ -9,7 +9,7 @@ mod session;
 mod settings;
 mod task;
 
-pub use card::{Card, CardShape, DecisionOption};
+pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, TaskId, TimerId};

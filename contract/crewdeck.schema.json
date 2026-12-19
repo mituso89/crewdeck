@@ -196,6 +196,9 @@
         "shape": {
           "$ref": "#/$defs/CardShape"
         },
+        "purpose": {
+          "$ref": "#/$defs/CardPurpose"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -214,12 +217,23 @@
         "title",
         "bodyHtml",
         "shape",
+        "purpose",
         "createdAtMs"
       ]
     },
     "CardId": {
       "type": "string",
       "format": "uuid"
+    },
+    "CardPurpose": {
+      "type": "string",
+      "enum": [
+        "decision",
+        "note",
+        "permission",
+        "pullRequestMerge",
+        "localMerge"
+      ]
     },
     "CardShape": {
       "oneOf": [

@@ -53,11 +53,14 @@ export interface Card {
   title: string;
   bodyHtml: string;
   shape: CardShape;
+  purpose: CardPurpose;
   createdAtMs: number;
   resolvedAtMs?: number | null;
 }
 
 export type CardId = string;
+
+export type CardPurpose = "decision" | "note" | "permission" | "pullRequestMerge" | "localMerge";
 
 export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }

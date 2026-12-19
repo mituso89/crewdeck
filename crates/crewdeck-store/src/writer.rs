@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::thread;
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, ClaudeSignIn, Clock,
-    DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    LocalMergeAction, Project, ProjectId, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
-    TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, ClaudeSignIn,
+    Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
+    InboxRecipient, LocalMergeAction, Project, ProjectId, SessionState, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -449,6 +449,7 @@ impl Writer {
         } = content;
         let title = required("card title", title)?;
         let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, posted_by, merge_record.as_ref());
         let cards_version = self.cards_version.clone();
         self.write_with_hook(
             move |tx, now| {
@@ -464,6 +465,7 @@ impl Writer {
                         kind,
                         options,
                         posted_by,
+                        purpose,
                         resume_on_resolve,
                     },
                     now,
@@ -695,6 +697,7 @@ impl Writer {
         let title = required("card title", title.into())?;
         let body_html = body_html.into();
         let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, CardOrigin::Crewmate, None);
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
@@ -710,6 +713,7 @@ impl Writer {
                         kind,
                         options,
                         posted_by: CardOrigin::Crewmate,
+                        purpose,
                     },
                     now,
                     |card_id| InboxMessageBody::CardPosted {
@@ -742,6 +746,7 @@ impl Writer {
             expired_at_ms: None,
         };
         let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, CardOrigin::Permission, None);
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
@@ -757,6 +762,7 @@ impl Writer {
                         kind,
                         options,
                         posted_by: CardOrigin::Permission,
+                        purpose,
                     },
                     now,
                     |card_id| InboxMessageBody::PermissionRequested {
@@ -1382,6 +1388,7 @@ impl Writer {
                         kind: "note",
                         options: None,
                         posted_by: CardOrigin::App,
+                        purpose: CardPurpose::Note,
                         resume_on_resolve: true,
                     },
                     now,
@@ -1696,6 +1703,7 @@ struct SessionCardDraft {
     kind: &'static str,
     options: Option<String>,
     posted_by: CardOrigin,
+    purpose: CardPurpose,
 }
 
 fn insert_session_card_in_tx(
@@ -1717,6 +1725,7 @@ fn insert_session_card_in_tx(
             kind: draft.kind,
             options: draft.options,
             posted_by: draft.posted_by,
+            purpose: draft.purpose,
             resume_on_resolve: true,
         },
         now,
@@ -1724,6 +1733,22 @@ fn insert_session_card_in_tx(
     let message =
         queries::insert_inbox_message(tx, &InboxRecipient::FirstMate, message_body(card.id), now)?;
     Ok((card, message))
+}
+
+fn card_purpose(
+    shape: &CardShape,
+    posted_by: CardOrigin,
+    merge_record: Option<&MergeCardRecord>,
+) -> CardPurpose {
+    if matches!(shape, CardShape::Note) {
+        return CardPurpose::Note;
+    }
+    match (posted_by, merge_record) {
+        (CardOrigin::Permission, _) => CardPurpose::Permission,
+        (_, Some(MergeCardRecord::PullRequest { .. })) => CardPurpose::PullRequestMerge,
+        (_, Some(MergeCardRecord::Local { .. })) => CardPurpose::LocalMerge,
+        _ => CardPurpose::Decision,
+    }
 }
 
 fn validate_card_shape(shape: &CardShape) -> Result<(&'static str, Option<String>)> {
@@ -1777,6 +1802,7 @@ struct CardDraft {
     kind: &'static str,
     options: Option<String>,
     posted_by: CardOrigin,
+    purpose: CardPurpose,
     resume_on_resolve: bool,
 }
 
@@ -1788,12 +1814,13 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         title: draft.title,
         body_html: draft.body_html,
         shape: draft.shape,
+        purpose: draft.purpose,
         created_at_ms: now,
         resolved_at_ms: None,
     };
     tx.execute(
-        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, resume_on_resolve)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9)",
+        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, purpose, resume_on_resolve)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10)",
         params![
             card.id.to_string(),
             card.task_id.to_string(),
@@ -1803,6 +1830,7 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
             draft.options,
             card.created_at_ms,
             draft.posted_by.as_str(),
+            draft.purpose.as_db_str(),
             draft.resume_on_resolve,
         ],
     )?;
