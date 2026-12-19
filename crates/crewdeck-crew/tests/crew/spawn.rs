@@ -81,6 +81,32 @@ async fn spawn_creates_the_worktree_and_records_an_active_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_records_the_session_model_instead_of_a_launch_alias() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"swe-2-high",
+        "options":[{"value":"swe-2-high","name":"SWE"}]
+    }]);
+    script["modelAliases"] = json!({"swe-2":"swe-2-high"});
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let mut request = fixture.spawn_request("open");
+    request.model = "swe-2".to_owned();
+
+    let session = supervisor.spawn(request).await.expect("spawn");
+
+    assert_eq!(session.model, "swe-2-high");
+    assert_eq!(fixture.session_row(session.id).model, "swe-2-high");
+    wait_for_turn(&mut events, session.id).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_starts_the_agent_with_ask_before_acting_config() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();
@@ -549,6 +575,22 @@ fn git_output(repo: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+fn aliased_model_script() -> serde_json::Value {
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"swe-2-high",
+        "options":[
+            {"value":"swe-2-high","name":"SWE"},
+            {"value":"opus","name":"Opus"}
+        ]
+    }]);
+    script["modelAliases"] = json!({"swe-2":"swe-2-high"});
+    script
+}
+
 fn review_spawn(task_id: crewdeck_types::TaskId, head: String) -> ReviewSpawn {
     ReviewSpawn {
         task_id,
@@ -643,6 +685,7 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
             "write",
             "edit",
             "fetch",
+            "web_search",
             "Read(/**)",
             "Read(**)",
             "Write(/**)",
@@ -662,6 +705,117 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
 
     supervisor.close(session.id).await.expect("close reviewer");
     assert!(!checkout.exists(), "the review checkout was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    let supervisor = fixture.supervisor();
+    let mut spawn = review_spawn(fixture.task.id, head);
+    spawn.request.builder_model = "swe-2-high".to_owned();
+    spawn.request.reviewer_model = "swe-2".to_owned();
+    fixture
+        .store
+        .writer()
+        .set_project_reviewer_model(fixture.task.project_id, Some("swe-2".to_owned()), "swe")
+        .await
+        .expect("pin reviewer model");
+
+    let error = supervisor
+        .spawn_reviewer(spawn)
+        .await
+        .expect_err("same-model reviewer pin");
+
+    assert!(
+        matches!(
+            error,
+            crewdeck_crew::Error::PinnedReviewerModelIsBuilder { ref model }
+                if model == "swe-2-high"
+        ),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .events(fixture.task.id)
+            .expect("events")
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    assert!(
+        !reviews.exists()
+            || std::fs::read_dir(&reviews)
+                .expect("reviews")
+                .next()
+                .is_none(),
+        "the review checkout was not removed"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_recorded() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let mut spawn = review_spawn(fixture.task.id, head);
+    spawn.request.builder_model = "swe-2-high".to_owned();
+    spawn.request.reviewer_model = "swe-2".to_owned();
+
+    let session = supervisor
+        .spawn_reviewer(spawn)
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    assert_eq!(session.model, "swe-2-high");
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    let request = events_read
+        .iter()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("review request");
+    assert_eq!(request.reviewer_model, "swe-2-high");
+    assert!(request.same_model);
+    supervisor.close(session.id).await.expect("close reviewer");
     fixture.stop(supervisor).await;
 }
 

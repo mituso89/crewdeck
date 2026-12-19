@@ -232,6 +232,7 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
+        let model = started.model.clone().unwrap_or(model);
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -334,12 +335,16 @@ where
     }
 
     pub async fn spawn_reviewer(&self, spawn: ReviewSpawn) -> Result<crewdeck_types::AgentSession> {
-        if spawn.prompt.trim().is_empty() {
+        let ReviewSpawn {
+            task_id,
+            mut request,
+            prompt,
+        } = spawn;
+        if prompt.trim().is_empty() {
             return Err(
                 crewdeck_store::Error::Invalid("prompt must not be empty".to_owned()).into(),
             );
         }
-        let task_id = spawn.task_id;
         let (task, project) = self.task_and_project(task_id).await?;
         if is_finished(task.state) {
             return Err(Error::TaskFinished {
@@ -358,7 +363,7 @@ where
             self.inner.config.worktrees_dir.clone(),
         );
         let checkout = git
-            .create_review_checkout(&session_id.to_string(), &spawn.request.head)
+            .create_review_checkout(&session_id.to_string(), &request.head)
             .await
             .map_err(|source| Error::Worktree { task_id, source })?;
         let grant = match self
@@ -376,7 +381,7 @@ where
         let start = self.reviewer_start_request(
             session_id,
             &checkout,
-            spawn.request.reviewer_model.clone(),
+            request.reviewer_model.clone(),
             &grant,
         );
         let started = match self.inner.runtime.new_session(start).await {
@@ -387,6 +392,27 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
+        let reviewer_model = started
+            .model
+            .clone()
+            .unwrap_or_else(|| request.reviewer_model.clone());
+        let same_model = reviewer_model == request.builder_model;
+        let reviewer_model_pinned = project
+            .reviewer_model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty());
+        if reviewer_model_pinned && same_model {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
+            }
+            self.inner.mcp.revoke(grant.id);
+            self.remove_review_checkout(&git, &checkout).await;
+            return Err(Error::PinnedReviewerModelIsBuilder {
+                model: reviewer_model,
+            });
+        }
+        request.same_model = same_model;
+        request.reviewer_model = reviewer_model.clone();
         let row = self
             .inner
             .store
@@ -396,13 +422,13 @@ where
                     id: session_id,
                     task_id,
                     agent: self.inner.runtime.profile().agent,
-                    model: spawn.request.reviewer_model.clone(),
+                    model: reviewer_model,
                     mode: None,
                     acp_session_id: started.session.acp_session_id().to_owned(),
                     worktree_path: Some(checkout.to_string_lossy().into_owned()),
                     role: SessionRole::Reviewer,
                 },
-                spawn.request,
+                request,
             )
             .await;
         let row = match row {
@@ -429,7 +455,7 @@ where
         if let Err(error) = self
             .inner
             .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, spawn.prompt)
+            .post_user_text(InboxRecipient::CrewSession { session_id }, prompt)
             .await
         {
             self.abort_started_session(

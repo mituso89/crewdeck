@@ -38,8 +38,8 @@ use crate::{
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
 const DEVIN_CONFIG: &str =
     r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#;
-const DEVIN_READ_REVIEW_CONFIG: &str = r#"{"version":1,"permissions":{"ask":["read","grep","glob","exec","write","edit","fetch","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
-const DEVIN_NO_TOOLS_CONFIG: &str = r#"{"version":1,"permissions":{"deny":["read","write","edit","exec","fetch","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
+const DEVIN_READ_REVIEW_CONFIG: &str = r#"{"version":1,"permissions":{"ask":["read","grep","glob","exec","write","edit","fetch","web_search","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
+const DEVIN_NO_TOOLS_CONFIG: &str = r#"{"version":1,"permissions":{"deny":["read","write","edit","exec","fetch","web_search","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const META_EDITABLE_COMMAND: &str = "cognition.ai/editableCommand";
 const META_PERMISSION_RULE: &str = "cognition.ai/permissionRule";
 const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
@@ -1171,14 +1171,12 @@ async fn connect_inner(
                 startup_error("session/set_mode", error, &profile, false, &auth_methods)
             })?;
     }
-    let mut model = current_model(&config_options);
+    let mut model = current_model(&config_options).filter(|model| !model.is_empty());
     match profile.model_selection {
         ModelSelection::LaunchFlag => {
-            model = req
-                .model
-                .clone()
-                .or_else(|| profile.default_model.clone())
-                .or(model);
+            model = model
+                .or_else(|| req.model.clone())
+                .or_else(|| profile.default_model.clone());
         }
         ModelSelection::ConfigOption => {
             let chosen = req.model.clone().or_else(|| {

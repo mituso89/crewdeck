@@ -2,6 +2,7 @@ mod error;
 mod process;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 
@@ -215,6 +216,78 @@ impl Git {
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
         self.inspect_verified(worktree).await
+    }
+
+    pub async fn review_material(
+        &self,
+        dir: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<ReviewMaterial> {
+        let diff_range = format!("{base}...{head}");
+        let log_range = format!("{base}..{head}");
+        let diff = self
+            .review_output(
+                dir,
+                argv![
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    diff_range.clone(),
+                ],
+            )
+            .await?;
+        let log = self
+            .review_output(
+                dir,
+                argv![
+                    "log",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--format=medium",
+                    log_range,
+                ],
+            )
+            .await?;
+        let files_output = self
+            .review_output_bytes(
+                dir,
+                argv![
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--name-only",
+                    "-z",
+                    diff_range,
+                ],
+            )
+            .await?;
+        let files = files_output
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty())
+            .map(|file| String::from_utf8_lossy(file).into_owned())
+            .collect();
+        Ok(ReviewMaterial { diff, log, files })
+    }
+
+    async fn review_output(&self, dir: &Path, args: Vec<OsString>) -> Result<String> {
+        let output = self.review_output_bytes(dir, args).await?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    async fn review_output_bytes(&self, dir: &Path, args: Vec<OsString>) -> Result<Vec<u8>> {
+        let mut command = argv![
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "diff.external=",
+        ];
+        command.extend(args);
+        Ok(process::run(dir, command).await?.stdout)
     }
 
     pub async fn land(&self, worktree: &TaskWorktree) -> Result<LandReport> {
@@ -1554,6 +1627,13 @@ pub struct Inspection {
     pub ahead_of_base: usize,
     pub landed: bool,
     pub can_fast_forward: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewMaterial {
+    pub diff: String,
+    pub log: String,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

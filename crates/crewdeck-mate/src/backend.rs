@@ -721,7 +721,8 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
         | crewdeck_crew::Error::WorktreeMismatch { .. }
-        | crewdeck_crew::Error::ReviewerNotResumable(_) => {
+        | crewdeck_crew::Error::ReviewerNotResumable(_)
+        | crewdeck_crew::Error::PinnedReviewerModelIsBuilder { .. } => {
             MateToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),

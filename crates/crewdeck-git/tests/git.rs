@@ -293,6 +293,41 @@ async fn inspect_reports_dirty_files_ahead_count_and_landed_state() {
 }
 
 #[tokio::test]
+async fn review_material_contains_the_diff_log_and_files_without_running_external_diff() {
+    let fixture = Fixture::new();
+    let base = fixture.head();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature work");
+    git(
+        &fixture.repo,
+        &argv!["config", "diff.external", "echo EXTERNAL_DIFF_RAN"],
+    );
+
+    let material = fixture
+        .git
+        .review_material(&worktree.path, &base, &head)
+        .await
+        .unwrap();
+
+    assert_eq!(material.files, vec!["feature.txt"]);
+    assert!(
+        material
+            .diff
+            .contains("diff --git a/feature.txt b/feature.txt"),
+        "{}",
+        material.diff
+    );
+    assert!(material.diff.contains("+feature\n"), "{}", material.diff);
+    assert!(
+        !material.diff.contains("EXTERNAL_DIFF_RAN"),
+        "{}",
+        material.diff
+    );
+    assert!(material.log.contains("feature work"), "{}", material.log);
+}
+
+#[tokio::test]
 async fn land_fast_forwards_the_checked_out_base() {
     let fixture = Fixture::new();
     let task = TaskId::new();

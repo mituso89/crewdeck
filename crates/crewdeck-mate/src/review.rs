@@ -1,4 +1,4 @@
-use crewdeck_acp::AgentRuntime;
+use crewdeck_acp::{AgentRuntime, ModelOption};
 use crewdeck_crew::{CrewSupervisor, ReviewSpawn};
 use crewdeck_git::Git;
 use crewdeck_mcp::MateToolError;
@@ -122,19 +122,12 @@ where
             })
             .map(|session| session.model.clone())
             .unwrap_or_else(|| self.crew_model.to_owned());
-        let advertised = self
-            .crew
-            .models()
-            .await
-            .map_err(|error| {
-                MateToolError::Refused(format!(
-                    "the review could not run because the crew agent's models could not be discovered: {}",
-                    error_chain(&error)
-                ))
-            })?
-            .into_iter()
-            .map(|model| model.id)
-            .collect::<Vec<_>>();
+        let advertised = self.crew.models().await.map_err(|error| {
+            MateToolError::Refused(format!(
+                "the review could not run because the crew agent's models could not be discovered: {}",
+                error_chain(&error)
+            ))
+        })?;
         let (reviewer_model, same_model) = choose_reviewer_model(
             &builder_model,
             self.project.reviewer_model.as_deref(),
@@ -142,21 +135,30 @@ where
         )
         .map_err(MateToolError::Refused)?;
         let request = ReviewRequest {
-            head,
-            base: inspection.base_head,
+            head: head.clone(),
+            base: inspection.base_head.clone(),
             builder_model,
             reviewer_model,
             same_model,
         };
+        let material = git
+            .review_material(&worktree.path, &inspection.base_head, &head)
+            .await
+            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
         let session = self
             .crew
             .spawn_reviewer(ReviewSpawn {
                 task_id: task.id,
-                prompt: reviewer_brief(task, &request),
+                prompt: reviewer_brief(task, &request, &material),
                 request: request.clone(),
             })
             .await
             .map_err(map_crew_error)?;
+        let request = ReviewRequest {
+            same_model: session.model == request.builder_model,
+            reviewer_model: session.model.clone(),
+            ..request
+        };
         Ok(GateOutcome::Waiting(json!({
             "task": task,
             "waitingFor": "review",
@@ -170,7 +172,7 @@ where
 pub(crate) fn choose_reviewer_model(
     builder: &str,
     configured: Option<&str>,
-    advertised: &[String],
+    advertised: &[ModelOption],
 ) -> Result<(String, bool), String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
         if configured == builder {
@@ -180,18 +182,39 @@ pub(crate) fn choose_reviewer_model(
         }
         return Ok((configured.to_owned(), false));
     }
-    match advertised.iter().find(|model| model.as_str() != builder) {
-        Some(model) => Ok((model.clone(), false)),
+    match advertised
+        .iter()
+        .find(|model| model.id != builder && !routing_entry(model))
+    {
+        Some(model) => Ok((model.id.clone(), false)),
         None => Ok((builder.to_owned(), true)),
     }
 }
 
+fn routing_entry(model: &ModelOption) -> bool {
+    let description = model.description.as_deref().unwrap_or_default();
+    format!("{} {} {}", model.id, model.name, description)
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|part| matches!(part, "adaptive" | "auto" | "router"))
+}
+
 #[cfg(test)]
 mod tests {
+    use crewdeck_acp::ModelOption;
+
     use super::choose_reviewer_model;
 
-    fn advertised(models: &[&str]) -> Vec<String> {
-        models.iter().map(|model| (*model).to_owned()).collect()
+    fn model(id: &str, name: &str, description: Option<&str>) -> ModelOption {
+        ModelOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+        }
+    }
+
+    fn advertised(models: &[&str]) -> Vec<ModelOption> {
+        models.iter().map(|id| model(id, id, None)).collect()
     }
 
     #[test]
@@ -236,6 +259,20 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_auto_and_router_entries_are_not_automatic_reviewers() {
+        let advertised = vec![
+            model("adaptive", "Adaptive", Some("Chooses a model")),
+            model("auto-select", "Auto", None),
+            model("traffic", "Traffic router", None),
+            model("opus", "Opus", None),
+        ];
+        assert_eq!(
+            choose_reviewer_model("swe-2-1-medium", None, &advertised),
+            Ok(("opus".to_owned(), false))
+        );
+    }
+
+    #[test]
     fn the_builder_model_is_the_disclosed_fallback_when_no_advertised_model_differs() {
         assert_eq!(
             choose_reviewer_model("swe-2-1-medium", None, &advertised(&["swe-2-1-medium"])),
@@ -243,6 +280,18 @@ mod tests {
         );
         assert_eq!(
             choose_reviewer_model("swe-2-1-medium", None, &[]),
+            Ok(("swe-2-1-medium".to_owned(), true))
+        );
+    }
+
+    #[test]
+    fn routing_entries_do_not_count_as_a_different_fallback_model() {
+        let advertised = vec![
+            model("adaptive", "Adaptive", None),
+            model("swe-2-1-medium", "swe-2-1-medium", None),
+        ];
+        assert_eq!(
+            choose_reviewer_model("swe-2-1-medium", None, &advertised),
             Ok(("swe-2-1-medium".to_owned(), true))
         );
     }

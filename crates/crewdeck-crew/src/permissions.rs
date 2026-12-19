@@ -16,21 +16,18 @@ pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 pub(crate) struct ReviewerPermissions {
-    own_tool_rules: Vec<String>,
+    report_status_rule: String,
     checkout: PathBuf,
 }
 
 impl ReviewerPermissions {
     pub(crate) fn new(own_server: &str, checkout: &Path) -> Self {
-        let own_tool_rules = crewdeck_mcp::crew_tool_names()
-            .into_iter()
-            .map(|tool| format!("mcp__{own_server}__{tool}"))
-            .collect();
+        let report_status_rule = format!("mcp__{own_server}__report_status");
         let checkout = checkout
             .canonicalize()
             .unwrap_or_else(|_| checkout.to_path_buf());
         Self {
-            own_tool_rules,
+            report_status_rule,
             checkout,
         }
     }
@@ -43,10 +40,13 @@ impl ReviewerPermissions {
         if !offered_allow {
             return PermissionDecision::RejectOnce;
         }
-        let own_tool = request
-            .rule
-            .as_deref()
-            .is_some_and(|rule| self.own_tool_rules.iter().any(|own| own == rule));
+        if matches!(
+            request.rule.as_deref(),
+            Some("web_search" | "webfetch" | "fetch")
+        ) {
+            return PermissionDecision::RejectOnce;
+        }
+        let own_tool = request.rule.as_deref() == Some(self.report_status_rule.as_str());
         let read_tool = request
             .tool_call
             .as_ref()
@@ -58,7 +58,7 @@ impl ReviewerPermissions {
                 ToolKind::Search => self.locations_confined(&call.locations),
                 _ => false,
             });
-        if own_tool || read_tool || read_only_execute(request, &self.checkout) {
+        if own_tool || read_tool {
             PermissionDecision::AllowOnce
         } else {
             PermissionDecision::RejectOnce
@@ -118,156 +118,6 @@ fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
             return None;
         }
     }
-}
-
-fn read_only_execute(request: &PermissionRequest, checkout: &Path) -> bool {
-    if !request
-        .tool_call
-        .as_ref()
-        .is_some_and(|call| call.kind == ToolKind::Execute)
-    {
-        return false;
-    }
-    let Some(command) = request.command.as_deref() else {
-        return false;
-    };
-    if command.chars().any(|ch| {
-        matches!(
-            ch,
-            ';' | '|'
-                | '&'
-                | '<'
-                | '>'
-                | '$'
-                | '\\'
-                | '`'
-                | '('
-                | ')'
-                | '{'
-                | '}'
-                | '\n'
-                | '\r'
-                | '\''
-                | '"'
-                | '*'
-                | '?'
-                | '['
-                | ']'
-                | '~'
-                | '!'
-                | '#'
-                | '%'
-                | '^'
-        )
-    }) {
-        return false;
-    }
-    let parts = command.split_whitespace().collect::<Vec<_>>();
-    let Some(program) = parts.first() else {
-        return false;
-    };
-    if matches!(*program, "ls" | "cat" | "head" | "tail" | "wc") {
-        return simple_read_command(program, &parts[1..], checkout);
-    }
-    if *program != "git" {
-        return false;
-    }
-    let Some(subcommand) = parts.get(1) else {
-        return false;
-    };
-    if !matches!(
-        *subcommand,
-        "diff"
-            | "log"
-            | "show"
-            | "status"
-            | "blame"
-            | "ls-files"
-            | "rev-parse"
-            | "merge-base"
-            | "cat-file"
-            | "grep"
-    ) {
-        return false;
-    }
-    !parts.iter().skip(2).any(|part| {
-        part.starts_with("--output")
-            || part.starts_with("-O")
-            || part.starts_with("--open-files-in-pager")
-            || part.starts_with("--ext-diff")
-            || part.starts_with("--textconv")
-            || part.starts_with("--filters")
-    }) && git_args_confined(&parts[2..], checkout)
-}
-
-fn simple_read_command(program: &str, args: &[&str], checkout: &Path) -> bool {
-    let mut skip_value = false;
-    let mut operands_only = false;
-    for arg in args {
-        if skip_value {
-            skip_value = false;
-            continue;
-        }
-        if !operands_only && *arg == "--" {
-            operands_only = true;
-            continue;
-        }
-        if !operands_only && arg.starts_with('-') {
-            if matches!(program, "head" | "tail")
-                && matches!(*arg, "-n" | "--lines" | "-c" | "--bytes")
-            {
-                skip_value = true;
-            }
-            if program == "wc" && arg.starts_with("--files0-from") {
-                return false;
-            }
-            continue;
-        }
-        if !confined_path(checkout, Path::new(arg)) {
-            return false;
-        }
-    }
-    true
-}
-
-fn git_args_confined(args: &[&str], checkout: &Path) -> bool {
-    let mut paths_only = false;
-    for arg in args {
-        if !paths_only && *arg == "--" {
-            paths_only = true;
-            continue;
-        }
-        if paths_only {
-            if !confined_path(checkout, Path::new(arg)) {
-                return false;
-            }
-            continue;
-        }
-        if arg.starts_with('-') {
-            if let Some((_, value)) = arg.split_once('=')
-                && !git_operand_confined(value, checkout)
-            {
-                return false;
-            }
-            continue;
-        }
-        if !git_operand_confined(arg, checkout) {
-            return false;
-        }
-    }
-    true
-}
-
-fn git_operand_confined(operand: &str, checkout: &Path) -> bool {
-    if operand.is_empty() {
-        return false;
-    }
-    let path = Path::new(operand);
-    let present = checkout.join(path).symlink_metadata().is_ok();
-    if path.is_absolute() || operand.starts_with('.') || operand.contains('/') || present {
-        return confined_path(checkout, path);
-    }
-    true
 }
 
 pub(crate) struct CardPermissions {
@@ -649,148 +499,49 @@ mod reviewer_tests {
     }
 
     #[tokio::test]
-    async fn crewdeck_tools_are_allowed() {
+    async fn only_report_status_is_auto_approved_among_the_crewdeck_tools() {
         let fixture = checkout();
-        let mut request = request(ToolKind::Other, None);
-        request.rule = Some("mcp__crewdeck__report_status".to_owned());
-        assert_eq!(
-            reviewer(&fixture.root).decide(request).await,
-            PermissionDecision::AllowOnce
-        );
+        for (tool, expected) in [
+            ("report_status", PermissionDecision::AllowOnce),
+            ("read_task", PermissionDecision::RejectOnce),
+            ("post_card", PermissionDecision::RejectOnce),
+        ] {
+            let mut request = request(ToolKind::Other, None);
+            request.rule = Some(format!("mcp__crewdeck__{tool}"));
+            assert_eq!(
+                reviewer(&fixture.root).decide(request).await,
+                expected,
+                "{tool}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn read_only_git_commands_are_allowed() {
+    async fn web_research_rules_are_rejected_even_when_they_look_like_searches() {
+        let fixture = checkout();
+        for rule in ["web_search", "webfetch", "fetch"] {
+            let mut request = request(ToolKind::Search, None);
+            request.rule = Some(rule.to_owned());
+            assert_eq!(
+                reviewer(&fixture.root).decide(request).await,
+                PermissionDecision::RejectOnce,
+                "{rule}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_shell_command_is_rejected() {
         let fixture = checkout();
         let permissions = reviewer(&fixture.root);
         for command in [
             "git diff base head",
-            "git log --oneline",
-            "git show head",
             "git status --short",
-            "git blame file.rs",
-            "git diff base head -- file.rs",
-            "git diff base head -- deleted.rs",
-            "git diff origin/main...head",
-            "git show base:src/deleted.rs",
-            "git ls-files",
-            "git rev-parse HEAD",
-            "git merge-base a b",
-            "git cat-file -p HEAD",
-            "git grep needle",
-        ] {
-            assert_eq!(
-                decision(&permissions, ToolKind::Execute, Some(command)).await,
-                PermissionDecision::AllowOnce,
-                "{command}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn simple_read_commands_are_allowed_inside_the_checkout() {
-        let fixture = checkout();
-        let permissions = reviewer(&fixture.root);
-        for command in [
-            "ls -la",
             "cat file.rs",
-            "head -20 file.rs",
-            "head -n 1 file.rs",
-            "tail file.rs",
-            "tail --lines 1 file.rs",
-            "wc -l file.rs",
-        ] {
-            assert_eq!(
-                decision(&permissions, ToolKind::Execute, Some(command)).await,
-                PermissionDecision::AllowOnce,
-                "{command}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn shell_reads_outside_the_checkout_are_rejected() {
-        let fixture = checkout();
-        let permissions = reviewer(&fixture.root);
-        for command in [
+            "ls -la",
             "cat ../outside.txt",
-            "head ../outside.txt",
-            "wc -l ../outside.txt",
-            "ls ..",
-        ] {
-            assert_eq!(
-                decision(&permissions, ToolKind::Execute, Some(command)).await,
-                PermissionDecision::RejectOnce,
-                "{command}"
-            );
-        }
-        let absolute = format!("cat {}", fixture.outside.display());
-        assert_eq!(
-            decision(&permissions, ToolKind::Execute, Some(&absolute)).await,
-            PermissionDecision::RejectOnce
-        );
-    }
-
-    #[cfg(unix)]
-    fn link_file(original: &Path, link: &Path) {
-        std::os::unix::fs::symlink(original, link).expect("symlink");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_symlink_inside_the_checkout_pointing_outside_is_rejected() {
-        let fixture = checkout();
-        link_file(&fixture.outside, &fixture.root.join("linked.txt"));
-        let permissions = reviewer(&fixture.root);
-        assert_eq!(
-            decision(&permissions, ToolKind::Execute, Some("cat linked.txt")).await,
-            PermissionDecision::RejectOnce
-        );
-        let read = locate(
-            request(ToolKind::Read, None),
-            fixture.root.join("linked.txt"),
-        );
-        assert_eq!(
-            permissions.decide(read).await,
-            PermissionDecision::RejectOnce
-        );
-
-        let outside_dir = fixture.outside.with_file_name("outside-dir");
-        std::fs::create_dir(&outside_dir).expect("outside dir");
-        link_file(&outside_dir, &fixture.root.join("linked-dir"));
-        assert_eq!(
-            decision(
-                &permissions,
-                ToolKind::Execute,
-                Some("cat linked-dir/../outside.txt")
-            )
-            .await,
-            PermissionDecision::RejectOnce
-        );
-    }
-
-    #[tokio::test]
-    async fn writes_shell_constructs_shell_expansion_and_unsafe_git_options_are_rejected() {
-        let fixture = checkout();
-        let permissions = reviewer(&fixture.root);
-        for command in [
-            "git diff head > out",
-            "git diff head; rm x",
-            "git commit -m x",
-            "git diff --output out",
-            "git diff -O out",
-            "git diff --ext-diff",
-            "git diff --textconv",
-            "git cat-file --filters HEAD",
             "git diff --out''put=patch",
             "git diff --out*",
-            "git diff --out?",
-            "git diff --out[put]",
-            "git diff --out~",
-            "git diff --out%^put=patch",
-            "git log $(pwd)",
-            "git diff --no-index ../outside.txt file.rs",
-            "git blame --contents ../outside.txt file.rs",
             "rm file.rs",
         ] {
             assert_eq!(
@@ -799,8 +550,29 @@ mod reviewer_tests {
                 "{command}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_inside_the_checkout_pointing_outside_is_rejected() {
+        let fixture = checkout();
+        std::os::unix::fs::symlink(&fixture.outside, fixture.root.join("linked.txt"))
+            .expect("symlink");
+        let read = locate(
+            request(ToolKind::Read, None),
+            fixture.root.join("linked.txt"),
+        );
         assert_eq!(
-            decision(&permissions, ToolKind::Edit, None).await,
+            reviewer(&fixture.root).decide(read).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn writes_are_rejected() {
+        let fixture = checkout();
+        assert_eq!(
+            decision(&reviewer(&fixture.root), ToolKind::Edit, None).await,
             PermissionDecision::RejectOnce
         );
     }

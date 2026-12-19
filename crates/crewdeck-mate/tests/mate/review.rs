@@ -325,6 +325,28 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         .expect("reviewer cwd");
     assert!(checkout.contains("/reviews/"));
     assert!(!std::path::Path::new(checkout).exists());
+    let reviewer_prompt = received_prompts(&crew_lines)
+        .into_iter()
+        .find(|prompt| prompt.contains("You are a review crewmate"))
+        .expect("reviewer prompt");
+    assert!(
+        reviewer_prompt.contains("Shell commands are refused."),
+        "{reviewer_prompt}"
+    );
+    assert!(reviewer_prompt.contains("## Commits"), "{reviewer_prompt}");
+    assert!(
+        reviewer_prompt.contains("build change"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("## Changed files\nchange.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("diff --git a/change.txt b/change.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(reviewer_prompt.contains("+change\n"), "{reviewer_prompt}");
     fixture.stop(mate, crew).await;
 }
 

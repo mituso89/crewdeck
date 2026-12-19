@@ -1,3 +1,4 @@
+use crewdeck_git::ReviewMaterial;
 use crewdeck_types::{
     Card, CardShape, InboxMessage, InboxMessageBody, Project, ReviewRequest, ReviewVerdict,
     SessionRole, Task,
@@ -61,23 +62,37 @@ pub(crate) fn crewmate_brief(task: &Task, instructions: &str) -> String {
     )
 }
 
-pub(crate) fn reviewer_brief(task: &Task, request: &ReviewRequest) -> String {
+pub(crate) fn reviewer_brief(
+    task: &Task,
+    request: &ReviewRequest,
+    material: &ReviewMaterial,
+) -> String {
     format!(
         "You are a review crewmate in crewdeck. You give an independent opinion on another crewmate's change for task \"{}\" ({}).\n\
          You never edit files, commit, push, or decide; the first mate decides.\n\
          Task brief: {}\n\
-         Your folder is a checkout of the builder's commit {}. The change is `git diff {}...{}`; also use `git log {}..{}` and read files as needed.\n\
-         Commands that change files or git state are refused.\n\
+         Your folder is a checkout of the builder's commit {}. Read files in it as needed. Shell commands are refused.\n\
+         crewdeck has already collected the committed diff, log, and changed file list for `{}...{}`; they follow below.\n\
          When done, call the crewdeck report_status tool once with a review: verdict looksGood or needsChanges and findings, each with file, line, and a short note, and a one-sentence summary as reason.\n\
-         Use needsChanges only for problems that should be fixed before landing.",
+         Use needsChanges only for problems that should be fixed before landing.\n\
+         \n\
+         ## Commits\n\
+         {}\n\
+         \n\
+         ## Changed files\n\
+         {}\n\
+         \n\
+         ## Diff\n\
+         {}",
         task.title,
         task.id,
         task.brief,
         request.head,
         request.base,
         request.head,
-        request.base,
-        request.head
+        material.log,
+        material.files.join("\n"),
+        material.diff
     )
 }
 

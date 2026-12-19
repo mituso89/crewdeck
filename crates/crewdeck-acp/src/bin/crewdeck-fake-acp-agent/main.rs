@@ -81,13 +81,27 @@ async fn main() -> FakeResult<()> {
             source: std::env::VarError::NotPresent,
         })?;
     let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
-    if let Some(model) = argument("--model")
-        && let Some(turns) = script.pointer(&format!(
-            "/modelTurns/{}",
-            model.replace('~', "~0").replace('/', "~1")
-        ))
-    {
-        script["turns"] = turns.clone();
+    if let Some(model) = argument("--model") {
+        let key = model.replace('~', "~0").replace('/', "~1");
+        if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
+            script["turns"] = turns.clone();
+        }
+        let resolved = script
+            .pointer(&format!("/modelAliases/{key}"))
+            .and_then(Value::as_str)
+            .unwrap_or(&model)
+            .to_owned();
+        if let Some(options) = script
+            .get_mut("configOptions")
+            .and_then(Value::as_array_mut)
+        {
+            for option in options
+                .iter_mut()
+                .filter(|option| option["id"].as_str() == Some("model"))
+            {
+                option["currentValue"] = json!(resolved.clone());
+            }
+        }
     }
     if let Ok(key) = std::env::var("ANTHROPIC_API_KEY")
         && !key.is_empty()
