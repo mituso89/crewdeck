@@ -434,6 +434,7 @@ button:focus-visible, input:focus-visible {
   top: -42px;
   height: calc(100vh - 196px);
 }
+.card:focus { outline: none; }
 .card.enter { animation: cardRise 420ms var(--ease) both; }
 .card.enter.delayed { animation-delay: 600ms; }
 .card.enter.slide-next { animation: cardSlideNext 300ms var(--ease) both; }
@@ -505,6 +506,8 @@ button:focus-visible, input:focus-visible {
   width: 100%;
   border: 0;
   display: block;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
 }
 .card-text {
   flex: 1;
@@ -517,6 +520,10 @@ button:focus-visible, input:focus-visible {
   line-height: 1.55;
   scrollbar-width: thin;
   scrollbar-color: rgba(150,180,255,.26) transparent;
+  box-sizing: border-box;
+  padding-bottom: 40px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
 }
 
 .reply {
