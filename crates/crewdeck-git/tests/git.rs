@@ -530,6 +530,32 @@ async fn land_and_discard_refuse_an_initialized_submodule_without_gitmodules() {
 }
 
 #[tokio::test]
+async fn a_module_cache_left_by_a_removed_submodule_does_not_block_a_clean_task() {
+    let fixture = Fixture::new();
+    let submodule_temp = tempfile::tempdir().unwrap();
+    let submodule_repo = create_submodule_repo(submodule_temp.path());
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    add_submodule(&worktree.path, &submodule_repo);
+    git(&worktree.path, &argv!["reset", "--hard", "HEAD"]);
+    fs::remove_dir_all(worktree.path.join("dep")).unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+
+    let inspection = fixture.git.inspect(&worktree).await.unwrap();
+    assert_eq!(inspection.head, head);
+    fixture.git.validate_discard(task, &head).await.unwrap();
+    let landed = fixture.git.land(&worktree).await.unwrap();
+    assert!(!landed.already_landed);
+    let discarded = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+    assert_eq!(discarded.kept.head, head);
+    assert!(!worktree.path.exists());
+}
+
+#[tokio::test]
 async fn land_and_discard_refuse_an_embedded_repository_before_changing_anything() {
     let fixture = Fixture::new();
     let task = TaskId::new();

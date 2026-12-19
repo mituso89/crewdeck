@@ -488,7 +488,8 @@ impl Git {
         let kept = self.keep_head(worktree.task_id, &kept_head).await?;
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
-            if uncommitted == DiscardUncommitted::Yes {
+            if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
+            {
                 remove.push("--force".into());
             }
             remove.push(worktree.path.clone().into());
@@ -763,15 +764,18 @@ impl Git {
                 reason: "the branch marker and recorded base are missing".to_owned(),
             });
         }
-        if worktree_exists {
+        let unreferenced_module_cache_present = if worktree_exists {
             self.verify_checked_out(worktree).await?;
-            self.ensure_no_submodules(worktree).await?;
-        }
+            self.ensure_no_submodules(worktree).await?
+        } else {
+            false
+        };
         Ok(TaskArtifacts {
             worktree_exists,
             branch_exists,
             marker_exists,
             base_recorded,
+            unreferenced_module_cache_present,
         })
     }
 
@@ -804,14 +808,18 @@ impl Git {
         })
     }
 
-    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<()> {
+    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<bool> {
         let entries = process::run(&worktree.path, argv!["ls-files", "--stage", "-z"]).await?;
+        let modules = self.submodule_modules(&worktree.path).await?;
+        let module_cache_present = modules.is_dir();
         if entries
             .stdout
             .split(|byte| *byte == 0)
             .any(|entry| entry.starts_with(b"160000 "))
             || self.gitmodules_declares_submodule(&worktree.path).await?
-            || self.initialized_submodule(&worktree.path).await?
+            || self
+                .referenced_submodule_cache(&worktree.path, &modules)
+                .await?
         {
             return Err(Error::SubmodulesUnsupported {
                 task_id: worktree.task_id,
@@ -823,7 +831,14 @@ impl Git {
                 path,
             });
         }
-        Ok(())
+        Ok(module_cache_present)
+    }
+
+    async fn submodule_modules(&self, root: &Path) -> Result<PathBuf> {
+        let root = std::fs::canonicalize(root)?;
+        let modules =
+            stdout_line(process::run(&root, argv!["rev-parse", "--git-path", "modules"]).await?)?;
+        Ok(resolve_git_path(&root, &modules))
     }
 
     async fn gitmodules_declares_submodule(&self, root: &Path) -> Result<bool> {
@@ -847,15 +862,71 @@ impl Git {
         }
     }
 
-    async fn initialized_submodule(&self, root: &Path) -> Result<bool> {
-        let modules =
-            stdout_line(process::run(root, argv!["rev-parse", "--git-path", "modules"]).await?)?;
-        let modules = resolve_git_path(root, &modules);
-        match std::fs::symlink_metadata(modules) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
+    async fn referenced_submodule_cache(&self, root: &Path, modules: &Path) -> Result<bool> {
+        let root = std::fs::canonicalize(root)?;
+        let mut module_repositories = Vec::new();
+        collect_module_repositories(modules, &mut module_repositories)?;
+        for module in module_repositories {
+            if self.module_referenced_by(&root, &module).await? {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    }
+
+    async fn module_referenced_by(&self, root: &Path, module: &Path) -> Result<bool> {
+        let output = process::execute(
+            root,
+            argv![
+                "config",
+                "--file",
+                module.join("config"),
+                "--get",
+                "core.worktree"
+            ],
+        )
+        .await?;
+        let configured = if output.status.success() {
+            stdout_line(output)?
+        } else if output.status.code() == Some(1) {
+            return Ok(false);
+        } else {
+            return Err(output.failure());
+        };
+        let worktree = resolve_git_path(module, &configured);
+        let worktree = match std::fs::canonicalize(&worktree) {
+            Ok(worktree) => worktree,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !worktree.starts_with(root) {
+            return Ok(false);
+        }
+        match std::fs::symlink_metadata(worktree.join(".git")) {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let output = process::execute(&worktree, argv!["rev-parse", "--absolute-git-dir"]).await?;
+        if !output.status.success() {
+            return Err(output.failure());
+        }
+        let gitdir = std::fs::canonicalize(stdout_line(output)?)?;
+        Ok(gitdir == std::fs::canonicalize(module)?)
     }
 
     async fn embedded_repository(&self, root: &Path) -> Result<Option<String>> {
@@ -1194,6 +1265,7 @@ struct TaskArtifacts {
     branch_exists: bool,
     marker_exists: bool,
     base_recorded: bool,
+    unreferenced_module_cache_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1287,6 +1359,34 @@ fn resolve_git_path(root: &Path, path: &str) -> PathBuf {
     } else {
         root.join(path)
     }
+}
+
+fn collect_module_repositories(path: &Path, repositories: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if path.join("HEAD").is_file() && path.join("config").is_file() {
+            repositories.push(path);
+        } else {
+            collect_module_repositories(&path, repositories)?;
+        }
+    }
+    Ok(())
 }
 
 fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {

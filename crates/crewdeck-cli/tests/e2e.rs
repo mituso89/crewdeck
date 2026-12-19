@@ -232,6 +232,10 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
             .any(|prompt| prompt.contains("The user answered a decision card")),
         "prompts: {prompts:?}"
     );
+    assert!(
+        !prompts.iter().any(|prompt| prompt.contains(&card_id)),
+        "prompts: {prompts:?}"
+    );
     let open = cards_json(&data, &repo);
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0]["shape"]["kind"], "note");

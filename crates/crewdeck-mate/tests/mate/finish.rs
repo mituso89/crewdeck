@@ -1472,6 +1472,95 @@ async fn settling_an_externally_landed_task_expires_the_open_merge_card() {
 }
 
 #[tokio::test]
+async fn a_target_rewrite_after_external_land_verification_keeps_the_head_and_reoffers_merge() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is already in the target branch"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn.clone(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q ' refs/crewdeck/kept/{}$' || exit 0\ngit -C '{}' update-ref refs/heads/main {}\n",
+            started.task.id,
+            repo.display(),
+            started.base_head,
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git_output(&repo, &["merge", "--ff-only", &started.head]);
+
+    fixture.post_user("the work was landed externally").await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("target branch moved"), "{text}");
+    assert!(text.contains("fresh local merge card"), "{text}");
+    assert!(text.contains(&kept_ref(started.task.id)), "{text}");
+    assert_ne!(task(fixture, started.task.id).state, TaskState::Done);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+    assert!(worktree.is_dir());
+    assert!(ref_exists(&repo, &format!("refs/heads/{}", started.branch)));
+
+    fixture.post_user("settle the task again").await;
+    wait_until(
+        || {
+            cards(fixture, started.task.id).iter().any(|card| {
+                card.id != started.card.id
+                    && matches!(
+                        &card.shape,
+                        CardShape::Decision {
+                            answer: None,
+                            expired_at_ms: None,
+                            ..
+                        }
+                    )
+            })
+        },
+        "a fresh local merge card",
+    )
+    .await;
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn settling_an_externally_landed_task_with_an_ignored_file_keeps_the_folder() {
     let retry_settle_turn = json!({
         "steps":[

@@ -166,6 +166,9 @@ where
             });
         }
         if inspection.landed {
+            git.keep(task_id, &inspection.head)
+                .await
+                .map_err(|error| map_git_error(&error))?;
             return self.ready_without_merge_decision(&state).await;
         }
         if inspection.ahead_of_base == 0 {
@@ -319,27 +322,28 @@ where
             .inspect(&worktree)
             .await
             .map_err(|error| map_git_error(&error))?;
-        if inspection.landed {
-            git.validate_discard(task_id, &inspection.head)
-                .await
-                .map_err(|error| map_git_error(&error))?;
-            git.keep(task_id, &inspection.head)
-                .await
-                .map_err(|error| map_git_error(&error))?;
-            if inspection.dirty_files.is_empty()
-                && git
-                    .has_ignored_files(&worktree.path)
-                    .await
-                    .map_err(|error| map_git_error(&error))?
-            {
-                return Ok(LandedCleanup {
-                    worktree_kept_for_ignored_files: true,
-                });
-            }
-            git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
-                .await
-                .map_err(|error| map_git_error(&error))?;
+        if !inspection.landed {
+            return Err(MateToolError::Refused(format!(
+                "the target branch moved after the landed task head was verified; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
+                Git::kept_ref(task_id)
+            )));
         }
+        git.validate_discard(task_id, &inspection.head)
+            .await
+            .map_err(|error| map_git_error(&error))?;
+        if inspection.dirty_files.is_empty()
+            && git
+                .has_ignored_files(&worktree.path)
+                .await
+                .map_err(|error| map_git_error(&error))?
+        {
+            return Ok(LandedCleanup {
+                worktree_kept_for_ignored_files: true,
+            });
+        }
+        git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
+            .await
+            .map_err(|error| map_git_error(&error))?;
         Ok(cleanup)
     }
 
