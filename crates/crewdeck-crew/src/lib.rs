@@ -1276,6 +1276,7 @@ where
         let parts = DriverParts {
             session_id,
             session: started.session,
+            role,
             events: started.events,
             grant: grant.id,
             control: control_rx,

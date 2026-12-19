@@ -1064,6 +1064,38 @@ async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_sign_in_failure_closes_the_agent_session() {
+    let fixture = crate::support::Fixture::new(&json!([{
+        "steps":[],
+        "error":{"code":-32000,"message":"sign in required"}
+    }]))
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    let lines = fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/close".to_owned()))
+        .await;
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let pid = last_agent_pid(&lines);
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_closes_a_live_review_session() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let repo = fixture.dir.path().join("repo");

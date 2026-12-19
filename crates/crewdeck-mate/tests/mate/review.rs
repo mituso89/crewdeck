@@ -241,6 +241,21 @@ fn review_events(fixture: &Fixture, task_id: TaskId) -> Vec<crewdeck_types::Revi
         .collect()
 }
 
+fn launched_models(lines: &[Value]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .filter_map(|line| line["argv"].as_array())
+        .filter_map(|argv| {
+            argv.iter()
+                .position(|arg| arg == "--model")
+                .and_then(|position| argv.get(position + 1))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done_pass() {
     let fixture = Fixture::new(
@@ -437,6 +452,83 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         "{reviewer_prompt}"
     );
     assert!(reviewer_prompt.contains("+change\n"), "{reviewer_prompt}");
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &builder_turns,
+    )
+    .await;
+    let mut script = crew_script(
+        &builder_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["swe-2", "opus"],
+        true,
+    );
+    script["modelAliases"] = json!({"swe-2":"swe-2-1-medium"});
+    fixture.replace_crew_script(&script);
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let task = fixture.tasks().remove(0);
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| launched_models(lines).len() >= 3)
+        .await;
+
+    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], false, "{settle}");
+    assert_eq!(settle["structuredContent"]["waitingFor"], "review");
+    assert_eq!(
+        settle["structuredContent"]["review"]["reviewerModel"],
+        "opus"
+    );
+    assert_eq!(
+        launched_models(&crew_lines),
+        vec![
+            "swe-2-1-medium".to_owned(),
+            "swe-2".to_owned(),
+            "opus".to_owned()
+        ]
+    );
+    let reviewers = fixture
+        .sessions(task.id)
+        .into_iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .collect::<Vec<_>>();
+    assert_eq!(reviewers.len(), 1);
+    assert_eq!(reviewers[0].model, "opus");
+    assert_eq!(reviewers[0].state, SessionState::Active);
+    let aliased_pid = crew_lines
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .find(|line| {
+            line["argv"].as_array().is_some_and(|argv| {
+                argv.iter()
+                    .position(|arg| arg == "--model")
+                    .and_then(|position| argv.get(position + 1))
+                    == Some(&json!("swe-2"))
+            })
+        })
+        .and_then(|line| line["pid"].as_u64())
+        .expect("aliased reviewer process");
+    let aliased_acp_session = format!("crew-session-{aliased_pid}");
+    assert!(crew_lines.iter().any(|line| {
+        line["type"] == "received"
+            && line["message"]["method"] == "session/close"
+            && line["message"]["params"]["sessionId"] == aliased_acp_session
+    }));
     fixture.stop(mate, crew).await;
 }
 

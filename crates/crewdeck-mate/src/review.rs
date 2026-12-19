@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crewdeck_acp::{AgentRuntime, ModelOption};
-use crewdeck_crew::{CrewSupervisor, ReviewSpawn};
+use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
 use crewdeck_git::Git;
 use crewdeck_mcp::MateToolError;
 use crewdeck_types::{
@@ -129,82 +129,91 @@ where
                 ))
             })?
         };
-        let reviewer_model = choose_reviewer_model(&builder_model, configured, &advertised)
+        let automatic = configured.is_none();
+        let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
             .map_err(MateToolError::Refused)?;
-        let request = ReviewRequest {
-            head: head.clone(),
-            base: inspection.base_head.clone(),
-            builder_model,
-            reviewer_model,
-        };
-        let reviewer_session_id = AgentSessionId::new();
-        let material = git
-            .review_material(
-                &worktree.path,
-                &inspection.base_head,
-                &head,
-                &reviewer_session_id.to_string(),
-            )
-            .await
-            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
-        let session = match self
-            .crew
-            .spawn_reviewer(ReviewSpawn {
-                session_id: reviewer_session_id,
-                task_id: task.id,
-                prompt: reviewer_brief(task, &request, &material),
-                request: request.clone(),
-            })
-            .await
-        {
-            Ok(session) => session,
-            Err(error) => {
-                let checkout = git
-                    .worktrees()
-                    .join("reviews")
-                    .join(reviewer_session_id.to_string());
-                if let Err(cleanup_error) = git.remove_review_checkout(&checkout).await {
-                    tracing::warn!(%cleanup_error, checkout = %checkout.display(), "review material cleanup after spawn failure failed");
+        for reviewer_model in candidates {
+            let request = ReviewRequest {
+                head: head.clone(),
+                base: inspection.base_head.clone(),
+                builder_model: builder_model.clone(),
+                reviewer_model,
+            };
+            let reviewer_session_id = AgentSessionId::new();
+            let material = git
+                .review_material(
+                    &worktree.path,
+                    &inspection.base_head,
+                    &head,
+                    &reviewer_session_id.to_string(),
+                )
+                .await
+                .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+            let session = match self
+                .crew
+                .spawn_reviewer(ReviewSpawn {
+                    session_id: reviewer_session_id,
+                    task_id: task.id,
+                    prompt: reviewer_brief(task, &request, &material),
+                    request: request.clone(),
+                })
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => {
+                    let checkout = git
+                        .worktrees()
+                        .join("reviews")
+                        .join(reviewer_session_id.to_string());
+                    if let Err(cleanup_error) = git.remove_review_checkout(&checkout).await {
+                        tracing::warn!(%cleanup_error, checkout = %checkout.display(), "review material cleanup after spawn failure failed");
+                    }
+                    if automatic && matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
+                        continue;
+                    }
+                    return Err(map_crew_error(error));
                 }
-                return Err(map_crew_error(error));
-            }
-        };
-        let request = ReviewRequest {
-            reviewer_model: session.model.clone(),
-            ..request
-        };
-        Ok(GateOutcome::Waiting(json!({
-            "task": task,
-            "waitingFor": "review",
-            "review": request,
-            "reviewer": session,
-            "started": true,
-        })))
+            };
+            let request = ReviewRequest {
+                reviewer_model: session.model.clone(),
+                ..request
+            };
+            return Ok(GateOutcome::Waiting(json!({
+                "task": task,
+                "waitingFor": "review",
+                "review": request,
+                "reviewer": session,
+                "started": true,
+            })));
+        }
+        Err(MateToolError::Refused(NO_DIFFERENT_MODEL_ERROR.to_owned()))
     }
 }
 
-pub(crate) fn choose_reviewer_model(
+const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care";
+
+pub(crate) fn reviewer_model_candidates(
     builder: &str,
     configured: Option<&str>,
     advertised: &[ModelOption],
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
         if configured == builder {
             return Err(format!(
                 "review could not run: no different model available because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
             ));
         }
-        return Ok(configured.to_owned());
+        return Ok(vec![configured.to_owned()]);
     }
-    match advertised
+    let candidates = advertised
         .iter()
-        .find(|model| model.id != builder && !routing_entry(model))
-    {
-        Some(model) => Ok(model.id.clone()),
-        None => Err(
-            "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care".to_owned(),
-        ),
+        .filter(|model| model.id != builder && !routing_entry(model))
+        .map(|model| model.id.clone())
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(NO_DIFFERENT_MODEL_ERROR.to_owned());
     }
+    Ok(candidates)
 }
 
 fn routing_entry(model: &ModelOption) -> bool {
@@ -219,7 +228,7 @@ fn routing_entry(model: &ModelOption) -> bool {
 mod tests {
     use crewdeck_acp::ModelOption;
 
-    use super::choose_reviewer_model;
+    use super::reviewer_model_candidates;
 
     fn model(id: &str, name: &str, description: Option<&str>) -> ModelOption {
         ModelOption {
@@ -236,18 +245,18 @@ mod tests {
     #[test]
     fn a_configured_reviewer_model_wins() {
         assert_eq!(
-            choose_reviewer_model(
+            reviewer_model_candidates(
                 "swe-2-1-medium",
                 Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
             ),
-            Ok("opus".to_owned())
+            Ok(vec!["opus".to_owned()])
         );
     }
 
     #[test]
     fn a_configured_reviewer_model_equal_to_the_builder_is_refused() {
-        let error = choose_reviewer_model("swe-2-1-medium", Some("swe-2-1-medium"), &[])
+        let error = reviewer_model_candidates("swe-2-1-medium", Some("swe-2-1-medium"), &[])
             .expect_err("the builder model pin must be refused");
         assert!(error.contains("pinned reviewer model"), "{error}");
         assert!(error.contains("swe-2-1-medium"), "{error}");
@@ -255,22 +264,22 @@ mod tests {
     }
 
     #[test]
-    fn the_default_reviewer_is_the_first_advertised_model_different_from_the_builder() {
+    fn automatic_reviewer_candidates_exclude_the_builder_in_advertised_order() {
         assert_eq!(
-            choose_reviewer_model(
+            reviewer_model_candidates(
                 "swe-2-1-medium",
                 None,
                 &advertised(&["custom", "swe-2-1-medium", "opus"])
             ),
-            Ok("custom".to_owned())
+            Ok(vec!["custom".to_owned(), "opus".to_owned()])
         );
         assert_eq!(
-            choose_reviewer_model(
+            reviewer_model_candidates(
                 "opus",
                 None,
                 &advertised(&["opus", "swe-1", "swe-2-1-medium"])
             ),
-            Ok("swe-1".to_owned())
+            Ok(vec!["swe-1".to_owned(), "swe-2-1-medium".to_owned()])
         );
     }
 
@@ -283,15 +292,15 @@ mod tests {
             model("opus", "Opus", None),
         ];
         assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &advertised),
-            Ok("opus".to_owned())
+            reviewer_model_candidates("swe-2-1-medium", None, &advertised),
+            Ok(vec!["opus".to_owned()])
         );
     }
 
     #[test]
     fn automatic_selection_is_refused_when_no_advertised_model_differs() {
         for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
-            let error = choose_reviewer_model("swe-2-1-medium", None, &advertised)
+            let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
                 .expect_err("automatic same-model selection must be refused");
             assert!(
                 error.contains("review could not run: no different model available"),
@@ -306,7 +315,7 @@ mod tests {
             model("adaptive", "Adaptive", None),
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
-        let error = choose_reviewer_model("swe-2-1-medium", None, &advertised)
+        let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
             .expect_err("routing entries must not satisfy independent review");
         assert!(
             error.contains("review could not run: no different model available"),

@@ -207,6 +207,7 @@ pub(crate) fn remove_if_owned<S>(
 pub(crate) struct DriverParts<S> {
     pub(crate) session_id: AgentSessionId,
     pub(crate) session: S,
+    pub(crate) role: SessionRole,
     pub(crate) events: mpsc::UnboundedReceiver<SessionEvent>,
     pub(crate) grant: GrantId,
     pub(crate) control: mpsc::UnboundedReceiver<()>,
@@ -223,6 +224,7 @@ pub(crate) struct DriverParts<S> {
 struct DriverContext<S> {
     session_id: AgentSessionId,
     session: S,
+    role: SessionRole,
     grant: GrantId,
     store: Arc<Store>,
     inbox: Inbox,
@@ -262,6 +264,7 @@ where
     let context = DriverContext {
         session_id: parts.session_id,
         session: parts.session,
+        role: parts.role,
         grant: parts.grant,
         store: parts.store,
         inbox: parts.inbox,
@@ -441,8 +444,15 @@ where
             context.stop.store(true, Ordering::SeqCst);
             let reason = format!("sign-in required: {error}");
             mark_dead(context, reason).await;
-            if let Err(detach_error) = context.session.clone().detach().await {
-                tracing::warn!(%detach_error, session_id = %context.session_id, "sign-in session detach failed");
+            let reviewer = context.role == SessionRole::Reviewer;
+            let result = if reviewer {
+                context.session.clone().close().await
+            } else {
+                context.session.clone().detach().await
+            };
+            if let Err(finish_error) = result {
+                let operation = if reviewer { "close" } else { "detach" };
+                tracing::warn!(%finish_error, session_id = %context.session_id, operation, "sign-in session finish failed");
             }
             return true;
         }
