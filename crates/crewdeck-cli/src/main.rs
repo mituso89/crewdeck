@@ -243,6 +243,13 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             }
         }
     }
+    if let Some(resumed) = seat.first_session_resumed() {
+        if resumed {
+            println!("first mate resumed its session");
+        } else {
+            println!("first mate started a fresh session");
+        }
+    }
     let mut events = seat.subscribe();
     let event_printer = tokio::spawn(async move {
         loop {
