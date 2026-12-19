@@ -4478,6 +4478,27 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
         matches!(second, Error::Invalid(ref message) if message == "this review crewmate already reported its review"),
         "{second}"
     );
+    assert!(
+        !writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                None
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .session(reviewer.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Active
+    );
     fixture.store.close().await;
 }
 
@@ -4535,6 +4556,73 @@ async fn record_review_requires_an_active_reviewer_and_an_unfinished_task() {
     assert!(
         matches!(err, Error::InvalidTransition { .. } | Error::Invalid(_)),
         "{err}"
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn close_unfinished_review_closes_a_reviewer_after_a_completed_turn() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("head"),
+        )
+        .await
+        .unwrap();
+    let turn = writer
+        .steer_session(reviewer.id, "finish the review")
+        .await
+        .unwrap();
+    writer.acknowledge_inbox_message(turn.id).await.unwrap();
+
+    assert!(
+        writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                Some("the review did not finish".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader.session(reviewer.id).unwrap().unwrap().state,
+        SessionState::Closed
+    );
+    assert!(reader.events(task.id).unwrap().iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::SessionStateChanged {
+            session_id,
+            to: SessionState::Closed,
+            reason: Some(reason),
+            ..
+        } if *session_id == reviewer.id && reason == "the review hit its time limit"
+    )));
+    assert!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap()
+            .iter()
+            .any(|message| matches!(
+                &message.body,
+                InboxMessageBody::CrewReport { session_id, report }
+                    if *session_id == reviewer.id && report == "the review did not finish"
+            ))
+    );
+    assert!(
+        !writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                None,
+            )
+            .await
+            .unwrap()
     );
     fixture.store.close().await;
 }

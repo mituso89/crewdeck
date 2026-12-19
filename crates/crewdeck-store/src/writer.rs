@@ -1634,10 +1634,6 @@ impl Writer {
                 if already_reported {
                     return Ok(false);
                 }
-                let recipient = InboxRecipient::CrewSession { session_id };
-                if queries::has_acknowledged_inbox_message(tx, &recipient)? {
-                    return Ok(false);
-                }
                 tx.execute(
                     "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
                     params![SessionState::Closed.as_str(), session_id.to_string()],
