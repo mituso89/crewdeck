@@ -13,8 +13,10 @@ import {
   saveAnthropicKey,
   setAgentModel,
   setClaudeSignIn,
+  retryStartup,
   settings,
   snapshot,
+  startup,
   submitText,
 } from "./ipc";
 
@@ -29,6 +31,14 @@ beforeEach(() => {
 });
 
 describe("ipc", () => {
+  it("calls startup commands with no arguments", async () => {
+    invokeMock.mockResolvedValue({ kind: "ready" });
+    await startup();
+    await retryStartup();
+    expect(invokeMock).toHaveBeenCalledWith("startup");
+    expect(invokeMock).toHaveBeenCalledWith("retry_startup");
+  });
+
   it("calls the snapshot command with no arguments", async () => {
     invokeMock.mockResolvedValue({ lastSeq: 0 });
     await snapshot();

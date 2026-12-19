@@ -200,7 +200,7 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
 #[tool_router]
 impl CrewdeckTools {
     #[tool(
-        description = "Post a card to this task's board. A note card shares findings as HTML; a decision card asks the user to pick one of the given options."
+        description = "Post a card to this task's board. A note card shares findings; a decision card asks the user to pick one of the given options. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
     )]
     async fn post_card(
         &self,

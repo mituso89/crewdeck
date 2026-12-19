@@ -135,7 +135,8 @@ answered card <card-id> with <choice>
 One core owns one data folder at a time, and only that core writes to the database.
 Ownership is held through `<data>/core.lock`.
 Both `crewdeck-cli run` and the desktop app take this lock before they open the store.
-A second app or `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
+A second `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
+A second app on that folder opens its window with a notice and a retry button instead.
 Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
 While `run` owns the lock, it removes any stale control files, starts a private loopback control API, and writes `<data>/cli-control.json` with its URL and bearer token.
 The control API is available while the first mate is still starting, so messages and answers queue durably in the inbox.

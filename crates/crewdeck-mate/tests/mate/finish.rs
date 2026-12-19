@@ -145,7 +145,7 @@ async fn wait_for_task_merge_card(fixture: &Fixture, title: &str) -> (Task, Card
                     .expect("cards");
                 if task.state == TaskState::Waiting
                     && let Some(card) = cards.iter().find(|card| {
-                        card.title == format!("Merge {}?", task.title)
+                        card.title == format!("Merge \"{}\"?", task.title)
                             && matches!(card.shape, CardShape::Decision { .. })
                     })
                 {

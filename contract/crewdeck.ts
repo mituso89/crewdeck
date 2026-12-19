@@ -53,11 +53,14 @@ export interface Card {
   title: string;
   bodyHtml: string;
   shape: CardShape;
+  purpose: CardPurpose;
   createdAtMs: number;
   resolvedAtMs?: number | null;
 }
 
 export type CardId = string;
+
+export type CardPurpose = "decision" | "note" | "permission" | "merge";
 
 export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }
@@ -149,6 +152,10 @@ export interface Snapshot {
   activity: TaskEvent[];
   exchange?: Exchange | null;
 }
+
+export type StartupView =
+  | { kind: "ready" }
+  | { kind: "busy"; folder: string };
 
 export interface StoreChanged {
   lastSeq: number;

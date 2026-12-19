@@ -2,19 +2,19 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import type { Card, Snapshot, Task } from "@contract";
 
-import { CardDeck, type EnterMotion } from "./CardDeck";
+import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
+import { cardAnswerForKey } from "./cardKeys";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
 import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
 import { projectKey, taskKey } from "./keys";
-import { decisionOptions } from "./options";
 import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
 import { createRefresher } from "./refresher";
@@ -154,7 +154,7 @@ export function App() {
         return;
       }
       const sentNote =
-        card.shape.kind === "decision" && reply !== null && reply.cardId === card.id
+        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
           ? reply.text.trim() || null
           : null;
       answering.current = true;
@@ -198,15 +198,9 @@ export function App() {
       if (!shownCard) {
         return;
       }
-      if (shownCard.shape.kind === "note") {
-        if (key === 1) {
-          answer(shownCard, null);
-        }
-        return;
-      }
-      const option = decisionOptions(shownCard.shape.options).find((view) => view.key === key);
-      if (option) {
-        answer(shownCard, option.id);
+      const chosen = cardAnswerForKey(shownCard, key);
+      if (chosen) {
+        answer(shownCard, chosen.optionId);
       }
     },
     [shownCard, answer],

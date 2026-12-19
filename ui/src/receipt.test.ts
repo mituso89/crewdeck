@@ -4,11 +4,11 @@ import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
 
 describe("receipts", () => {
   it("decision receipt uses the label and task key", () => {
-    expect(decisionReceipt("Merge", "CR-5")).toBe('Chose "Merge" on CR-5');
+    expect(decisionReceipt("Merge", "CR-5")).toBe('You chose "Merge" on CR-5');
   });
 
   it("note receipt uses the card title", () => {
-    expect(noteReceipt("Checks passed")).toBe('Noted "Checks passed"');
+    expect(noteReceipt("Checks passed")).toBe('You acknowledged "Checks passed"');
   });
 });
 

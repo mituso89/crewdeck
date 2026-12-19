@@ -196,6 +196,9 @@
         "shape": {
           "$ref": "#/$defs/CardShape"
         },
+        "purpose": {
+          "$ref": "#/$defs/CardPurpose"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -214,12 +217,22 @@
         "title",
         "bodyHtml",
         "shape",
+        "purpose",
         "createdAtMs"
       ]
     },
     "CardId": {
       "type": "string",
       "format": "uuid"
+    },
+    "CardPurpose": {
+      "type": "string",
+      "enum": [
+        "decision",
+        "note",
+        "permission",
+        "merge"
+      ]
     },
     "CardShape": {
       "oneOf": [
@@ -775,6 +788,38 @@
         "tasks",
         "openCards",
         "activity"
+      ]
+    },
+    "StartupView": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "busy"
+            },
+            "folder": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
+          ]
+        }
       ]
     },
     "StoreChanged": {

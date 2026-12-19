@@ -1,0 +1,11 @@
+import type { Card } from "@contract";
+
+import { decisionOptions } from "./options";
+
+export function cardAnswerForKey(card: Card, key: number): { optionId: string | null } | null {
+  if (card.shape.kind === "note") {
+    return key === 1 ? { optionId: null } : null;
+  }
+  const option = decisionOptions(card.shape.options).find((view) => view.key === key);
+  return option ? { optionId: option.id } : null;
+}

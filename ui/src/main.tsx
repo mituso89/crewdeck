@@ -9,7 +9,7 @@ import "./style.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { App } from "./App";
+import { StartupGate } from "./StartupGate";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -17,6 +17,6 @@ if (!root) {
 }
 createRoot(root).render(
   <StrictMode>
-    <App />
+    <StartupGate />
   </StrictMode>,
 );

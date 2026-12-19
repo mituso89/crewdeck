@@ -3,10 +3,14 @@
 use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
-use crewdeck_app::{AppState, answer_card, snapshot, start_first_mate, submit_text};
+use crewdeck_app::{
+    AppState, StartupAttempt, answer_card, attempt_startup, snapshot, start_first_mate, submit_text,
+};
+use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, DecisionOption, InboxMessage, InboxMessageBody, InboxRecipient,
-    ProjectId, SessionState, SubmitText, Task, TaskEventKind, TaskState,
+    AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
+    InboxMessage, InboxMessageBody, InboxRecipient, ProjectId, SessionState, SubmitText, Task,
+    TaskEventKind, TaskState,
 };
 use tempfile::TempDir;
 
@@ -560,6 +564,155 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
     }
 }
 
+#[tokio::test]
+async fn snapshot_and_answer_card_cover_every_card_purpose() {
+    let fixture = seeded().await;
+    let state = &fixture.state;
+    let writer = state.store.writer();
+    let task = writer
+        .create_task(fixture.project, "Answer every card", "brief")
+        .await
+        .unwrap();
+    writer
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+
+    let plain = writer
+        .emit_card(
+            task.id,
+            "Plain decision",
+            "body",
+            decision_shape(&["yes", "no"]),
+        )
+        .await
+        .unwrap();
+    let permission_session = writer
+        .record_session(NewAgentSession {
+            id: AgentSessionId::new(),
+            task_id: task.id,
+            agent: AgentKind::Devin,
+            model: "model".to_owned(),
+            mode: None,
+            acp_session_id: "permission-session".to_owned(),
+            worktree_path: None,
+        })
+        .await
+        .unwrap();
+    let (permission, _) = writer
+        .request_permission_card(
+            permission_session.id,
+            CardId::new(),
+            "Permission request",
+            "body",
+            vec![
+                DecisionOption {
+                    id: "allow".to_owned(),
+                    label: "Allow once".to_owned(),
+                    recommended: false,
+                },
+                DecisionOption {
+                    id: "reject".to_owned(),
+                    label: "Reject".to_owned(),
+                    recommended: false,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let pull_request = writer
+        .emit_pull_request_merge_card(
+            task.id,
+            "Merge pull request",
+            "body",
+            decision_shape(&["merge", "decline"]),
+            "https://example.test/pull/1",
+            "head",
+        )
+        .await
+        .unwrap();
+    let local = writer
+        .emit_local_merge_card(
+            task.id,
+            "Land branch",
+            "body",
+            decision_shape(&["land", "discard"]),
+            LocalMergeCardDetails {
+                branch: "task".to_owned(),
+                base: "main".to_owned(),
+                base_head: "base".to_owned(),
+                head: "head".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let note = writer
+        .emit_card(task.id, "A note", "body", CardShape::Note)
+        .await
+        .unwrap();
+
+    let snap = snapshot(state).await.unwrap();
+    for (card, purpose) in [
+        (&plain, CardPurpose::Decision),
+        (&permission, CardPurpose::Permission),
+        (&pull_request, CardPurpose::Merge),
+        (&local, CardPurpose::Merge),
+        (&note, CardPurpose::Note),
+    ] {
+        assert_eq!(
+            snap.open_cards
+                .iter()
+                .find(|open| open.id == card.id)
+                .unwrap()
+                .purpose,
+            purpose
+        );
+    }
+
+    for (card, option_id) in [
+        (&plain, Some("yes")),
+        (&permission, Some("allow")),
+        (&pull_request, Some("merge")),
+        (&local, Some("discard")),
+    ] {
+        let (answered, _) = answer_card(
+            state,
+            AnswerCard {
+                card_id: card.id,
+                option_id: option_id.map(str::to_owned),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(answered.resolved_at_ms.is_some());
+    }
+    let (acknowledged, _) = answer_card(
+        state,
+        AnswerCard {
+            card_id: note.id,
+            option_id: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(acknowledged.resolved_at_ms.is_some());
+
+    let after = snapshot(state).await.unwrap();
+    assert!(after.open_cards.is_empty());
+    for card in [&plain, &permission, &pull_request, &local] {
+        assert!(after.activity.iter().any(|event| matches!(
+            &event.kind,
+            TaskEventKind::DecisionAnswered { card_id, .. } if *card_id == card.id
+        )));
+    }
+    assert!(after.activity.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::NoteAcknowledged { card_id } if *card_id == note.id
+    )));
+}
+
 fn first_mate_inbox(state: &AppState) -> Vec<InboxMessage> {
     state
         .store
@@ -949,4 +1102,21 @@ fn the_app_data_folder_lock_refuses_a_second_app_and_any_other_core() {
     ));
     drop(lock);
     assert!(crewdeck_app::lock_data_folder(&data).is_ok());
+}
+
+#[test]
+fn startup_attempt_reports_busy_then_ready_when_the_folder_lock_is_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let held = crewdeck_app::lock_data_folder(&data).unwrap();
+
+    let busy = attempt_startup(&data).unwrap();
+    assert!(matches!(
+        busy,
+        StartupAttempt::Busy { ref folder } if folder == &data.to_string_lossy().into_owned()
+    ));
+
+    drop(held);
+    let ready = attempt_startup(&data).unwrap();
+    assert!(matches!(ready, StartupAttempt::Ready(_)));
 }

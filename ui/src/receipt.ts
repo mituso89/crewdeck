@@ -1,11 +1,11 @@
 const WORDS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 
 export function decisionReceipt(label: string, key: string): string {
-  return `Chose "${label}" on ${key}`;
+  return `You chose "${label}" on ${key}`;
 }
 
 export function noteReceipt(title: string): string {
-  return `Noted "${title}"`;
+  return `You acknowledged "${title}"`;
 }
 
 export function statusLine(running: number, projectName: string | null): string | null {

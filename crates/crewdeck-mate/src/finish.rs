@@ -238,7 +238,7 @@ where
             .writer()
             .emit_local_merge_card(
                 task_id,
-                format!("Merge {}?", state.task.title),
+                format!("Merge \"{}\"?", state.task.title),
                 merge_card_body(
                     &inspection.base,
                     &inspection.branch,

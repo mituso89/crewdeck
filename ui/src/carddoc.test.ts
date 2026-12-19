@@ -52,4 +52,9 @@ describe("buildCardDocument", () => {
     const code = styleRules(doc).get("code");
     expect(code?.get("font-family")).toMatch(/monospace$/);
   });
+
+  it("keeps plain-text line breaks visible inside the card document", () => {
+    const body = styleRules(doc).get("body");
+    expect(body?.get("white-space")).toBe("pre-line");
+  });
 });

@@ -49,6 +49,42 @@ button:focus-visible, input:focus-visible {
   outline-offset: 2px;
 }
 
+.startup-notice {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+  padding: 28px 24px;
+  text-align: center;
+}
+.startup-content {
+  width: min(560px, 100%);
+  margin: 0 auto;
+}
+.startup-notice h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -.02em;
+}
+.startup-folder {
+  margin: 10px 0 20px;
+  color: var(--faint);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.startup-still {
+  margin: 10px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+}
+
 .chip {
   white-space: nowrap;
   position: absolute;
@@ -304,6 +340,15 @@ button:focus-visible, input:focus-visible {
   color: var(--muted);
   white-space: nowrap;
 }
+.dock-list .dock-row {
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.45;
+}
+.dock-list .dock-row .dot,
+.dock-list .dock-row .mark {
+  margin-top: 5px;
+}
 .dock-row .key {
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-size: 11.5px;
@@ -313,6 +358,13 @@ button:focus-visible, input:focus-visible {
 .dock-row .title {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.dock-list .dock-row .title {
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .dock-row .age {
   margin-left: auto;
@@ -379,9 +431,10 @@ button:focus-visible, input:focus-visible {
   position: absolute;
   left: 0;
   right: 0;
-  top: -22px;
-  height: calc(100vh - 232px);
+  top: -42px;
+  height: calc(100vh - 196px);
 }
+.card:focus { outline: none; }
 .card.enter { animation: cardRise 420ms var(--ease) both; }
 .card.enter.delayed { animation-delay: 600ms; }
 .card.enter.slide-next { animation: cardSlideNext 300ms var(--ease) both; }
@@ -418,6 +471,9 @@ button:focus-visible, input:focus-visible {
   padding: 3px 8px;
 }
 .kind.note { color: var(--muted); background: var(--high); }
+.kind.permission { color: var(--hot); background: rgba(255,162,87,.12); }
+.kind.merge { color: #b8a6ff; background: rgba(184,166,255,.12); }
+.kind.decision { color: var(--accent); background: var(--accent-tint); }
 .card .key {
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
@@ -450,6 +506,8 @@ button:focus-visible, input:focus-visible {
   width: 100%;
   border: 0;
   display: block;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
 }
 
 .reply {

@@ -46,8 +46,8 @@ describe("eventWords", () => {
       eventWords(
         event({ type: "decisionAnswered", cardId: "card-1", optionId: "merge", label: "Merge" }),
       ),
-    ).toBe('Chose "Merge"');
-    expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("Noted");
+    ).toBe('You chose "Merge"');
+    expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("You acknowledged it");
     expect(eventWords(event({ type: "sessionRecorded", sessionId: "s" }))).toBe(
       "Crewmate joined",
     );
@@ -208,7 +208,7 @@ describe("foldedEvent", () => {
     );
     const folded = foldedEvent([event({ type: "created", title: "x" }, 6), answered, resume(8)]);
     expect(folded).toBe(answered);
-    expect(eventWords(folded!)).toBe('Chose "Merge"');
+    expect(eventWords(folded!)).toBe('You chose "Merge"');
   });
 
   it("shows the decision receipt instead of the queued resume it caused", () => {
@@ -218,7 +218,7 @@ describe("foldedEvent", () => {
     );
     const folded = foldedEvent([answered, resume(8, "t", "queued")]);
     expect(folded).toBe(answered);
-    expect(eventWords(folded!)).toBe('Chose "Merge"');
+    expect(eventWords(folded!)).toBe('You chose "Merge"');
   });
 
   it("shows the expiry receipt instead of the resume it caused", () => {

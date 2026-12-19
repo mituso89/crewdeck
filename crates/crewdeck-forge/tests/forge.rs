@@ -481,7 +481,7 @@ async fn merge_card_is_posted_with_link_checks_and_recommended_merge_button() {
     let MergeCardOutcome::Posted(card) = outcome else {
         panic!("expected a posted merge card, got {outcome:?}");
     };
-    assert_eq!(card.title, format!("Merge {}?", pr.title));
+    assert_eq!(card.title, format!("Merge \"{}\"?", pr.title));
     assert!(card.body_html.contains(&pr.url), "{}", card.body_html);
     assert!(card.body_html.contains("PR #1"), "{}", card.body_html);
     assert!(card.body_html.contains(&head[..12]), "{}", card.body_html);

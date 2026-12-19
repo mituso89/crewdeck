@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
@@ -26,6 +26,13 @@ interface CardDeckProps {
   onPutAside: () => void;
 }
 
+export function cardAcceptsNote(card: Card): boolean {
+  return (
+    card.shape.kind === "decision" &&
+    (card.purpose === "decision" || card.purpose === "merge")
+  );
+}
+
 export function CardDeck({
   card,
   taskKeyLabel,
@@ -46,6 +53,29 @@ export function CardDeck({
   const isDecision = card.shape.kind === "decision";
   const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options) : [];
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
+  const articleRef = useRef<HTMLElement>(null);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (document.activeElement !== frameRef.current) {
+        return;
+      }
+      window.setTimeout(() => articleRef.current?.focus(), 0);
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, []);
+
+  const kindLabel =
+    card.purpose === "permission"
+      ? "PERMISSION"
+      : card.purpose === "merge"
+        ? "MERGE"
+        : card.purpose === "note"
+          ? "NOTE"
+          : "DECISION";
+  const kindClass = `kind ${card.purpose}`;
 
   const classes = ["card"];
   if (maximized) {
@@ -76,10 +106,10 @@ export function CardDeck({
       <div className="stack">
         {stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
         {stackDepth > 2 && <div className="stack-layer l2" aria-hidden="true" />}
-        <article className={classes.join(" ")} aria-label={card.title}>
+        <article ref={articleRef} className={classes.join(" ")} aria-label={card.title} tabIndex={-1}>
           <div className="row">
-            <span className={isDecision ? "kind" : "kind note"}>
-              {"\u25CF"} {isDecision ? "DECISION" : "NOTE"}
+            <span className={kindClass}>
+              {"\u25CF"} {kindLabel}
             </span>
             <span className="key">{taskKeyLabel}</span>
             <span style={{ flex: 1 }} />
@@ -103,13 +133,14 @@ export function CardDeck({
           </div>
           <h3>{card.title}</h3>
           <iframe
+            ref={frameRef}
             className="card-frame"
             title={card.title}
             sandbox=""
             referrerPolicy="no-referrer"
             srcDoc={doc}
           />
-          {isDecision && (
+          {cardAcceptsNote(card) && (
             <div className="reply">
               <input
                 value={note}

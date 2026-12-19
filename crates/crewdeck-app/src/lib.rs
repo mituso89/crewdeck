@@ -13,7 +13,7 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     ClaudeSignIn, CommandError, InboxMessage, KeyState, RemoveProject, SetAgentModel, SettingsView,
-    Snapshot, StoreChanged, SubmitText,
+    Snapshot, StartupView, StoreChanged, SubmitText,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -561,9 +561,122 @@ async fn check_agents_command(
     Ok(views)
 }
 
+pub enum StartupAttempt {
+    Ready(DataDirLock),
+    Busy { folder: String },
+}
+
+pub fn attempt_startup(dir: &Path) -> Result<StartupAttempt, crewdeck_core::Error> {
+    std::fs::create_dir_all(dir)?;
+    match DataDirLock::acquire_within(dir, crewdeck_core::LOCK_WAIT) {
+        Ok(lock) => Ok(StartupAttempt::Ready(lock)),
+        Err(crewdeck_core::Error::Busy(folder)) => Ok(StartupAttempt::Busy { folder }),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn lock_data_folder(dir: &Path) -> Result<DataDirLock, crewdeck_core::Error> {
     std::fs::create_dir_all(dir)?;
     DataDirLock::acquire_within(dir, crewdeck_core::LOCK_WAIT)
+}
+
+struct StartupConfig {
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+#[derive(Default)]
+struct StartupLockSlot(std::sync::Mutex<Option<DataDirLock>>);
+
+#[derive(Default)]
+struct StartupRetrySlot(tokio::sync::Mutex<()>);
+
+fn install_ready_state(
+    app: &AppHandle,
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+) -> Result<(), StoreError> {
+    let state = AppState::open_with_parts(
+        &data_dir.join(crewdeck_core::DB_FILE),
+        Arc::new(OsSecretStore),
+        default_agent_profiles(),
+        cache_dir,
+    )?;
+    app.manage(state);
+    let store = Arc::clone(&app.state::<AppState>().store);
+    forward_store_changes(app.clone(), Arc::clone(&store));
+    let mate = app.state::<MateProfiles>().mate.clone();
+    let crew = app.state::<MateProfiles>().crew.clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let seat = start_first_mate(
+            store,
+            &data_dir,
+            AcpRuntime::new(mate),
+            AcpRuntime::new(crew),
+        )
+        .await;
+        *handle.state::<SeatSlot>().0.lock().await = Some(seat);
+    });
+    Ok(())
+}
+
+fn current_startup_view(app: &AppHandle) -> StartupView {
+    if app.try_state::<AppState>().is_some() {
+        return StartupView::Ready;
+    }
+    let folder = app
+        .try_state::<StartupConfig>()
+        .map(|config| config.data_dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    StartupView::Busy { folder }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri commands receive application handles by value"
+)]
+#[tauri::command(rename = "startup")]
+fn startup_command(app: AppHandle) -> StartupView {
+    current_startup_view(&app)
+}
+
+#[tauri::command(rename = "retry_startup")]
+async fn retry_startup_command(app: AppHandle) -> Result<StartupView, CommandError> {
+    if app.try_state::<AppState>().is_some() {
+        return Ok(StartupView::Ready);
+    }
+    let retry = app.state::<StartupRetrySlot>();
+    let _guard = retry.0.lock().await;
+    if app.try_state::<AppState>().is_some() {
+        return Ok(StartupView::Ready);
+    }
+    let (data_dir, cache_dir) = {
+        let config = app.state::<StartupConfig>();
+        (config.data_dir.clone(), config.cache_dir.clone())
+    };
+    let lock_dir = data_dir.clone();
+    let attempt = tokio::task::spawn_blocking(move || attempt_startup(&lock_dir))
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    match attempt {
+        StartupAttempt::Busy { folder } => Ok(StartupView::Busy { folder }),
+        StartupAttempt::Ready(lock) => {
+            install_ready_state(&app, data_dir, cache_dir)
+                .map_err(|error| command_error(&error))?;
+            app.state::<StartupLockSlot>()
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(lock);
+            Ok(StartupView::Ready)
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -613,36 +726,35 @@ pub fn run() -> Result<(), StartupError> {
         )
         .map_err(StartupError::App)?,
     };
-    let data_lock = lock_data_folder(&data_dir)?;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let cache = app.path().app_cache_dir()?;
             std::fs::create_dir_all(&cache)?;
-            let state = AppState::open_with_parts(
-                &data_dir.join(crewdeck_core::DB_FILE),
-                Arc::new(OsSecretStore),
-                default_agent_profiles(),
-                cache,
-            )?;
-            app.manage(state);
+            app.manage(StartupConfig {
+                data_dir: data_dir.clone(),
+                cache_dir: cache.clone(),
+            });
+            app.manage(StartupLockSlot::default());
+            app.manage(StartupRetrySlot::default());
             app.manage(SeatSlot::default());
             app.manage(profiles);
-            let handle = app.handle().clone();
-            let store = Arc::clone(&app.state::<AppState>().store);
-            forward_store_changes(handle.clone(), Arc::clone(&store));
-            let mate = app.state::<MateProfiles>().mate.clone();
-            let crew = app.state::<MateProfiles>().crew.clone();
-            let dir = data_dir;
-            tauri::async_runtime::spawn(async move {
-                let seat =
-                    start_first_mate(store, &dir, AcpRuntime::new(mate), AcpRuntime::new(crew))
-                        .await;
-                *handle.state::<SeatSlot>().0.lock().await = Some(seat);
-            });
+            match attempt_startup(&data_dir)? {
+                StartupAttempt::Busy { .. } => {}
+                StartupAttempt::Ready(lock) => {
+                    app.state::<StartupLockSlot>()
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .replace(lock);
+                    install_ready_state(&app.handle().clone(), data_dir, cache)?;
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            startup_command,
+            retry_startup_command,
             snapshot_command,
             submit_text_command,
             answer_card_command,
@@ -661,13 +773,16 @@ pub fn run() -> Result<(), StartupError> {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 tauri::async_runtime::block_on(async {
-                    if let Some(seat) = app.state::<SeatSlot>().0.lock().await.take() {
+                    if let Some(seats) = app.try_state::<SeatSlot>()
+                        && let Some(seat) = seats.0.lock().await.take()
+                    {
                         seat.shutdown().await;
                     }
-                    app.state::<AppState>().store.close().await;
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.store.close().await;
+                    }
                 });
             }
         });
-    drop(data_lock);
     Ok(())
 }
