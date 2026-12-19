@@ -302,3 +302,44 @@ async fn a_pid_marker_in_the_session_id_makes_each_process_unique() {
     assert!(first_id.starts_with("fake-"));
     assert!(second_id.starts_with("fake-"));
 }
+
+#[tokio::test]
+async fn close_reports_when_the_transport_died_before_the_close_request() {
+    let fixture = FakeFixture::new(&base_script(&json!([])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(PermissionDecision::AllowOnce)))
+        .await
+        .unwrap();
+    let pid = fixture
+        .log_lines()
+        .iter()
+        .find(|line| line["type"] == "start")
+        .and_then(|line| line["pid"].as_u64())
+        .expect("fake agent pid")
+        .to_string();
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+    } else {
+        Command::new("kill").args(["-9", &pid]).status()
+    };
+    assert!(status.expect("run kill").success(), "kill fake agent");
+    let watcher = started.session.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        while !watcher.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("fake agent close was not observed");
+
+    let outcome = started.session.close().await.unwrap();
+
+    assert_eq!(outcome, crewdeck_acp::CloseOutcome::NotSent);
+    assert!(
+        fixture
+            .log_lines()
+            .iter()
+            .all(|line| line["message"]["method"] != "session/close")
+    );
+}

@@ -65,6 +65,12 @@ pub trait AgentRuntime: Send + Sync {
     fn check(&self, req: CheckRequest) -> impl Future<Output = Result<CheckReport>> + Send;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOutcome {
+    Sent,
+    NotSent,
+}
+
 pub trait AgentSession: Send + Sync {
     fn acp_session_id(&self) -> &str;
 
@@ -80,7 +86,7 @@ pub trait AgentSession: Send + Sync {
 
     fn detach(self) -> impl Future<Output = Result<()>> + Send;
 
-    fn close(self) -> impl Future<Output = Result<()>> + Send;
+    fn close(self) -> impl Future<Output = Result<CloseOutcome>> + Send;
 }
 
 #[derive(Debug)]
@@ -532,6 +538,7 @@ struct Shared {
     events: mpsc::UnboundedSender<SessionEvent>,
     tool_calls: Mutex<HashMap<String, ToolCallInfo>>,
     closed: AtomicBool,
+    close_claimed: AtomicBool,
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
     latest_acu_cost: Mutex<(u64, Option<f64>)>,
@@ -551,6 +558,12 @@ impl Shared {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn claim_close(&self) -> bool {
+        self.close_claimed
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
     fn emit(&self, event: SessionEvent) {
@@ -939,17 +952,25 @@ impl AgentSession for AcpSession {
     }
 
     async fn detach(self) -> Result<()> {
-        self.finish(false).await
+        self.finish(false).await.map(|_| ())
     }
 
-    async fn close(self) -> Result<()> {
+    async fn close(self) -> Result<CloseOutcome> {
         self.finish(true).await
     }
 }
 
 impl AcpSession {
-    async fn finish(self, allow_close_request: bool) -> Result<()> {
-        let send_close = allow_close_request && self.close_supported && !self.shared.is_closed();
+    async fn finish(self, allow_close_request: bool) -> Result<CloseOutcome> {
+        let send_close = allow_close_request
+            && self.close_supported
+            && !self.shared.is_closed()
+            && self.shared.claim_close();
+        let outcome = if send_close {
+            CloseOutcome::Sent
+        } else {
+            CloseOutcome::NotSent
+        };
         self.shared.mark_closed();
         let mut close_result = Ok(());
         if send_close {
@@ -971,7 +992,7 @@ impl AcpSession {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
         self.shared.flush_text();
-        close_result
+        close_result.map(|()| outcome)
     }
 
     fn check_open(&self) -> Result<()> {
@@ -1094,6 +1115,7 @@ async fn connect_inner(
         events,
         tool_calls: Mutex::new(HashMap::new()),
         closed: AtomicBool::new(false),
+        close_claimed: AtomicBool::new(false),
         closed_watch,
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),

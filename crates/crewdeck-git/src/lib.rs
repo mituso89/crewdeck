@@ -221,16 +221,15 @@ impl Git {
         } else {
             None
         };
-        let diff = reviews.join(format!("{}.diff", name.to_string_lossy()));
-        let diff_removal = match std::fs::remove_file(&diff) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(Error::Io(error)),
-        };
         if let Some(removal) = removal {
             removal?;
         }
-        diff_removal
+        let diff = reviews.join(format!("{}.diff", name.to_string_lossy()));
+        match std::fs::remove_file(&diff) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::Io(error)),
+        }
     }
 
     async fn review_checkout_git_args(&self) -> Result<Vec<OsString>> {

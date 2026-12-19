@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, Credentials, McpServerSpec,
-    ModelOption, StartRequest,
+    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, Credentials,
+    McpServerSpec, ModelOption, StartRequest,
 };
 use crewdeck_git::{Git, ReviewDiffGuard};
 use crewdeck_inbox::Inbox;
@@ -117,7 +117,7 @@ struct Inner<R: AgentRuntime> {
     store: Arc<Store>,
     inbox: Inbox,
     mcp: Arc<McpServer>,
-    runtime: R,
+    runtime: Arc<R>,
     config: CrewConfig,
     events: broadcast::Sender<CrewEvent>,
     live: LiveMap<R::Session>,
@@ -136,7 +136,7 @@ where
                 inbox: Inbox::new(Arc::clone(&store)),
                 store,
                 mcp,
-                runtime,
+                runtime: Arc::new(runtime),
                 config,
                 events,
                 live: Arc::new(Registry::new()),
@@ -309,20 +309,22 @@ where
             state_dir: dir.clone(),
             credentials: Credentials::default(),
         };
-        let result =
-            match tokio::time::timeout(Duration::from_secs(30), self.inner.runtime.check(request))
-                .await
+        let runtime = Arc::clone(&self.inner.runtime);
+        let check = tokio::spawn(async move {
+            let result = runtime.check(request).await;
+            if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                && error.kind() != std::io::ErrorKind::NotFound
             {
-                Ok(Ok(report)) => Ok(report.models),
-                Ok(Err(source)) => Err(Error::ModelCheck { source }),
-                Err(_) => Err(Error::ModelCheckTimeout),
-            };
-        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, dir = %dir.display(), "model check state cleanup failed");
+                tracing::warn!(%error, dir = %dir.display(), "model check state cleanup failed");
+            }
+            result
+        });
+        match tokio::time::timeout(Duration::from_secs(30), check).await {
+            Ok(Ok(Ok(report))) => Ok(report.models),
+            Ok(Ok(Err(source))) => Err(Error::ModelCheck { source }),
+            Ok(Err(error)) => Err(Error::Join(error)),
+            Err(_) => Err(Error::ModelCheckTimeout),
         }
-        result
     }
 
     pub async fn reconcile_reviewers_at_startup(&self) -> Result<()> {
@@ -355,7 +357,9 @@ where
                     )
                     .await?;
             }
-            self.remove_stored_review_checkout(&row).await;
+            if let Err(error) = self.remove_stored_review_checkout(&row).await {
+                tracing::warn!(%error, session_id = %row.id, "review checkout cleanup during startup reconciliation failed");
+            }
         }
         Ok(())
     }
@@ -435,12 +439,12 @@ where
             .join("reviews")
             .join(session_id.to_string());
         if cancellation.is_cancelled() {
-            self.cleanup_review_startup(&git, &planned_checkout, None)
+            self.cleanup_review_startup(task_id, session_id, &git, &planned_checkout, None)
                 .await;
             return Err(Error::ShuttingDown);
         }
         if let Err(error) = self.close_dead_reviewers(task_id).await {
-            self.cleanup_review_startup(&git, &planned_checkout, None)
+            self.cleanup_review_startup(task_id, session_id, &git, &planned_checkout, None)
                 .await;
             return Err(error);
         }
@@ -453,13 +457,14 @@ where
         {
             Ok(checkout) => checkout,
             Err(source) => {
-                self.cleanup_review_startup(&git, &planned_checkout, None)
+                self.cleanup_review_startup(task_id, session_id, &git, &planned_checkout, None)
                     .await;
                 return Err(Error::Worktree { task_id, source });
             }
         };
         if !diff_path.is_file() {
-            self.cleanup_review_startup(&git, &checkout, None).await;
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, None)
+                .await;
             return Err(Error::Worktree {
                 task_id,
                 source: crewdeck_git::Error::Invalid(
@@ -470,7 +475,8 @@ where
         let state_dir = match create_controlled_state_dir("review", session_id).await {
             Ok(state_dir) => state_dir,
             Err(error) => {
-                self.cleanup_review_startup(&git, &checkout, None).await;
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, None)
+                    .await;
                 return Err(error);
             }
         };
@@ -482,7 +488,8 @@ where
         {
             Ok(grant) => grant,
             Err(error) => {
-                self.cleanup_review_startup(&git, &checkout, None).await;
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, None)
+                    .await;
                 return Err(error.into());
             }
         };
@@ -497,44 +504,78 @@ where
             request.reviewer_model.clone(),
             &grant,
         );
-        let started = tokio::select! {
-            started = self.inner.runtime.new_session(start) => match started {
-                Ok(started) => started,
-                Err(source) => {
-                    self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
-                    return Err(Error::Agent { session_id, source });
+        enum StartWait<T> {
+            Finished(T),
+            Cancelled,
+            TimedOut,
+        }
+        let new_session = self.inner.runtime.new_session(start);
+        tokio::pin!(new_session);
+        let wait = tokio::select! {
+            started = &mut new_session => StartWait::Finished(started),
+            () = cancellation.cancelled() => StartWait::Cancelled,
+            () = clock.sleep_until(review_deadline) => StartWait::TimedOut,
+        };
+        let (started, interruption) = match wait {
+            StartWait::Finished(started) => (started, None),
+            StartWait::Cancelled => (new_session.await, Some(Error::ShuttingDown)),
+            StartWait::TimedOut => (
+                new_session.await,
+                Some(Error::ReviewStartupTimeout { session_id }),
+            ),
+        };
+        let started = match started {
+            Ok(started) => started,
+            Err(source) => {
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
+                    .await;
+                if let Some(error) = interruption {
+                    return Err(error);
                 }
-            },
-            () = cancellation.cancelled() => {
-                self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
-                return Err(Error::ShuttingDown);
-            }
-            () = clock.sleep_until(review_deadline) => {
-                self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
-                return Err(Error::ReviewStartupTimeout { session_id });
+                return Err(Error::Agent { session_id, source });
             }
         };
+        if let Some(error) = interruption {
+            if let Err(close_error) = self
+                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .await
+            {
+                tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after interrupted startup failed");
+            }
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
+                .await;
+            return Err(error);
+        }
         if cancellation.is_cancelled() {
-            if let Err(close_error) = started.session.close().await {
+            if let Err(close_error) = self
+                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .await
+            {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after startup cancellation failed");
             }
-            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
                 .await;
             return Err(Error::ShuttingDown);
         }
         let Some(reviewer_model) = started.model.clone() else {
-            if let Err(close_error) = started.session.close().await {
+            if let Err(close_error) = self
+                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .await
+            {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after unknown model refusal failed");
             }
-            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
         if reviewer_model == request.builder_model {
-            if let Err(close_error) = started.session.close().await {
+            if let Err(close_error) = self
+                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .await
+            {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
             }
-            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
                 .await;
             return Err(Error::ReviewerModelIsBuilder {
                 model: reviewer_model,
@@ -562,10 +603,13 @@ where
         let row = match row {
             Ok(row) => row,
             Err(error) => {
-                if let Err(close_error) = started.session.close().await {
+                if let Err(close_error) = self
+                    .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                    .await
+                {
                     tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after session record failure failed");
                 }
-                self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
                     .await;
                 if let crewdeck_store::Error::OpenSessionExists {
                     session_id: existing,
@@ -586,14 +630,27 @@ where
             .post_user_text(InboxRecipient::CrewSession { session_id }, prompt)
             .await
         {
-            self.abort_started_session(
-                session_id,
-                started.session,
-                grant.id,
-                format!("opening prompt could not be posted: {error}"),
-            )
-            .await;
-            self.cleanup_review_startup(&git, &checkout, None).await;
+            let close_result = self
+                .close_reviewer_agent_session(&row, Some(started.session))
+                .await;
+            self.inner.mcp.revoke(grant.id);
+            let cleanup_result = self.remove_stored_review_checkout(&row).await;
+            if close_result.is_err() || cleanup_result.is_err() {
+                self.mark_dead(
+                    session_id,
+                    format!("the review crewmate startup could not be cleaned up: {error}"),
+                    "This request ended when the crewmate was closed",
+                )
+                .await;
+            } else if let Err(state_error) = self
+                .mark_closed(
+                    session_id,
+                    format!("opening prompt could not be posted: {error}"),
+                )
+                .await
+            {
+                tracing::warn!(%state_error, session_id = %session_id, "reviewer startup failure state marker failed");
+            }
             return Err(error.into());
         }
         let timeout_session = started.session.clone();
@@ -609,7 +666,8 @@ where
             )
             .await
         {
-            self.cleanup_review_startup(&git, &checkout, None).await;
+            self.cleanup_review_startup(task_id, session_id, &git, &checkout, None)
+                .await;
             return Err(error);
         }
         self.start_review_timeout(session_id, timeout_session, review_deadline);
@@ -824,7 +882,9 @@ where
                 tracing::warn!(%error, session_id = %row.id, "stored reviewer close during recovery refusal failed");
             }
             self.mark_dead(session_id, reason, permission_reason).await;
-            self.remove_stored_review_checkout(&row).await;
+            if let Err(error) = self.remove_stored_review_checkout(&row).await {
+                tracing::warn!(%error, session_id = %row.id, "review checkout cleanup during recovery refusal failed");
+            }
             return Err(Error::ReviewerNotResumable(session_id));
         }
         let (task, project) = match self.task_and_project(row.task_id).await {
@@ -1048,7 +1108,7 @@ where
             Claim::Starting => return Err(Error::SessionStarting(session_id)),
             Claim::ShuttingDown => return Err(Error::ShuttingDown),
         };
-        let close_outcome = if let Some(live) = live {
+        let (close_result, join_result) = if let Some(live) = live {
             live.stop.store(true, Ordering::SeqCst);
             if live.control.send(()).is_err() {
                 tracing::warn!(session_id = %session_id, "session driver was already stopped");
@@ -1060,40 +1120,19 @@ where
                 live.session
                     .close()
                     .await
+                    .map(|_| ())
                     .map_err(|source| Error::Agent { session_id, source })
             };
             self.inner.mcp.revoke(live.grant);
             let join_result = live.driver.await.map_err(Error::from);
-            let state_result = if reviewer && let Err(error) = &close_result {
-                self.mark_dead(
-                    session_id,
-                    format!("the review crewmate could not be closed: {error}"),
-                    "This request ended when the crewmate was closed",
-                )
-                .await;
-                Ok(())
-            } else {
-                self.mark_closed(session_id, reason).await
-            };
-            close_result.and(state_result).and(join_result)
+            (close_result, join_result)
         } else {
             let close_result = if reviewer {
                 self.close_reviewer_agent_session(&row, None).await
             } else {
                 Ok(())
             };
-            let state_result = if reviewer && let Err(error) = &close_result {
-                self.mark_dead(
-                    session_id,
-                    format!("the review crewmate could not be closed: {error}"),
-                    "This request ended when the crewmate was closed",
-                )
-                .await;
-                Ok(())
-            } else {
-                self.mark_closed(session_id, reason).await
-            };
-            close_result.and(state_result)
+            (close_result, Ok(()))
         };
         let expiry_result = self
             .expire_permission_cards(
@@ -1101,8 +1140,35 @@ where
                 "This request ended when the crewmate was closed",
             )
             .await;
-        self.remove_stored_review_checkout(&row).await;
-        close_outcome.and(expiry_result)
+        let cleanup_result = if reviewer {
+            self.remove_stored_review_checkout(&row).await
+        } else {
+            Ok(())
+        };
+        let state_result = if reviewer && let Err(error) = &close_result {
+            self.mark_dead(
+                session_id,
+                format!("the review crewmate could not be closed: {error}"),
+                "This request ended when the crewmate was closed",
+            )
+            .await;
+            Ok(())
+        } else if reviewer && let Err(error) = &cleanup_result {
+            self.mark_dead(
+                session_id,
+                format!("the review crewmate artifacts could not be removed: {error}"),
+                "This request ended when the crewmate was closed",
+            )
+            .await;
+            Ok(())
+        } else {
+            self.mark_closed(session_id, reason).await
+        };
+        close_result
+            .and(join_result)
+            .and(expiry_result)
+            .and(cleanup_result)
+            .and(state_result)
     }
 
     async fn mark_closed(&self, session_id: AgentSessionId, reason: String) -> Result<()> {
@@ -1155,6 +1221,7 @@ where
                     live.session
                         .close()
                         .await
+                        .map(|_| ())
                         .map_err(|source| Error::Agent { session_id, source })
                 }
             };
@@ -1418,11 +1485,23 @@ where
         Ok(())
     }
 
-    async fn cleanup_review_startup(&self, git: &Git, checkout: &Path, grant: Option<GrantId>) {
+    async fn cleanup_review_startup(
+        &self,
+        task_id: TaskId,
+        session_id: AgentSessionId,
+        git: &Git,
+        checkout: &Path,
+        grant: Option<GrantId>,
+    ) {
         if let Some(grant) = grant {
             self.inner.mcp.revoke(grant);
         }
-        self.remove_review_checkout(git, checkout).await;
+        if let Err(error) = self
+            .remove_review_checkout(git, checkout, task_id, session_id)
+            .await
+        {
+            tracing::warn!(%error, session_id = %session_id, "review startup cleanup failed");
+        }
     }
 
     async fn close_reviewer_agent_session(
@@ -1433,20 +1512,37 @@ where
         let Some(session) = session else {
             return self.close_stored_reviewer_session(row).await;
         };
-        let already_closed = session.is_closed();
         let session_id = row.id;
-        let close_result = match self.within_reviewer_close_limit(session.close()).await {
-            Some(Ok(())) => Ok(()),
-            Some(Err(source)) => Err(Error::Agent { session_id, source }),
-            None => Err(Error::ReviewerCloseTimeout { session_id }),
+        let direct_error = match self.within_reviewer_close_limit(session.close()).await {
+            Some(Ok(CloseOutcome::Sent)) => return Ok(()),
+            Some(Ok(CloseOutcome::NotSent)) => None,
+            Some(Err(source)) => Some(Error::Agent { session_id, source }),
+            None => Some(Error::ReviewerCloseTimeout { session_id }),
         };
-        if close_result.is_ok() && !already_closed {
-            return Ok(());
-        }
-        if let Err(error) = &close_result {
+        if let Some(error) = direct_error {
             tracing::warn!(%error, session_id = %session_id, "direct reviewer close failed; reconnecting");
         }
         self.close_stored_reviewer_session(row).await
+    }
+
+    async fn close_untracked_reviewer_session(
+        &self,
+        session_id: AgentSessionId,
+        session: R::Session,
+        checkout: &Path,
+    ) -> Result<()> {
+        let acp_session_id = session.acp_session_id().to_owned();
+        let direct_error = match session.close().await {
+            Ok(CloseOutcome::Sent) => return Ok(()),
+            Err(error) if missing_session(&error) => return Ok(()),
+            Ok(CloseOutcome::NotSent) => None,
+            Err(source) => Some(Error::Agent { session_id, source }),
+        };
+        if let Some(error) = direct_error {
+            tracing::warn!(%error, session_id = %session_id, "untracked reviewer close failed; reconnecting");
+        }
+        self.close_reviewer_acp_session(session_id, acp_session_id, Some(checkout.to_path_buf()))
+            .await
     }
 
     async fn close_stored_reviewer_session(
@@ -1456,24 +1552,34 @@ where
         if row.role != SessionRole::Reviewer {
             return Ok(());
         }
-        let state_dir = controlled_state_path("review-close", row.id)?;
+        self.close_reviewer_acp_session(
+            row.id,
+            row.acp_session_id.clone(),
+            row.worktree_path.as_deref().map(PathBuf::from),
+        )
+        .await
+    }
+
+    async fn close_reviewer_acp_session(
+        &self,
+        session_id: AgentSessionId,
+        acp_session_id: String,
+        checkout: Option<PathBuf>,
+    ) -> Result<()> {
+        let state_dir = controlled_state_path("review-close", session_id)?;
         if let Err(error) = tokio::fs::remove_dir_all(&state_dir).await
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(error.into());
         }
-        let state_dir = create_controlled_state_dir("review-close", row.id).await?;
-        let checkout = row
-            .worktree_path
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| state_dir.clone());
+        let state_dir = create_controlled_state_dir("review-close", session_id).await?;
+        let checkout = checkout.unwrap_or_else(|| state_dir.clone());
         let diff = self
             .inner
             .config
             .worktrees_dir
             .join("reviews")
-            .join(format!("{}.diff", row.id));
+            .join(format!("{}.diff", session_id));
         let start = StartRequest {
             cwd: state_dir.clone(),
             state_dir: state_dir.clone(),
@@ -1490,27 +1596,28 @@ where
             built_in_tools: BuiltInTools::Enabled,
             ask_before_reads: true,
         };
-        let session_id = row.id;
-        let acp_session_id = row.acp_session_id.clone();
         let close = async {
             let started = match self.inner.runtime.load_session(start, acp_session_id).await {
                 Ok(started) => started,
-                Err(error) if missing_session(&error) => return Ok(()),
+                Err(error) if missing_session(&error) => return Ok(true),
                 Err(error) => return Err(error),
             };
             match started.session.close().await {
-                Ok(()) => Ok(()),
-                Err(error) if missing_session(&error) => Ok(()),
+                Ok(CloseOutcome::Sent) => Ok(true),
+                Ok(CloseOutcome::NotSent) => Ok(false),
+                Err(error) if missing_session(&error) => Ok(true),
                 Err(error) => Err(error),
             }
         };
         let outcome = self.within_reviewer_close_limit(close).await;
-        remove_controlled_state_dir("review-close", row.id).await;
-        match outcome {
-            Some(Ok(())) => Ok(()),
+        let cleanup = remove_controlled_state_dir("review-close", session_id).await;
+        let close = match outcome {
+            Some(Ok(true)) => Ok(()),
+            Some(Ok(false)) => Err(Error::ReviewerCloseNotSent { session_id }),
             Some(Err(source)) => Err(Error::Agent { session_id, source }),
             None => Err(Error::ReviewerCloseTimeout { session_id }),
-        }
+        };
+        close.and(cleanup)
     }
 
     async fn within_reviewer_close_limit<F>(&self, future: F) -> Option<F::Output>
@@ -1526,14 +1633,24 @@ where
         }
     }
 
-    async fn remove_stored_review_checkout(&self, row: &crewdeck_types::AgentSession) {
+    async fn remove_stored_review_checkout(
+        &self,
+        row: &crewdeck_types::AgentSession,
+    ) -> Result<()> {
         if row.role != SessionRole::Reviewer {
-            return;
+            return Ok(());
         }
-        remove_controlled_state_dir("review", row.id).await;
-        let Some(path) = row.worktree_path.as_deref() else {
-            return;
-        };
+        let path = row
+            .worktree_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                self.inner
+                    .config
+                    .worktrees_dir
+                    .join("reviews")
+                    .join(row.id.to_string())
+            });
         let store = Arc::clone(&self.inner.store);
         let task_id = row.task_id;
         let project = tokio::task::spawn_blocking(move || {
@@ -1545,38 +1662,31 @@ where
             };
             Ok::<_, crewdeck_store::Error>(project)
         })
-        .await;
-        let project = match project {
-            Ok(Ok(Some(project))) => project,
-            Ok(Ok(None)) => {
-                tracing::warn!(session_id = %row.id, "review checkout removal could not find the project");
-                return;
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%error, session_id = %row.id, "review checkout project read failed");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, session_id = %row.id, "review checkout project read join failed");
-                return;
-            }
+        .await??;
+        let Some(project) = project else {
+            return Err(Error::UnknownTask(row.task_id));
         };
         let git = Git::new(
             PathBuf::from(project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
-        self.remove_review_checkout(&git, Path::new(path)).await;
+        self.remove_review_checkout(&git, &path, row.task_id, row.id)
+            .await
     }
 
-    async fn remove_review_checkout(&self, git: &Git, checkout: &Path) {
-        if let Some(name) = checkout.file_name().and_then(|name| name.to_str())
-            && let Ok(session_id) = name.parse::<AgentSessionId>()
-        {
-            remove_controlled_state_dir("review", session_id).await;
-        }
-        if let Err(error) = git.remove_review_checkout(checkout).await {
-            tracing::warn!(%error, checkout = %checkout.display(), "review checkout removal failed");
-        }
+    async fn remove_review_checkout(
+        &self,
+        git: &Git,
+        checkout: &Path,
+        task_id: TaskId,
+        session_id: AgentSessionId,
+    ) -> Result<()> {
+        let state = remove_controlled_state_dir("review", session_id).await;
+        let removal = git
+            .remove_review_checkout(checkout)
+            .await
+            .map_err(|source| Error::Worktree { task_id, source });
+        state.and(removal)
     }
 
     async fn start_driver(
@@ -1713,18 +1823,12 @@ async fn create_controlled_state_dir(prefix: &str, id: AgentSessionId) -> Result
     Ok(path)
 }
 
-async fn remove_controlled_state_dir(prefix: &str, id: AgentSessionId) {
-    let path = match controlled_state_path(prefix, id) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(%error, "controlled agent state path was unavailable");
-            return;
-        }
-    };
-    if let Err(error) = tokio::fs::remove_dir_all(&path).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(%error, path = %path.display(), "controlled agent state cleanup failed");
+async fn remove_controlled_state_dir(prefix: &str, id: AgentSessionId) -> Result<()> {
+    let path = controlled_state_path(prefix, id)?;
+    match tokio::fs::remove_dir_all(&path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

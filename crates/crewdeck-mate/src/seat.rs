@@ -929,7 +929,7 @@ where
     let result = if mid_turn {
         session.detach().await
     } else {
-        session.close().await
+        session.close().await.map(|_| ())
     };
     if let Err(error) = result {
         tracing::warn!(%error, "first mate session cleanup failed");

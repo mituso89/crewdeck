@@ -762,6 +762,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::AgentModelUnknown { .. }
         | crewdeck_crew::Error::ReviewStartupTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
+        | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             MateToolError::Refused(error_chain(&error))
         }

@@ -14,7 +14,7 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
-pub use runtime::{AcpRuntime, AgentRuntime, AgentSession};
+pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     McpServerSpec, ModelOption, SessionEvent, SignInState, StartRequest, Started, StopReason,

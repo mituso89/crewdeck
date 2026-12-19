@@ -467,7 +467,7 @@ where
             mark_dead(context, reason).await;
             let reviewer = context.role == SessionRole::Reviewer;
             let result = if reviewer {
-                context.session.clone().close().await
+                context.session.clone().close().await.map(|_| ())
             } else {
                 context.session.clone().detach().await
             };

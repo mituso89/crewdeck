@@ -711,7 +711,7 @@ async fn hung_reviewer_startup() -> (
 ) {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = base_script(&json!([immediate_turn()]));
-    script["sessionNew"]["sleepMs"] = json!(30_000);
+    script["sessionNew"]["sleepMs"] = json!(250);
     fixture.rewrite_script(&script);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", "HEAD"]);
@@ -908,6 +908,57 @@ async fn close_cleans_review_artifacts_when_recording_the_close_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewer_close_artifact_failure_stays_retryable() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let (checkout, diff, state) = review_artifact_paths(&fixture, session.id);
+    let held = checkout.with_file_name(format!("held-{}", session.id));
+    std::fs::rename(&checkout, &held).expect("move review checkout aside");
+    std::fs::write(&checkout, "not a checkout").expect("replace review checkout");
+
+    let error = supervisor
+        .close(session.id)
+        .await
+        .expect_err("review cleanup fails");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::Worktree { .. }),
+        "{error}"
+    );
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    assert!(checkout.exists(), "the failed checkout remains for repair");
+    assert!(diff.is_file(), "the review diff survives the failed close");
+    assert!(!state.exists(), "the reviewer state was removed");
+    std::fs::remove_file(&checkout).expect("remove checkout placeholder");
+    std::fs::rename(&held, &checkout).expect("restore review checkout");
+
+    supervisor
+        .close(session.id)
+        .await
+        .expect("retry reviewer close");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    assert!(!checkout.exists(), "the retry removed the review checkout");
+    assert!(!diff.exists(), "the retry removed the review diff");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_reviewer_startup_cleans_the_review_material() {
     let (fixture, supervisor, spawn) = hung_reviewer_startup().await;
     let reviewer_session_id = spawn.session_id;
@@ -927,6 +978,7 @@ async fn cancelling_reviewer_startup_cleans_the_review_material() {
     assert!(error.is_cancelled(), "{error}");
     wait_for_review_startup_cleanup(checkout, diff, state).await;
 
+    assert!(methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
     assert!(
         fixture
             .store
@@ -964,6 +1016,7 @@ async fn shutdown_cancels_reviewer_startup_and_cleans_the_review_material() {
         "{error}"
     );
     wait_for_review_startup_cleanup(checkout, diff, state).await;
+    assert!(methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
     assert!(
         fixture
             .store

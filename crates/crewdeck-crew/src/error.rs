@@ -64,6 +64,8 @@ pub enum Error {
     ReviewStartupTimeout { session_id: AgentSessionId },
     #[error("review session {session_id} close did not finish in time")]
     ReviewerCloseTimeout { session_id: AgentSessionId },
+    #[error("review session {session_id} could not be asked to close")]
+    ReviewerCloseNotSent { session_id: AgentSessionId },
     #[error(
         "review could not run: no different model available because the reviewer model is the builder model {model}"
     )]
