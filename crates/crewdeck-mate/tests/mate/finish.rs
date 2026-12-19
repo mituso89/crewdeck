@@ -66,6 +66,26 @@ fn crew_commit_turn() -> Value {
     })
 }
 
+fn crew_commit_with_embedded_repository_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"writeFile","path":"hello.txt","contents":"hello\n"},
+            {"type":"run","program":"git","args":["add","hello.txt"]},
+            {"type":"run","program":"git","args":[
+                "-c","user.name=crewdeck-test",
+                "-c","user.email=test@example.invalid",
+                "commit","-m","Add hello.txt"
+            ]},
+            {"type":"run","program":"git","args":["init","-q","dep"]},
+            {"type":"update","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"committed hello.txt and created dep"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
 struct StartedMerge {
     fixture: Fixture,
     mate: FirstMate,
@@ -538,6 +558,51 @@ async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
 }
 
 #[tokio::test]
+async fn settling_a_task_with_an_embedded_repository_refuses_manual_finish() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([
+            crew_commit_with_embedded_repository_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("embedded git repository"), "{text}");
+    assert!(text.contains("finish it with git by hand"), "{text}");
+    assert!(
+        !text.contains("ask the crewmate to commit or remove them"),
+        "{text}"
+    );
+    let created = fixture
+        .tasks()
+        .into_iter()
+        .find(|task| task.title == "Add hello.txt")
+        .expect("hello task");
+    assert_eq!(created.state, TaskState::Running);
+    let session = fixture.sessions(created.id)[0].clone();
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree path"));
+    assert!(worktree.join("dep").join(".git").is_dir());
+
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test]
 async fn settling_a_dirty_task_while_a_discard_answer_waits_keeps_the_uncommitted_work() {
     let started = start_settle_race().await;
     let fixture = &started.fixture;
@@ -607,6 +672,53 @@ async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearl
         "not committed\n"
     );
     assert!(!ref_exists(&repo, &kept_ref(started.task.id)));
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn land_is_refused_as_unsupported_when_an_embedded_repository_appears_after_the_card() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let worktree = session_worktree(&started);
+    git_output(&worktree, &["init", "-q", "dep"]);
+
+    answer(fixture, &started.card, "land").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        },
+        "the embedded-repository refusal",
+    )
+    .await;
+
+    let refusal = events(fixture, started.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused { reason, action, .. } => Some((reason, action)),
+            _ => None,
+        })
+        .expect("refusal event");
+    assert!(
+        refusal.0.contains("embedded git repository"),
+        "{}",
+        refusal.0
+    );
+    assert!(
+        refusal.0.contains("finish it with git by hand"),
+        "{}",
+        refusal.0
+    );
+    assert!(!refusal.0.contains("uncommitted changes"), "{}", refusal.0);
+    assert_eq!(refusal.1, LocalMergeAction::Land);
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert!(worktree.join("dep").join(".git").is_dir());
+    assert!(ref_exists(
+        &fixture.dir.path().join("repo"),
+        &format!("refs/heads/{}", started.branch)
+    ));
 
     stop_started(started).await;
 }

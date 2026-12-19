@@ -49,6 +49,16 @@ enum RefusalAftermath {
     WorktreeAlreadyRemoved,
 }
 
+struct Refusal<'a> {
+    state: &'a LocalState,
+    card: &'a Card,
+    record: &'a LocalMergeCard,
+    actual_head: Option<String>,
+    reason: String,
+    action: LocalMergeAction,
+    aftermath: RefusalAftermath,
+}
+
 struct LocalState {
     task: Task,
     project: Project,
@@ -326,15 +336,15 @@ where
                     Ok(prepared) => prepared,
                     Err((reason, actual_head)) => {
                         return self
-                            .refuse(
-                                &state,
+                            .refuse(Refusal {
+                                state: &state,
                                 card,
                                 record,
                                 actual_head,
                                 reason,
-                                LocalMergeAction::Land,
-                                RefusalAftermath::Unchanged,
-                            )
+                                action: LocalMergeAction::Land,
+                                aftermath: RefusalAftermath::Unchanged,
+                            })
                             .await;
                     }
                 };
@@ -344,15 +354,15 @@ where
                         .map(str::to_owned)
                         .unwrap_or(inspection.head);
                     return self
-                        .refuse(
-                            &state,
+                        .refuse(Refusal {
+                            state: &state,
                             card,
                             record,
-                            Some(actual_head),
+                            actual_head: Some(actual_head),
                             reason,
-                            LocalMergeAction::Land,
-                            RefusalAftermath::Unchanged,
-                        )
+                            action: LocalMergeAction::Land,
+                            aftermath: RefusalAftermath::Unchanged,
+                        })
                         .await;
                 }
             }
@@ -399,15 +409,15 @@ where
                 let reason = error_chain(&error);
                 let actual_head = moved_actual_head(&error).map(str::to_owned);
                 return self
-                    .refuse(
-                        &state,
+                    .refuse(Refusal {
+                        state: &state,
                         card,
                         record,
                         actual_head,
                         reason,
-                        LocalMergeAction::Discard,
-                        refusal_aftermath(&error),
-                    )
+                        action: LocalMergeAction::Discard,
+                        aftermath: refusal_aftermath(&error),
+                    })
                     .await;
             }
             if let Err(error) = self.close_crew(&state.sessions).await {
@@ -415,15 +425,15 @@ where
                     MateToolError::Refused(reason) | MateToolError::Internal(reason) => reason,
                 };
                 return self
-                    .refuse(
-                        &state,
+                    .refuse(Refusal {
+                        state: &state,
                         card,
                         record,
-                        Some(record.head.clone()),
+                        actual_head: Some(record.head.clone()),
                         reason,
-                        LocalMergeAction::Discard,
-                        RefusalAftermath::Unchanged,
-                    )
+                        action: LocalMergeAction::Discard,
+                        aftermath: RefusalAftermath::Unchanged,
+                    })
                     .await;
             }
             let report = match git
@@ -438,15 +448,15 @@ where
                     }
                     let actual_head = moved_actual_head(&error).map(str::to_owned);
                     return self
-                        .refuse(
-                            &state,
+                        .refuse(Refusal {
+                            state: &state,
                             card,
                             record,
                             actual_head,
                             reason,
-                            LocalMergeAction::Discard,
-                            refusal_aftermath(&error),
-                        )
+                            action: LocalMergeAction::Discard,
+                            aftermath: refusal_aftermath(&error),
+                        })
                         .await;
                 }
             };
@@ -500,16 +510,16 @@ where
         Ok((worktree, inspection))
     }
 
-    async fn refuse(
-        &self,
-        state: &LocalState,
-        card: &Card,
-        record: &LocalMergeCard,
-        actual_head: Option<String>,
-        reason: String,
-        action: LocalMergeAction,
-        aftermath: RefusalAftermath,
-    ) -> Result<LocalMergeAnswer, MateToolError> {
+    async fn refuse(&self, refusal: Refusal<'_>) -> Result<LocalMergeAnswer, MateToolError> {
+        let Refusal {
+            state,
+            card,
+            record,
+            actual_head,
+            reason,
+            action,
+            aftermath,
+        } = refusal;
         self.store
             .writer()
             .record_local_merge_refused(

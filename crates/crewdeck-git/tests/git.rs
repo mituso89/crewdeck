@@ -472,6 +472,86 @@ async fn land_and_discard_refuse_an_embedded_repository_before_changing_anything
 }
 
 #[tokio::test]
+async fn inspect_refuses_an_embedded_repository_before_reporting_dirty_files() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+    let dep = worktree.path.join("dep");
+    git(
+        &worktree.path,
+        &argv!["init", "-q", "-b", "main", dep.clone()],
+    );
+    write_file(&dep, "work.txt", "uncommitted in the outer worktree\n");
+
+    let error = fixture.git.inspect(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::EmbeddedRepositoryUnsupported { task_id, ref path }
+                if task_id == task && path == "dep"
+        ),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn inspect_refuses_an_embedded_repository_when_the_outer_index_tracks_its_files() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(
+        &worktree.path,
+        "dep/work.txt",
+        "tracked in the outer worktree\n",
+        "track dep file",
+    );
+    git(
+        &worktree.path,
+        &argv!["init", "-q", "-b", "main", worktree.path.join("dep")],
+    );
+
+    let error = fixture.git.inspect(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::EmbeddedRepositoryUnsupported { task_id, ref path }
+                if task_id == task && path == "dep"
+        ),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn embedded_repository_scan_does_not_read_ignored_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(
+        &worktree.path,
+        ".gitignore",
+        "ignored/\n",
+        "ignore build tree",
+    );
+    let ignored = worktree.path.join("ignored");
+    fs::create_dir(&ignored).unwrap();
+    write_file(&ignored, "output.txt", "build output\n");
+    fs::set_permissions(&ignored, fs::Permissions::from_mode(0o0)).unwrap();
+
+    let result = fixture.git.inspect(&worktree).await;
+    fs::set_permissions(&ignored, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let inspection = result.unwrap();
+    assert_eq!(inspection.ahead_of_base, 1);
+    assert!(inspection.dirty_files.is_empty());
+}
+
+#[tokio::test]
 async fn discard_removes_an_ignored_embedded_repository_with_the_worktree() {
     let fixture = Fixture::new();
     let task = TaskId::new();
@@ -1154,7 +1234,7 @@ async fn a_discard_retried_after_a_partial_failure_keeps_the_first_snapshot() {
 
     let report = fixture
         .git
-        .discard_at(&worktree, &head, DiscardUncommitted::Yes)
+        .discard_task(task, &head, DiscardUncommitted::Yes)
         .await
         .unwrap();
 
@@ -1515,7 +1595,30 @@ async fn change_summary_reports_subjects_files_and_line_counts() {
 }
 
 #[tokio::test]
-async fn discard_at_refuses_when_the_branch_head_moved() {
+async fn change_summary_preserves_empty_commit_subjects() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    write_file(&worktree.path, "empty-message.txt", "change\n");
+    git(&worktree.path, &argv!["add", "empty-message.txt"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "--allow-empty-message", "-m", ""],
+    );
+
+    let inspection = fixture.git.inspect(&worktree).await.unwrap();
+    let summary = fixture
+        .git
+        .change_summary(&worktree, &inspection.base_head, &inspection.head)
+        .await
+        .unwrap();
+
+    assert_eq!(inspection.ahead_of_base, 1);
+    assert_eq!(summary.subjects, vec![String::new()]);
+}
+
+#[tokio::test]
+async fn discard_task_refuses_when_the_branch_head_moved() {
     let fixture = Fixture::new();
     let task = TaskId::new();
     let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
@@ -1524,7 +1627,7 @@ async fn discard_at_refuses_when_the_branch_head_moved() {
 
     let error = fixture
         .git
-        .discard_at(&worktree, &reviewed, DiscardUncommitted::No)
+        .discard_task(task, &reviewed, DiscardUncommitted::No)
         .await
         .unwrap_err();
 
@@ -1708,7 +1811,7 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
 
     let error = fixture
         .git
-        .discard_at(&worktree, &head, DiscardUncommitted::No)
+        .discard_task(task, &head, DiscardUncommitted::No)
         .await
         .unwrap_err();
 
@@ -1724,7 +1827,7 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
 
     let report = fixture
         .git
-        .discard_at(&worktree, &head, DiscardUncommitted::No)
+        .discard_task(task, &head, DiscardUncommitted::No)
         .await
         .unwrap();
 

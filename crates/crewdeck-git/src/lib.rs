@@ -272,12 +272,14 @@ impl Git {
             argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
         )
         .await?;
-        let subjects = log
+        let mut subjects = log
             .stdout
             .split(|byte| *byte == 0)
-            .filter(|field| !field.is_empty())
             .map(|field| String::from_utf8_lossy(field).into_owned())
-            .collect();
+            .collect::<Vec<_>>();
+        if subjects.last().is_some_and(String::is_empty) {
+            subjects.pop();
+        }
         Ok(ChangeSummary {
             files,
             insertions,
@@ -299,22 +301,6 @@ impl Git {
             return Err(Error::NotFound(worktree.task_id));
         };
         self.discard_verified(worktree, &head, uncommitted, artifacts)
-            .await
-    }
-
-    pub async fn discard_at(
-        &self,
-        worktree: &TaskWorktree,
-        head: &str,
-        uncommitted: DiscardUncommitted,
-    ) -> Result<DiscardReport> {
-        let _writing = self.lock_writes().await?;
-        let artifacts = self
-            .verify_cleanup_ownership(worktree, Some(&worktree.base))
-            .await?;
-        self.verify_pinned_cleanup_head(worktree, artifacts, head)
-            .await?;
-        self.discard_verified(worktree, head, uncommitted, artifacts)
             .await
     }
 
@@ -716,6 +702,7 @@ impl Git {
     }
 
     async fn inspect_verified(&self, worktree: &TaskWorktree) -> Result<Inspection> {
+        self.ensure_no_submodules(worktree).await?;
         let dirty_files = self.dirty_files(&worktree.path).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         let base_ref = Self::base_ref(&worktree.base);
@@ -764,40 +751,31 @@ impl Git {
     }
 
     async fn embedded_repository(&self, root: &Path) -> Result<Option<String>> {
-        let mut found = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            let is_root = dir == root;
-            let mut nested = Vec::new();
-            let mut is_repository = false;
-            for entry in std::fs::read_dir(&dir)? {
-                let entry = entry?;
-                if entry.file_name() == ".git" {
-                    is_repository = true;
+        let entries = process::run(
+            root,
+            argv![
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z"
+            ],
+        )
+        .await?;
+        for candidate in repository_candidates(&entries.stdout) {
+            match std::fs::symlink_metadata(root.join(&candidate).join(".git")) {
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
                     continue;
                 }
-                let file_type = entry.file_type()?;
-                if file_type.is_dir() && !file_type.is_symlink() {
-                    nested.push(entry.path());
-                }
+                Err(error) => return Err(error.into()),
             }
-            if is_repository && !is_root {
-                found.push(dir.strip_prefix(root).unwrap_or(&dir).to_path_buf());
-                continue;
-            }
-            pending.extend(nested);
-        }
-        for path in found {
-            let ignored =
-                process::execute(root, argv!["check-ignore", "--quiet", "--", path.clone()])
-                    .await?;
-            if ignored.status.success() {
-                continue;
-            }
-            if ignored.status.code() != Some(1) {
-                return Err(ignored.failure());
-            }
-            return Ok(Some(path.to_string_lossy().into_owned()));
+            return Ok(Some(candidate.to_string_lossy().into_owned()));
         }
         Ok(None)
     }
@@ -1161,6 +1139,34 @@ fn stdout_line(output: process::Executed) -> Result<String> {
         .strip_suffix('\r')
         .unwrap_or(without_lf)
         .to_owned())
+}
+
+fn repository_candidates(bytes: &[u8]) -> Vec<PathBuf> {
+    let mut candidates = std::collections::BTreeSet::new();
+    for field in bytes.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let path = git_path(field);
+        let mut candidate = PathBuf::new();
+        for component in path.components() {
+            candidate.push(component.as_os_str());
+            candidates.insert(candidate.clone());
+        }
+    }
+    candidates.into_iter().collect()
+}
+
+#[cfg(unix)]
+fn git_path(field: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+
+    PathBuf::from(std::ffi::OsStr::from_bytes(field))
+}
+
+#[cfg(not(unix))]
+fn git_path(field: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(field).into_owned())
 }
 
 fn parse_numstat(bytes: &[u8]) -> Result<(Vec<String>, u64, u64)> {
