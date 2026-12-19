@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildCardDocument, hasHtmlMarkup } from "./carddoc";
+import { buildCardDocument } from "./carddoc";
 
 function styleRules(doc: string): Map<string, Map<string, string>> {
   const css = /<style>([\s\S]*?)<\/style>/.exec(doc)?.[1] ?? "";
@@ -52,16 +52,9 @@ describe("buildCardDocument", () => {
     const code = styleRules(doc).get("code");
     expect(code?.get("font-family")).toMatch(/monospace$/);
   });
-});
 
-describe("hasHtmlMarkup", () => {
-  it("detects tags and entities", () => {
-    expect(hasHtmlMarkup("<p>hello</p>")).toBe(true);
-    expect(hasHtmlMarkup("one &amp; two")).toBe(true);
-  });
-
-  it("leaves ordinary plain text plain", () => {
-    expect(hasHtmlMarkup("a < b")).toBe(false);
-    expect(hasHtmlMarkup("plain text")).toBe(false);
+  it("keeps plain-text line breaks visible inside the card document", () => {
+    const body = styleRules(doc).get("body");
+    expect(body?.get("white-space")).toBe("pre-line");
   });
 });

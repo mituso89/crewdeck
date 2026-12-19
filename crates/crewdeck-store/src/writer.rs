@@ -1745,8 +1745,7 @@ fn card_purpose(
     }
     match (posted_by, merge_record) {
         (CardOrigin::Permission, _) => CardPurpose::Permission,
-        (_, Some(MergeCardRecord::PullRequest { .. })) => CardPurpose::PullRequestMerge,
-        (_, Some(MergeCardRecord::Local { .. })) => CardPurpose::LocalMerge,
+        (_, Some(_)) => CardPurpose::Merge,
         _ => CardPurpose::Decision,
     }
 }

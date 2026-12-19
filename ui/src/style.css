@@ -509,22 +509,6 @@ button:focus-visible, input:focus-visible {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
 }
-.card-text {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.55;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(150,180,255,.26) transparent;
-  box-sizing: border-box;
-  padding-bottom: 40px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
-}
 
 .reply {
   margin-top: 14px;

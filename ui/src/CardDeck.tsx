@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
 
-import { buildCardDocument, hasHtmlMarkup } from "./carddoc";
+import { buildCardDocument } from "./carddoc";
 import { decisionOptions } from "./options";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
@@ -26,6 +26,13 @@ interface CardDeckProps {
   onPutAside: () => void;
 }
 
+export function cardAcceptsNote(card: Card): boolean {
+  return (
+    card.shape.kind === "decision" &&
+    (card.purpose === "decision" || card.purpose === "merge")
+  );
+}
+
 export function CardDeck({
   card,
   taskKeyLabel,
@@ -45,7 +52,6 @@ export function CardDeck({
 }: CardDeckProps) {
   const isDecision = card.shape.kind === "decision";
   const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options) : [];
-  const htmlBody = hasHtmlMarkup(card.bodyHtml);
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -64,12 +70,12 @@ export function CardDeck({
   const kindLabel =
     card.purpose === "permission"
       ? "PERMISSION"
-      : card.purpose === "pullRequestMerge" || card.purpose === "localMerge"
+      : card.purpose === "merge"
         ? "MERGE"
         : card.purpose === "note"
           ? "NOTE"
           : "DECISION";
-  const kindClass = `kind ${card.purpose === "pullRequestMerge" || card.purpose === "localMerge" ? "merge" : card.purpose}`;
+  const kindClass = `kind ${card.purpose}`;
 
   const classes = ["card"];
   if (maximized) {
@@ -126,19 +132,15 @@ export function CardDeck({
             </div>
           </div>
           <h3>{card.title}</h3>
-          {htmlBody ? (
-            <iframe
-              ref={frameRef}
-              className="card-frame"
-              title={card.title}
-              sandbox=""
-              referrerPolicy="no-referrer"
-              srcDoc={doc}
-            />
-          ) : (
-            <div className="card-text">{card.bodyHtml}</div>
-          )}
-          {card.purpose === "decision" && (
+          <iframe
+            ref={frameRef}
+            className="card-frame"
+            title={card.title}
+            sandbox=""
+            referrerPolicy="no-referrer"
+            srcDoc={doc}
+          />
+          {cardAcceptsNote(card) && (
             <div className="reply">
               <input
                 value={note}

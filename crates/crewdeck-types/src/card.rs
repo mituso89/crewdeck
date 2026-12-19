@@ -22,8 +22,7 @@ pub enum CardPurpose {
     Decision,
     Note,
     Permission,
-    PullRequestMerge,
-    LocalMerge,
+    Merge,
 }
 
 impl CardPurpose {
@@ -33,8 +32,7 @@ impl CardPurpose {
             Self::Decision => "decision",
             Self::Note => "note",
             Self::Permission => "permission",
-            Self::PullRequestMerge => "pull_request_merge",
-            Self::LocalMerge => "local_merge",
+            Self::Merge => "merge",
         }
     }
 
@@ -43,8 +41,7 @@ impl CardPurpose {
             "decision" => Some(Self::Decision),
             "note" => Some(Self::Note),
             "permission" => Some(Self::Permission),
-            "pull_request_merge" => Some(Self::PullRequestMerge),
-            "local_merge" => Some(Self::LocalMerge),
+            "merge" => Some(Self::Merge),
             _ => None,
         }
     }

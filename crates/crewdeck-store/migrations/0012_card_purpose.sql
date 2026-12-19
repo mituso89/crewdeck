@@ -1,11 +1,11 @@
-ALTER TABLE cards ADD COLUMN purpose TEXT NOT NULL DEFAULT 'decision' CHECK (purpose IN ('decision', 'note', 'permission', 'pull_request_merge', 'local_merge'));
+ALTER TABLE cards ADD COLUMN purpose TEXT NOT NULL DEFAULT 'decision' CHECK (purpose IN ('decision', 'note', 'permission', 'merge'));
 
 UPDATE cards SET purpose = 'note' WHERE kind = 'note';
 
 UPDATE cards SET purpose = 'permission' WHERE posted_by = 'permission';
 
 UPDATE cards
-SET purpose = 'pull_request_merge'
+SET purpose = 'merge'
 WHERE EXISTS (
     SELECT 1 FROM task_events
     WHERE task_events.task_id = cards.task_id
@@ -14,7 +14,7 @@ WHERE EXISTS (
 );
 
 UPDATE cards
-SET purpose = 'local_merge'
+SET purpose = 'merge'
 WHERE EXISTS (
     SELECT 1 FROM task_events
     WHERE task_events.task_id = cards.task_id

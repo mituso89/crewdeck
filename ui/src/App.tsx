@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import type { Card, Snapshot, Task } from "@contract";
 
-import { CardDeck, type EnterMotion } from "./CardDeck";
+import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
@@ -154,10 +154,7 @@ export function App() {
         return;
       }
       const sentNote =
-        card.purpose === "decision" &&
-        card.shape.kind === "decision" &&
-        reply !== null &&
-        reply.cardId === card.id
+        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
           ? reply.text.trim() || null
           : null;
       answering.current = true;

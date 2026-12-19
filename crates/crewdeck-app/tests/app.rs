@@ -655,8 +655,8 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
     for (card, purpose) in [
         (&plain, CardPurpose::Decision),
         (&permission, CardPurpose::Permission),
-        (&pull_request, CardPurpose::PullRequestMerge),
-        (&local, CardPurpose::LocalMerge),
+        (&pull_request, CardPurpose::Merge),
+        (&local, CardPurpose::Merge),
         (&note, CardPurpose::Note),
     ] {
         assert_eq!(

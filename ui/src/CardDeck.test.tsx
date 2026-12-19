@@ -109,28 +109,30 @@ describe("CardDeck purposes", () => {
     act(() => rendered.root.unmount());
   });
 
-  it("renders a pull request merge as MERGE with its real choices", () => {
+  it("renders a pull request merge as MERGE with its real choices and note input", () => {
     const rendered = originalRender(
-      card("pullRequestMerge", decision(["merge", "decline"], ["Merge", "Do not merge"])),
+      card("merge", decision(["merge", "decline"], ["Merge", "Do not merge"])),
     );
     expect(rendered.container.textContent).toContain("MERGE");
+    expect(rendered.container.querySelector("input")).not.toBeNull();
     clickButton(rendered.container, "Do not merge");
     expect(rendered.answers).toEqual(["decline"]);
     act(() => rendered.root.unmount());
   });
 
-  it("renders a local merge as MERGE with land and discard", () => {
+  it("renders a local merge as MERGE with land, discard, and note input", () => {
     const rendered = originalRender(
-      card("localMerge", decision(["land", "discard"], ["Land", "Discard"])),
+      card("merge", decision(["land", "discard"], ["Land", "Discard"])),
     );
     expect(rendered.container.textContent).toContain("MERGE");
+    expect(rendered.container.querySelector("input")).not.toBeNull();
     clickButton(rendered.container, "Land");
     expect(rendered.answers).toEqual(["land"]);
     act(() => rendered.root.unmount());
   });
 
   it("renders a discard-only local merge with Discard as Ctrl+1", () => {
-    const rendered = originalRender(card("localMerge", decision(["discard"], ["Discard"])));
+    const rendered = originalRender(card("merge", decision(["discard"], ["Discard"])));
     const buttons = rendered.container.querySelectorAll(".acts button");
     expect(buttons).toHaveLength(1);
     expect(buttons[0].textContent).toContain("Discard");
@@ -143,6 +145,7 @@ describe("CardDeck purposes", () => {
     expect(rendered.container.textContent).toContain("NOTE");
     expect(rendered.container.textContent).toContain("Got it");
     expect(rendered.container.textContent).toContain("Ctrl+1");
+    expect(rendered.container.querySelector("input")).toBeNull();
     clickButton(rendered.container, "Got it");
     expect(rendered.answers).toEqual([null]);
     act(() => rendered.root.unmount());
@@ -162,12 +165,11 @@ describe("card bodies", () => {
     act(() => rendered.root.unmount());
   });
 
-  it("renders plain text as text without an iframe", () => {
-    const rendered = originalRender(card("note", { kind: "note" }, "a < b\nnext"));
-    expect(rendered.container.querySelector("iframe")).toBeNull();
-    const text = rendered.container.querySelector(".card-text");
-    expect(text?.textContent).toBe("a < b\nnext");
-    expect(text?.innerHTML).toContain("a &lt; b");
+  it("keeps escaped plain text byte-for-byte inside the sandboxed frame document", () => {
+    const rendered = originalRender(card("note", { kind: "note" }, "Use Vec&lt;T&gt;"));
+    const frame = rendered.container.querySelector("iframe");
+    expect(frame).not.toBeNull();
+    expect(frame?.srcdoc).toContain("<body>Use Vec&lt;T&gt;</body>");
     act(() => rendered.root.unmount());
   });
 });
@@ -176,7 +178,7 @@ describe("cardAnswerForKey", () => {
   it("maps Ctrl keys for decision permission merge and note cards", () => {
     const plain = card("decision", decision(["yes", "no"]));
     const permission = card("permission", decision(["allow", "reject"]));
-    const merge = card("pullRequestMerge", decision(["merge", "decline"]));
+    const merge = card("merge", decision(["merge", "decline"]));
     const note = card("note", { kind: "note" });
     expect(cardAnswerForKey(plain, 1)).toEqual({ optionId: "yes" });
     expect(cardAnswerForKey(plain, 2)).toEqual({ optionId: "no" });

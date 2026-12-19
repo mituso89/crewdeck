@@ -231,8 +231,7 @@
         "decision",
         "note",
         "permission",
-        "pullRequestMerge",
-        "localMerge"
+        "merge"
       ]
     },
     "CardShape": {

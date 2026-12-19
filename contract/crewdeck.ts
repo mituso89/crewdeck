@@ -60,7 +60,7 @@ export interface Card {
 
 export type CardId = string;
 
-export type CardPurpose = "decision" | "note" | "permission" | "pullRequestMerge" | "localMerge";
+export type CardPurpose = "decision" | "note" | "permission" | "merge";
 
 export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }

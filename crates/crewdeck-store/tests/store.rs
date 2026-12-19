@@ -3597,16 +3597,16 @@ async fn card_purpose_follows_the_insert_path() {
 
     assert_eq!(plain.purpose, CardPurpose::Decision);
     assert_eq!(note.purpose, CardPurpose::Note);
-    assert_eq!(pull_request.purpose, CardPurpose::PullRequestMerge);
-    assert_eq!(local.purpose, CardPurpose::LocalMerge);
+    assert_eq!(pull_request.purpose, CardPurpose::Merge);
+    assert_eq!(local.purpose, CardPurpose::Merge);
     assert_eq!(permission.purpose, CardPurpose::Permission);
 
     let reader = fixture.store.reader().unwrap();
     for (card, purpose) in [
         (plain, CardPurpose::Decision),
         (note, CardPurpose::Note),
-        (pull_request, CardPurpose::PullRequestMerge),
-        (local, CardPurpose::LocalMerge),
+        (pull_request, CardPurpose::Merge),
+        (local, CardPurpose::Merge),
         (permission, CardPurpose::Permission),
     ] {
         assert_eq!(reader.card(card.id).unwrap().unwrap().purpose, purpose);
@@ -3662,14 +3662,8 @@ async fn migration_from_version_11_backfills_card_purposes() {
             "00000000-0000-7000-8000-000000000013",
             CardPurpose::Permission,
         ),
-        (
-            "00000000-0000-7000-8000-000000000014",
-            CardPurpose::PullRequestMerge,
-        ),
-        (
-            "00000000-0000-7000-8000-000000000015",
-            CardPurpose::LocalMerge,
-        ),
+        ("00000000-0000-7000-8000-000000000014", CardPurpose::Merge),
+        ("00000000-0000-7000-8000-000000000015", CardPurpose::Merge),
     ] {
         assert_eq!(
             reader.card(id.parse().unwrap()).unwrap().unwrap().purpose,

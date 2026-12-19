@@ -334,7 +334,7 @@ impl MateTools {
     }
 
     #[tool(
-        description = "Put a card in front of the user. Use a decision when you need a choice and a note otherwise."
+        description = "Put a card in front of the user. Use a decision when you need a choice and a note otherwise. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
     )]
     async fn post_card(
         &self,
