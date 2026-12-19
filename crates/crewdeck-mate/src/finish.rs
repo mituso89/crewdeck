@@ -6,8 +6,8 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::MateToolError;
 use crewdeck_store::{LocalMergeDetails, Store};
 use crewdeck_types::{
-    AgentSession, Card, CardId, CardShape, DecisionOption, Project, Task, TaskEvent, TaskEventKind,
-    TaskId, TaskState,
+    AgentSession, Card, CardId, CardShape, DecisionOption, LocalMergeAction, Project, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState,
 };
 
 use crate::backend::{
@@ -329,6 +329,7 @@ where
                                 record,
                                 actual_head,
                                 reason,
+                                LocalMergeAction::Land,
                                 RefusalAftermath::Unchanged,
                             )
                             .await;
@@ -346,6 +347,7 @@ where
                             record,
                             Some(actual_head),
                             reason,
+                            LocalMergeAction::Land,
                             RefusalAftermath::Unchanged,
                         )
                         .await;
@@ -400,6 +402,7 @@ where
                         record,
                         actual_head,
                         reason,
+                        LocalMergeAction::Discard,
                         refusal_aftermath(&error),
                     )
                     .await;
@@ -415,6 +418,7 @@ where
                         record,
                         Some(record.head.clone()),
                         reason,
+                        LocalMergeAction::Discard,
                         RefusalAftermath::Unchanged,
                     )
                     .await;
@@ -437,6 +441,7 @@ where
                             record,
                             actual_head,
                             reason,
+                            LocalMergeAction::Discard,
                             refusal_aftermath(&error),
                         )
                         .await;
@@ -499,6 +504,7 @@ where
         record: &LocalMergeCard,
         actual_head: Option<String>,
         reason: String,
+        action: LocalMergeAction,
         aftermath: RefusalAftermath,
     ) -> Result<LocalMergeAnswer, MateToolError> {
         self.store
@@ -509,6 +515,7 @@ where
                 local_merge_details(record),
                 actual_head,
                 reason.clone(),
+                action,
             )
             .await
             .map_err(map_store_error)?;
@@ -521,11 +528,15 @@ where
             }
         };
         let body = format!("<p>{}</p><p>{state_detail}</p>", escape_html(&reason));
+        let attempted = match action {
+            LocalMergeAction::Land => "merge",
+            LocalMergeAction::Discard => "discard",
+        };
         self.store
             .writer()
             .emit_card_without_resume(
                 state.task.id,
-                format!("Could not merge {}", state.task.title),
+                format!("Could not {attempted} {}", state.task.title),
                 body,
                 CardShape::Note,
             )

@@ -119,9 +119,24 @@ describe("eventWords", () => {
           expectedHead: "h",
           actualHead: "n",
           reason: "dirty",
+          action: "land",
         }),
       ),
     ).toBe("Merge refused");
+    expect(
+      eventWords(
+        event({
+          type: "localMergeRefused",
+          cardId: "c",
+          branch: "b",
+          base: "main",
+          expectedHead: "h",
+          actualHead: "n",
+          reason: "dirty",
+          action: "discard",
+        }),
+      ),
+    ).toBe("Discard refused");
     expect(
       eventWords(
         event({

@@ -5,8 +5,8 @@ use std::thread;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, ClaudeSignIn, Clock,
     DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    Project, ProjectId, SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
-    TimerId,
+    LocalMergeAction, Project, ProjectId, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
+    TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -611,6 +611,7 @@ impl Writer {
         merge: LocalMergeDetails,
         actual_head: Option<String>,
         reason: impl Into<String>,
+        action: LocalMergeAction,
     ) -> Result<TaskEvent> {
         let branch = required("local merge branch", merge.branch)?;
         let base = required("local merge base", merge.base)?;
@@ -628,6 +629,7 @@ impl Writer {
                 expected_head,
                 actual_head,
                 reason,
+                action,
             },
         )
         .await

@@ -62,7 +62,7 @@ export function eventWords(event: TaskEvent): string {
     case "localMerged":
       return "Merged";
     case "localMergeRefused":
-      return "Merge refused";
+      return kind.action === "discard" ? "Discard refused" : "Merge refused";
     case "localDiscarded":
       return "Discarded";
     case "sessionRecorded":

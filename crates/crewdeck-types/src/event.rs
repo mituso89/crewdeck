@@ -3,6 +3,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentSessionId, CardId, SessionState, TaskId, TaskState};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalMergeAction {
+    Land,
+    Discard,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -94,6 +101,7 @@ pub enum TaskEventKind {
         expected_head: String,
         actual_head: Option<String>,
         reason: String,
+        action: LocalMergeAction,
     },
     LocalDiscarded {
         card_id: CardId,

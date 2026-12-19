@@ -39,6 +39,10 @@ pub enum Error {
         task_id: TaskId,
         files: Vec<DirtyFile>,
     },
+    #[error(
+        "worktree for task {task_id} has submodule changes, so crewdeck cannot safely remove it"
+    )]
+    SubmoduleDirty { task_id: TaskId },
     #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
     NotFastForward { base: String, branch: String },
     #[error("cannot land into `{base}` because its checkout at {} has uncommitted changes", .path.display())]

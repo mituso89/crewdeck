@@ -621,6 +621,13 @@
         "unavailable"
       ]
     },
+    "LocalMergeAction": {
+      "type": "string",
+      "enum": [
+        "land",
+        "discard"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -1229,6 +1236,9 @@
             },
             "reason": {
               "type": "string"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalMergeAction"
             }
           },
           "required": [
@@ -1237,7 +1247,8 @@
             "branch",
             "base",
             "expectedHead",
-            "reason"
+            "reason",
+            "action"
           ]
         },
         {

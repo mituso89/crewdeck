@@ -422,6 +422,16 @@ impl Git {
                 files: dirty_files,
             });
         }
+        let submodules = if artifacts.worktree_exists {
+            self.submodule_cleanup_state(&worktree.path).await?
+        } else {
+            SubmoduleCleanupState::default()
+        };
+        if submodules.dirty {
+            return Err(Error::SubmoduleDirty {
+                task_id: worktree.task_id,
+            });
+        }
         let kept_head = if dirty_files.is_empty() {
             head.to_owned()
         } else {
@@ -430,7 +440,7 @@ impl Git {
         let kept = self.keep_head(worktree.task_id, &kept_head).await?;
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
-            if uncommitted == DiscardUncommitted::Yes {
+            if uncommitted == DiscardUncommitted::Yes || submodules.initialized {
                 remove.push("--force".into());
             }
             remove.push(worktree.path.clone().into());
@@ -740,6 +750,47 @@ impl Git {
         })
     }
 
+    async fn submodule_cleanup_state(&self, path: &Path) -> Result<SubmoduleCleanupState> {
+        let status = process::run(path, argv!["submodule", "status", "--recursive"]).await?;
+        let mut state = SubmoduleCleanupState::default();
+        for line in status
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            match line.first() {
+                Some(b' ') => state.initialized = true,
+                Some(b'+' | b'U') => {
+                    state.initialized = true;
+                    state.dirty = true;
+                }
+                Some(b'-') => {}
+                _ => {
+                    return Err(Error::MalformedOutput(
+                        "unexpected git submodule status record".to_owned(),
+                    ));
+                }
+            }
+        }
+        if state.initialized {
+            let dirty = process::run(
+                path,
+                argv![
+                    "submodule",
+                    "foreach",
+                    "--recursive",
+                    "--quiet",
+                    "git",
+                    "status",
+                    "--porcelain",
+                ],
+            )
+            .await?;
+            state.dirty |= dirty.stdout.iter().any(|byte| !byte.is_ascii_whitespace());
+        }
+        Ok(state)
+    }
+
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
         self.status(path, "--untracked-files=all").await
     }
@@ -997,6 +1048,12 @@ impl Git {
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SubmoduleCleanupState {
+    initialized: bool,
+    dirty: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

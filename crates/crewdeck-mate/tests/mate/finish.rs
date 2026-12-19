@@ -7,7 +7,8 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_mate::FirstMate;
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardShape, SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    Card, CardShape, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
+    TaskState,
 };
 use serde_json::{Value, json};
 
@@ -703,11 +704,12 @@ async fn land_is_refused_when_the_target_checkout_is_dirty() {
     let refusal = events(fixture, started.task.id)
         .into_iter()
         .find_map(|event| match event.kind {
-            TaskEventKind::LocalMergeRefused { reason, .. } => Some(reason),
+            TaskEventKind::LocalMergeRefused { reason, action, .. } => Some((reason, action)),
             _ => None,
         })
         .expect("refusal event");
-    assert!(refusal.contains("uncommitted changes"), "{refusal}");
+    assert!(refusal.0.contains("uncommitted changes"), "{}", refusal.0);
+    assert_eq!(refusal.1, LocalMergeAction::Land);
     let note = cards(fixture, started.task.id)
         .into_iter()
         .find(|card| card.title == format!("Could not merge {}", started.task.title))
@@ -719,7 +721,10 @@ async fn land_is_refused_when_the_target_checkout_is_dirty() {
     );
     let prompt = wait_for_refusal_prompt(fixture, started.task.id).await;
     assert!(prompt.contains("Chosen option: Land (land)"), "{prompt}");
-    assert!(prompt.contains(&format!("Reason: {refusal}")), "{prompt}");
+    assert!(
+        prompt.contains(&format!("Reason: {}", refusal.0)),
+        "{prompt}"
+    );
     fixture
         .store
         .writer()
@@ -1399,7 +1404,7 @@ async fn a_partially_cleaned_discard_is_retried_without_a_false_refusal() {
     assert!(
         cards(fixture, started.task.id)
             .iter()
-            .all(|card| { card.title != format!("Could not merge {}", started.task.title) })
+            .all(|card| { card.title != format!("Could not discard {}", started.task.title) })
     );
     std::fs::remove_file(&lock).unwrap();
 
@@ -1506,13 +1511,15 @@ async fn a_partially_cleaned_discard_with_a_moved_branch_refuses_accurately() {
                 expected_head,
                 actual_head,
                 reason,
+                action,
                 ..
-            } => Some((expected_head, actual_head, reason)),
+            } => Some((expected_head, actual_head, reason, action)),
             _ => None,
         })
         .expect("refusal event");
     assert_eq!(refusal.0, started.head);
     assert_eq!(refusal.1.as_deref(), Some(late.as_str()));
+    assert_eq!(refusal.3, LocalMergeAction::Discard);
     assert!(
         refusal.2.contains("the task worktree was already removed"),
         "{}",
@@ -1531,7 +1538,7 @@ async fn a_partially_cleaned_discard_with_a_moved_branch_refuses_accurately() {
     );
     let note = cards(fixture, started.task.id)
         .into_iter()
-        .find(|card| card.title == format!("Could not merge {}", started.task.title))
+        .find(|card| card.title == format!("Could not discard {}", started.task.title))
         .expect("refusal note");
     assert!(
         note.body_html

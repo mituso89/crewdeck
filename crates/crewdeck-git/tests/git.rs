@@ -135,6 +135,46 @@ fn write_file(dir: &Path, relative: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+fn create_submodule_repo(root: &Path) -> PathBuf {
+    let repo = root.join("submodule repo");
+    git(root, &argv!["init", "-q", "-b", "main", repo.clone()]);
+    git(&repo, &argv!["config", "user.name", "crewdeck test"]);
+    git(
+        &repo,
+        &argv!["config", "user.email", "crewdeck@example.test"],
+    );
+    write_file(&repo, "dependency.txt", "dependency\n");
+    git(&repo, &argv!["add", "dependency.txt"]);
+    git(&repo, &argv!["commit", "-q", "-m", "dependency"]);
+    repo
+}
+
+fn add_submodule(worktree: &Path, submodule_repo: &Path) {
+    git(
+        worktree,
+        &argv![
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            submodule_repo.to_path_buf(),
+            "dep",
+        ],
+    );
+    git(
+        worktree,
+        &argv![
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+        ],
+    );
+}
+
 fn git_command(dir: &Path, args: &[OsString]) -> Command {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
@@ -278,6 +318,58 @@ async fn land_fast_forwards_the_checked_out_base() {
     assert!(again.already_landed);
     assert_eq!(again.base_before, head);
     assert_eq!(again.base_after, head);
+}
+
+#[tokio::test]
+async fn landing_and_discarding_a_clean_initialized_submodule_cleans_up() {
+    let fixture = Fixture::new();
+    let submodule_temp = tempfile::tempdir().unwrap();
+    let submodule_repo = create_submodule_repo(submodule_temp.path());
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    add_submodule(&worktree.path, &submodule_repo);
+    let head = fixture.commit_all(&worktree.path, "add dependency");
+
+    fixture.git.land(&worktree).await.unwrap();
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    assert_eq!(report.kept.head, head);
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.marker_exists(task));
+}
+
+#[tokio::test]
+async fn discard_refuses_to_delete_dirty_submodule_contents() {
+    let fixture = Fixture::new();
+    let submodule_temp = tempfile::tempdir().unwrap();
+    let submodule_repo = create_submodule_repo(submodule_temp.path());
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    add_submodule(&worktree.path, &submodule_repo);
+    fixture.commit_all(&worktree.path, "add dependency");
+    write_file(&worktree.path, "dep/new.txt", "not committed\n");
+
+    let error = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::SubmoduleDirty { task_id } if task_id == task),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("dep/new.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.marker_exists(task));
 }
 
 #[tokio::test]
