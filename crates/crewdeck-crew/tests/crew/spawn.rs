@@ -1,6 +1,7 @@
 use crate::support::{
     TEST_START_MS, base_script, immediate_turn, json_args, last_agent_pid, mcp_client, mcp_key,
-    methods, next_event, received_prompts, spawn_and_wait, wait_for_process_exit, wait_for_turn,
+    methods, next_event, received_prompts, spawn_and_wait, wait_for_death, wait_for_process_exit,
+    wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
@@ -402,7 +403,7 @@ async fn spawn_refuses_when_the_task_has_a_dead_session() {
         .spawn(fixture.spawn_request("open"))
         .await
         .expect("spawn");
-    crate::support::wait_for_death(&mut events, session.id).await;
+    wait_for_death(&mut events, session.id).await;
     let error = supervisor
         .spawn(fixture.spawn_request("again"))
         .await
@@ -662,6 +663,62 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
     }
 }
 
+fn review_artifact_paths(
+    fixture: &crate::support::Fixture,
+    session_id: AgentSessionId,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    let state = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical temp dir")
+        .join(format!("crewdeck-review-{session_id}"));
+    (
+        reviews.join(session_id.to_string()),
+        reviews.join(format!("{session_id}.diff")),
+        state,
+    )
+}
+
+async fn wait_for_review_startup_cleanup(
+    checkout: std::path::PathBuf,
+    diff: std::path::PathBuf,
+    state: std::path::PathBuf,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        loop {
+            if !checkout.exists() && !diff.exists() && !state.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for reviewer startup cleanup");
+}
+
+async fn hung_reviewer_startup() -> (
+    crate::support::Fixture,
+    crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>,
+    ReviewSpawn,
+) {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionNew"]["sleepMs"] = json!(30_000);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let spawn = review_spawn(&fixture, head);
+    (fixture, supervisor, spawn)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_it_on_close() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
@@ -798,6 +855,132 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
     assert!(!checkout.exists(), "the review checkout was removed");
     assert!(!diff.exists(), "the review diff was removed");
     assert!(!controlled_cwd.exists(), "the reviewer state was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_reviewer_startup_cleans_the_review_material() {
+    let (fixture, supervisor, spawn) = hung_reviewer_startup().await;
+    let reviewer_session_id = spawn.session_id;
+    let spawning = supervisor.clone();
+    let started = tokio::spawn(async move { spawning.spawn_reviewer(spawn).await });
+    let lines = fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/new".to_owned()))
+        .await;
+    let pid = last_agent_pid(&lines);
+    let (checkout, diff, state) = review_artifact_paths(&fixture, reviewer_session_id);
+    assert!(checkout.is_dir());
+    assert!(diff.is_file());
+    assert!(state.is_dir());
+
+    started.abort();
+    let error = started.await.expect_err("the startup caller was aborted");
+    assert!(error.is_cancelled(), "{error}");
+    wait_for_review_startup_cleanup(checkout, diff, state).await;
+
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .iter()
+            .all(|session| session.role != SessionRole::Reviewer)
+    );
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_cancels_reviewer_startup_and_cleans_the_review_material() {
+    let (fixture, supervisor, spawn) = hung_reviewer_startup().await;
+    let reviewer_session_id = spawn.session_id;
+    let spawning = supervisor.clone();
+    let started = tokio::spawn(async move { spawning.spawn_reviewer(spawn).await });
+    let lines = fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/new".to_owned()))
+        .await;
+    let pid = last_agent_pid(&lines);
+    let (checkout, diff, state) = review_artifact_paths(&fixture, reviewer_session_id);
+
+    supervisor.shutdown().await;
+    let error = started
+        .await
+        .expect("startup task")
+        .expect_err("shutdown cancels reviewer startup");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::ShuttingDown),
+        "{error}"
+    );
+    wait_for_review_startup_cleanup(checkout, diff, state).await;
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .iter()
+            .all(|session| session.role != SessionRole::Reviewer)
+    );
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_reviewer_is_closed_and_replaced_by_a_fresh_review() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let first_spawn = review_spawn(&fixture, head.clone());
+    let mut first_script = base_script(&json!([{
+        "steps":[],
+        "error":{"code":-32000,"message":"sign in required"}
+    }]));
+    first_script["sessionNew"]["sessionId"] = json!(format!("{}-acp", first_spawn.session_id));
+    fixture.rewrite_script(&first_script);
+    let first = supervisor
+        .spawn_reviewer(first_spawn)
+        .await
+        .expect("spawn first reviewer");
+    wait_for_death(&mut events, first.id).await;
+    assert_eq!(fixture.session_row(first.id).state, SessionState::Dead);
+    let (first_checkout, first_diff, first_state) = review_artifact_paths(&fixture, first.id);
+    assert!(first_checkout.is_dir());
+    let replacement_spawn = review_spawn(&fixture, head);
+    let mut replacement_script = base_script(&json!([immediate_turn()]));
+    replacement_script["sessionNew"]["sessionId"] =
+        json!(format!("{}-acp", replacement_spawn.session_id));
+    fixture.rewrite_script(&replacement_script);
+
+    let replacement = supervisor
+        .spawn_reviewer(replacement_spawn)
+        .await
+        .expect("spawn replacement reviewer");
+
+    assert_eq!(fixture.session_row(first.id).state, SessionState::Closed);
+    assert!(!first_checkout.exists());
+    assert!(!first_diff.exists());
+    assert!(!first_state.exists());
+    assert_eq!(
+        fixture.session_row(replacement.id).state,
+        SessionState::Active
+    );
+    supervisor
+        .close(replacement.id)
+        .await
+        .expect("close replacement");
     fixture.stop(supervisor).await;
 }
 

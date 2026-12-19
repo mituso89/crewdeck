@@ -13,13 +13,14 @@ use crewdeck_acp::{
 };
 use crewdeck_git::Git;
 use crewdeck_inbox::Inbox;
-use crewdeck_mcp::{McpServer, SessionGrant};
+use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{FirstMateAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
     SessionRole, SessionState, Task, TaskId, TaskState,
 };
 use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result};
@@ -354,36 +355,88 @@ where
     }
 
     pub async fn spawn_reviewer(&self, spawn: ReviewSpawn) -> Result<crewdeck_types::AgentSession> {
+        if spawn.prompt.trim().is_empty() {
+            return Err(
+                crewdeck_store::Error::Invalid("prompt must not be empty".to_owned()).into(),
+            );
+        }
+        let session_id = spawn.session_id;
+        let clock = self.inner.store.clock();
+        let review_limit = i64::try_from(REVIEW_TIME_LIMIT.as_millis()).unwrap_or(i64::MAX);
+        let review_deadline = clock.now_ms().saturating_add(review_limit);
+        let reservation = match driver::reserve(&self.inner.live, session_id) {
+            Reserve::Reserved(reservation) => reservation,
+            Reserve::ShuttingDown => return Err(Error::ShuttingDown),
+            Reserve::Live | Reserve::Starting => return Err(Error::SessionStarting(session_id)),
+        };
+        let cancellation = reservation.cancellation().child_token();
+        let startup_cancellation = cancellation.clone();
+        let crew = self.clone();
+        let startup = tokio::spawn(async move {
+            crew.spawn_reviewer_startup(spawn, reservation, startup_cancellation, review_deadline)
+                .await
+        });
+        let cancel_on_drop = cancellation.drop_guard();
+        let result = match startup.await {
+            Ok(result) => result,
+            Err(error) => Err(Error::Join(error)),
+        };
+        cancel_on_drop.disarm();
+        result
+    }
+
+    async fn spawn_reviewer_startup(
+        &self,
+        spawn: ReviewSpawn,
+        reservation: Reservation<R::Session>,
+        cancellation: CancellationToken,
+        review_deadline: i64,
+    ) -> Result<crewdeck_types::AgentSession> {
         let ReviewSpawn {
             session_id,
             task_id,
             mut request,
             prompt,
         } = spawn;
-        if prompt.trim().is_empty() {
-            return Err(
-                crewdeck_store::Error::Invalid("prompt must not be empty".to_owned()).into(),
-            );
-        }
         let clock = self.inner.store.clock();
-        let review_limit = i64::try_from(REVIEW_TIME_LIMIT.as_millis()).unwrap_or(i64::MAX);
-        let review_deadline = clock.now_ms().saturating_add(review_limit);
-        let (task, project) = self.task_and_project(task_id).await?;
+        if cancellation.is_cancelled() {
+            self.remove_review_diff(session_id).await;
+            return Err(Error::ShuttingDown);
+        }
+        let (task, project) = match self.task_and_project(task_id).await {
+            Ok(found) => found,
+            Err(error) => {
+                self.remove_review_diff(session_id).await;
+                return Err(error);
+            }
+        };
         if is_finished(task.state) {
+            self.remove_review_diff(session_id).await;
             return Err(Error::TaskFinished {
                 task_id,
                 state: task.state,
             });
         }
-        let reservation = match driver::reserve(&self.inner.live, session_id) {
-            Reserve::Reserved(reservation) => reservation,
-            Reserve::ShuttingDown => return Err(Error::ShuttingDown),
-            Reserve::Live | Reserve::Starting => return Err(Error::SessionStarting(session_id)),
-        };
         let git = Git::new(
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
+        let planned_checkout = self
+            .inner
+            .config
+            .worktrees_dir
+            .join("reviews")
+            .join(session_id.to_string());
+        if cancellation.is_cancelled() {
+            self.cleanup_review_startup(&git, &planned_checkout, None)
+                .await;
+            return Err(Error::ShuttingDown);
+        }
+        if let Err(error) = self.close_dead_reviewers(task_id).await {
+            self.cleanup_review_startup(&git, &planned_checkout, None)
+                .await;
+            return Err(error);
+        }
         let diff_path = git
             .review_diff_path(&session_id.to_string())
             .map_err(|source| Error::Worktree { task_id, source })?;
@@ -393,18 +446,13 @@ where
         {
             Ok(checkout) => checkout,
             Err(source) => {
-                let checkout = self
-                    .inner
-                    .config
-                    .worktrees_dir
-                    .join("reviews")
-                    .join(session_id.to_string());
-                self.remove_review_checkout(&git, &checkout).await;
+                self.cleanup_review_startup(&git, &planned_checkout, None)
+                    .await;
                 return Err(Error::Worktree { task_id, source });
             }
         };
         if !diff_path.is_file() {
-            self.remove_review_checkout(&git, &checkout).await;
+            self.cleanup_review_startup(&git, &checkout, None).await;
             return Err(Error::Worktree {
                 task_id,
                 source: crewdeck_git::Error::Invalid(
@@ -415,7 +463,7 @@ where
         let state_dir = match create_controlled_state_dir("review", session_id).await {
             Ok(state_dir) => state_dir,
             Err(error) => {
-                self.remove_review_checkout(&git, &checkout).await;
+                self.cleanup_review_startup(&git, &checkout, None).await;
                 return Err(error);
             }
         };
@@ -427,7 +475,7 @@ where
         {
             Ok(grant) => grant,
             Err(error) => {
-                self.remove_review_checkout(&git, &checkout).await;
+                self.cleanup_review_startup(&git, &checkout, None).await;
                 return Err(error.into());
             }
         };
@@ -446,31 +494,41 @@ where
             started = self.inner.runtime.new_session(start) => match started {
                 Ok(started) => started,
                 Err(source) => {
-                    self.inner.mcp.revoke(grant.id);
-                    self.remove_review_checkout(&git, &checkout).await;
+                    self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
                     return Err(Error::Agent { session_id, source });
                 }
             },
+            () = cancellation.cancelled() => {
+                self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
+                return Err(Error::ShuttingDown);
+            }
             () = clock.sleep_until(review_deadline) => {
-                self.inner.mcp.revoke(grant.id);
-                self.remove_review_checkout(&git, &checkout).await;
+                self.cleanup_review_startup(&git, &checkout, Some(grant.id)).await;
                 return Err(Error::ReviewStartupTimeout { session_id });
             }
         };
+        if cancellation.is_cancelled() {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after startup cancellation failed");
+            }
+            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+                .await;
+            return Err(Error::ShuttingDown);
+        }
         let Some(reviewer_model) = started.model.clone() else {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after unknown model refusal failed");
             }
-            self.inner.mcp.revoke(grant.id);
-            self.remove_review_checkout(&git, &checkout).await;
+            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+                .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
         if reviewer_model == request.builder_model {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
             }
-            self.inner.mcp.revoke(grant.id);
-            self.remove_review_checkout(&git, &checkout).await;
+            self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+                .await;
             return Err(Error::ReviewerModelIsBuilder {
                 model: reviewer_model,
             });
@@ -500,8 +558,8 @@ where
                 if let Err(close_error) = started.session.close().await {
                     tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after session record failure failed");
                 }
-                self.inner.mcp.revoke(grant.id);
-                self.remove_review_checkout(&git, &checkout).await;
+                self.cleanup_review_startup(&git, &checkout, Some(grant.id))
+                    .await;
                 if let crewdeck_store::Error::OpenSessionExists {
                     session_id: existing,
                     ..
@@ -528,7 +586,7 @@ where
                 format!("opening prompt could not be posted: {error}"),
             )
             .await;
-            self.remove_review_checkout(&git, &checkout).await;
+            self.cleanup_review_startup(&git, &checkout, None).await;
             return Err(error.into());
         }
         let timeout_session = started.session.clone();
@@ -544,7 +602,7 @@ where
             )
             .await
         {
-            self.remove_review_checkout(&git, &checkout).await;
+            self.cleanup_review_startup(&git, &checkout, None).await;
             return Err(error);
         }
         self.start_review_timeout(session_id, timeout_session, review_deadline);
@@ -1193,7 +1251,7 @@ where
         &self,
         session_id: AgentSessionId,
         session: R::Session,
-        grant: crewdeck_mcp::GrantId,
+        grant: GrantId,
         reason: String,
     ) {
         if let Err(error) = session.close().await {
@@ -1281,6 +1339,41 @@ where
             built_in_tools: BuiltInTools::Enabled,
             ask_before_reads: true,
         }
+    }
+
+    async fn remove_review_diff(&self, session_id: AgentSessionId) {
+        let diff = self
+            .inner
+            .config
+            .worktrees_dir
+            .join("reviews")
+            .join(format!("{session_id}.diff"));
+        if let Err(error) = tokio::fs::remove_file(&diff).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, diff = %diff.display(), "review diff cleanup failed");
+        }
+    }
+
+    async fn close_dead_reviewers(&self, task_id: TaskId) -> Result<()> {
+        let store = Arc::clone(&self.inner.store);
+        let sessions =
+            tokio::task::spawn_blocking(move || store.reader()?.sessions(task_id)).await??;
+        for session in sessions.into_iter().filter(|session| {
+            session.role == SessionRole::Reviewer && session.state == SessionState::Dead
+        }) {
+            if let Err(error) = self.close(session.id).await {
+                tracing::warn!(%error, session_id = %session.id, "dead reviewer close before replacement failed");
+            }
+        }
+        Ok(())
+    }
+
+    async fn cleanup_review_startup(&self, git: &Git, checkout: &Path, grant: Option<GrantId>) {
+        if let Some(grant) = grant {
+            self.inner.mcp.revoke(grant);
+        }
+        self.remove_review_checkout(git, checkout).await;
     }
 
     async fn remove_stored_review_checkout(&self, row: &crewdeck_types::AgentSession) {

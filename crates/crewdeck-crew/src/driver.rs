@@ -14,6 +14,7 @@ use crewdeck_types::{
 };
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason};
 
@@ -30,7 +31,7 @@ pub(crate) struct LiveSession<S> {
 }
 
 pub(crate) enum Slot<S> {
-    Starting,
+    Starting(CancellationToken),
     Live(LiveSession<S>),
 }
 
@@ -72,6 +73,7 @@ pub(crate) enum Reserve<S> {
 pub(crate) struct Reservation<S> {
     live: LiveMap<S>,
     session_id: AgentSessionId,
+    cancellation: CancellationToken,
     armed: bool,
 }
 
@@ -82,12 +84,16 @@ pub(crate) fn reserve<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Reser
     }
     match state.sessions.get(&session_id) {
         Some(Slot::Live(_)) => Reserve::Live,
-        Some(Slot::Starting) => Reserve::Starting,
+        Some(Slot::Starting(_)) => Reserve::Starting,
         None => {
-            state.sessions.insert(session_id, Slot::Starting);
+            let cancellation = CancellationToken::new();
+            state
+                .sessions
+                .insert(session_id, Slot::Starting(cancellation.clone()));
             Reserve::Reserved(Reservation {
                 live: Arc::clone(live),
                 session_id,
+                cancellation,
                 armed: true,
             })
         }
@@ -105,10 +111,14 @@ pub(crate) fn claim<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Claim<S
     if state.shutting_down {
         return Claim::ShuttingDown;
     }
-    if matches!(state.sessions.get(&session_id), Some(Slot::Starting)) {
+    if matches!(state.sessions.get(&session_id), Some(Slot::Starting(_))) {
         return Claim::Starting;
     }
-    let current = match state.sessions.insert(session_id, Slot::Starting) {
+    let cancellation = CancellationToken::new();
+    let current = match state
+        .sessions
+        .insert(session_id, Slot::Starting(cancellation.clone()))
+    {
         Some(Slot::Live(session)) => Some(session),
         _ => None,
     };
@@ -116,6 +126,7 @@ pub(crate) fn claim<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Claim<S
         Reservation {
             live: Arc::clone(live),
             session_id,
+            cancellation,
             armed: true,
         },
         current,
@@ -140,9 +151,12 @@ pub(crate) fn drain_for_shutdown<S>(live: &LiveMap<S>) -> Drained<S> {
                 session.stop.store(true, Ordering::SeqCst);
                 drained.live.push((session_id, session));
             }
-            Slot::Starting => {
+            Slot::Starting(cancellation) => {
+                cancellation.cancel();
                 drained.starting = true;
-                state.sessions.insert(session_id, Slot::Starting);
+                state
+                    .sessions
+                    .insert(session_id, Slot::Starting(cancellation));
             }
         }
     }
@@ -152,6 +166,10 @@ pub(crate) fn drain_for_shutdown<S>(live: &LiveMap<S>) -> Drained<S> {
 impl<S> Reservation<S> {
     pub(crate) fn session_id(&self) -> AgentSessionId {
         self.session_id
+    }
+
+    pub(crate) fn cancellation(&self) -> CancellationToken {
+        self.cancellation.clone()
     }
 
     pub(crate) fn fill(mut self, session: LiveSession<S>) -> Result<(), Refused<S>> {
@@ -183,7 +201,10 @@ impl<S> Drop for Reservation<S> {
         }
         {
             let mut state = lock(&self.live);
-            if matches!(state.sessions.get(&self.session_id), Some(Slot::Starting)) {
+            if matches!(
+                state.sessions.get(&self.session_id),
+                Some(Slot::Starting(_))
+            ) {
                 state.sessions.remove(&self.session_id);
             }
         }

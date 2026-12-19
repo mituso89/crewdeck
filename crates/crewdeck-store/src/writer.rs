@@ -1170,9 +1170,17 @@ impl Writer {
             if let Some(request) = &review_request {
                 require_review_builder_model(tx, new.task_id, &request.builder_model)?;
             }
+            let open_session_sql = match new.role {
+                SessionRole::Builder => {
+                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND role = ?2 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1"
+                }
+                SessionRole::Reviewer => {
+                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND role = ?2 AND state = 'active' ORDER BY created_at_ms, id LIMIT 1"
+                }
+            };
             if let Some(existing) = tx
                 .query_row(
-                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND role = ?2 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
+                    open_session_sql,
                     params![new.task_id.to_string(), new.role.as_str()],
                     |row| row.get::<_, String>(0),
                 )

@@ -4402,6 +4402,51 @@ async fn builder_and_reviewer_open_sessions_are_scoped_by_role() {
 }
 
 #[tokio::test]
+async fn a_dead_reviewer_does_not_block_a_replacement() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(test_session(task.id, SessionRole::Builder, "builder"))
+        .await
+        .unwrap();
+    let first = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("first-head"),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_session_state(first.id, SessionState::Dead, None)
+        .await
+        .unwrap();
+
+    let replacement = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer-two"),
+            test_request("second-head"),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(replacement.role, SessionRole::Reviewer);
+    assert_eq!(replacement.state, SessionState::Active);
+    let third = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer-three"),
+            test_request("third-head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(third, Error::OpenSessionExists { session_id, .. } if session_id == replacement.id),
+        "{third}"
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
