@@ -846,6 +846,23 @@ impl Git {
         self.status(path, "--untracked-files=all").await
     }
 
+    pub async fn has_ignored_files(&self, path: &Path) -> Result<bool> {
+        let output = process::run(
+            path,
+            argv![
+                "status",
+                "--ignored",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "-z"
+            ],
+        )
+        .await?;
+        Ok(parse_dirty_files(&output.stdout)?
+            .into_iter()
+            .any(|file| file.index_status == '!' && file.worktree_status == '!'))
+    }
+
     async fn tracked_changes(&self, path: &Path) -> Result<Vec<DirtyFile>> {
         self.status(path, "--untracked-files=no").await
     }

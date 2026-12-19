@@ -408,11 +408,15 @@ where
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
         }
-        if outcome == SettleOutcome::Done && !is_finished(task.state) {
-            LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
-                .cleanup_landed(task_id)
-                .await?;
-        }
+        let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
+            Some(
+                LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+                    .cleanup_landed(task_id)
+                    .await?,
+            )
+        } else {
+            None
+        };
         if task.state != to || session_closed {
             let receipt_title = format!("{}: {}", receipt_kind(outcome), task.title);
             let receipt_body = format!("<p>{}</p>", escape_html(&reason));
@@ -422,7 +426,13 @@ where
                 .settle_task(task_id, to, reason, receipt_title, receipt_body)
                 .await
                 .map_err(map_store_error)?;
-            Ok(json!({"task": settled, "receipt": receipt}))
+            let mut result = json!({"task": settled, "receipt": receipt});
+            if cleanup.is_some_and(|cleanup| cleanup.worktree_kept_for_ignored_files) {
+                result["localMergeNotice"] = json!(
+                    "the task is landed; its folder was kept because it holds ignored files the user may want"
+                );
+            }
+            Ok(result)
         } else {
             Ok(json!({"task": task, "alreadySettled": true}))
         }

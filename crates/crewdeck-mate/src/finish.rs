@@ -36,6 +36,11 @@ pub(crate) enum PrepareLocalMerge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LandedCleanup {
+    pub(crate) worktree_kept_for_ignored_files: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalMergeAnswer {
     NotLocal,
     Landed,
@@ -281,18 +286,24 @@ where
         )))
     }
 
-    pub(crate) async fn cleanup_landed(&self, task_id: TaskId) -> Result<(), MateToolError> {
+    pub(crate) async fn cleanup_landed(
+        &self,
+        task_id: TaskId,
+    ) -> Result<LandedCleanup, MateToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
+        let cleanup = LandedCleanup {
+            worktree_kept_for_ignored_files: false,
+        };
         if let Some(head) = latest_local_merged_head(&state.events) {
             git.discard_task(task_id, &head, DiscardUncommitted::No)
                 .await
                 .map_err(|error| map_git_error(&error))?;
-            return Ok(());
+            return Ok(cleanup);
         }
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
-            Err(crewdeck_git::Error::NotFound(_)) => return Ok(()),
+            Err(crewdeck_git::Error::NotFound(_)) => return Ok(cleanup),
             Err(error) => return Err(map_git_error(&error)),
         };
         let inspection = git
@@ -306,11 +317,21 @@ where
             git.keep(task_id, &inspection.head)
                 .await
                 .map_err(|error| map_git_error(&error))?;
+            if inspection.dirty_files.is_empty()
+                && git
+                    .has_ignored_files(&worktree.path)
+                    .await
+                    .map_err(|error| map_git_error(&error))?
+            {
+                return Ok(LandedCleanup {
+                    worktree_kept_for_ignored_files: true,
+                });
+            }
             git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
                 .await
                 .map_err(|error| map_git_error(&error))?;
         }
-        Ok(())
+        Ok(cleanup)
     }
 
     pub(crate) async fn answer_card(
@@ -626,7 +647,7 @@ where
 
     async fn settle_land(&self, task_id: TaskId) -> Result<(), MateToolError> {
         let body = format!(
-            "<p>The task branch was fast-forwarded into the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>. Kept refs do not include ignored files; any present in the task worktree were removed with it.</p>",
+            "<p>The task branch is now in the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>. Kept refs do not include ignored files; any present in the task worktree were removed with it.</p>",
             escape_html(&Git::kept_ref(task_id))
         );
         self.settle_done(task_id, "Merged", "the user chose Land", body)

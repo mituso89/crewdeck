@@ -354,12 +354,53 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
         .find(|card| card.title == format!("Merged: {}", started.task.title))
         .expect("merged receipt");
     assert!(
-        receipt.body_html.contains("fast-forwarded"),
+        receipt
+            .body_html
+            .contains("now in the target branch on this machine"),
+        "{}",
+        receipt.body_html
+    );
+    assert!(
+        !receipt.body_html.contains("fast-forwarded"),
         "{}",
         receipt.body_html
     );
     assert!(
         receipt.body_html.contains(&kept_ref(started.task.id)),
+        "{}",
+        receipt.body_html
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn land_receipt_does_not_claim_a_fast_forward_when_the_target_already_had_the_work() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    git_output(&repo, &["merge", "--ff-only", &started.head]);
+
+    answer(fixture, &started.card, "land").await;
+    wait_until(
+        || task(fixture, started.task.id).state == TaskState::Done,
+        "the already landed task to settle",
+    )
+    .await;
+
+    let receipt = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.title == format!("Merged: {}", started.task.title))
+        .expect("merged receipt");
+    assert!(
+        receipt
+            .body_html
+            .contains("now in the target branch on this machine"),
+        "{}",
+        receipt.body_html
+    );
+    assert!(
+        !receipt.body_html.contains("fast-forwarded"),
         "{}",
         receipt.body_html
     );
@@ -1104,6 +1145,75 @@ async fn settling_an_externally_landed_task_expires_the_open_merge_card() {
         &repo,
         &format!("refs/heads/{}", started.branch)
     ));
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_an_externally_landed_task_with_an_ignored_file_keeps_the_folder() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is already in the target branch"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    std::fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
+    std::fs::write(worktree.join(".env"), "TOKEN=local\n").unwrap();
+    assert_eq!(
+        git_output(&worktree, &["status", "--ignored", "--porcelain"]),
+        "!! .env"
+    );
+    git_output(&repo, &["merge", "--ff-only", &started.head]);
+
+    fixture.post_user("the work was landed externally").await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let results = mcp_results(&lines, "settle_task");
+    let settled = &results[1]["result"];
+    assert_ne!(settled["isError"], true, "{settled}");
+    assert_eq!(
+        settled["structuredContent"]["localMergeNotice"],
+        json!(
+            "the task is landed; its folder was kept because it holds ignored files the user may want"
+        ),
+        "{settled}"
+    );
+    wait_until(
+        || task(fixture, started.task.id).state == TaskState::Done,
+        "the externally landed task to settle",
+    )
+    .await;
+
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.head
+    );
+    assert!(worktree.is_dir());
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(".env")).unwrap(),
+        "TOKEN=local\n"
+    );
+    assert!(ref_exists(&repo, &format!("refs/heads/{}", started.branch)));
     assert_eq!(
         git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
         started.head
