@@ -1351,6 +1351,23 @@ async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_ch
     let row = fixture.session_row(session.id);
     assert_eq!(row.state, SessionState::Dead);
     assert!(!checkout.exists());
+    let lines = fixture.log_lines();
+    let load = lines
+        .iter()
+        .position(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/load"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .expect("reviewer reconnect for close");
+    assert!(
+        lines[load..].iter().any(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/close"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        }),
+        "reviewer reconnect did not close the stored session"
+    );
     assert!(fixture.first_mate_messages().iter().any(|message| matches!(
         &message.body,
         InboxMessageBody::SessionDied { session_id, reason }
@@ -1401,6 +1418,23 @@ async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
     let row = fixture.session_row(session.id);
     assert_eq!(row.state, SessionState::Dead);
     assert!(!checkout.exists());
+    let lines = fixture.log_lines();
+    let load = lines
+        .iter()
+        .position(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/load"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .expect("reviewer reconnect for close");
+    assert!(
+        lines[load..].iter().any(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/close"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        }),
+        "reviewer reconnect did not close the stored session"
+    );
     assert!(fixture.first_mate_messages().iter().any(|message| matches!(
         &message.body,
         InboxMessageBody::SessionDied { session_id, reason }

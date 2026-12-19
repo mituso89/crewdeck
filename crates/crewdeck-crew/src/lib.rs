@@ -339,6 +339,7 @@ where
             {
                 continue;
             }
+            self.close_stored_reviewer_session(&row).await;
             if row.state == SessionState::Active {
                 self.inner
                     .store
@@ -815,6 +816,7 @@ where
         };
         if row.role == SessionRole::Reviewer {
             let reason = "the review crewmate cannot resume after a restart; settle the task as done again for a fresh review".to_owned();
+            self.close_stored_reviewer_session(&row).await;
             self.mark_dead(session_id, reason, permission_reason).await;
             self.remove_stored_review_checkout(&row).await;
             return Err(Error::ReviewerNotResumable(session_id));
@@ -1069,6 +1071,7 @@ where
             join_result?;
             sweep_result?;
         } else {
+            self.close_stored_reviewer_session(&row).await;
             self.inner
                 .store
                 .writer()
@@ -1377,6 +1380,61 @@ where
             self.inner.mcp.revoke(grant);
         }
         self.remove_review_checkout(git, checkout).await;
+    }
+
+    async fn close_stored_reviewer_session(&self, row: &crewdeck_types::AgentSession) {
+        if row.role != SessionRole::Reviewer {
+            return;
+        }
+        let state_dir = match controlled_state_path("review", row.id) {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(%error, session_id = %row.id, "stored reviewer close state path was unavailable");
+                return;
+            }
+        };
+        let checkout = row
+            .worktree_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state_dir.clone());
+        let diff = self
+            .inner
+            .config
+            .worktrees_dir
+            .join("reviews")
+            .join(format!("{}.diff", row.id));
+        let start = StartRequest {
+            cwd: state_dir.clone(),
+            state_dir: state_dir.clone(),
+            model: None,
+            mode: None,
+            permissions: Arc::new(ReviewerPermissions::new(
+                MCP_SERVER_NAME,
+                &checkout,
+                &state_dir,
+                &diff,
+            )),
+            credentials: Credentials::default(),
+            mcp_servers: Vec::new(),
+            built_in_tools: BuiltInTools::Enabled,
+            ask_before_reads: true,
+        };
+        match self
+            .inner
+            .runtime
+            .load_session(start, row.acp_session_id.clone())
+            .await
+        {
+            Ok(started) => {
+                if let Err(error) = started.session.close().await {
+                    tracing::warn!(%error, session_id = %row.id, "stored reviewer close failed");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, session_id = %row.id, "stored reviewer reconnect for close failed");
+            }
+        }
     }
 
     async fn remove_stored_review_checkout(&self, row: &crewdeck_types::AgentSession) {
