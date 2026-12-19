@@ -1,7 +1,7 @@
 mod error;
 mod process;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 
@@ -201,17 +201,16 @@ impl Git {
                     files: changed_files,
                 });
             }
-            let incoming = self.incoming_paths(&checkout, &base_before, head).await?;
-            let ignored = self.ignored_existing_paths(&checkout, &incoming).await?;
-            if !ignored.is_empty() {
-                return Err(Error::BaseCheckoutIgnored {
-                    base: worktree.base.clone(),
-                    path: checkout,
-                    files: ignored,
-                });
-            }
-            let merged =
-                process::execute(&checkout, argv!["merge", "--ff-only", head.to_owned()]).await?;
+            let merged = process::execute(
+                &checkout,
+                argv![
+                    "merge",
+                    "--no-overwrite-ignore",
+                    "--ff-only",
+                    head.to_owned()
+                ],
+            )
+            .await?;
             if !merged.status.success() {
                 return Err(Error::BaseCheckoutRefused {
                     base: worktree.base.clone(),
@@ -749,61 +748,6 @@ impl Git {
         self.status(path, "--untracked-files=no").await
     }
 
-    async fn incoming_paths(
-        &self,
-        checkout: &Path,
-        before: &str,
-        head: &str,
-    ) -> Result<Vec<String>> {
-        let output = process::run(
-            checkout,
-            argv![
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                before.to_owned(),
-                head.to_owned(),
-            ],
-        )
-        .await?;
-        Ok(output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|field| !field.is_empty())
-            .map(|field| String::from_utf8_lossy(field).into_owned())
-            .collect())
-    }
-
-    async fn ignored_existing_paths(
-        &self,
-        checkout: &Path,
-        incoming: &[String],
-    ) -> Result<Vec<String>> {
-        if incoming.is_empty() {
-            return Ok(Vec::new());
-        }
-        let output = process::run(
-            checkout,
-            argv![
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-            ],
-        )
-        .await?;
-        let incoming = incoming.iter().map(String::as_str).collect::<HashSet<_>>();
-        Ok(output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|field| !field.is_empty())
-            .map(|field| String::from_utf8_lossy(field).into_owned())
-            .filter(|path| replaces_path(&incoming, path))
-            .collect())
-    }
-
     async fn status(&self, path: &Path, untracked: &str) -> Result<Vec<DirtyFile>> {
         let output = process::run(
             path,
@@ -1145,20 +1089,6 @@ async fn commit_tree(dir: &Path, tree: String, parents: &[&str], message: &str) 
     args.push(message.into());
     args.push(tree.into());
     stdout_line(process::run(dir, args).await?)
-}
-
-fn replaces_path(incoming: &HashSet<&str>, ignored: &str) -> bool {
-    if incoming.contains(ignored) {
-        return true;
-    }
-    let mut path = ignored;
-    while let Some((parent, _)) = path.rsplit_once('/') {
-        if incoming.contains(parent) {
-            return true;
-        }
-        path = parent;
-    }
-    false
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

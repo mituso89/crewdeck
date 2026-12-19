@@ -240,11 +240,9 @@ where
             git.keep(task_id, &inspection.head)
                 .await
                 .map_err(|error| map_git_error(&error))?;
-            if inspection.dirty_files.is_empty() {
-                git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
-                    .await
-                    .map_err(|error| map_git_error(&error))?;
-            }
+            git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
+                .await
+                .map_err(|error| map_git_error(&error))?;
         }
         Ok(())
     }

@@ -1307,9 +1307,9 @@ async fn land_refuses_to_replace_an_ignored_target_file() {
     let error = fixture.git.land(&worktree).await.unwrap_err();
 
     match error {
-        Error::BaseCheckoutIgnored { base, files, .. } => {
+        Error::BaseCheckoutRefused { base, reason, .. } => {
             assert_eq!(base, "main");
-            assert_eq!(files, vec!["generated.txt".to_owned()]);
+            assert!(reason.contains("generated.txt"), "{reason}");
         }
         other => panic!("unexpected error: {other}"),
     }
@@ -1347,15 +1347,46 @@ async fn land_refuses_when_a_directory_typechange_would_remove_an_ignored_file()
     let error = fixture.git.land(&worktree).await.unwrap_err();
 
     match error {
-        Error::BaseCheckoutIgnored { base, files, .. } => {
+        Error::BaseCheckoutRefused { base, reason, .. } => {
             assert_eq!(base, "main");
-            assert_eq!(files, vec!["a/unrelated".to_owned()]);
+            assert!(reason.contains("would lose untracked files"), "{reason}");
         }
         other => panic!("unexpected error: {other}"),
     }
     assert_eq!(fixture.head(), base_before);
     assert_eq!(
         fs::read_to_string(fixture.repo.join("a/unrelated")).unwrap(),
+        "local ignored work\n"
+    );
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
+async fn land_refuses_when_an_ignored_file_blocks_an_incoming_directory() {
+    let fixture = Fixture::new();
+    fixture.commit_file(&fixture.repo, ".gitignore", "a\n", "ignore generated file");
+    let base_before = fixture.head();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(&worktree.path, &argv!["rm", "-q", ".gitignore"]);
+    write_file(&worktree.path, "a/b", "from task\n");
+    fixture.commit_all(&worktree.path, "add a nested generated file");
+    fs::write(fixture.repo.join("a"), "local ignored work\n").unwrap();
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+
+    match error {
+        Error::BaseCheckoutRefused { base, reason, .. } => {
+            assert_eq!(base, "main");
+            assert!(reason.contains("would be overwritten by merge"), "{reason}");
+            assert!(reason.contains("\ta\n"), "{reason}");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    assert_eq!(fixture.head(), base_before);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("a")).unwrap(),
         "local ignored work\n"
     );
     assert!(worktree.path.is_dir());

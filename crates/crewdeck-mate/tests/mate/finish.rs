@@ -779,6 +779,170 @@ async fn land_is_refused_when_the_target_branch_diverged() {
     stop_started(started).await;
 }
 
+#[tokio::test]
+async fn settling_after_a_rebase_replaces_the_open_local_merge_card() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the rebased work is ready"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    std::fs::write(repo.join("base.txt"), "base moved\n").unwrap();
+    git_output(&repo, &["add", "base.txt"]);
+    git_output(&repo, &["commit", "-m", "base moves"]);
+    git_output(&worktree, &["rebase", "main"]);
+    let rebased_head = git_output(&repo, &["rev-parse", &started.branch]);
+    assert_ne!(rebased_head, started.head);
+
+    fixture.post_user("the task was rebased").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id).iter().any(|event| {
+                matches!(
+                    &event.kind,
+                    TaskEventKind::LocalMergeCardPosted { head, .. } if *head == rebased_head
+                )
+            })
+        },
+        "the rebased merge card",
+    )
+    .await;
+
+    let task_events = events(fixture, started.task.id);
+    let merge_cards = task_events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::LocalMergeCardPosted { card_id, head, .. } => Some((*card_id, head)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
+    assert_eq!(merge_cards[0].1, &started.head);
+    assert_eq!(merge_cards[1].1, &rebased_head);
+    let all_cards = cards(fixture, started.task.id);
+    let old = all_cards
+        .iter()
+        .find(|card| card.id == started.card.id)
+        .expect("original merge card");
+    assert!(
+        matches!(
+            &old.shape,
+            CardShape::Decision {
+                expired_at_ms: Some(_),
+                answer: None,
+                ..
+            }
+        ),
+        "{old:?}"
+    );
+    let fresh = all_cards
+        .iter()
+        .find(|card| card.id == merge_cards[1].0)
+        .expect("rebased merge card");
+    assert!(
+        matches!(
+            &fresh.shape,
+            CardShape::Decision {
+                expired_at_ms: None,
+                answer: None,
+                ..
+            }
+        ),
+        "{fresh:?}"
+    );
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            settle_turn(),
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    fixture
+        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    let created = fixture
+        .tasks()
+        .into_iter()
+        .find(|task| task.title == "Add hello.txt")
+        .expect("hello task");
+    let branch = format!("crewdeck/task/{}", created.id);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", &branch]);
+    git_output(&repo, &["merge", "--ff-only", &head]);
+    let session = fixture.sessions(created.id)[0].clone();
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree path"));
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    let scratch = worktree
+        .join("scratch.txt")
+        .to_string_lossy()
+        .replace('\\', "/");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q ' refs/crewdeck/kept/{}$' || exit 0\nprintf 'late\\n' > '{}'\n",
+            created.id, scratch,
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fixture.post_user("finish the hello task").await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("uncommitted changes"), "{text}");
+    assert_eq!(task(&fixture, created.id).state, TaskState::Running);
+    assert!(worktree.is_dir());
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("scratch.txt")).unwrap(),
+        "late\n"
+    );
+    assert!(ref_exists(&repo, &format!("refs/heads/{branch}")));
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(created.id)]),
+        head
+    );
+
+    fixture.stop(mate, crew).await;
+}
+
 fn create_spawn_second_turn() -> Value {
     json!({
         "steps":[
