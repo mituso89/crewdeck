@@ -661,7 +661,14 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
         TaskEventKind::ReviewRequested { session_id, request }
             if *session_id == session.id && request.head == head
     )));
-    assert!(received_prompts(&fixture.log_lines()).contains(&"review this".to_owned()));
+    let prompt = received_prompts(&fixture.log_lines())
+        .into_iter()
+        .find(|prompt| prompt.contains("review this"))
+        .expect("reviewer prompt");
+    assert!(
+        prompt.contains(&format!("The checkout path is `{}`", checkout.display())),
+        "{prompt}"
+    );
     let lines = fixture.log_lines();
     let start = lines
         .iter()
@@ -692,16 +699,37 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
             "Write(**)"
         ])
     );
+    for import in [
+        "agents_standard",
+        "cursor",
+        "windsurf",
+        "claude",
+        "copilot",
+        "codex",
+        "kiro",
+        "opencode",
+        "zed",
+        "cloud",
+    ] {
+        assert_eq!(config["read_config_from"][import], json!(false), "{config}");
+    }
     let new_session = lines
         .iter()
         .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
         .expect("session new");
+    let controlled_cwd = fixture
+        .dir
+        .path()
+        .join("agent-state")
+        .join(session.id.to_string());
     assert_eq!(
         new_session["message"]["params"]["cwd"]
             .as_str()
             .expect("cwd"),
-        checkout.to_string_lossy()
+        controlled_cwd.to_string_lossy()
     );
+    assert!(!controlled_cwd.starts_with(&checkout));
+    assert!(controlled_cwd.is_dir());
 
     supervisor.close(session.id).await.expect("close reviewer");
     assert!(!checkout.exists(), "the review checkout was removed");

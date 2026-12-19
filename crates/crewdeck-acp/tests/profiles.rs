@@ -674,7 +674,16 @@ async fn devin_with_built_in_tools_off_writes_a_config_that_denies_every_built_i
     let startup = start_with_tools(AgentProfile::devin(), BuiltInTools::Disabled).await;
     let config = startup.devin_config.unwrap();
     let denied = denied_rules(&config);
-    for tool in ["read", "write", "edit", "exec", "fetch", "web_search"] {
+    for tool in [
+        "read",
+        "grep",
+        "glob",
+        "write",
+        "edit",
+        "exec",
+        "fetch",
+        "web_search",
+    ] {
         assert!(denied.iter().any(|rule| rule == tool), "{config}");
     }
     assert!(config["permissions"]["ask"].is_null(), "{config}");

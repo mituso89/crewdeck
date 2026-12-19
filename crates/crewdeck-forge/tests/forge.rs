@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use crewdeck_forge::{CheckState, Error, Forge, MergeCardOutcome, MergeOutcome, PullRequestState};
 use crewdeck_git::Git;
-use crewdeck_store::Store;
+use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardShape, ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole,
-    Task, TaskEventKind, TaskState,
+    AgentKind, AgentSessionId, CardShape, CareLevel, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, Task, TaskEventKind, TaskState,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -103,6 +103,10 @@ impl Fixture {
             .await
             .unwrap();
         writer
+            .set_project_care(project.id, CareLevel::Quick)
+            .await
+            .unwrap();
+        writer
             .create_task(project.id, "Fix the bug", "task brief")
             .await
             .unwrap()
@@ -124,6 +128,43 @@ impl Fixture {
         let (task, _, head) = self.task_with_worktree().await;
         let pr = self.forge.open_pr(task.id).await.unwrap();
         (task, head, pr)
+    }
+
+    async fn record_review(&self, task: &Task, head: &str, same_model: bool) {
+        let writer = self.store.writer();
+        let reviewer_model = if same_model { "swe" } else { "opus" };
+        let session_id = AgentSessionId::new();
+        let reviewer = writer
+            .record_review_session(
+                NewAgentSession {
+                    id: session_id,
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: reviewer_model.to_owned(),
+                    mode: None,
+                    acp_session_id: format!("review-{session_id}"),
+                    worktree_path: None,
+                    role: SessionRole::Reviewer,
+                },
+                ReviewRequest {
+                    head: head.to_owned(),
+                    base: "main".to_owned(),
+                    builder_model: "swe".to_owned(),
+                    reviewer_model: reviewer_model.to_owned(),
+                    same_model,
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .record_review(
+                reviewer.id,
+                ReviewVerdict::LooksGood,
+                "the change looks good".to_owned(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
     }
 
     fn state(&self) -> Value {
@@ -518,6 +559,123 @@ async fn merge_card_is_posted_with_link_checks_and_recommended_merge_button() {
 
     let again = fixture.forge.merge_card(task.id).await.unwrap();
     assert!(matches!(again, MergeCardOutcome::Existing(existing) if existing.id == card.id));
+}
+
+#[tokio::test]
+async fn a_default_care_merge_card_is_not_posted_without_a_review_at_that_head() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(task.project_id, CareLevel::Default)
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+
+    assert!(matches!(outcome, MergeCardOutcome::NotReady(_)));
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. })),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_default_care_merge_card_is_posted_with_a_visible_same_model_review_summary() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(task.project_id, CareLevel::Default)
+        .await
+        .unwrap();
+    fixture.record_review(&task, &head, true).await;
+
+    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+
+    let MergeCardOutcome::Posted(card) = outcome else {
+        panic!("expected a reviewed merge card, got {outcome:?}");
+    };
+    assert!(
+        card.body_html
+            .starts_with("<p>Review: looks good · swe · head "),
+        "{}",
+        card.body_html
+    );
+    assert!(
+        card.body_html.contains("(same model as the builder)</p>"),
+        "{}",
+        card.body_html
+    );
+}
+
+#[tokio::test]
+async fn a_commit_after_review_refuses_merge_and_posts_no_card_for_the_unreviewed_head() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(task.project_id, CareLevel::Default)
+        .await
+        .unwrap();
+    fixture.record_review(&task, &head, false).await;
+    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
+        panic!("reviewed merge card was not posted");
+    };
+    let moved_head = "f".repeat(40);
+    let moved_for_fake = moved_head.clone();
+    fixture.update_fake_pr(|pr| {
+        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
+    });
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
+
+    let MergeOutcome::HeadMoved {
+        expected_head,
+        actual_head,
+        fresh_card,
+    } = outcome
+    else {
+        panic!("expected head-moved refusal, got {outcome:?}");
+    };
+    assert_eq!(expected_head, head);
+    assert_eq!(actual_head, moved_head);
+    assert_eq!(fresh_card, None);
+    assert!(fixture.gh_commands_named("merge").is_empty());
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    let refusal = events.iter().find_map(|event| {
+        let TaskEventKind::PullRequestMergeRefused {
+            card_id, reason, ..
+        } = &event.kind
+        else {
+            return None;
+        };
+        (*card_id == card.id).then_some(reason)
+    });
+    assert!(
+        refusal.is_some_and(|reason| reason.contains("a new review is needed")),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. }))
+            .count(),
+        1,
+        "{events:?}"
+    );
 }
 
 #[tokio::test]
@@ -1807,7 +1965,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
         .store
         .writer()
         .record_review_session(
-            crewdeck_store::NewAgentSession {
+            NewAgentSession {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,

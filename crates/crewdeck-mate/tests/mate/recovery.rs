@@ -198,7 +198,16 @@ async fn the_first_mate_session_turns_off_every_built_in_tool() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for tool in ["read", "write", "edit", "exec", "fetch", "web_search"] {
+    for tool in [
+        "read",
+        "grep",
+        "glob",
+        "write",
+        "edit",
+        "exec",
+        "fetch",
+        "web_search",
+    ] {
         assert!(denied.contains(&tool), "{config}");
     }
     assert!(config["permissions"]["ask"].is_null(), "{config}");

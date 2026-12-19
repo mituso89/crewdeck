@@ -18,17 +18,22 @@ pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when
 pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
     checkout: PathBuf,
+    workspace: PathBuf,
 }
 
 impl ReviewerPermissions {
-    pub(crate) fn new(own_server: &str, checkout: &Path) -> Self {
+    pub(crate) fn new(own_server: &str, checkout: &Path, workspace: &Path) -> Self {
         let report_status_rule = format!("mcp__{own_server}__report_status");
         let checkout = checkout
             .canonicalize()
             .unwrap_or_else(|_| checkout.to_path_buf());
+        let workspace = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.to_path_buf());
         Self {
             report_status_rule,
             checkout,
+            workspace,
         }
     }
 
@@ -55,7 +60,9 @@ impl ReviewerPermissions {
                 ToolKind::Read => {
                     !call.locations.is_empty() && self.locations_confined(&call.locations)
                 }
-                ToolKind::Search => self.locations_confined(&call.locations),
+                ToolKind::Search => {
+                    !call.locations.is_empty() && self.locations_confined(&call.locations)
+                }
                 _ => false,
             });
         if own_tool || read_tool {
@@ -68,7 +75,7 @@ impl ReviewerPermissions {
     fn locations_confined(&self, locations: &[PathBuf]) -> bool {
         locations
             .iter()
-            .all(|location| confined_path(&self.checkout, location))
+            .all(|location| confined_path(&self.workspace, &self.checkout, location))
     }
 }
 
@@ -82,11 +89,11 @@ impl PermissionHandler for ReviewerPermissions {
     }
 }
 
-fn confined_path(checkout: &Path, path: &Path) -> bool {
+fn confined_path(workspace: &Path, checkout: &Path, path: &Path) -> bool {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        checkout.join(path)
+        workspace.join(path)
     };
     if let Ok(candidate) = candidate.canonicalize() {
         return candidate.starts_with(checkout);
@@ -411,7 +418,7 @@ mod reviewer_tests {
     }
 
     fn reviewer(root: &Path) -> ReviewerPermissions {
-        ReviewerPermissions::new("crewdeck", root)
+        ReviewerPermissions::new("crewdeck", root, root)
     }
 
     fn request(kind: ToolKind, command: Option<&str>) -> PermissionRequest {
@@ -469,7 +476,8 @@ mod reviewer_tests {
         );
         assert_eq!(
             decision(&permissions, ToolKind::Search, None).await,
-            PermissionDecision::AllowOnce
+            PermissionDecision::RejectOnce,
+            "a search without a location cannot be proven confined"
         );
     }
 
@@ -514,6 +522,28 @@ mod reviewer_tests {
                 "{tool}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn relative_reads_resolve_against_the_controlled_workspace_not_the_checkout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let checkout = temp.path().join("checkout");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&checkout).expect("checkout");
+        std::fs::create_dir(&workspace).expect("workspace");
+        std::fs::write(checkout.join("file.rs"), "fn main() {}\n").expect("inside file");
+        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace);
+
+        let relative = locate(request(ToolKind::Read, None), PathBuf::from("file.rs"));
+        assert_eq!(
+            permissions.decide(relative).await,
+            PermissionDecision::RejectOnce
+        );
+        let absolute = locate(request(ToolKind::Read, None), checkout.join("file.rs"));
+        assert_eq!(
+            permissions.decide(absolute).await,
+            PermissionDecision::AllowOnce
+        );
     }
 
     #[tokio::test]

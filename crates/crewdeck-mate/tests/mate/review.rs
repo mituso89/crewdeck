@@ -311,26 +311,37 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         .position(|arg| arg == "--model")
         .expect("model position");
     assert_eq!(reviewer_start[position + 1], "opus");
+    let reviewer_session_id = reviewer.id.to_string();
     let reviewer_new = crew_lines
         .iter()
         .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
         .find(|line| {
             line["message"]["params"]["cwd"]
                 .as_str()
-                .is_some_and(|cwd| cwd.contains("/reviews/"))
+                .is_some_and(|cwd| cwd.ends_with(&reviewer_session_id))
         })
         .expect("reviewer session new");
-    let checkout = reviewer_new["message"]["params"]["cwd"]
+    let controlled_cwd = reviewer_new["message"]["params"]["cwd"]
         .as_str()
         .expect("reviewer cwd");
-    assert!(checkout.contains("/reviews/"));
-    assert!(!std::path::Path::new(checkout).exists());
+    let checkout = reviewer.worktree_path.as_deref().expect("review checkout");
+    let checkout_path = std::path::Path::new(checkout);
+    assert!(!std::path::Path::new(controlled_cwd).starts_with(checkout_path));
+    assert_eq!(
+        checkout_path.parent().and_then(|parent| parent.file_name()),
+        Some(std::ffi::OsStr::new("reviews"))
+    );
+    assert!(!checkout_path.exists());
     let reviewer_prompt = received_prompts(&crew_lines)
         .into_iter()
         .find(|prompt| prompt.contains("You are a review crewmate"))
         .expect("reviewer prompt");
     assert!(
         reviewer_prompt.contains("Shell commands are refused."),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains(&format!("The checkout path is `{checkout}`")),
         "{reviewer_prompt}"
     );
     assert!(reviewer_prompt.contains("## Commits"), "{reviewer_prompt}");

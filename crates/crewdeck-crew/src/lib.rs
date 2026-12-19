@@ -366,6 +366,10 @@ where
             .create_review_checkout(&session_id.to_string(), &request.head)
             .await
             .map_err(|source| Error::Worktree { task_id, source })?;
+        if let Err(error) = tokio::fs::create_dir_all(self.reviewer_state_dir(session_id)).await {
+            self.remove_review_checkout(&git, &checkout).await;
+            return Err(error.into());
+        }
         let grant = match self
             .inner
             .mcp
@@ -378,6 +382,10 @@ where
                 return Err(error.into());
             }
         };
+        let prompt = format!(
+            "{prompt}\n\nThe checkout path is `{}`. Read files with absolute paths inside that folder.",
+            checkout.display()
+        );
         let start = self.reviewer_start_request(
             session_id,
             &checkout,
@@ -1057,16 +1065,21 @@ where
     fn reviewer_start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: &Path,
+        checkout: &Path,
         model: String,
         grant: &SessionGrant,
     ) -> StartRequest {
+        let state_dir = self.reviewer_state_dir(session_id);
         StartRequest {
-            cwd: cwd.to_path_buf(),
-            state_dir: self.inner.config.state_dir.join(session_id.to_string()),
+            cwd: state_dir.clone(),
+            state_dir: state_dir.clone(),
             model: Some(model),
             mode: None,
-            permissions: Arc::new(ReviewerPermissions::new(MCP_SERVER_NAME, cwd)),
+            permissions: Arc::new(ReviewerPermissions::new(
+                MCP_SERVER_NAME,
+                checkout,
+                &state_dir,
+            )),
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
@@ -1076,6 +1089,10 @@ where
             built_in_tools: BuiltInTools::Enabled,
             ask_before_reads: true,
         }
+    }
+
+    fn reviewer_state_dir(&self, session_id: AgentSessionId) -> PathBuf {
+        self.inner.config.state_dir.join(session_id.to_string())
     }
 
     async fn remove_stored_review_checkout(&self, row: &crewdeck_types::AgentSession) {
