@@ -664,12 +664,15 @@ async fn task(
         let project = reader
             .project(task.project_id)
             .map_err(|error| error.to_string())?;
+        let sessions = reader
+            .sessions(task_id)
+            .map_err(|error| error.to_string())?;
         let events = reader.events(task_id).map_err(|error| error.to_string())?;
-        Ok((task, project, events))
+        Ok((task, project, sessions, events))
     })
     .await
     .map_err(|error| error.to_string())??;
-    let (task, project, events) = detail;
+    let (task, project, sessions, events) = detail;
     let review = latest_review(&events).map(|(_, review)| review.clone());
     let review_seq = events.iter().rev().find_map(|event| match event.kind {
         TaskEventKind::Reviewed { .. } => Some(event.seq),
@@ -680,7 +683,15 @@ async fn task(
         _ => None,
     });
     let pending_request = if request_seq.is_some_and(|seq| Some(seq) > review_seq) {
-        latest_review_request(&events).map(|(_, request)| request.clone())
+        latest_review_request(&events).and_then(|(session_id, request)| {
+            sessions
+                .iter()
+                .any(|session| {
+                    session.id == session_id
+                        && session.state == crewdeck_types::SessionState::Active
+                })
+                .then(|| request.clone())
+        })
     } else {
         None
     };

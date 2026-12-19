@@ -10,7 +10,7 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
+    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, SessionRole,
 };
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -22,6 +22,7 @@ const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
 
 pub(crate) struct LiveSession<S> {
     pub(crate) session: S,
+    pub(crate) role: SessionRole,
     pub(crate) grant: GrantId,
     pub(crate) control: mpsc::UnboundedSender<()>,
     pub(crate) stop: Arc<AtomicBool>,

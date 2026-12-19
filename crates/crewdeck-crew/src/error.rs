@@ -58,6 +58,10 @@ pub enum Error {
     },
     #[error("review session {0} cannot be resumed")]
     ReviewerNotResumable(AgentSessionId),
+    #[error("session {session_id}: the agent did not report its resolved model")]
+    AgentModelUnknown { session_id: AgentSessionId },
+    #[error("review session {session_id} did not start before the review time limit")]
+    ReviewStartupTimeout { session_id: AgentSessionId },
     #[error(
         "review could not run: no different model available because the reviewer model is the builder model {model}"
     )]

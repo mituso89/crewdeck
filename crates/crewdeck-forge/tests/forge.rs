@@ -132,6 +132,19 @@ impl Fixture {
 
     async fn record_review(&self, task: &Task, head: &str) {
         let writer = self.store.writer();
+        writer
+            .record_session(NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "swe".to_owned(),
+                mode: None,
+                acp_session_id: format!("builder-{}", AgentSessionId::new()),
+                worktree_path: None,
+                role: SessionRole::Builder,
+            })
+            .await
+            .unwrap();
         let session_id = AgentSessionId::new();
         let reviewer = writer
             .record_review_session(
@@ -1929,6 +1942,21 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
         .transition_task(task.id, TaskState::Running, None)
         .await
         .unwrap();
+    fixture
+        .store
+        .writer()
+        .record_session(NewAgentSession {
+            id: AgentSessionId::new(),
+            task_id: task.id,
+            agent: AgentKind::Devin,
+            model: "swe-2-1-medium".to_owned(),
+            mode: None,
+            acp_session_id: "builder-acp".to_owned(),
+            worktree_path: None,
+            role: SessionRole::Builder,
+        })
+        .await
+        .unwrap();
     let reviewer = fixture
         .store
         .writer()
@@ -1937,7 +1965,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "opus".to_owned(),
+                model: "opus<review>".to_owned(),
                 mode: None,
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: None,

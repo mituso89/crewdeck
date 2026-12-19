@@ -431,6 +431,22 @@ fn task_prints_the_latest_review_and_json_detail() {
                 .transition_task(task.id, crewdeck_types::TaskState::Running, None),
         )
         .expect("run task");
+    runtime
+        .block_on(
+            store
+                .writer()
+                .record_session(crewdeck_store::NewAgentSession {
+                    id: crewdeck_types::AgentSessionId::new(),
+                    task_id: task.id,
+                    agent: crewdeck_types::AgentKind::Devin,
+                    model: "swe-2-1-medium".to_owned(),
+                    mode: None,
+                    acp_session_id: "builder-acp".to_owned(),
+                    worktree_path: None,
+                    role: crewdeck_types::SessionRole::Builder,
+                }),
+        )
+        .expect("builder");
     let reviewer = runtime
         .block_on(store.writer().record_review_session(
             crewdeck_store::NewAgentSession {
@@ -493,7 +509,7 @@ fn task_prints_the_latest_review_and_json_detail() {
             Some("test close".to_owned()),
         ))
         .expect("close first reviewer");
-    runtime
+    let pending_reviewer = runtime
         .block_on(store.writer().record_review_session(
             crewdeck_store::NewAgentSession {
                 id: crewdeck_types::AgentSessionId::new(),
@@ -538,6 +554,29 @@ fn task_prints_the_latest_review_and_json_detail() {
         pending_json["reviewRequest"]["head"],
         "fedcba9876543210fedcba9876543210fedcba98"
     );
+
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).expect("reopen store");
+    runtime
+        .block_on(store.writer().set_session_state(
+            pending_reviewer.id,
+            crewdeck_types::SessionState::Closed,
+            Some("review stopped".to_owned()),
+        ))
+        .expect("close pending reviewer");
+    runtime.block_on(store.close());
+
+    let closed = run_cli(&data, &["task", &task.id.to_string()]);
+    assert!(closed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&closed.stdout).contains("review: requested"),
+        "{}",
+        String::from_utf8_lossy(&closed.stdout)
+    );
+    let closed_json_output = run_cli(&data, &["task", &task.id.to_string(), "--json"]);
+    assert!(closed_json_output.status.success());
+    let closed_json: serde_json::Value =
+        serde_json::from_slice(&closed_json_output.stdout).expect("closed task json");
+    assert_eq!(closed_json["reviewRequest"], serde_json::Value::Null);
 
     let unknown = run_cli(&data, &["task", "00000000-0000-0000-0000-000000000000"]);
     assert_eq!(unknown.status.code(), Some(1));

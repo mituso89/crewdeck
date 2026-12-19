@@ -20,7 +20,8 @@ pub use ipc::{
 };
 pub use project::{CareLevel, Project};
 pub use review::{
-    Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_request,
+    Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, latest_review,
+    latest_review_request, verified_review_at,
 };
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState};
 pub use settings::{

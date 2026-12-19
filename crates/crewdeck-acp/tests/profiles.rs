@@ -271,6 +271,23 @@ async fn devin_reports_the_session_model_when_the_launch_model_is_an_alias() {
 }
 
 #[tokio::test]
+async fn devin_does_not_report_a_launch_alias_as_the_session_model() {
+    let startup = startup_with(
+        AgentProfile::devin(),
+        Some("swe-2"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+
+    assert_eq!(startup.model, None);
+    let argv = startup.lines[0]["argv"].as_array().unwrap();
+    let position = argv.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(argv[position + 1], "swe-2");
+}
+
+#[tokio::test]
 async fn devin_session_load_sends_no_model_config_option() {
     let lines = startup_log(AgentProfile::devin(), None, None, Some("old-devin")).await;
     assert!(method_messages(&lines, "session/set_config_option").is_empty());

@@ -592,12 +592,13 @@ impl Forge {
     async fn review_line_at(&self, task_id: TaskId, head: &str) -> Result<Option<String>> {
         let head = head.to_owned();
         self.read_store(move |reader| {
-            Ok(reader.events(task_id)?.iter().rev().find_map(|event| {
-                let TaskEventKind::Reviewed { review, .. } = &event.kind else {
-                    return None;
-                };
-                (review.head == head).then(|| review.summary_line())
-            }))
+            let events = reader.events(task_id)?;
+            let sessions = reader.sessions(task_id)?;
+            let model_identities = reader.session_model_identities(task_id)?;
+            Ok(
+                crewdeck_types::verified_review_at(&events, &sessions, &model_identities, &head)
+                    .map(|(_, review)| review.summary_line()),
+            )
         })
         .await
     }

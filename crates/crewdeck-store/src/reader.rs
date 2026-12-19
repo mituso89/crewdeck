@@ -93,6 +93,13 @@ impl Reader {
         queries::sessions(&self.conn, task_id)
     }
 
+    pub fn session_model_identities(
+        &self,
+        task_id: TaskId,
+    ) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+        queries::session_model_identities(&self.conn, task_id)
+    }
+
     pub fn open_sessions(&self) -> Result<Vec<AgentSession>> {
         queries::open_sessions(&self.conn)
     }

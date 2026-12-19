@@ -225,6 +225,12 @@ async fn main() -> FakeResult<()> {
             }
             "session/new" => {
                 remember_session_request(&shared, &message).await;
+                if let Some(ms) = script
+                    .pointer("/sessionNew/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
                 if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
                         Some(error) => error_message(id, error),

@@ -1,6 +1,6 @@
 use crate::support::{
-    TEST_START_MS, base_script, immediate_turn, json_args, mcp_client, mcp_key, methods,
-    next_event, received_prompts, spawn_and_wait, wait_for_turn,
+    TEST_START_MS, base_script, immediate_turn, json_args, last_agent_pid, mcp_client, mcp_key,
+    methods, next_event, received_prompts, spawn_and_wait, wait_for_process_exit, wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
@@ -77,6 +77,38 @@ async fn spawn_creates_the_worktree_and_records_an_active_session() {
         TEST_START_MS + 1_000
     );
     wait_for_turn(&mut events, session.id).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_refuses_an_agent_that_does_not_report_a_session_model() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script
+        .as_object_mut()
+        .expect("script object")
+        .remove("configOptions");
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+
+    let error = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect_err("unknown model refusal");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::AgentModelUnknown { .. }),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .is_empty()
+    );
     fixture.stop(supervisor).await;
 }
 
@@ -591,6 +623,27 @@ fn aliased_model_script() -> serde_json::Value {
     script
 }
 
+async fn record_builder(fixture: &crate::support::Fixture) {
+    fixture
+        .store
+        .writer()
+        .record_session(
+            crewdeck_store::NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: fixture.task.id,
+                agent: crewdeck_types::AgentKind::Devin,
+                model: "swe-2-1-medium".to_owned(),
+                mode: None,
+                acp_session_id: format!("builder-{}", AgentSessionId::new()),
+                worktree_path: None,
+                role: SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        )
+        .await
+        .expect("builder session");
+}
+
 fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
     let session_id = AgentSessionId::new();
     let reviews = fixture.dir.path().join("worktrees").join("reviews");
@@ -624,6 +677,7 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
         .transition_task(fixture.task.id, TaskState::Running, None)
         .await
         .expect("run task");
+    record_builder(&fixture).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
 
@@ -892,6 +946,152 @@ async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_refuse
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_reviewer_refuses_an_agent_that_does_not_report_a_session_model() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script
+        .as_object_mut()
+        .expect("script object")
+        .remove("configOptions");
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let spawn = review_spawn(&fixture, head);
+    let reviewer_session_id = spawn.session_id;
+
+    let error = supervisor
+        .spawn_reviewer(spawn)
+        .await
+        .expect_err("unknown reviewer model refusal");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::AgentModelUnknown { session_id } if session_id == reviewer_session_id),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .iter()
+            .all(|session| session.role != SessionRole::Reviewer)
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .events(fixture.task.id)
+            .expect("events")
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionNew"]["sleepMs"] = json!(10_000);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let spawn = review_spawn(&fixture, head);
+    let reviewer_session_id = spawn.session_id;
+    let spawning = supervisor.clone();
+    let started = tokio::spawn(async move { spawning.spawn_reviewer(spawn).await });
+    let lines = fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/new".to_owned()))
+        .await;
+    let pid = last_agent_pid(&lines);
+
+    fixture
+        .clock
+        .advance_to(TEST_START_MS + 30 * 60 * 1_000 + 1);
+    let error = started
+        .await
+        .expect("startup task")
+        .expect_err("startup timeout");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::ReviewStartupTimeout { session_id } if session_id == reviewer_session_id),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .iter()
+            .all(|session| session.role != SessionRole::Reviewer)
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .events(fixture.task.id)
+            .expect("events")
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    assert!(!reviews.join(reviewer_session_id.to_string()).exists());
+    assert!(!reviews.join(format!("{reviewer_session_id}.diff")).exists());
+    wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_closes_a_live_review_session() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let pid = last_agent_pid(&fixture.log_lines());
+
+    supervisor.shutdown().await;
+
+    assert!(methods(&fixture.log_lines()).contains(&"session/close".to_owned()));
+    wait_for_process_exit(pid).await;
+    fixture.store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_checkout() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let repo = fixture.dir.path().join("repo");
@@ -902,6 +1102,7 @@ async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_ch
         .transition_task(fixture.task.id, TaskState::Running, None)
         .await
         .expect("run task");
+    record_builder(&fixture).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
@@ -947,6 +1148,7 @@ async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
         .transition_task(fixture.task.id, TaskState::Running, None)
         .await
         .expect("run task");
+    record_builder(&fixture).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor

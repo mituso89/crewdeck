@@ -360,6 +360,28 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
     collect(conn, &sql, [task_id.to_string()], session_row)
 }
 
+pub fn session_model_identities(
+    conn: &Connection,
+    task_id: TaskId,
+) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+    let mut statement = conn.prepare(
+        "SELECT id, resolved_model FROM agent_sessions WHERE task_id = ?1 AND resolved_model IS NOT NULL",
+    )?;
+    let rows = statement.query_map([task_id.to_string()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut identities = std::collections::HashMap::new();
+    for row in rows {
+        let (id, model) = row?;
+        identities.insert(
+            id.parse::<AgentSessionId>()
+                .map_err(|error| Error::Corrupt(format!("session id {id}: {error}")))?,
+            model,
+        );
+    }
+    Ok(identities)
+}
+
 pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {
     let sql = format!(
         "SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE state != 'closed' ORDER BY created_at_ms, id"
@@ -407,19 +429,6 @@ pub fn unacknowledged_inbox_messages(
          ORDER BY seq"
     );
     collect(conn, &sql, params![kind, session_id], inbox_message_row)
-}
-
-pub fn has_acknowledged_inbox_message(
-    conn: &Connection,
-    recipient: &InboxRecipient,
-) -> Result<bool> {
-    let (kind, session_id) = recipient_parts(recipient);
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM inbox_messages
-         WHERE acknowledged_at_ms IS NOT NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2)",
-        params![kind, session_id],
-        |row| row.get::<_, bool>(0),
-    )?)
 }
 
 pub fn insert_first_mate_action(

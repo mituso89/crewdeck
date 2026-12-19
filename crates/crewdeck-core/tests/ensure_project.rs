@@ -80,6 +80,20 @@ async fn first_mate_startup_marks_an_open_review_session_dead_before_starting() 
         .create_task(project.id, "work", "brief")
         .await
         .unwrap();
+    store
+        .writer()
+        .record_session(NewAgentSession {
+            id: AgentSessionId::new(),
+            task_id: task.id,
+            agent: crewdeck_types::AgentKind::Devin,
+            model: "swe-2-1-medium".to_owned(),
+            mode: None,
+            acp_session_id: "builder-acp".to_owned(),
+            worktree_path: None,
+            role: SessionRole::Builder,
+        })
+        .await
+        .unwrap();
     let session_id = AgentSessionId::new();
     store
         .writer()

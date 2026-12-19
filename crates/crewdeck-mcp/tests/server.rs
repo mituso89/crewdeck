@@ -68,7 +68,7 @@ impl Rig {
                     id: AgentSessionId::new(),
                     task_id,
                     agent: AgentKind::Devin,
-                    model: "model".to_owned(),
+                    model: "swe-2-1-medium".to_owned(),
                     mode: None,
                     acp_session_id: format!("acp-{}", AgentSessionId::new()),
                     worktree_path: None,
@@ -82,6 +82,17 @@ impl Rig {
     }
 
     async fn reviewer(&self, task_id: TaskId, acp: &str) -> AgentSessionId {
+        let has_builder = self
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(task_id)
+            .expect("sessions")
+            .iter()
+            .any(|session| session.role == SessionRole::Builder);
+        if !has_builder {
+            self.session(task_id).await;
+        }
         self.store
             .writer()
             .record_review_session(

@@ -222,7 +222,6 @@ where
             .mcp
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
-        let model = request.model.clone();
         let mode = request.mode.clone();
         let start = self.start_request(
             session_id,
@@ -238,7 +237,13 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
-        let model = started.model.clone().unwrap_or(model);
+        let Some(model) = started.model.clone() else {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after unknown model refusal failed");
+            }
+            self.inner.mcp.revoke(grant.id);
+            return Err(Error::AgentModelUnknown { session_id });
+        };
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -284,6 +289,7 @@ where
             reservation,
             started,
             &grant,
+            SessionRole::Builder,
             Refusal::MarkDead(
                 "the crew supervisor shut down before the session started".to_owned(),
             ),
@@ -359,6 +365,9 @@ where
                 crewdeck_store::Error::Invalid("prompt must not be empty".to_owned()).into(),
             );
         }
+        let clock = self.inner.store.clock();
+        let review_limit = i64::try_from(REVIEW_TIME_LIMIT.as_millis()).unwrap_or(i64::MAX);
+        let review_deadline = clock.now_ms().saturating_add(review_limit);
         let (task, project) = self.task_and_project(task_id).await?;
         if is_finished(task.state) {
             return Err(Error::TaskFinished {
@@ -433,18 +442,29 @@ where
             request.reviewer_model.clone(),
             &grant,
         );
-        let started = match self.inner.runtime.new_session(start).await {
-            Ok(started) => started,
-            Err(source) => {
+        let started = tokio::select! {
+            started = self.inner.runtime.new_session(start) => match started {
+                Ok(started) => started,
+                Err(source) => {
+                    self.inner.mcp.revoke(grant.id);
+                    self.remove_review_checkout(&git, &checkout).await;
+                    return Err(Error::Agent { session_id, source });
+                }
+            },
+            () = clock.sleep_until(review_deadline) => {
                 self.inner.mcp.revoke(grant.id);
                 self.remove_review_checkout(&git, &checkout).await;
-                return Err(Error::Agent { session_id, source });
+                return Err(Error::ReviewStartupTimeout { session_id });
             }
         };
-        let reviewer_model = started
-            .model
-            .clone()
-            .unwrap_or_else(|| request.reviewer_model.clone());
+        let Some(reviewer_model) = started.model.clone() else {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after unknown model refusal failed");
+            }
+            self.inner.mcp.revoke(grant.id);
+            self.remove_review_checkout(&git, &checkout).await;
+            return Err(Error::AgentModelUnknown { session_id });
+        };
         if reviewer_model == request.builder_model {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
@@ -517,6 +537,7 @@ where
                 reservation,
                 started,
                 &grant,
+                SessionRole::Reviewer,
                 Refusal::MarkDead(
                     "the crew supervisor shut down before the review session started".to_owned(),
                 ),
@@ -526,7 +547,7 @@ where
             self.remove_review_checkout(&git, &checkout).await;
             return Err(error);
         }
-        self.start_review_timeout(session_id, timeout_session);
+        self.start_review_timeout(session_id, timeout_session, review_deadline);
         Ok(row)
     }
 
@@ -588,10 +609,8 @@ where
         Ok(true)
     }
 
-    fn start_review_timeout(&self, session_id: AgentSessionId, session: R::Session) {
+    fn start_review_timeout(&self, session_id: AgentSessionId, session: R::Session, deadline: i64) {
         let clock = self.inner.store.clock();
-        let limit = i64::try_from(REVIEW_TIME_LIMIT.as_millis()).unwrap_or(i64::MAX);
-        let deadline = clock.now_ms().saturating_add(limit);
         let inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             tokio::select! {
@@ -901,8 +920,14 @@ where
         {
             tracing::warn!(%error, session_id = %session_id, "session resume event could not be recorded");
         }
-        self.start_driver(reservation, started, &grant, Refusal::Detach)
-            .await?;
+        self.start_driver(
+            reservation,
+            started,
+            &grant,
+            SessionRole::Builder,
+            Refusal::Detach,
+        )
+        .await?;
         driver::emit(&self.inner.events, CrewEvent::SessionResumed { session_id });
         Ok(result)
     }
@@ -972,7 +997,7 @@ where
             changed.as_mut().enable();
             let drained = driver::drain_for_shutdown(&self.inner.live);
             for (session_id, live) in drained.live {
-                self.detach_live(session_id, live).await;
+                self.finish_live(session_id, live).await;
             }
             if !drained.starting {
                 return;
@@ -984,12 +1009,19 @@ where
         }
     }
 
-    async fn detach_live(&self, session_id: AgentSessionId, live: LiveSession<R::Session>) {
+    async fn finish_live(&self, session_id: AgentSessionId, live: LiveSession<R::Session>) {
         if live.control.send(()).is_err() {
             tracing::warn!(session_id = %session_id, "session driver was already stopped");
         }
-        if let Err(error) = live.session.detach().await {
-            tracing::warn!(%error, session_id = %session_id, "session detach failed");
+        let reviewer = live.role == SessionRole::Reviewer;
+        let result = if reviewer {
+            live.session.close().await
+        } else {
+            live.session.detach().await
+        };
+        if let Err(error) = result {
+            let operation = if reviewer { "close" } else { "detach" };
+            tracing::warn!(%error, session_id = %session_id, operation, "session shutdown finish failed");
         }
         self.inner.mcp.revoke(live.grant);
         if let Err(error) = live.driver.await {
@@ -1233,6 +1265,7 @@ where
         reservation: Reservation<R::Session>,
         started: crewdeck_acp::Started<R::Session>,
         grant: &SessionGrant,
+        role: SessionRole,
         refusal: Refusal,
     ) -> Result<()> {
         let session_id = reservation.session_id();
@@ -1258,6 +1291,7 @@ where
         let driver = tokio::spawn(driver::run_driver(parts));
         let live = LiveSession {
             session,
+            role,
             grant: grant.id,
             control: control_tx,
             stop,
@@ -1266,7 +1300,7 @@ where
         if let Err(refused) = reservation.fill(live) {
             drop(start_tx);
             refused.session.stop.store(true, Ordering::SeqCst);
-            self.detach_live(session_id, refused.session).await;
+            self.finish_live(session_id, refused.session).await;
             if let Refusal::MarkDead(reason) = refusal {
                 self.mark_dead(session_id, reason, PERMISSION_ENDED_AT_STOP)
                     .await;

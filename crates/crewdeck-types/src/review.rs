@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSessionId, TaskEvent, TaskEventKind};
+use crate::{AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +72,50 @@ pub fn latest_review(events: &[TaskEvent]) -> Option<(AgentSessionId, &Review)> 
     })
 }
 
+pub fn builder_model_identity<'a>(
+    sessions: &[AgentSession],
+    model_identities: &'a HashMap<AgentSessionId, String>,
+) -> Option<&'a String> {
+    let builder = sessions
+        .iter()
+        .rev()
+        .find(|session| {
+            session.role == SessionRole::Builder
+                && matches!(session.state, SessionState::Active | SessionState::Dead)
+        })
+        .or_else(|| {
+            sessions
+                .iter()
+                .rev()
+                .find(|session| session.role == SessionRole::Builder)
+        })?;
+    model_identities.get(&builder.id)
+}
+
+pub fn verified_review_at<'a>(
+    events: &'a [TaskEvent],
+    sessions: &[AgentSession],
+    model_identities: &HashMap<AgentSessionId, String>,
+    head: &str,
+) -> Option<(AgentSessionId, &'a Review)> {
+    let (reviewer_id, review) = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::Reviewed { session_id, review } if review.head == head => {
+            Some((*session_id, review))
+        }
+        _ => None,
+    })?;
+    let reviewer = sessions.iter().find(|session| session.id == reviewer_id)?;
+    if reviewer.role != SessionRole::Reviewer {
+        return None;
+    }
+    let reviewer_model = model_identities.get(&reviewer_id)?;
+    if reviewer_model != &review.reviewer_model {
+        return None;
+    }
+    let builder_model = builder_model_identity(sessions, model_identities)?;
+    (reviewer_model != builder_model).then_some((reviewer_id, review))
+}
+
 pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &ReviewRequest)> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::ReviewRequested {
@@ -84,8 +130,12 @@ pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &R
 mod tests {
     use super::{
         Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_request,
+        verified_review_at,
     };
-    use crate::{AgentSessionId, TaskEvent, TaskEventKind, TaskId};
+    use crate::{
+        AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent,
+        TaskEventKind, TaskId,
+    };
 
     fn event(seq: i64, kind: TaskEventKind) -> TaskEvent {
         TaskEvent {
@@ -132,6 +182,61 @@ mod tests {
         assert_eq!(
             two.summary_line(),
             "Review: needs changes (2 findings) · opus · head 1234567890ab"
+        );
+    }
+
+    fn session(task_id: TaskId, role: SessionRole) -> AgentSession {
+        AgentSession {
+            id: AgentSessionId::new(),
+            task_id,
+            agent: AgentKind::Devin,
+            model: "model".to_owned(),
+            mode: None,
+            acp_session_id: "acp".to_owned(),
+            worktree_path: None,
+            state: SessionState::Active,
+            role,
+            created_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn verified_review_requires_resolved_different_builder_and_reviewer_models() {
+        let task_id = TaskId::new();
+        let builder = session(task_id, SessionRole::Builder);
+        let reviewer = session(task_id, SessionRole::Reviewer);
+        let found_review = review("head", ReviewVerdict::LooksGood, 0);
+        let events = vec![event(
+            1,
+            TaskEventKind::Reviewed {
+                session_id: reviewer.id,
+                review: found_review.clone(),
+            },
+        )];
+        let sessions = vec![builder.clone(), reviewer.clone()];
+        let mut identities = std::collections::HashMap::from([
+            (builder.id, "swe-2-1-medium".to_owned()),
+            (reviewer.id, "opus".to_owned()),
+        ]);
+
+        let verified = verified_review_at(&events, &sessions, &identities, "head");
+        assert_eq!(verified, Some((reviewer.id, &found_review)));
+
+        identities.insert(reviewer.id, "swe-2-1-medium".to_owned());
+        assert_eq!(
+            verified_review_at(&events, &sessions, &identities, "head"),
+            None
+        );
+        identities.insert(reviewer.id, "gemini".to_owned());
+        assert_eq!(
+            verified_review_at(&events, &sessions, &identities, "head"),
+            None
+        );
+        identities.insert(reviewer.id, "opus".to_owned());
+        identities.remove(&builder.id);
+        assert_eq!(
+            verified_review_at(&events, &sessions, &identities, "head"),
+            None
         );
     }
 

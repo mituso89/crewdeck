@@ -499,24 +499,26 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, MateToolError> {
-        let (task, project, sessions, events) = read_store(&self.store, move |reader| {
-            let task = require_task(reader, task_id)?;
-            let project = reader.project(task.project_id)?.ok_or_else(|| {
-                crewdeck_store::Error::NotFound {
-                    kind: "project",
-                    id: task.project_id.to_string(),
-                }
-            })?;
-            let sessions = reader.sessions(task_id)?;
-            let events = reader.events(task_id)?;
-            Ok((task, project, sessions, events))
-        })
-        .await?;
+        let (task, project, sessions, model_identities, events) =
+            read_store(&self.store, move |reader| {
+                let task = require_task(reader, task_id)?;
+                let project = reader.project(task.project_id)?.ok_or_else(|| {
+                    crewdeck_store::Error::NotFound {
+                        kind: "project",
+                        id: task.project_id.to_string(),
+                    }
+                })?;
+                let sessions = reader.sessions(task_id)?;
+                let model_identities = reader.session_model_identities(task_id)?;
+                let events = reader.events(task_id)?;
+                Ok((task, project, sessions, model_identities, events))
+            })
+            .await?;
         let to = TaskState::from(outcome);
         let verify_reviewed_head = outcome == SettleOutcome::Done
             && project.care == CareLevel::Default
             && !is_finished(task.state);
-        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &self.crew_model);
+        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}
@@ -757,6 +759,8 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::WrongAgent { .. }
         | crewdeck_crew::Error::WorktreeMismatch { .. }
         | crewdeck_crew::Error::ReviewerNotResumable(_)
+        | crewdeck_crew::Error::AgentModelUnknown { .. }
+        | crewdeck_crew::Error::ReviewStartupTimeout { .. }
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             MateToolError::Refused(error_chain(&error))
         }

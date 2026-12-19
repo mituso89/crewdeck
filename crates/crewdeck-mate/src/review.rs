@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use crewdeck_acp::{AgentRuntime, ModelOption};
 use crewdeck_crew::{CrewSupervisor, ReviewSpawn};
 use crewdeck_git::Git;
 use crewdeck_mcp::MateToolError;
 use crewdeck_types::{
     AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
-    Task, latest_review, latest_review_request,
+    Task, builder_model_identity, latest_review_request, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +18,7 @@ pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
     project: &'a Project,
     sessions: &'a [AgentSession],
     events: &'a [crewdeck_types::TaskEvent],
-    crew_model: &'a str,
+    model_identities: &'a HashMap<AgentSessionId, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,14 +37,14 @@ where
         project: &'a Project,
         sessions: &'a [AgentSession],
         events: &'a [crewdeck_types::TaskEvent],
-        crew_model: &'a str,
+        model_identities: &'a HashMap<AgentSessionId, String>,
     ) -> Self {
         Self {
             crew,
             project,
             sessions,
             events,
-            crew_model,
+            model_identities,
         }
     }
 
@@ -78,9 +80,7 @@ where
             return Ok(GateOutcome::Pass);
         }
         let head = inspection.head;
-        if let Some((_, review)) = latest_review(self.events)
-            && review.head == head
-        {
+        if verified_review_at(self.events, self.sessions, self.model_identities, &head).is_some() {
             return Ok(GateOutcome::Pass);
         }
         if let Some((session_id, request)) = latest_review_request(self.events)
@@ -106,34 +106,31 @@ where
                 tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
             }
         }
-        let builder_model = self
-            .sessions
-            .iter()
-            .rev()
-            .find(|session| {
-                session.role == SessionRole::Builder
-                    && matches!(session.state, SessionState::Active | SessionState::Dead)
-            })
-            .or_else(|| {
-                self.sessions
-                    .iter()
-                    .rev()
-                    .find(|session| session.role == SessionRole::Builder)
-            })
-            .map(|session| session.model.clone())
-            .unwrap_or_else(|| self.crew_model.to_owned());
-        let advertised = self.crew.models().await.map_err(|error| {
-            MateToolError::Refused(format!(
-                "the review could not run because the crew agent's models could not be discovered: {}",
-                error_chain(&error)
-            ))
-        })?;
-        let reviewer_model = choose_reviewer_model(
-            &builder_model,
-            self.project.reviewer_model.as_deref(),
-            &advertised,
-        )
-        .map_err(MateToolError::Refused)?;
+        let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
+        let Some(builder_model) = builder_model else {
+            return Err(MateToolError::Refused(
+                "the review could not run because the builder model identity could not be verified"
+                    .to_owned(),
+            ));
+        };
+        let configured = self
+            .project
+            .reviewer_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty());
+        let advertised = if configured.is_some() {
+            Vec::new()
+        } else {
+            self.crew.models().await.map_err(|error| {
+                MateToolError::Refused(format!(
+                    "the review could not run because the crew agent's models could not be discovered: {}",
+                    error_chain(&error)
+                ))
+            })?
+        };
+        let reviewer_model = choose_reviewer_model(&builder_model, configured, &advertised)
+            .map_err(MateToolError::Refused)?;
         let request = ReviewRequest {
             head: head.clone(),
             base: inspection.base_head.clone(),

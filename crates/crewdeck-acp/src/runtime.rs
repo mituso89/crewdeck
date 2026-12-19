@@ -17,7 +17,7 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
-    Usage,
+    ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -634,7 +634,8 @@ impl Shared {
         let meta = request.tool_call.meta.as_ref();
         let command = meta_string(meta, META_EDITABLE_COMMAND);
         let rule = meta_string(meta, META_PERMISSION_RULE);
-        let tool_call = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
+        let cached = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
+        let tool_call = permission_tool_call(&request.tool_call, cached);
         let options = request
             .options
             .iter()
@@ -748,6 +749,48 @@ fn apply_tool_update(
     if let Some(locations) = locations {
         call.locations = locations;
     }
+}
+
+fn permission_tool_call(
+    update: &WireToolCallUpdate,
+    cached: Option<ToolCallInfo>,
+) -> Option<ToolCallInfo> {
+    let has_details = update.fields.title.is_some()
+        || update.fields.kind.is_some()
+        || update.fields.status.is_some()
+        || update.fields.raw_input.is_some()
+        || update.fields.locations.is_some();
+    let mut call = match cached {
+        Some(call) => call,
+        None if has_details => ToolCallInfo {
+            tool_call_id: update.tool_call_id.to_string(),
+            title: String::new(),
+            kind: ToolKind::Other,
+            status: ToolStatus::Pending,
+            raw_input: None,
+            locations: Vec::new(),
+        },
+        None => return None,
+    };
+    if let Some(title) = &update.fields.title {
+        call.title.clone_from(title);
+    }
+    if let Some(kind) = update.fields.kind {
+        call.kind = tool_kind(kind);
+    }
+    if let Some(status) = update.fields.status {
+        call.status = tool_status(status);
+    }
+    if let Some(raw_input) = &update.fields.raw_input {
+        call.raw_input = Some(raw_input.clone());
+    }
+    if let Some(locations) = &update.fields.locations {
+        call.locations = locations
+            .iter()
+            .map(|location| location.path.clone())
+            .collect();
+    }
+    Some(call)
 }
 
 fn tool_update_info(
@@ -1172,39 +1215,32 @@ async fn connect_inner(
             })?;
     }
     let mut model = current_model(&config_options).filter(|model| !model.is_empty());
-    match profile.model_selection {
-        ModelSelection::LaunchFlag => {
-            model = model
-                .or_else(|| req.model.clone())
-                .or_else(|| profile.default_model.clone());
-        }
-        ModelSelection::ConfigOption => {
-            let chosen = req.model.clone().or_else(|| {
-                profile
-                    .default_model
-                    .clone()
-                    .filter(|preferred| offers_model(&config_options, preferred))
-            });
-            if let Some(chosen) = chosen {
-                let response = cx
-                    .send_request(SetSessionConfigOptionRequest::new(
-                        session_id.clone(),
-                        MODEL_CONFIG_ID,
-                        SessionConfigOptionValue::value_id(chosen.clone()),
-                    ))
-                    .block_task()
-                    .await
-                    .map_err(|error| {
-                        startup_error(
-                            "session/set_config_option",
-                            error,
-                            &profile,
-                            false,
-                            &auth_methods,
-                        )
-                    })?;
-                model = current_model(&response.config_options).or(Some(chosen));
-            }
+    if let ModelSelection::ConfigOption = profile.model_selection {
+        let chosen = req.model.clone().or_else(|| {
+            profile
+                .default_model
+                .clone()
+                .filter(|preferred| offers_model(&config_options, preferred))
+        });
+        if let Some(chosen) = chosen {
+            let response = cx
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session_id.clone(),
+                    MODEL_CONFIG_ID,
+                    SessionConfigOptionValue::value_id(chosen.clone()),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| {
+                    startup_error(
+                        "session/set_config_option",
+                        error,
+                        &profile,
+                        false,
+                        &auth_methods,
+                    )
+                })?;
+            model = current_model(&response.config_options).or(Some(chosen));
         }
     }
 

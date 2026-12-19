@@ -594,8 +594,7 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         )
         .await
         .expect("reviewer model");
-    install_crew_script(
-        &fixture,
+    fixture.replace_crew_script(&crew_script(
         &json!([builder_turn("change\n", "build change", "built")]),
         "gemini",
         &json!([reviewer_turn(
@@ -604,7 +603,8 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
             &json!([])
         )]),
         &["swe-2-1-medium", "opus"],
-    );
+        false,
+    ));
     let (mate, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 

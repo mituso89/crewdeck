@@ -325,6 +325,13 @@ pub fn base_script(session_id: &str, turns: &Value) -> Value {
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
         "sessionNew": {"sessionId":session_id},
+        "configOptions": [{
+            "id":"model",
+            "name":"Model",
+            "type":"select",
+            "currentValue":"swe-2-1-medium",
+            "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
+        }],
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
     })

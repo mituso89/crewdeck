@@ -1147,6 +1147,13 @@ impl Writer {
         let model = required("model", new.model)?;
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
+        if let Some(request) = &review_request
+            && request.reviewer_model != model
+        {
+            return Err(Error::Invalid(
+                "review could not run because the reviewer model identity does not match the review session".to_owned(),
+            ));
+        }
         let inbox_version = self.inbox_version.clone();
         let posts_opening_prompt = opening_prompt.is_some();
         self.write_with_hook(move |tx, now| {
@@ -1159,6 +1166,9 @@ impl Writer {
                     "task {} is already {}; it cannot start a new session",
                     new.task_id, task.state
                 )));
+            }
+            if let Some(request) = &review_request {
+                require_review_builder_model(tx, new.task_id, &request.builder_model)?;
             }
             if let Some(existing) = tx
                 .query_row(
@@ -1188,8 +1198,8 @@ impl Writer {
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9)",
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms, resolved_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?10)",
                 params![
                     session.id.to_string(),
                     session.task_id.to_string(),
@@ -1199,7 +1209,8 @@ impl Writer {
                     session.acp_session_id,
                     session.worktree_path,
                     session.role.as_str(),
-                    session.created_at_ms
+                    session.created_at_ms,
+                    session.model
                 ],
             )?;
             queries::append_event(
@@ -2571,6 +2582,24 @@ fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<
     };
     transition_task_in_tx(tx, task_id, resumed, None, now)?;
     Ok(())
+}
+
+fn require_review_builder_model(
+    tx: &Transaction<'_>,
+    task_id: TaskId,
+    expected: &str,
+) -> Result<()> {
+    let sessions = queries::sessions(tx, task_id)?;
+    let identities = queries::session_model_identities(tx, task_id)?;
+    let found = crewdeck_types::builder_model_identity(&sessions, &identities);
+    if found.map(String::as_str) == Some(expected) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(
+            "review could not run because the builder model identity could not be verified"
+                .to_owned(),
+        ))
+    }
 }
 
 fn in_transaction<T>(

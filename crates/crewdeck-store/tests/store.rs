@@ -3678,7 +3678,10 @@ fn test_session(task_id: TaskId, role: SessionRole, acp: &str) -> NewAgentSessio
         id: AgentSessionId::new(),
         task_id,
         agent: AgentKind::Devin,
-        model: "swe-2-1-medium".to_owned(),
+        model: match role {
+            SessionRole::Builder => "swe-2-1-medium".to_owned(),
+            SessionRole::Reviewer => "opus".to_owned(),
+        },
         mode: None,
         acp_session_id: acp.to_owned(),
         worktree_path: None,
@@ -4370,6 +4373,20 @@ async fn builder_and_reviewer_open_sessions_are_scoped_by_role() {
         _ => None,
     });
     assert_eq!(requested.map(|(id, _)| id), Some(reviewer.id));
+    let identities = fixture
+        .store
+        .reader()
+        .unwrap()
+        .session_model_identities(task.id)
+        .unwrap();
+    assert_eq!(
+        identities.get(&builder.id).map(String::as_str),
+        Some("swe-2-1-medium")
+    );
+    assert_eq!(
+        identities.get(&reviewer.id).map(String::as_str),
+        Some("opus")
+    );
     assert_eq!(
         fixture
             .store
@@ -4417,10 +4434,53 @@ async fn a_review_request_for_the_builder_model_is_refused() {
 }
 
 #[tokio::test]
+async fn a_review_session_whose_model_does_not_match_the_request_is_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
+    reviewer.model = "gemini".to_owned();
+
+    let error = writer
+        .record_review_session(reviewer, test_request("head"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run because the reviewer model identity does not match the review session"),
+        "{error}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.sessions(task.id).unwrap().len(), 1);
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_report() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
     let reviewer = writer
         .record_review_session(
             test_session(task.id, SessionRole::Reviewer, "reviewer"),
@@ -4565,6 +4625,13 @@ async fn close_unfinished_review_closes_a_reviewer_after_a_completed_turn() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
     let reviewer = writer
         .record_review_session(
             test_session(task.id, SessionRole::Reviewer, "reviewer"),
@@ -4668,5 +4735,19 @@ async fn migration_from_version_ten_keeps_project_and_session_review_defaults() 
     assert_eq!(project.reviewer_model, None);
     let session = &reader.sessions(task_id).unwrap()[0];
     assert_eq!(session.role, SessionRole::Builder);
+    assert!(reader.session_model_identities(task_id).unwrap().is_empty());
+    drop(reader);
+    let error = store
+        .writer()
+        .record_review_session(
+            test_session(task_id, SessionRole::Reviewer, "reviewer"),
+            test_request("head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run because the builder model identity could not be verified"),
+        "{error}"
+    );
     store.close().await;
 }
