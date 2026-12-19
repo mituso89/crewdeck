@@ -631,6 +631,24 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
         .position(|arg| arg == "--model")
         .expect("model argument");
     assert_eq!(argv[model_position + 1], "opus");
+    let config: serde_json::Value =
+        serde_json::from_str(start["config"].as_str().expect("config")).expect("config json");
+    assert_eq!(
+        config["permissions"]["ask"],
+        json!([
+            "read",
+            "grep",
+            "glob",
+            "exec",
+            "write",
+            "edit",
+            "fetch",
+            "Read(/**)",
+            "Read(**)",
+            "Write(/**)",
+            "Write(**)"
+        ])
+    );
     let new_session = lines
         .iter()
         .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
@@ -644,6 +662,51 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
 
     supervisor.close(session.id).await.expect("close reviewer");
     assert!(!checkout.exists(), "the review checkout was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_checkout() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(fixture.task.id, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let checkout = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join("reviews")
+        .join(session.id.to_string());
+
+    let (fixture, supervisor) = fixture.crash(supervisor).await;
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+
+    supervisor
+        .reconcile_reviewers_at_startup()
+        .await
+        .expect("reconcile reviewers");
+
+    let row = fixture.session_row(session.id);
+    assert_eq!(row.state, SessionState::Dead);
+    assert!(!checkout.exists());
+    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+        &message.body,
+        InboxMessageBody::SessionDied { session_id, reason }
+            if *session_id == session.id
+                && reason == "the review crewmate cannot resume after a restart; settle the task as done again for a fresh review"
+    )));
     fixture.stop(supervisor).await;
 }
 

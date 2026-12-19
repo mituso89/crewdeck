@@ -198,6 +198,21 @@ pub async fn start_first_mate(
             state_dir: dir.join("crew-state"),
         },
     );
+    if let Err(error) = crew.reconcile_reviewers_at_startup().await {
+        let reason = cannot_start(&error);
+        drop(crew);
+        if let Ok(mcp) = Arc::try_unwrap(mcp) {
+            let _ = mcp.shutdown().await;
+        }
+        return MateSeat {
+            mate: FirstMate::unavailable(store, reason.clone()),
+            crew: None,
+            mcp: None,
+            dir: Some(dir.to_path_buf()),
+            down_reason: Some(reason),
+            recovered: Vec::new(),
+        };
+    }
     let recovered = match crew.recover_after_restart().await {
         Ok(recovered) => recovered,
         Err(error) => {

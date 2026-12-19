@@ -301,6 +301,38 @@ where
         }
     }
 
+    pub async fn reconcile_reviewers_at_startup(&self) -> Result<()> {
+        let store = Arc::clone(&self.inner.store);
+        let rows = match tokio::task::spawn_blocking(move || store.reader()?.open_sessions()).await
+        {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error.into()),
+        };
+        for row in rows {
+            if row.role != SessionRole::Reviewer
+                || driver::lock(&self.inner.live)
+                    .sessions
+                    .contains_key(&row.id)
+            {
+                continue;
+            }
+            if row.state == SessionState::Active {
+                self.inner
+                    .store
+                    .writer()
+                    .set_session_state(
+                        row.id,
+                        SessionState::Dead,
+                        Some("the review crewmate cannot resume after a restart; settle the task as done again for a fresh review".to_owned()),
+                    )
+                    .await?;
+            }
+            self.remove_stored_review_checkout(&row).await;
+        }
+        Ok(())
+    }
+
     pub async fn spawn_reviewer(&self, spawn: ReviewSpawn) -> Result<crewdeck_types::AgentSession> {
         if spawn.prompt.trim().is_empty() {
             return Err(
@@ -343,7 +375,7 @@ where
         };
         let start = self.reviewer_start_request(
             session_id,
-            checkout.clone(),
+            &checkout,
             spawn.request.reviewer_model.clone(),
             &grant,
         );
@@ -992,22 +1024,23 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
+            ask_before_reads: false,
         }
     }
 
     fn reviewer_start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: PathBuf,
+        cwd: &Path,
         model: String,
         grant: &SessionGrant,
     ) -> StartRequest {
         StartRequest {
-            cwd,
+            cwd: cwd.to_path_buf(),
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
             model: Some(model),
             mode: None,
-            permissions: Arc::new(ReviewerPermissions::new(MCP_SERVER_NAME)),
+            permissions: Arc::new(ReviewerPermissions::new(MCP_SERVER_NAME, cwd)),
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
@@ -1015,6 +1048,7 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
+            ask_before_reads: true,
         }
     }
 

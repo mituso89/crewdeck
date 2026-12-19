@@ -156,6 +156,7 @@ where
             headers: grant.headers(),
         }],
         built_in_tools: BuiltInTools::Disabled,
+        ask_before_reads: false,
     };
     let agent = runtime.profile().agent;
     let stored = {

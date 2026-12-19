@@ -38,6 +38,7 @@ use crate::{
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
 const DEVIN_CONFIG: &str =
     r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#;
+const DEVIN_READ_REVIEW_CONFIG: &str = r#"{"version":1,"permissions":{"ask":["read","grep","glob","exec","write","edit","fetch","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const DEVIN_NO_TOOLS_CONFIG: &str = r#"{"version":1,"permissions":{"deny":["read","write","edit","exec","fetch","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const META_EDITABLE_COMMAND: &str = "cognition.ai/editableCommand";
 const META_PERMISSION_RULE: &str = "cognition.ai/permissionRule";
@@ -144,6 +145,8 @@ impl AcpRuntime {
             let config = req.state_dir.join(DEVIN_CONFIG_FILE);
             let contents = if tools_off {
                 DEVIN_NO_TOOLS_CONFIG
+            } else if req.ask_before_reads {
+                DEVIN_READ_REVIEW_CONFIG
             } else {
                 DEVIN_CONFIG
             };

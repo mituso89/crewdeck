@@ -1,7 +1,8 @@
 use std::process::Command;
 use std::sync::Arc;
 
-use crewdeck_store::Store;
+use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_types::{AgentSessionId, ReviewRequest, SessionRole, SessionState};
 
 #[tokio::test]
 async fn registering_the_same_repository_twice_returns_the_same_project() {
@@ -58,5 +59,75 @@ async fn a_path_outside_a_repository_is_an_error() {
         "{error:?}"
     );
     assert!(store.reader().unwrap().projects().unwrap().is_empty());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn first_mate_startup_marks_an_open_review_session_dead_before_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+    let project = store
+        .writer()
+        .create_project(
+            "demo",
+            dir.path().join("repo").to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+    let task = store
+        .writer()
+        .create_task(project.id, "work", "brief")
+        .await
+        .unwrap();
+    let session_id = AgentSessionId::new();
+    store
+        .writer()
+        .record_review_session(
+            NewAgentSession {
+                id: session_id,
+                task_id: task.id,
+                agent: crewdeck_types::AgentKind::Devin,
+                model: "opus".to_owned(),
+                mode: None,
+                acp_session_id: "review-acp".to_owned(),
+                worktree_path: Some(
+                    data.join("worktrees")
+                        .join("reviews")
+                        .join(session_id.to_string())
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                role: SessionRole::Reviewer,
+            },
+            ReviewRequest {
+                head: "head".to_owned(),
+                base: "base".to_owned(),
+                builder_model: "swe-2-1-medium".to_owned(),
+                reviewer_model: "opus".to_owned(),
+                same_model: false,
+            },
+        )
+        .await
+        .unwrap();
+    let mut profile = crewdeck_acp::AgentProfile::devin();
+    profile.launch.program = dir.path().join("missing-devin");
+    let seat = crewdeck_core::start_first_mate(
+        Arc::clone(&store),
+        &data,
+        crewdeck_acp::AcpRuntime::new(profile.clone()),
+        crewdeck_acp::AcpRuntime::new(profile),
+    )
+    .await;
+
+    let session = store
+        .reader()
+        .unwrap()
+        .session(session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.state, SessionState::Dead);
+    assert!(seat.down_reason().is_some());
+    seat.shutdown().await;
     store.close().await;
 }
