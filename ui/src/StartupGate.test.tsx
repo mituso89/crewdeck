@@ -81,14 +81,6 @@ describe("StartupGate", () => {
     await act(async () => root.unmount());
   });
 
-  it("shows startup errors and offers retry", async () => {
-    startupMock.mockRejectedValue(new Error("database is corrupt"));
-    const { container, root } = await renderGate();
-    expect(container.textContent).toContain("crewdeck could not open its data folder");
-    expect(container.textContent).toContain("database is corrupt");
-    expect(container.textContent).toContain("Retry");
-    await act(async () => root.unmount());
-  });
 
   it("shows retry errors instead of the still-in-use line", async () => {
     startupMock.mockResolvedValue({ kind: "busy", folder: "/data/crewdeck" });

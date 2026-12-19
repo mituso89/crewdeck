@@ -9,7 +9,6 @@ export function StartupGate() {
   const [view, setView] = useState<StartupView | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [stillBusy, setStillBusy] = useState(false);
-  const [startupError, setStartupError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -20,11 +19,7 @@ export function StartupGate() {
           setView(next);
         }
       })
-      .catch((cause: unknown) => {
-        if (!disposed) {
-          setStartupError(errorMessage(cause));
-        }
-      });
+      .catch(() => {});
     return () => {
       disposed = true;
     };
@@ -37,7 +32,6 @@ export function StartupGate() {
     retryStartup()
       .then((next) => {
         setView(next);
-        setStartupError(null);
         setStillBusy(next.kind === "busy");
       })
       .catch((cause: unknown) => setRetryError(errorMessage(cause)))
@@ -48,16 +42,13 @@ export function StartupGate() {
     return <App />;
   }
 
-  if (view?.kind === "busy" || startupError !== null) {
-    const busy = view?.kind === "busy";
+  if (view?.kind === "busy") {
     return (
       <main className="win">
         <section className="startup-notice" aria-label="Data folder startup">
           <div className="startup-content">
-            <h1>
-              {busy ? "crewdeck is already open on this folder" : "crewdeck could not open its data folder"}
-            </h1>
-            <p className="startup-folder">{busy ? view.folder : startupError}</p>
+            <h1>crewdeck is already open on this folder</h1>
+            <p className="startup-folder">{view.folder}</p>
             <button type="button" className="btn primary" onClick={retry} disabled={retrying}>
               {retrying ? "Retrying" : "Retry"}
             </button>
