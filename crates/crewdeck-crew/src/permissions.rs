@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::{
-    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
+    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
 };
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
@@ -13,6 +13,111 @@ pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdr
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
+
+pub(crate) struct ReviewerPermissions {
+    own_tool_rules: Vec<String>,
+}
+
+impl ReviewerPermissions {
+    pub(crate) fn new(own_server: &str) -> Self {
+        let own_tool_rules = crewdeck_mcp::crew_tool_names()
+            .into_iter()
+            .map(|tool| format!("mcp__{own_server}__{tool}"))
+            .collect();
+        Self { own_tool_rules }
+    }
+
+    fn decide_inner(&self, request: &PermissionRequest) -> PermissionDecision {
+        let offered_allow = request
+            .options
+            .iter()
+            .any(|option| option.kind == PermissionOptionKind::AllowOnce);
+        if !offered_allow {
+            return PermissionDecision::RejectOnce;
+        }
+        let own_tool = request
+            .rule
+            .as_deref()
+            .is_some_and(|rule| self.own_tool_rules.iter().any(|own| own == rule));
+        let read_tool = request.tool_call.as_ref().is_some_and(|call| {
+            matches!(
+                call.kind,
+                ToolKind::Read | ToolKind::Search | ToolKind::Think
+            )
+        });
+        if own_tool || read_tool || read_only_execute(request) {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::RejectOnce
+        }
+    }
+}
+
+impl PermissionHandler for ReviewerPermissions {
+    fn decide<'a>(
+        &'a self,
+        request: PermissionRequest,
+    ) -> Pin<Box<dyn Future<Output = PermissionDecision> + Send + 'a>> {
+        let decision = self.decide_inner(&request);
+        Box::pin(async move { decision })
+    }
+}
+
+fn read_only_execute(request: &PermissionRequest) -> bool {
+    if !request
+        .tool_call
+        .as_ref()
+        .is_some_and(|call| call.kind == ToolKind::Execute)
+    {
+        return false;
+    }
+    let Some(command) = request.command.as_deref() else {
+        return false;
+    };
+    if command.chars().any(|ch| {
+        matches!(
+            ch,
+            ';' | '|' | '&' | '<' | '>' | '$' | '\\' | '`' | '(' | ')' | '{' | '}' | '\n' | '\r'
+        )
+    }) {
+        return false;
+    }
+    let parts = command.split_whitespace().collect::<Vec<_>>();
+    let Some(program) = parts.first() else {
+        return false;
+    };
+    if matches!(*program, "ls" | "cat" | "head" | "tail" | "wc") {
+        return true;
+    }
+    if *program != "git" {
+        return false;
+    }
+    let Some(subcommand) = parts.get(1) else {
+        return false;
+    };
+    if !matches!(
+        *subcommand,
+        "diff"
+            | "log"
+            | "show"
+            | "status"
+            | "blame"
+            | "ls-files"
+            | "rev-parse"
+            | "merge-base"
+            | "cat-file"
+            | "grep"
+    ) {
+        return false;
+    }
+    !parts.iter().skip(2).any(|part| {
+        part.starts_with("--output")
+            || part.starts_with("-O")
+            || part.starts_with("--open-files-in-pager")
+            || part.starts_with("--ext-diff")
+            || part.starts_with("--textconv")
+    })
+}
 
 pub(crate) struct CardPermissions {
     store: Arc<Store>,
@@ -270,4 +375,131 @@ fn escape_html(input: &str) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod reviewer_tests {
+    use crewdeck_acp::{
+        OfferedOption, PermissionOptionKind, PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
+    };
+
+    use super::{PermissionDecision, PermissionHandler, ReviewerPermissions};
+
+    fn request(kind: ToolKind, command: Option<&str>) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "call".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "call".to_owned(),
+                title: "call".to_owned(),
+                kind,
+                status: ToolStatus::InProgress,
+                raw_input: None,
+                locations: vec![],
+            }),
+            command: command.map(str::to_owned),
+            rule: None,
+            options: vec![OfferedOption {
+                id: "allow".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: PermissionOptionKind::AllowOnce,
+            }],
+        }
+    }
+
+    async fn decision(kind: ToolKind, command: Option<&str>) -> PermissionDecision {
+        ReviewerPermissions::new("crewdeck")
+            .decide(request(kind, command))
+            .await
+    }
+
+    #[tokio::test]
+    async fn read_search_and_think_are_allowed() {
+        for kind in [ToolKind::Read, ToolKind::Search, ToolKind::Think] {
+            assert_eq!(decision(kind, None).await, PermissionDecision::AllowOnce);
+        }
+    }
+
+    #[tokio::test]
+    async fn crewdeck_tools_are_allowed() {
+        let mut request = request(ToolKind::Other, None);
+        request.rule = Some("mcp__crewdeck__report_status".to_owned());
+        assert_eq!(
+            ReviewerPermissions::new("crewdeck").decide(request).await,
+            PermissionDecision::AllowOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_git_commands_are_allowed() {
+        for command in [
+            "git diff base head",
+            "git log --oneline",
+            "git show head",
+            "git status --short",
+            "git blame file.rs",
+            "git ls-files",
+            "git rev-parse HEAD",
+            "git merge-base a b",
+            "git cat-file -p HEAD",
+            "git grep needle",
+        ] {
+            assert_eq!(
+                decision(ToolKind::Execute, Some(command)).await,
+                PermissionDecision::AllowOnce,
+                "{command}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn simple_read_commands_are_allowed() {
+        for command in [
+            "ls -la",
+            "cat file.rs",
+            "head -20 file.rs",
+            "tail file.rs",
+            "wc -l file.rs",
+        ] {
+            assert_eq!(
+                decision(ToolKind::Execute, Some(command)).await,
+                PermissionDecision::AllowOnce,
+                "{command}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_shell_constructs_and_unsafe_git_options_are_rejected() {
+        for command in [
+            "git diff head > out",
+            "git diff head; rm x",
+            "git commit -m x",
+            "git diff --output out",
+            "git diff -O out",
+            "git diff --ext-diff",
+            "git diff --textconv",
+            "git log $(pwd)",
+            "rm file.rs",
+        ] {
+            assert_eq!(
+                decision(ToolKind::Execute, Some(command)).await,
+                PermissionDecision::RejectOnce,
+                "{command}"
+            );
+        }
+        assert_eq!(
+            decision(ToolKind::Edit, None).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_allowed_without_an_allow_once_option() {
+        let mut request = request(ToolKind::Read, None);
+        request.options.clear();
+        assert_eq!(
+            ReviewerPermissions::new("crewdeck").decide(request).await,
+            PermissionDecision::RejectOnce
+        );
+    }
 }

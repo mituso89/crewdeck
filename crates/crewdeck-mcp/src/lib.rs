@@ -13,7 +13,7 @@ use axum::http::{Request, Response, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use crewdeck_store::Store;
-use crewdeck_types::{AgentSessionId, TaskId};
+use crewdeck_types::{AgentSessionId, SessionRole, TaskId};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -121,6 +121,7 @@ pub(crate) struct Caller {
     pub(crate) grant: GrantId,
     pub(crate) task_id: TaskId,
     pub(crate) session_id: Option<AgentSessionId>,
+    pub(crate) role: SessionRole,
 }
 
 pub struct FirstMateGrant {
@@ -331,21 +332,24 @@ impl McpServer {
     }
 
     pub async fn register(&self, task_id: TaskId) -> Result<SessionGrant> {
-        self.register_bound(task_id, None).await
+        self.register_bound(task_id, None, SessionRole::Builder)
+            .await
     }
 
     pub async fn register_session(
         &self,
         task_id: TaskId,
         session_id: AgentSessionId,
+        role: SessionRole,
     ) -> Result<SessionGrant> {
-        self.register_bound(task_id, Some(session_id)).await
+        self.register_bound(task_id, Some(session_id), role).await
     }
 
     async fn register_bound(
         &self,
         task_id: TaskId,
         session_id: Option<AgentSessionId>,
+        role: SessionRole,
     ) -> Result<SessionGrant> {
         let store = Arc::clone(&self.store);
         let exists = tokio::task::spawn_blocking(move || store.reader()?.task(task_id))
@@ -363,6 +367,7 @@ impl McpServer {
                 grant,
                 task_id,
                 session_id,
+                role,
             }),
         );
         Ok(SessionGrant {

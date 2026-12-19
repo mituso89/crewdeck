@@ -17,6 +17,8 @@ pub enum Error {
         source: crewdeck_acp::Error,
     },
     #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
     Store(#[from] crewdeck_store::Error),
     #[error(transparent)]
     Inbox(#[from] crewdeck_inbox::Error),
@@ -54,6 +56,15 @@ pub enum Error {
         stored: String,
         found: String,
     },
+    #[error("review session {0} cannot be resumed")]
+    ReviewerNotResumable(AgentSessionId),
+    #[error("model check failed")]
+    ModelCheck {
+        #[source]
+        source: crewdeck_acp::Error,
+    },
+    #[error("model check timed out")]
+    ModelCheckTimeout,
     #[error("a blocking task failed to join")]
     Join(#[from] tokio::task::JoinError),
 }

@@ -9,7 +9,10 @@ use std::sync::Arc;
 use crewdeck_forge::{CheckState, Error, Forge, MergeCardOutcome, MergeOutcome, PullRequestState};
 use crewdeck_git::Git;
 use crewdeck_store::Store;
-use crewdeck_types::{CardShape, Task, TaskEventKind};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, CardShape, ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole,
+    Task, TaskEventKind, TaskState,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -1787,4 +1790,67 @@ async fn status_reads_legacy_status_context_checks_as_typed_data() {
         ]
     );
     assert!(!status.is_merge_ready());
+}
+
+#[tokio::test]
+async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(vec![check_run("build", "COMPLETED", Some("SUCCESS"))]);
+    fixture
+        .store
+        .writer()
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+    let reviewer = fixture
+        .store
+        .writer()
+        .record_review_session(
+            crewdeck_store::NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "opus".to_owned(),
+                mode: None,
+                acp_session_id: "review-acp".to_owned(),
+                worktree_path: None,
+                role: SessionRole::Reviewer,
+            },
+            ReviewRequest {
+                head: head.clone(),
+                base: "base".to_owned(),
+                builder_model: "swe-2-1-medium".to_owned(),
+                reviewer_model: "opus<review>".to_owned(),
+                same_model: false,
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .writer()
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::NeedsChanges,
+            "one <problem> needs fixing".to_owned(),
+            vec![ReviewFinding {
+                file: "feature.txt".to_owned(),
+                line: Some(1),
+                note: "check this".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+
+    let MergeCardOutcome::Posted(card) = outcome else {
+        panic!("expected a posted merge card, got {outcome:?}");
+    };
+    let line = format!(
+        "<p>Review: needs changes (1 finding) · opus&lt;review&gt; · head {}</p>",
+        &head[..12]
+    );
+    assert!(card.body_html.starts_with(&line), "{}", card.body_html);
 }

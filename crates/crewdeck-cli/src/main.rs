@@ -16,7 +16,8 @@ use crewdeck_acp::{AcpRuntime, AgentProfile};
 use crewdeck_core::{DataDirLock, MateEvent};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardId, CardShape, CommandError, InboxMessage, Project, Snapshot, SubmitText,
+    AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, InboxMessage, Project, Snapshot,
+    SubmitText, TaskEventKind, TaskId, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    Task {
+        task_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    Care {
+        level: String,
+    },
+    ReviewerModel {
+        model: String,
+    },
     Cards {
         #[arg(long)]
         json: bool,
@@ -72,6 +84,13 @@ struct Control {
 struct SayRequest {
     project_path: String,
     text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectSettingRequest {
+    project_path: String,
+    value: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,6 +174,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::Run => run_core(&data_dir, cli.project).await,
         Command::Say { text } => say(&data_dir, cli.project, &text).await,
         Command::Tasks { json } => tasks(&data_dir, cli.project, json).await,
+        Command::Task { task_id, json } => task(&data_dir, cli.project, &task_id, json).await,
+        Command::Care { level } => care(&data_dir, cli.project, &level).await,
+        Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
     }
@@ -201,6 +223,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/ping", get(ping_handler))
         .route("/say", post(say_handler))
         .route("/answer", post(answer_handler))
+        .route("/care", post(care_handler))
+        .route("/reviewer-model", post(reviewer_model_handler))
         .with_state(ControlState {
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
@@ -421,6 +445,48 @@ async fn say_handler(
     Ok(Json(SayResponse { message, project }))
 }
 
+async fn care_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let care = input.value.parse::<CareLevel>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    let project =
+        crewdeck_core::set_project_care(&state.store, Path::new(&input.project_path), care)
+            .await
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
+async fn reviewer_model_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let model = if input.value == "auto" {
+        None
+    } else {
+        Some(input.value)
+    };
+    let project = crewdeck_core::set_project_reviewer_model(
+        &state.store,
+        Path::new(&input.project_path),
+        model,
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn answer_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -502,6 +568,48 @@ async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), Stri
     Ok(())
 }
 
+async fn care(data_dir: &Path, project: Option<PathBuf>, level: &str) -> Result<(), String> {
+    level
+        .parse::<CareLevel>()
+        .map_err(|error| format!("care must be quick or default: {error}"))?;
+    let project = set_project_setting(data_dir, project, "care", level).await?;
+    println!("project {} care is now {}", project.name, project.care);
+    Ok(())
+}
+
+async fn reviewer_model(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    model: &str,
+) -> Result<(), String> {
+    let project = set_project_setting(data_dir, project, "reviewer-model", model).await?;
+    let model = project.reviewer_model.as_deref().unwrap_or("automatic");
+    println!("project {} reviewer model is now {model}", project.name);
+    Ok(())
+}
+
+async fn set_project_setting(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    endpoint: &str,
+    value: &str,
+) -> Result<Project, String> {
+    let control = require_running_core(data_dir).await?;
+    let project_path = absolute_project_path(project)?;
+    let response = client()?
+        .post(format!("{}/{endpoint}", control.url))
+        .bearer_auth(&control.token)
+        .json(&ProjectSettingRequest {
+            project_path,
+            value: value.to_owned(),
+        })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let response = checked_response(response).await?;
+    response.json().await.map_err(|error| error.to_string())
+}
+
 async fn tasks(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<(), String> {
     let snapshot = read_snapshot(data_dir).await?;
     let snapshot = filter_snapshot(snapshot, project).await?;
@@ -530,6 +638,107 @@ async fn tasks(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<
             clean_line(project_name),
             clean_line(&task.title)
         );
+    }
+    Ok(())
+}
+
+async fn task(
+    data_dir: &Path,
+    _project: Option<PathBuf>,
+    task_id: &str,
+    json: bool,
+) -> Result<(), String> {
+    let task_id: TaskId = task_id
+        .parse()
+        .map_err(|error| format!("task id {task_id} is not a valid id: {error}"))?;
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    let detail = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        if !database.exists() {
+            return Err(format!("task {task_id} not found"));
+        }
+        let reader = Reader::open(&database).map_err(|error| error.to_string())?;
+        let task = reader
+            .task(task_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("task {task_id} not found"))?;
+        let project = reader
+            .project(task.project_id)
+            .map_err(|error| error.to_string())?;
+        let events = reader.events(task_id).map_err(|error| error.to_string())?;
+        Ok((task, project, events))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let (task, project, events) = detail;
+    let review = latest_review(&events).map(|(_, review)| review.clone());
+    let review_seq = events.iter().rev().find_map(|event| match event.kind {
+        TaskEventKind::Reviewed { .. } => Some(event.seq),
+        _ => None,
+    });
+    let request_seq = events.iter().rev().find_map(|event| match event.kind {
+        TaskEventKind::ReviewRequested { .. } => Some(event.seq),
+        _ => None,
+    });
+    let pending_request = if request_seq.is_some_and(|seq| Some(seq) > review_seq) {
+        latest_review_request(&events).map(|(_, request)| request.clone())
+    } else {
+        None
+    };
+    if json {
+        let output = serde_json::json!({
+            "task": task,
+            "review": review,
+            "reviewRequest": pending_request,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&output).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    let project_name = project
+        .as_ref()
+        .map(|project| project.name.as_str())
+        .unwrap_or("unknown");
+    println!(
+        "{}  {}  {}  {}",
+        task.id,
+        task.state,
+        clean_line(project_name),
+        clean_line(&task.title)
+    );
+    if let Some(request) = &pending_request {
+        let head: String = request.head.chars().take(12).collect();
+        println!(
+            "review: requested from {} on head {}",
+            clean_line(&request.reviewer_model),
+            head
+        );
+        if let Some(review) = &review {
+            println!("previous review: {}", clean_line(&review.summary_line()));
+        }
+    } else if let Some(review) = &review {
+        println!("review: {}", clean_line(&review.summary_line()));
+    } else {
+        println!("review: none");
+    }
+    if let Some(review) = &review {
+        println!("  summary: {}", clean_line(&review.summary));
+        for finding in &review.findings {
+            match finding.line {
+                Some(line) => println!(
+                    "  finding: {}:{} {}",
+                    clean_line(&finding.file),
+                    line,
+                    clean_line(&finding.note)
+                ),
+                None => println!(
+                    "  finding: {} {}",
+                    clean_line(&finding.file),
+                    clean_line(&finding.note)
+                ),
+            }
+        }
     }
     Ok(())
 }

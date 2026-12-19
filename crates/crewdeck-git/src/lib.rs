@@ -2,7 +2,7 @@ mod error;
 mod process;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::TaskId;
@@ -133,6 +133,48 @@ impl Git {
             branch,
             base,
         })
+    }
+
+    pub async fn create_review_checkout(&self, name: &str, head: &str) -> Result<PathBuf> {
+        let _writing = self.lock_writes().await?;
+        process::run(
+            &self.repo,
+            argv!["rev-parse", "--verify", format!("{head}^{{commit}}")],
+        )
+        .await?;
+        if !valid_review_checkout_name(name) {
+            return Err(Error::Invalid(
+                "review checkout name must be one path component".to_owned(),
+            ));
+        }
+        let path = self.reviews_dir().join(name);
+        if path.exists() {
+            return Err(Error::ReviewCheckoutExists(path));
+        }
+        std::fs::create_dir_all(self.reviews_dir())?;
+        process::run(
+            &self.repo,
+            argv!["worktree", "add", "--detach", path.clone(), head.to_owned()],
+        )
+        .await?;
+        Ok(path)
+    }
+
+    pub async fn remove_review_checkout(&self, path: &Path) -> Result<()> {
+        let reviews = self.reviews_dir();
+        if path.parent() != Some(reviews.as_path()) || path.file_name().is_none() {
+            return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
+        }
+        if !path.exists() {
+            return Ok(());
+        }
+        let _writing = self.lock_writes().await?;
+        process::run(
+            &self.repo,
+            argv!["worktree", "remove", "--force", path.to_path_buf()],
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn current_branch(&self) -> Result<String> {
@@ -1442,6 +1484,10 @@ impl Git {
         self.worktrees.join(task_id.to_string())
     }
 
+    fn reviews_dir(&self) -> PathBuf {
+        self.worktrees.join("reviews")
+    }
+
     fn branch_name(task_id: TaskId) -> String {
         format!("{TASK_BRANCH_PREFIX}{task_id}")
     }
@@ -1793,4 +1839,11 @@ fn parse_worktrees(bytes: &[u8]) -> Result<Vec<(PathBuf, Option<String>)>> {
         records.push((path, branch.take()));
     }
     Ok(records)
+}
+
+fn valid_review_checkout_name(name: &str) -> bool {
+    !name.is_empty()
+        && Path::new(name)
+            .components()
+            .eq([Component::Normal(std::ffi::OsStr::new(name))])
 }

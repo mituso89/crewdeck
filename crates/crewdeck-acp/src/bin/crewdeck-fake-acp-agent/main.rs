@@ -81,6 +81,14 @@ async fn main() -> FakeResult<()> {
             source: std::env::VarError::NotPresent,
         })?;
     let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    if let Some(model) = argument("--model")
+        && let Some(turns) = script.pointer(&format!(
+            "/modelTurns/{}",
+            model.replace('~', "~0").replace('/', "~1")
+        ))
+    {
+        script["turns"] = turns.clone();
+    }
     if let Ok(key) = std::env::var("ANTHROPIC_API_KEY")
         && !key.is_empty()
     {
@@ -115,7 +123,7 @@ async fn main() -> FakeResult<()> {
         .pointer("/sessionNew/sessionId")
         .and_then(Value::as_str)
         .unwrap_or("fake-session")
-        .to_owned();
+        .replace("{pid}", &std::process::id().to_string());
     let shared = Arc::new(tokio::sync::Mutex::new(State {
         script: script.clone(),
         session_id: session_id.clone(),

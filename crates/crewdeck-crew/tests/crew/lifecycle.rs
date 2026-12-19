@@ -794,6 +794,7 @@ async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
                 mode: None,
                 acp_session_id: "claude-acp".to_owned(),
                 worktree_path: None,
+                role: crewdeck_types::SessionRole::Builder,
             },
             "opening".to_owned(),
         )

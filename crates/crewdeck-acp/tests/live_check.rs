@@ -1,5 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use crewdeck_acp::AgentRuntime;
 use crewdeck_acp::{AcpRuntime, CheckRequest, Credentials};
 
 fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {

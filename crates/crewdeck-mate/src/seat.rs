@@ -69,7 +69,7 @@ where
     let current_turn = crate::backend::current_turn_slot();
     let backend = Arc::new(MateBackend::new(
         Arc::clone(&store),
-        crew,
+        crew.clone(),
         config.crew_model.clone(),
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
@@ -97,6 +97,7 @@ where
             mcp,
             runtime,
             backend,
+            crew,
             config,
             first,
             current_turn,
@@ -462,6 +463,7 @@ async fn seat_loop<M, C>(
     mcp: Arc<McpServer>,
     runtime: M,
     backend: Arc<MateBackend<C>>,
+    crew: crewdeck_crew::CrewSupervisor<C>,
     config: MateConfig,
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
@@ -630,6 +632,29 @@ where
                     context.earlier_actions.push(action.clone());
                 }
             }
+        }
+        match &message.body {
+            InboxMessageBody::ReviewReported { session_id, .. } => {
+                if let Err(error) = crew.close(*session_id).await {
+                    tracing::warn!(%error, session_id = %session_id, "reviewer close after report failed");
+                }
+            }
+            InboxMessageBody::CrewReport { session_id, .. }
+                if context.session.as_ref().is_some_and(|session| {
+                    session.role == crewdeck_types::SessionRole::Reviewer
+                }) =>
+            {
+                if context.review_recorded {
+                    if let Err(error) = inbox.acknowledge(message.id).await {
+                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                    }
+                    continue;
+                }
+                if let Err(error) = crew.close(*session_id).await {
+                    tracing::warn!(%error, session_id = %session_id, "reviewer close after empty report failed");
+                }
+            }
+            _ => {}
         }
         let rendered = prompt::render_message(&context);
         let text = if running.used {
@@ -959,6 +984,8 @@ async fn gather_context(
         }
         let mut project = None;
         let mut task = None;
+        let mut session = None;
+        let mut review_recorded = false;
         let mut card = None;
         let mut local_merge_refusal = None;
         match &message.body {
@@ -966,13 +993,25 @@ async fn gather_context(
                 project = reader.project(*project_id)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
+            | InboxMessageBody::ReviewReported { session_id, .. }
             | InboxMessageBody::CardPosted { session_id, .. }
             | InboxMessageBody::StatusReported { session_id, .. }
             | InboxMessageBody::PermissionRequested { session_id, .. }
             | InboxMessageBody::SessionDied { session_id, .. } => {
-                let session = reader.session(*session_id)?;
+                session = reader.session(*session_id)?;
                 if let Some(found) = &session {
                     task = reader.task(found.task_id)?;
+                    if found.role == crewdeck_types::SessionRole::Reviewer {
+                        review_recorded = reader.events(found.task_id)?.iter().any(|event| {
+                            matches!(
+                                &event.kind,
+                                TaskEventKind::Reviewed {
+                                    session_id: reviewed_by,
+                                    ..
+                                } if reviewed_by == session_id
+                            )
+                        });
+                    }
                 }
             }
             InboxMessageBody::DecisionAnswered {
@@ -1018,6 +1057,8 @@ async fn gather_context(
             message,
             project,
             task,
+            session,
+            review_recorded,
             card,
             local_merge_refusal,
             local_merge_failure: None,

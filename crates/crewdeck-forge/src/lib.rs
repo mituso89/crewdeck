@@ -12,6 +12,7 @@ use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
     Card, CardId, CardShape, DecisionOption, Project, Task, TaskEvent, TaskEventKind, TaskId,
+    latest_review,
 };
 
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
@@ -520,13 +521,21 @@ impl Forge {
             answer: None,
             expired_at_ms: None,
         };
+        let status_head = status.head.clone();
+        let review_line = self
+            .read_store(move |reader| {
+                Ok(latest_review(&reader.events(task_id)?)
+                    .filter(|(_, review)| review.head == status_head)
+                    .map(|(_, review)| review.summary_line()))
+            })
+            .await?;
         let card = self
             .store
             .writer()
             .emit_pull_request_merge_card(
                 task_id,
                 format!("Merge \"{}\"?", status.title),
-                merge_card_body(status),
+                merge_card_body(status, review_line.as_deref()),
                 shape,
                 status.url.clone(),
                 status.head.clone(),
@@ -825,7 +834,7 @@ fn decision_answer(card: &Card) -> Option<&str> {
     answer.as_deref()
 }
 
-fn merge_card_body(pr: &PullRequest) -> String {
+fn merge_card_body(pr: &PullRequest, review_line: Option<&str>) -> String {
     let passed = pr
         .checks
         .iter()
@@ -858,8 +867,12 @@ fn merge_card_body(pr: &PullRequest) -> String {
             .collect::<Vec<_>>()
             .join("")
     };
+    let review = review_line
+        .map(|line| format!("<p>{}</p>", escape_html(line)))
+        .unwrap_or_default();
     format!(
-        "<p><a href=\"{}\">PR #{}</a> · head <code>{}</code> · {}</p><ul>{}</ul>",
+        "{}<p><a href=\"{}\">PR #{}</a> · head <code>{}</code> · {}</p><ul>{}</ul>",
+        review,
         escape_html(&pr.url),
         pr.number,
         escape_html(&short_head(&pr.head)),

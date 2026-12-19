@@ -281,6 +281,32 @@ pub async fn ensure_project(
     }
 }
 
+pub async fn set_project_care(
+    store: &Arc<Store>,
+    path: &Path,
+    care: crewdeck_types::CareLevel,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_care(project.id, care)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_project_reviewer_model(
+    store: &Arc<Store>,
+    path: &Path,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_reviewer_model(project.id, model)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 async fn registered_project(
     store: &Arc<Store>,
     repo_path: &str,

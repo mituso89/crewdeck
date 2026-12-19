@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, ApiKey, CheckRequest, Credentials, Error as AcpError, SignInState,
+    AcpRuntime, AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, Error as AcpError,
+    SignInState,
 };
 use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};

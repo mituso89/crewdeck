@@ -2,9 +2,10 @@ use crate::support::{
     TEST_START_MS, base_script, immediate_turn, json_args, mcp_client, mcp_key, methods,
     next_event, received_prompts, spawn_and_wait, wait_for_turn,
 };
-use crewdeck_crew::CrewEvent;
+use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
-    CardShape, DecisionOption, InboxMessageBody, SessionState, TaskEventKind, TaskState,
+    CardShape, DecisionOption, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
+    TaskEventKind, TaskState,
 };
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -531,5 +532,197 @@ async fn spawn_refuses_a_finished_task_before_starting_anything() {
         );
     }
     assert!(fixture.log_lines().is_empty(), "no agent process started");
+    fixture.stop(supervisor).await;
+}
+
+fn git_output(repo: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn review_spawn(task_id: crewdeck_types::TaskId, head: String) -> ReviewSpawn {
+    ReviewSpawn {
+        task_id,
+        request: ReviewRequest {
+            head,
+            base: "main".to_owned(),
+            builder_model: "swe-2-1-medium".to_owned(),
+            reviewer_model: "opus".to_owned(),
+            same_model: false,
+        },
+        prompt: "review this".to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_it_on_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::write(repo.join("change.txt"), "change\n").expect("write change");
+    for args in [vec!["add", "change.txt"], vec!["commit", "-m", "change"]] {
+        git_output(&repo, &args);
+    }
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+
+    let session = supervisor
+        .spawn_reviewer(review_spawn(fixture.task.id, head.clone()))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    assert_eq!(session.role, SessionRole::Reviewer);
+    assert_eq!(session.model, "opus");
+    assert_eq!(session.mode, None);
+    let checkout = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join("reviews")
+        .join(session.id.to_string());
+    assert_eq!(
+        session.worktree_path.as_deref(),
+        Some(checkout.to_string_lossy().as_ref())
+    );
+    assert!(checkout.is_dir());
+    assert_eq!(git_output(&checkout, &["rev-parse", "HEAD"]), head);
+    let symbol = std::process::Command::new("git")
+        .current_dir(&checkout)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .expect("symbolic ref");
+    assert!(!symbol.status.success(), "the checkout is detached");
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(events_read.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::ReviewRequested { session_id, request }
+            if *session_id == session.id && request.head == head
+    )));
+    assert!(received_prompts(&fixture.log_lines()).contains(&"review this".to_owned()));
+    let lines = fixture.log_lines();
+    let start = lines
+        .iter()
+        .find(|line| line["type"] == "start")
+        .expect("agent start");
+    let argv = start["argv"].as_array().expect("argv");
+    let model_position = argv
+        .iter()
+        .position(|arg| arg == "--model")
+        .expect("model argument");
+    assert_eq!(argv[model_position + 1], "opus");
+    let new_session = lines
+        .iter()
+        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .expect("session new");
+    assert_eq!(
+        new_session["message"]["params"]["cwd"]
+            .as_str()
+            .expect("cwd"),
+        checkout.to_string_lossy()
+    );
+
+    supervisor.close(session.id).await.expect("close reviewer");
+    assert!(!checkout.exists(), "the review checkout was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(fixture.task.id, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let checkout = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join("reviews")
+        .join(session.id.to_string());
+    supervisor.shutdown().await;
+    drop(supervisor);
+    let supervisor = fixture.supervisor();
+
+    let error = supervisor
+        .recover(session.id)
+        .await
+        .expect_err("reviewer recover");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::ReviewerNotResumable(id) if id == session.id),
+        "{error}"
+    );
+    let row = fixture.session_row(session.id);
+    assert_eq!(row.state, SessionState::Dead);
+    assert!(!checkout.exists());
+    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+        &message.body,
+        InboxMessageBody::SessionDied { session_id, reason }
+            if *session_id == session.id
+                && reason == "the review crewmate cannot resume after a restart; settle the task as done again for a fresh review"
+    )));
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn models_returns_the_models_advertised_by_the_agent_check() {
+    let fixture = crate::support::Fixture::new(&json!([])).await;
+    let mut script = base_script(&json!([]));
+    script["initialize"]["authStatus"] = json!(true);
+    script["authStatus"] = json!({"state":"authenticated"});
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"swe-2-1-medium",
+        "options":[
+            {"value":"swe-2-1-medium","name":"SWE"},
+            {"value":"opus","name":"Opus"}
+        ]
+    }]);
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+
+    let models = supervisor.models().await.expect("models");
+
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["swe-2-1-medium", "opus"]
+    );
     fixture.stop(supervisor).await;
 }

@@ -79,6 +79,42 @@ Project names and task titles show newlines, carriage returns, and tabs as the v
 An empty board prints `No tasks.`.
 `--json` prints a JSON array of `Task` values.
 
+### `task <TASK_ID> [--json]`
+
+```sh
+crewdeck-cli --data-dir ./data task 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
+crewdeck-cli --data-dir ./data task 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 --json
+```
+
+`task` prints one task with its latest independent review state.
+Plain output starts with the same task line as `tasks`, then a `review:` line for a pending review request or the latest review, or `none`.
+A pending request newer than a completed review wins, and the completed review follows as `previous review:`.
+A completed review also prints its summary and one finding per line.
+`--json` prints an object with `task`, `review`, and `reviewRequest` fields.
+
+### `care <quick|default>`
+
+```sh
+crewdeck-cli --data-dir ./data care --project ~/src/example quick
+```
+
+`care` sets how much independent review the project asks for before work is offered.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output is `project <name> care is now <quick|default>`.
+
+### `reviewer-model <MODEL|auto>`
+
+```sh
+crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example opus
+crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
+```
+
+`reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output is `project <name> reviewer model is now <model|automatic>`.
+
 ### `cards [--json]`
 
 ```sh
@@ -146,12 +182,12 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say` and `answer` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, and `reviewer-model` require a running `crewdeck-cli run` core and call its control API.
 They never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks` and `cards` never take the lock and never write.
+`tasks`, `task`, and `cards` never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
 When the database does not exist, they print an empty board and create neither the data folder nor the database.

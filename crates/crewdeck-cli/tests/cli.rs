@@ -410,3 +410,182 @@ fn a_damaged_database_is_a_one_line_error_and_the_file_is_left_alone() {
     assert!(stderr.contains("damaged"), "{stderr}");
     assert_eq!(std::fs::read(&db).unwrap(), before, "file was modified");
 }
+
+#[test]
+fn task_prints_the_latest_review_and_json_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).expect("open store");
+    let project = runtime
+        .block_on(store.writer().create_project("multi\nline", "/multi"))
+        .expect("project");
+    let task = runtime
+        .block_on(store.writer().create_task(project.id, "Review me", ""))
+        .expect("task");
+    runtime
+        .block_on(
+            store
+                .writer()
+                .transition_task(task.id, crewdeck_types::TaskState::Running, None),
+        )
+        .expect("run task");
+    let reviewer = runtime
+        .block_on(store.writer().record_review_session(
+            crewdeck_store::NewAgentSession {
+                id: crewdeck_types::AgentSessionId::new(),
+                task_id: task.id,
+                agent: crewdeck_types::AgentKind::Devin,
+                model: "opus".to_owned(),
+                mode: None,
+                acp_session_id: "review-acp".to_owned(),
+                worktree_path: None,
+                role: crewdeck_types::SessionRole::Reviewer,
+            },
+            crewdeck_types::ReviewRequest {
+                head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                base: "base".to_owned(),
+                builder_model: "swe-2-1-medium".to_owned(),
+                reviewer_model: "opus".to_owned(),
+                same_model: false,
+            },
+        ))
+        .expect("reviewer");
+    runtime
+        .block_on(store.writer().record_review(
+            reviewer.id,
+            crewdeck_types::ReviewVerdict::NeedsChanges,
+            "one problem\nneeds fixing".to_owned(),
+            vec![crewdeck_types::ReviewFinding {
+                file: "src/lib.rs".to_owned(),
+                line: Some(7),
+                note: "this unwraps\ninput".to_owned(),
+            }],
+        ))
+        .expect("review");
+    runtime.block_on(store.close());
+
+    let plain = run_cli(&data, &["task", &task.id.to_string()]);
+    assert!(
+        plain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout),
+        format!(
+            "{}  running  multi\\nline  Review me\nreview: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            task.id
+        )
+    );
+    let json_output = run_cli(&data, &["task", &task.id.to_string(), "--json"]);
+    assert!(json_output.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_output.stdout).expect("task json");
+    assert_eq!(parsed["task"]["id"], task.id.to_string());
+    assert_eq!(parsed["review"]["verdict"], "needsChanges");
+    assert_eq!(parsed["reviewRequest"], serde_json::Value::Null);
+
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).expect("reopen store");
+    runtime
+        .block_on(store.writer().set_session_state(
+            reviewer.id,
+            crewdeck_types::SessionState::Closed,
+            Some("test close".to_owned()),
+        ))
+        .expect("close first reviewer");
+    runtime
+        .block_on(store.writer().record_review_session(
+            crewdeck_store::NewAgentSession {
+                id: crewdeck_types::AgentSessionId::new(),
+                task_id: task.id,
+                agent: crewdeck_types::AgentKind::Devin,
+                model: "gemini".to_owned(),
+                mode: None,
+                acp_session_id: "review-acp-second".to_owned(),
+                worktree_path: None,
+                role: crewdeck_types::SessionRole::Reviewer,
+            },
+            crewdeck_types::ReviewRequest {
+                head: "fedcba9876543210fedcba9876543210fedcba98".to_owned(),
+                base: "base".to_owned(),
+                builder_model: "swe-2-1-medium".to_owned(),
+                reviewer_model: "gemini".to_owned(),
+                same_model: false,
+            },
+        ))
+        .expect("pending reviewer");
+    runtime.block_on(store.close());
+
+    let pending = run_cli(&data, &["task", &task.id.to_string()]);
+    assert!(
+        pending.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pending.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&pending.stdout),
+        format!(
+            "{}  running  multi\\nline  Review me\nreview: requested from gemini on head fedcba987654\nprevious review: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            task.id
+        )
+    );
+    let pending_json_output = run_cli(&data, &["task", &task.id.to_string(), "--json"]);
+    assert!(pending_json_output.status.success());
+    let pending_json: serde_json::Value =
+        serde_json::from_slice(&pending_json_output.stdout).expect("pending task json");
+    assert_eq!(pending_json["review"]["verdict"], "needsChanges");
+    assert_eq!(pending_json["reviewRequest"]["reviewerModel"], "gemini");
+    assert_eq!(
+        pending_json["reviewRequest"]["head"],
+        "fedcba9876543210fedcba9876543210fedcba98"
+    );
+
+    let unknown = run_cli(&data, &["task", "00000000-0000-0000-0000-000000000000"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr)
+            .contains("task 00000000-0000-0000-0000-000000000000 not found")
+    );
+}
+
+#[test]
+fn care_and_reviewer_model_go_through_the_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let repo_arg = repo.to_str().unwrap();
+
+    let care = run_cli(&data, &["care", "quick", "--project", repo_arg]);
+    assert!(
+        care.status.success(),
+        "{}",
+        String::from_utf8_lossy(&care.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&care.stdout),
+        "project repo care is now quick\n"
+    );
+    let model = run_cli(&data, &["reviewer-model", "opus", "--project", repo_arg]);
+    assert!(
+        model.status.success(),
+        "{}",
+        String::from_utf8_lossy(&model.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&model.stdout),
+        "project repo reviewer model is now opus\n"
+    );
+    let auto = run_cli(&data, &["reviewer-model", "auto", "--project", repo_arg]);
+    assert!(auto.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&auto.stdout),
+        "project repo reviewer model is now automatic\n"
+    );
+    let invalid = run_cli(&data, &["care", "careful", "--project", repo_arg]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("care must be quick or default"));
+}

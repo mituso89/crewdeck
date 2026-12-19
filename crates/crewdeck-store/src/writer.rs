@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::thread;
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, ClaudeSignIn,
-    Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
-    InboxRecipient, LocalMergeAction, Project, ProjectId, SessionState, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
+    ClaudeSignIn, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
+    InboxMessageId, InboxRecipient, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
+    ReviewRequest, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind,
+    TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -66,6 +67,7 @@ pub struct NewAgentSession {
     pub mode: Option<String>,
     pub acp_session_id: String,
     pub worktree_path: Option<String>,
+    pub role: SessionRole,
 }
 
 #[derive(Debug, Clone)]
@@ -166,18 +168,20 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, reviewer_model FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, reviewer_model)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -191,6 +195,10 @@ impl Writer {
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
                     name,
                     repo_path,
+                    care: care
+                        .parse::<CareLevel>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    reviewer_model,
                     created_at_ms,
                 });
             }
@@ -198,10 +206,12 @@ impl Writer {
                 id: ProjectId::new(),
                 name,
                 repo_path,
+                care: CareLevel::Default,
+                reviewer_model: None,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', NULL, ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -235,6 +245,58 @@ impl Writer {
                 params![now, project_id.to_string()],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_project_care(
+        &self,
+        project_id: ProjectId,
+        care: CareLevel,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
+            tx.execute(
+                "UPDATE projects SET care = ?1 WHERE id = ?2",
+                params![care.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_reviewer_model(
+        &self,
+        project_id: ProjectId,
+        model: Option<String>,
+    ) -> Result<Project> {
+        let model = model.and_then(|model| {
+            let model = model.trim().to_owned();
+            (!model.is_empty()).then_some(model)
+        });
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
+            tx.execute(
+                "UPDATE projects SET reviewer_model = ?1 WHERE id = ?2",
+                params![model, project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
         })
         .await
     }
@@ -1044,10 +1106,36 @@ impl Writer {
         mate_action: Option<FirstMateAction>,
     ) -> Result<AgentSession> {
         let opening_prompt = required("opening prompt", opening_prompt)?;
+        self.record_session_inner(new, Some(opening_prompt), None, mate_action)
+            .await
+    }
+
+    pub async fn record_review_session(
+        &self,
+        new: NewAgentSession,
+        request: ReviewRequest,
+    ) -> Result<AgentSession> {
+        if new.role != SessionRole::Reviewer {
+            return Err(Error::Invalid(
+                "a review session must have the reviewer role".to_owned(),
+            ));
+        }
+        self.record_session_inner(new, None, Some(request), None)
+            .await
+    }
+
+    async fn record_session_inner(
+        &self,
+        new: NewAgentSession,
+        opening_prompt: Option<String>,
+        review_request: Option<ReviewRequest>,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<AgentSession> {
         let model = required("model", new.model)?;
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         let inbox_version = self.inbox_version.clone();
+        let posts_opening_prompt = opening_prompt.is_some();
         self.write_with_hook(move |tx, now| {
             let task = queries::require_task(tx, new.task_id)?;
             if matches!(
@@ -1061,17 +1149,17 @@ impl Writer {
             }
             if let Some(existing) = tx
                 .query_row(
-                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
-                    [new.task_id.to_string()],
+                    "SELECT id FROM agent_sessions WHERE task_id = ?1 AND role = ?2 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
+                    params![new.task_id.to_string(), new.role.as_str()],
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?
             {
                 return Err(Error::OpenSessionExists {
                     task_id: new.task_id,
-                    session_id: existing.parse().map_err(|error| {
-                        Error::Corrupt(format!("open session id: {error}"))
-                    })?,
+                    session_id: existing
+                        .parse()
+                        .map_err(|error| Error::Corrupt(format!("open session id: {error}")))?,
                 });
             }
             let session = AgentSession {
@@ -1083,11 +1171,12 @@ impl Writer {
                 acp_session_id,
                 worktree_path: new.worktree_path,
                 state: SessionState::Active,
+                role: new.role,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8)",
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9)",
                 params![
                     session.id.to_string(),
                     session.task_id.to_string(),
@@ -1096,6 +1185,7 @@ impl Writer {
                     session.mode,
                     session.acp_session_id,
                     session.worktree_path,
+                    session.role.as_str(),
                     session.created_at_ms
                 ],
             )?;
@@ -1103,9 +1193,22 @@ impl Writer {
                 tx,
                 session.task_id,
                 now,
-                TaskEventKind::SessionRecorded { session_id: session.id },
+                TaskEventKind::SessionRecorded {
+                    session_id: session.id,
+                },
             )?;
-            if task.state == TaskState::Queued {
+            if let Some(request) = review_request {
+                queries::append_event(
+                    tx,
+                    session.task_id,
+                    now,
+                    TaskEventKind::ReviewRequested {
+                        session_id: session.id,
+                        request,
+                    },
+                )?;
+            }
+            if new.role == SessionRole::Builder && task.state == TaskState::Queued {
                 transition_task_in_tx(
                     tx,
                     new.task_id,
@@ -1114,21 +1217,25 @@ impl Writer {
                     now,
                 )?;
             }
-            queries::insert_inbox_message(
-                tx,
-                &InboxRecipient::CrewSession {
-                    session_id: session.id,
-                },
-                InboxMessageBody::UserText {
-                    text: opening_prompt,
-                },
-                now,
-            )?;
+            if let Some(opening_prompt) = opening_prompt {
+                queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::CrewSession {
+                        session_id: session.id,
+                    },
+                    InboxMessageBody::UserText {
+                        text: opening_prompt,
+                    },
+                    now,
+                )?;
+            }
             insert_mate_action_in_tx(tx, mate_action.as_ref(), session.task_id, now)?;
             Ok(session)
         },
         move |_| {
-            inbox_version.send_modify(|version| *version += 1);
+            if posts_opening_prompt {
+                inbox_version.send_modify(|version| *version += 1);
+            }
         },
         )
         .await
@@ -1265,6 +1372,99 @@ impl Writer {
             )?;
             Ok(())
         })
+        .await
+    }
+
+    pub async fn record_review(
+        &self,
+        session_id: AgentSessionId,
+        verdict: ReviewVerdict,
+        summary: String,
+        findings: Vec<ReviewFinding>,
+    ) -> Result<Review> {
+        let summary = required("review summary", summary)?;
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let session = queries::require_agent_session(tx, session_id)?;
+                if session.role != SessionRole::Reviewer {
+                    return Err(Error::Invalid(format!(
+                        "session {session_id} is not a review crewmate"
+                    )));
+                }
+                if session.state != SessionState::Active {
+                    return Err(Error::Invalid(format!(
+                        "review session {session_id} is not active"
+                    )));
+                }
+                let task = queries::require_task(tx, session.task_id)?;
+                if matches!(
+                    task.state,
+                    TaskState::Done | TaskState::Failed | TaskState::Cancelled
+                ) {
+                    return Err(Error::Invalid(format!(
+                        "task {} is already {}; it cannot record a review",
+                        task.id, task.state
+                    )));
+                }
+                let events = queries::events(tx, session.task_id)?;
+                if events.iter().any(|event| {
+                    matches!(
+                        &event.kind,
+                        TaskEventKind::Reviewed {
+                            session_id: reported_by,
+                            ..
+                        } if *reported_by == session_id
+                    )
+                }) {
+                    return Err(Error::Invalid(
+                        "this review crewmate already reported its review".to_owned(),
+                    ));
+                }
+                let request = events.iter().rev().find_map(|event| match &event.kind {
+                    TaskEventKind::ReviewRequested {
+                        session_id: requested_by,
+                        request,
+                    } if *requested_by == session_id => Some(request),
+                    _ => None,
+                });
+                let Some(request) = request else {
+                    return Err(Error::Corrupt(format!(
+                        "review session {session_id} has no review request"
+                    )));
+                };
+                let review = Review {
+                    head: request.head.clone(),
+                    verdict,
+                    reviewer_model: request.reviewer_model.clone(),
+                    same_model: request.same_model,
+                    summary,
+                    findings,
+                };
+                queries::append_event(
+                    tx,
+                    session.task_id,
+                    now,
+                    TaskEventKind::Reviewed {
+                        session_id,
+                        review: review.clone(),
+                    },
+                )?;
+                queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::FirstMate,
+                    InboxMessageBody::ReviewReported {
+                        session_id,
+                        review: review.clone(),
+                    },
+                    now,
+                )?;
+                Ok(review)
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
         .await
     }
 
@@ -2150,6 +2350,7 @@ fn unhandled_failure_tasks_in_tx(
             with_mate_action_tasks_in_tx(tx, message, vec![*task_id])
         }
         InboxMessageBody::CrewReport { session_id, .. }
+        | InboxMessageBody::ReviewReported { session_id, .. }
         | InboxMessageBody::CardPosted { session_id, .. }
         | InboxMessageBody::StatusReported { session_id, .. }
         | InboxMessageBody::PermissionRequested { session_id, .. }

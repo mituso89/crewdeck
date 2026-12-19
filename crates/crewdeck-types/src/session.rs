@@ -17,6 +17,7 @@ pub struct AgentSession {
     pub acp_session_id: String,
     pub worktree_path: Option<String>,
     pub state: SessionState,
+    pub role: SessionRole,
     pub created_at_ms: i64,
 }
 
@@ -63,6 +64,42 @@ impl FromStr for SessionState {
         Self::ALL
             .into_iter()
             .find(|state| state.as_str() == s)
+            .ok_or_else(|| UnknownVariant(s.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionRole {
+    Builder,
+    Reviewer,
+}
+
+impl SessionRole {
+    pub const ALL: [Self; 2] = [Self::Builder, Self::Reviewer];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builder => "builder",
+            Self::Reviewer => "reviewer",
+        }
+    }
+}
+
+impl fmt::Display for SessionRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SessionRole {
+    type Err = UnknownVariant;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|role| role.as_str() == s)
             .ok_or_else(|| UnknownVariant(s.to_owned()))
     }
 }
@@ -152,5 +189,19 @@ mod state_tests {
             assert_eq!(state.as_str().parse::<SessionState>(), Ok(state));
         }
         assert!("paused".parse::<SessionState>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::SessionRole;
+
+    #[test]
+    fn string_form_matches_serde() {
+        for role in SessionRole::ALL {
+            assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{role}\""));
+            assert_eq!(role.as_str().parse::<SessionRole>(), Ok(role));
+        }
+        assert!("critic".parse::<SessionRole>().is_err());
     }
 }

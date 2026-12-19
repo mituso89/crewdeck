@@ -60,6 +60,8 @@ pub trait AgentRuntime: Send + Sync {
         req: StartRequest,
         acp_session_id: String,
     ) -> impl Future<Output = Result<Started<Self::Session>>> + Send;
+
+    fn check(&self, req: CheckRequest) -> impl Future<Output = Result<CheckReport>> + Send;
 }
 
 pub trait AgentSession: Send + Sync {
@@ -112,32 +114,6 @@ impl AcpRuntime {
     pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(name.into(), value.into());
         self
-    }
-
-    pub async fn check(&self, req: CheckRequest) -> Result<CheckReport> {
-        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
-            Error::NotInstalled {
-                agent: self.profile.agent,
-                program,
-            }
-        })?;
-        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
-        let scrub_key = api_key.clone();
-        let mut args = self.profile.launch.args.clone();
-        if self.profile.agent == AgentKind::Devin {
-            tokio::fs::create_dir_all(&req.state_dir).await?;
-            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
-            tokio::fs::write(&config, DEVIN_CONFIG).await?;
-            args.extend([
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "acp".to_owned(),
-            ]);
-        }
-        check_connected(program, args, env, self.profile.clone(), req)
-            .await
-            .map(|report| redact(report, scrub_key.as_ref()))
-            .map_err(|error| redact(error, scrub_key.as_ref()))
     }
 
     async fn start(
@@ -217,6 +193,32 @@ impl AgentRuntime for AcpRuntime {
         acp_session_id: String,
     ) -> Result<Started<Self::Session>> {
         self.start(req, Some(acp_session_id)).await
+    }
+
+    async fn check(&self, req: CheckRequest) -> Result<CheckReport> {
+        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
+            Error::NotInstalled {
+                agent: self.profile.agent,
+                program,
+            }
+        })?;
+        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let scrub_key = api_key.clone();
+        let mut args = self.profile.launch.args.clone();
+        if self.profile.agent == AgentKind::Devin {
+            tokio::fs::create_dir_all(&req.state_dir).await?;
+            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+            tokio::fs::write(&config, DEVIN_CONFIG).await?;
+            args.extend([
+                "--config".to_owned(),
+                config.to_string_lossy().into_owned(),
+                "acp".to_owned(),
+            ]);
+        }
+        check_connected(program, args, env, self.profile.clone(), req)
+            .await
+            .map(|report| redact(report, scrub_key.as_ref()))
+            .map_err(|error| redact(error, scrub_key.as_ref()))
     }
 }
 

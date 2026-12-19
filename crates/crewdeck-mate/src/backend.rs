@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::finish::{LocalFinish, LocalMergeAnswer, PrepareLocalMerge, dirty_file_list};
 use crate::prompt::crewmate_brief;
+use crate::review::{GateOutcome, ReviewGate};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CurrentTurn {
@@ -458,11 +459,27 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, MateToolError> {
-        let (task, sessions) = read_store(&self.store, move |reader| {
-            Ok((require_task(reader, task_id)?, reader.sessions(task_id)?))
+        let (task, project, sessions, events) = read_store(&self.store, move |reader| {
+            let task = require_task(reader, task_id)?;
+            let project = reader.project(task.project_id)?.ok_or_else(|| {
+                crewdeck_store::Error::NotFound {
+                    kind: "project",
+                    id: task.project_id.to_string(),
+                }
+            })?;
+            let sessions = reader.sessions(task_id)?;
+            let events = reader.events(task_id)?;
+            Ok((task, project, sessions, events))
         })
         .await?;
         let to = TaskState::from(outcome);
+        if outcome == SettleOutcome::Done && !is_finished(task.state) {
+            let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &self.crew_model);
+            match gate.before_done(&task).await? {
+                GateOutcome::Pass => {}
+                GateOutcome::Waiting(value) => return Ok(value),
+            }
+        }
         if is_finished(task.state) && task.state != to {
             return Err(MateToolError::Refused(format!(
                 "task {task_id} is already {}; it cannot settle as {to}",
@@ -517,9 +534,13 @@ where
                 }
             }
         }
-        let open = open_session(&sessions).map(|session| session.id);
+        let open = sessions
+            .iter()
+            .filter(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+            .map(|session| session.id)
+            .collect::<Vec<_>>();
         let mut session_closed = false;
-        if let Some(session_id) = open {
+        for session_id in open {
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
         }
@@ -612,9 +633,10 @@ where
 }
 
 pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
-    sessions
-        .iter()
-        .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+    sessions.iter().find(|session| {
+        session.role == crewdeck_types::SessionRole::Builder
+            && matches!(session.state, SessionState::Active | SessionState::Dead)
+    })
 }
 
 fn is_finished(state: TaskState) -> bool {
@@ -684,15 +706,19 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::ShuttingDown
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
-        | crewdeck_crew::Error::WorktreeMismatch { .. } => {
+        | crewdeck_crew::Error::WorktreeMismatch { .. }
+        | crewdeck_crew::Error::ReviewerNotResumable(_) => {
             MateToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
         crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
             MateToolError::Refused(error_chain(&error))
         }
-        crewdeck_crew::Error::Inbox(_)
+        crewdeck_crew::Error::Io(_)
+        | crewdeck_crew::Error::Inbox(_)
         | crewdeck_crew::Error::Mcp(_)
+        | crewdeck_crew::Error::ModelCheck { .. }
+        | crewdeck_crew::Error::ModelCheckTimeout
         | crewdeck_crew::Error::Join(_) => MateToolError::Internal(error_chain(&error)),
     }
 }

@@ -9,13 +9,13 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{Error, FirstMateAction, Result, StoredFirstMateSession, StoredSettings};
 
-const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
+const PROJECT_COLUMNS: &str = "id, name, repo_path, care, reviewer_model, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose";
 const SESSION_COLUMNS: &str =
-    "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms";
+    "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
@@ -96,7 +96,9 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         id: parse(row, 0)?,
         name: row.get(1)?,
         repo_path: row.get(2)?,
-        created_at_ms: row.get(3)?,
+        care: parse(row, 3)?,
+        reviewer_model: row.get(4)?,
+        created_at_ms: row.get(5)?,
     })
 }
 
@@ -170,7 +172,8 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         acp_session_id: row.get(5)?,
         worktree_path: row.get(6)?,
         state: parse(row, 7)?,
-        created_at_ms: row.get(8)?,
+        role: parse(row, 8)?,
+        created_at_ms: row.get(9)?,
     })
 }
 

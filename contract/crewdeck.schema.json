@@ -92,6 +92,9 @@
         "state": {
           "$ref": "#/$defs/SessionState"
         },
+        "role": {
+          "$ref": "#/$defs/SessionRole"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -104,6 +107,7 @@
         "model",
         "acpSessionId",
         "state",
+        "role",
         "createdAtMs"
       ]
     },
@@ -280,6 +284,13 @@
             "kind"
           ]
         }
+      ]
+    },
+    "CareLevel": {
+      "type": "string",
+      "enum": [
+        "quick",
+        "default"
       ]
     },
     "ClaudeSignIn": {
@@ -525,6 +536,26 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "reviewReported"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "review": {
+              "$ref": "#/$defs/Review"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "review"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "permissionRequested"
             },
             "sessionId": {
@@ -659,6 +690,15 @@
         "repoPath": {
           "type": "string"
         },
+        "care": {
+          "$ref": "#/$defs/CareLevel"
+        },
+        "reviewerModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -668,6 +708,7 @@
         "id",
         "name",
         "repoPath",
+        "care",
         "createdAtMs"
       ]
     },
@@ -684,6 +725,104 @@
       },
       "required": [
         "projectId"
+      ]
+    },
+    "Review": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/ReviewVerdict"
+        },
+        "reviewerModel": {
+          "type": "string"
+        },
+        "sameModel": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          }
+        }
+      },
+      "required": [
+        "head",
+        "verdict",
+        "reviewerModel",
+        "sameModel",
+        "summary",
+        "findings"
+      ]
+    },
+    "ReviewFinding": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "note"
+      ]
+    },
+    "ReviewRequest": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "builderModel": {
+          "type": "string"
+        },
+        "reviewerModel": {
+          "type": "string"
+        },
+        "sameModel": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "head",
+        "base",
+        "builderModel",
+        "reviewerModel",
+        "sameModel"
+      ]
+    },
+    "ReviewVerdict": {
+      "type": "string",
+      "enum": [
+        "looksGood",
+        "needsChanges"
+      ]
+    },
+    "SessionRole": {
+      "type": "string",
+      "enum": [
+        "builder",
+        "reviewer"
       ]
     },
     "SessionState": {
@@ -1469,6 +1608,46 @@
             "sessionId",
             "state",
             "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reviewRequested"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "request": {
+              "$ref": "#/$defs/ReviewRequest"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "request"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "reviewed"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "review": {
+              "$ref": "#/$defs/Review"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "review"
           ]
         }
       ]

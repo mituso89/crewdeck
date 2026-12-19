@@ -12,8 +12,8 @@ use std::sync::Arc;
 use crewdeck_mcp::{McpServer, SessionGrant};
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardShape, InboxMessageBody, InboxRecipient, TaskEventKind,
-    TaskId, TaskState,
+    AgentKind, AgentSessionId, Card, CardShape, InboxMessageBody, InboxRecipient, ReviewRequest,
+    ReviewVerdict, SessionRole, TaskEventKind, TaskId, TaskState,
 };
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -72,11 +72,39 @@ impl Rig {
                     mode: None,
                     acp_session_id: format!("acp-{}", AgentSessionId::new()),
                     worktree_path: None,
+                    role: SessionRole::Builder,
                 },
                 "opening prompt".to_owned(),
             )
             .await
             .expect("session")
+            .id
+    }
+
+    async fn reviewer(&self, task_id: TaskId, acp: &str) -> AgentSessionId {
+        self.store
+            .writer()
+            .record_review_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id,
+                    agent: AgentKind::Devin,
+                    model: "opus".to_owned(),
+                    mode: None,
+                    acp_session_id: acp.to_owned(),
+                    worktree_path: None,
+                    role: SessionRole::Reviewer,
+                },
+                ReviewRequest {
+                    head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                    base: "base".to_owned(),
+                    builder_model: "swe-2-1-medium".to_owned(),
+                    reviewer_model: "opus".to_owned(),
+                    same_model: false,
+                },
+            )
+            .await
+            .expect("reviewer session")
             .id
     }
 
@@ -522,7 +550,7 @@ async fn session_bound_post_card_writes_a_first_mate_message() {
     let session_id = rig.session(rig.task(0)).await;
     let grant = rig
         .server
-        .register_session(rig.task(0), session_id)
+        .register_session(rig.task(0), session_id, SessionRole::Builder)
         .await
         .expect("grant");
     assert_eq!(grant.session_id, Some(session_id));
@@ -562,7 +590,7 @@ async fn session_bound_report_status_writes_a_first_mate_message() {
     let session_id = rig.session(rig.task(0)).await;
     let grant = rig
         .server
-        .register_session(rig.task(0), session_id)
+        .register_session(rig.task(0), session_id, SessionRole::Builder)
         .await
         .expect("grant");
     let client = rig.client(&grant).await;
@@ -869,5 +897,148 @@ async fn revoke_stops_a_first_mate_grant() {
         .await
         .expect("response");
     assert_eq!(after.status(), 401);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewer_report_status_records_a_review_and_first_mate_message() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.reviewer(rig.task(0), "review-acp").await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id, SessionRole::Reviewer)
+        .await
+        .expect("grant");
+    let client = rig.client(&grant).await;
+
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "reason": "one issue should be fixed",
+                "review": {
+                    "verdict": "needsChanges",
+                    "findings": [{"file":"src/lib.rs","line":7,"note":"this unwraps input"}]
+                }
+            }))),
+        )
+        .await
+        .expect("report");
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    client.cancel().await.expect("cancel");
+
+    let reader = rig.store.reader().expect("reader");
+    let events = reader.events(rig.task(0)).expect("events");
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::Reviewed { session_id: id, review }
+            if *id == session_id && review.verdict == ReviewVerdict::NeedsChanges
+    )));
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .expect("inbox")
+        .expect("message");
+    assert!(matches!(
+        message.body,
+        InboxMessageBody::ReviewReported { session_id: id, .. } if id == session_id
+    ));
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewer_cannot_post_cards_or_report_a_state() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.reviewer(rig.task(0), "review-acp").await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id, SessionRole::Reviewer)
+        .await
+        .expect("grant");
+    let client = rig.client(&grant).await;
+
+    let card = client
+        .call_tool(
+            CallToolRequestParams::new("post_card").with_arguments(json_args(json!({
+                "title": "note",
+                "bodyHtml": "<p>body</p>",
+                "shape": {"kind":"note"}
+            }))),
+        )
+        .await
+        .expect("post card answer");
+    assert_eq!(card.is_error, Some(true));
+    assert!(
+        format!("{card:?}").contains("a review crewmate cannot post cards"),
+        "{card:?}"
+    );
+    let state = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "state": "running",
+                "reason": "running",
+                "review": {"verdict":"looksGood","findings":[]}
+            }))),
+        )
+        .await
+        .expect("state answer");
+    assert_eq!(state.is_error, Some(true));
+    let no_review = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "reason": "done"
+            }))),
+        )
+        .await
+        .expect("missing review answer");
+    assert_eq!(no_review.is_error, Some(true));
+    client.cancel().await.expect("cancel");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_builder_cannot_report_a_review_and_review_input_is_validated() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.session(rig.task(0)).await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id, SessionRole::Builder)
+        .await
+        .expect("grant");
+    let client = rig.client(&grant).await;
+    let builder_review = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "reason": "done",
+                "review": {"verdict":"looksGood","findings":[]}
+            }))),
+        )
+        .await
+        .expect("builder answer");
+    assert_eq!(builder_review.is_error, Some(true));
+    assert!(
+        format!("{builder_review:?}").contains("only a review crewmate can report a review"),
+        "{builder_review:?}"
+    );
+    client.cancel().await.expect("cancel");
+
+    let reviewer_id = rig.reviewer(rig.task(0), "review-acp").await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), reviewer_id, SessionRole::Reviewer)
+        .await
+        .expect("grant");
+    let client = rig.client(&grant).await;
+    for input in [
+        json!({"reason":"bad","review":{"verdict":"needsChanges","findings":[]}}),
+        json!({"reason":"bad","review":{"verdict":"looksGood","findings":[{"file":"","note":"x"}]}}),
+        json!({"reason":"bad","review":{"verdict":"looksGood","findings":[{"file":"f","line":0,"note":"x"}]}}),
+        json!({"reason":"bad","review":{"verdict":"looksGood","findings":[{"file":"f","note":""}]}}),
+    ] {
+        let result = client
+            .call_tool(CallToolRequestParams::new("report_status").with_arguments(json_args(input)))
+            .await
+            .expect("validation answer");
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+    }
+    client.cancel().await.expect("cancel");
     rig.stop().await;
 }

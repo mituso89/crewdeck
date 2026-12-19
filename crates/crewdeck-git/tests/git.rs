@@ -2125,3 +2125,65 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn review_checkout_is_detached_at_the_requested_commit() {
+    let fixture = Fixture::new();
+    let first = fixture.head();
+    fixture.commit_file(&fixture.repo, "second.txt", "second\n", "second");
+    let head = fixture.head();
+    assert_ne!(first, head);
+
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-one", &head)
+        .await
+        .unwrap();
+
+    assert_eq!(checkout, fixture.worktrees.join("reviews/review-one"));
+    assert_eq!(git(&checkout, &argv!["rev-parse", "HEAD"]), head);
+    assert!(checkout.join("second.txt").is_file());
+    assert!(!git_status(&checkout, &argv!["symbolic-ref", "-q", "HEAD"]));
+    let duplicate = fixture
+        .git
+        .create_review_checkout("review-one", &head)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(duplicate, Error::ReviewCheckoutExists(_)),
+        "{duplicate}"
+    );
+    let bogus = fixture
+        .git
+        .create_review_checkout("review-two", "not-a-commit")
+        .await
+        .unwrap_err();
+    assert!(matches!(bogus, Error::Git { .. }), "{bogus}");
+}
+
+#[tokio::test]
+async fn remove_review_checkout_only_removes_owned_review_checkouts() {
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-one", &fixture.head())
+        .await
+        .unwrap();
+
+    fixture.git.remove_review_checkout(&checkout).await.unwrap();
+    assert!(!checkout.exists());
+    fixture.git.remove_review_checkout(&checkout).await.unwrap();
+
+    let task = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let err = fixture
+        .git
+        .remove_review_checkout(&task.path)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::ReviewCheckoutNotOwned(_)), "{err}");
+    assert!(task.path.exists());
+}

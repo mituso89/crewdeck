@@ -393,6 +393,7 @@ pub async fn wait_for_log(
     predicate: impl Fn(&[Value]) -> bool + Send + 'static,
 ) -> Vec<Value> {
     let path = path.to_owned();
+    let failure_path = path.clone();
     tokio::time::timeout(std::time::Duration::from_secs(10), async move {
         loop {
             let lines = read_log_lines(&path);
@@ -403,7 +404,12 @@ pub async fn wait_for_log(
         }
     })
     .await
-    .expect("timed out waiting for fake agent log")
+    .unwrap_or_else(|_| {
+        panic!(
+            "timed out waiting for fake agent log; log so far:\n{}",
+            std::fs::read_to_string(&failure_path).unwrap_or_default()
+        )
+    })
 }
 
 pub fn received_prompts(lines: &[Value]) -> Vec<String> {

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crewdeck_store::Store;
-use crewdeck_types::{Card, CardShape, DecisionOption, Task, TaskState};
+use crewdeck_types::{
+    Card, CardShape, DecisionOption, ReviewFinding, ReviewVerdict, SessionRole, Task, TaskState,
+};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
@@ -98,8 +100,24 @@ pub(crate) struct DecisionOptionInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReportStatusInput {
-    pub state: ReportedState,
+    pub state: Option<ReportedState>,
     pub reason: String,
+    pub review: Option<ReviewInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReviewInput {
+    pub verdict: ReviewVerdict,
+    pub findings: Vec<ReviewFindingInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReviewFindingInput {
+    pub file: String,
+    pub line: Option<u32>,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -197,6 +215,35 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
     }
 }
 
+fn validate_review(review: &ReviewInput) -> Result<(), String> {
+    if review.findings.len() > 50 {
+        return Err("at most 50 findings are allowed".to_owned());
+    }
+    if review.verdict == ReviewVerdict::NeedsChanges && review.findings.is_empty() {
+        return Err("needsChanges needs at least one finding".to_owned());
+    }
+    for finding in &review.findings {
+        let file = finding.file.trim();
+        if file.is_empty() {
+            return Err("finding file must not be empty".to_owned());
+        }
+        if file.chars().count() > 500 {
+            return Err("finding file must be at most 500 characters".to_owned());
+        }
+        let note = finding.note.trim();
+        if note.is_empty() {
+            return Err("finding note must not be empty".to_owned());
+        }
+        if note.chars().count() > 2000 {
+            return Err("finding note must be at most 2000 characters".to_owned());
+        }
+        if finding.line == Some(0) {
+            return Err("finding line must be at least 1".to_owned());
+        }
+    }
+    Ok(())
+}
+
 #[tool_router]
 impl CrewdeckTools {
     #[tool(
@@ -208,6 +255,11 @@ impl CrewdeckTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let caller = caller(&context)?;
+        if caller.role == SessionRole::Reviewer {
+            return Ok(tool_error(
+                "a review crewmate cannot post cards; report your review with report_status",
+            ));
+        }
         if let Err(err) = validate::validate(&input) {
             return Ok(tool_error(err.to_string()));
         }
@@ -236,7 +288,7 @@ impl CrewdeckTools {
     }
 
     #[tool(
-        description = "Give a mid-work update on this task: running, or waiting for the user, with a short reason. Your final reply already reaches the first mate, who decides when the task is finished."
+        description = "Give a mid-work update on this task: running, or waiting for the user, with a short reason. A review crewmate instead reports its review once with a verdict and findings. Your final reply already reaches the first mate, who decides when the task is finished."
     )]
     async fn report_status(
         &self,
@@ -248,16 +300,61 @@ impl CrewdeckTools {
             Ok(reason) => reason,
             Err(err) => return Ok(tool_error(err.to_string())),
         };
+        if caller.role == SessionRole::Reviewer {
+            if input.state.is_some() {
+                return Ok(tool_error(
+                    "a review crewmate reports a review, not a task state",
+                ));
+            }
+            let Some(review) = input.review else {
+                return Ok(tool_error("review is required"));
+            };
+            if let Err(message) = validate_review(&review) {
+                return Ok(tool_error(message));
+            }
+            let Some(session_id) = caller.session_id else {
+                return Ok(tool_error("only a review crewmate can report a review"));
+            };
+            let findings = review
+                .findings
+                .into_iter()
+                .map(|finding| ReviewFinding {
+                    file: finding.file.trim().to_owned(),
+                    line: finding.line,
+                    note: finding.note.trim().to_owned(),
+                })
+                .collect();
+            let recorded = self
+                .store
+                .writer()
+                .record_review(session_id, review.verdict, reason, findings)
+                .await;
+            return match recorded {
+                Ok(review) => {
+                    let value = serde_json::to_value(&review).map_err(|err| {
+                        ErrorData::internal_error(format!("serialize review: {err}"), None)
+                    })?;
+                    Ok(CallToolResult::structured(value))
+                }
+                Err(err) => store_failure(err),
+            };
+        }
+        if input.review.is_some() {
+            return Ok(tool_error("only a review crewmate can report a review"));
+        }
+        let Some(state) = input.state else {
+            return Ok(tool_error("state is required"));
+        };
         let task = if let Some(session_id) = caller.session_id {
             self.store
                 .writer()
-                .report_session_status(session_id, input.state.into(), reason)
+                .report_session_status(session_id, state.into(), reason)
                 .await
                 .map(|(task, _)| task)
         } else {
             self.store
                 .writer()
-                .transition_task(caller.task_id, input.state.into(), Some(reason))
+                .transition_task(caller.task_id, state.into(), Some(reason))
                 .await
         };
         match task {

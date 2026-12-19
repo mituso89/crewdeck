@@ -360,7 +360,7 @@ impl MateTools {
     }
 
     #[tool(
-        description = "Finish a task as done, failed, or cancelled. Done posts a local merge card first when unlanded branch work remains and then leaves the task waiting for the user."
+        description = "Finish a task as done, failed, or cancelled and close its crewmate. Finishing as done may first return waitingFor review while an independent review crewmate reads the committed head; when the review arrives, follow it and call settle_task again. Done then posts a local merge card first when unlanded branch work remains and leaves the task waiting for the user."
     )]
     async fn settle_task(
         &self,
