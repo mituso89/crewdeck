@@ -754,7 +754,52 @@ impl Git {
                 task_id: worktree.task_id,
             });
         }
+        if let Some(path) = self.embedded_repository(&worktree.path).await? {
+            return Err(Error::EmbeddedRepositoryUnsupported {
+                task_id: worktree.task_id,
+                path,
+            });
+        }
         Ok(())
+    }
+
+    async fn embedded_repository(&self, root: &Path) -> Result<Option<String>> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            let is_root = dir == root;
+            let mut nested = Vec::new();
+            let mut is_repository = false;
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                if entry.file_name() == ".git" {
+                    is_repository = true;
+                    continue;
+                }
+                let file_type = entry.file_type()?;
+                if file_type.is_dir() && !file_type.is_symlink() {
+                    nested.push(entry.path());
+                }
+            }
+            if is_repository && !is_root {
+                found.push(dir.strip_prefix(root).unwrap_or(&dir).to_path_buf());
+                continue;
+            }
+            pending.extend(nested);
+        }
+        for path in found {
+            let ignored =
+                process::execute(root, argv!["check-ignore", "--quiet", "--", path.clone()])
+                    .await?;
+            if ignored.status.success() {
+                continue;
+            }
+            if ignored.status.code() != Some(1) {
+                return Err(ignored.failure());
+            }
+            return Ok(Some(path.to_string_lossy().into_owned()));
+        }
+        Ok(None)
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {

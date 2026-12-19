@@ -43,6 +43,10 @@ pub enum Error {
         "worktree for task {task_id} uses git submodules, which local land does not support yet; nothing was changed, so finish it with git by hand"
     )]
     SubmodulesUnsupported { task_id: TaskId },
+    #[error(
+        "worktree for task {task_id} contains an embedded git repository at `{path}`, which local land does not support yet; nothing was changed, so finish it with git by hand"
+    )]
+    EmbeddedRepositoryUnsupported { task_id: TaskId, path: String },
     #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
     NotFastForward { base: String, branch: String },
     #[error("cannot land into `{base}` because its checkout at {} has uncommitted changes", .path.display())]

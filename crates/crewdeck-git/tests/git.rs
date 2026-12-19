@@ -403,6 +403,101 @@ async fn land_and_discard_refuse_registered_submodules_before_changing_anything(
 }
 
 #[tokio::test]
+async fn land_and_discard_refuse_an_embedded_repository_before_changing_anything() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let dep = worktree.path.join("dep");
+    git(
+        &worktree.path,
+        &argv!["init", "-q", "-b", "main", dep.clone()],
+    );
+    git(&dep, &argv!["config", "user.name", "crewdeck test"]);
+    git(
+        &dep,
+        &argv!["config", "user.email", "crewdeck@example.test"],
+    );
+    write_file(&dep, "work.txt", "unrecoverable if deleted\n");
+    git(&dep, &argv!["add", "work.txt"]);
+    git(&dep, &argv!["commit", "-q", "-m", "embedded work"]);
+    let base_before = fixture.ref_value("refs/heads/main");
+    let branch_before = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::EmbeddedRepositoryUnsupported { task_id, ref path }
+                if task_id == task && path == "dep"
+        ),
+        "{error}"
+    );
+
+    let error = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::EmbeddedRepositoryUnsupported { task_id, ref path }
+                if task_id == task && path == "dep"
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.ref_value("refs/heads/main"), base_before);
+    assert_eq!(
+        fixture.ref_value(&format!("refs/heads/{}", worktree.branch)),
+        branch_before
+    );
+    assert!(worktree.path.is_dir());
+    assert!(dep.join(".git").is_dir());
+    assert_eq!(
+        fs::read_to_string(dep.join("work.txt")).unwrap(),
+        "unrecoverable if deleted\n"
+    );
+    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.marker_exists(task));
+    assert!(!git_status(
+        &fixture.repo,
+        &argv![
+            "show-ref",
+            "--verify",
+            "--quiet",
+            format!("refs/crewdeck/kept/{task}"),
+        ],
+    ));
+}
+
+#[tokio::test]
+async fn discard_removes_an_ignored_embedded_repository_with_the_worktree() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    fixture.commit_file(&worktree.path, ".gitignore", "dep/\n", "ignore dep");
+    let dep = worktree.path.join("dep");
+    git(
+        &worktree.path,
+        &argv!["init", "-q", "-b", "main", dep.clone()],
+    );
+    write_file(&dep, "work.txt", "ignored\n");
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+
+    assert!(!worktree.path.exists());
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
+        report.kept.head
+    );
+}
+
+#[tokio::test]
 async fn land_fast_forwards_a_base_that_is_not_checked_out() {
     let fixture = Fixture::new();
     git(&fixture.repo, &argv!["checkout", "-q", "-b", "other"]);
