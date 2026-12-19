@@ -1701,12 +1701,9 @@ impl Writer {
                         } if *reported_by == session_id
                     )
                 });
-                if already_reported {
-                    return Ok(false);
-                }
                 tx.execute(
                     "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
-                    params![SessionState::Closed.as_str(), session_id.to_string()],
+                    params![SessionState::Dead.as_str(), session_id.to_string()],
                 )?;
                 queries::append_event(
                     tx,
@@ -1715,12 +1712,12 @@ impl Writer {
                     TaskEventKind::SessionStateChanged {
                         session_id,
                         from: session.state,
-                        to: SessionState::Closed,
+                        to: SessionState::Dead,
                         reason: Some(reason.clone()),
                     },
                 )?;
-                session.state = SessionState::Closed;
-                if let Some(report) = report.clone() {
+                session.state = SessionState::Dead;
+                if !already_reported && let Some(report) = report.clone() {
                     queries::insert_inbox_message(
                         tx,
                         &InboxRecipient::FirstMate,

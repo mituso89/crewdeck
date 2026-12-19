@@ -4584,11 +4584,11 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
         "{second}"
     );
     assert!(
-        !writer
+        writer
             .close_unfinished_review(
                 reviewer.id,
                 "the review hit its time limit".to_owned(),
-                None
+                Some("timeout report must not replace the verdict".to_owned()),
             )
             .await
             .unwrap()
@@ -4602,7 +4602,20 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
             .unwrap()
             .unwrap()
             .state,
-        SessionState::Active
+        SessionState::Dead
+    );
+    assert!(
+        !fixture
+            .store
+            .reader()
+            .unwrap()
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap()
+            .iter()
+            .any(|message| matches!(
+                &message.body,
+                InboxMessageBody::CrewReport { session_id, .. } if *session_id == reviewer.id
+            ))
     );
     fixture.store.close().await;
 }
@@ -4666,7 +4679,7 @@ async fn record_review_requires_an_active_reviewer_and_an_unfinished_task() {
 }
 
 #[tokio::test]
-async fn close_unfinished_review_closes_a_reviewer_after_a_completed_turn() {
+async fn close_unfinished_review_marks_a_reviewer_dead_after_a_completed_turn() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -4704,13 +4717,13 @@ async fn close_unfinished_review_closes_a_reviewer_after_a_completed_turn() {
     let reader = fixture.store.reader().unwrap();
     assert_eq!(
         reader.session(reviewer.id).unwrap().unwrap().state,
-        SessionState::Closed
+        SessionState::Dead
     );
     assert!(reader.events(task.id).unwrap().iter().any(|event| matches!(
         &event.kind,
         TaskEventKind::SessionStateChanged {
             session_id,
-            to: SessionState::Closed,
+            to: SessionState::Dead,
             reason: Some(reason),
             ..
         } if *session_id == reviewer.id && reason == "the review hit its time limit"

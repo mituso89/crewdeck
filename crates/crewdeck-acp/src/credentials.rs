@@ -362,6 +362,7 @@ impl Redact for Error {
             Self::BuiltInToolsUnsupported { agent } => Self::BuiltInToolsUnsupported { agent },
             Self::Spawn(message) => Self::Spawn(message.redact(key)),
             Self::Closed => Self::Closed,
+            Self::CloseTimeout => Self::CloseTimeout,
             Self::Rpc { code, message } => Self::Rpc {
                 code,
                 message: message.redact(key),

@@ -2,6 +2,7 @@ mod driver;
 mod error;
 mod permissions;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +35,7 @@ const SESSION_LOAD_ATTEMPTS: u32 = 3;
 const SESSION_LOAD_RETRY_DELAY: Duration = Duration::from_millis(100);
 pub(crate) const MAX_DELIVERY_ATTEMPTS: u32 = 3;
 const REVIEW_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+const REVIEWER_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 const REVIEW_TIMEOUT_REASON: &str =
     "the review crewmate did not finish within 30 minutes; it was stopped without a verdict";
 const REVIEW_TIMEOUT_REPORT: &str =
@@ -339,7 +341,9 @@ where
             {
                 continue;
             }
-            self.close_stored_reviewer_session(&row).await;
+            if let Err(error) = self.close_stored_reviewer_session(&row).await {
+                tracing::warn!(%error, session_id = %row.id, "stored reviewer close during startup reconciliation failed");
+            }
             if row.state == SessionState::Active {
                 self.inner
                     .store
@@ -662,12 +666,12 @@ where
             .inner
             .store
             .writer()
-            .close_unfinished_review(session_id, reason, report)
+            .close_unfinished_review(session_id, reason.clone(), report)
             .await?;
         if !claimed {
             return Ok(false);
         }
-        self.close(session_id).await?;
+        self.close_with_reason(session_id, reason).await?;
         Ok(true)
     }
 
@@ -816,7 +820,9 @@ where
         };
         if row.role == SessionRole::Reviewer {
             let reason = "the review crewmate cannot resume after a restart; settle the task as done again for a fresh review".to_owned();
-            self.close_stored_reviewer_session(&row).await;
+            if let Err(error) = self.close_stored_reviewer_session(&row).await {
+                tracing::warn!(%error, session_id = %row.id, "stored reviewer close during recovery refusal failed");
+            }
             self.mark_dead(session_id, reason, permission_reason).await;
             self.remove_stored_review_checkout(&row).await;
             return Err(Error::ReviewerNotResumable(session_id));
@@ -1030,7 +1036,13 @@ where
     }
 
     pub async fn close(&self, session_id: AgentSessionId) -> Result<()> {
+        self.close_with_reason(session_id, "closed by the first mate".to_owned())
+            .await
+    }
+
+    async fn close_with_reason(&self, session_id: AgentSessionId, reason: String) -> Result<()> {
         let row = self.session_row(session_id).await?;
+        let reviewer = row.role == SessionRole::Reviewer;
         let (_reservation, live) = match driver::claim(&self.inner.live, session_id) {
             Claim::Claimed(reservation, live) => (reservation, live),
             Claim::Starting => return Err(Error::SessionStarting(session_id)),
@@ -1041,40 +1053,47 @@ where
             if live.control.send(()).is_err() {
                 tracing::warn!(session_id = %session_id, "session driver was already stopped");
             }
-            let state_result = self
-                .inner
-                .store
-                .writer()
-                .set_session_state_with_permission_expiry(
-                    session_id,
-                    SessionState::Closed,
-                    Some("closed by the first mate".to_owned()),
-                    Some("This request ended when the crewmate was closed".to_owned()),
-                )
-                .await
-                .map_err(Error::from);
-            let close_result = live
-                .session
-                .close()
-                .await
-                .map_err(|source| Error::Agent { session_id, source });
+            let close_result = if reviewer {
+                self.close_reviewer_agent_session(&row, Some(live.session))
+                    .await
+            } else {
+                live.session
+                    .close()
+                    .await
+                    .map_err(|source| Error::Agent { session_id, source })
+            };
             self.inner.mcp.revoke(live.grant);
             let join_result = live.driver.await.map_err(Error::from);
-            state_result.and(close_result).and(join_result)
-        } else {
-            self.close_stored_reviewer_session(&row).await;
-            self.inner
-                .store
-                .writer()
-                .set_session_state_with_permission_expiry(
+            let state_result = if reviewer && let Err(error) = &close_result {
+                self.mark_dead(
                     session_id,
-                    SessionState::Closed,
-                    Some("closed by the first mate".to_owned()),
-                    Some("This request ended when the crewmate was closed".to_owned()),
+                    format!("the review crewmate could not be closed: {error}"),
+                    "This request ended when the crewmate was closed",
                 )
-                .await
-                .map(|_| ())
-                .map_err(Error::from)
+                .await;
+                Ok(())
+            } else {
+                self.mark_closed(session_id, reason).await
+            };
+            close_result.and(state_result).and(join_result)
+        } else {
+            let close_result = if reviewer {
+                self.close_reviewer_agent_session(&row, None).await
+            } else {
+                Ok(())
+            };
+            let state_result = if reviewer && let Err(error) = &close_result {
+                self.mark_dead(
+                    session_id,
+                    format!("the review crewmate could not be closed: {error}"),
+                    "This request ended when the crewmate was closed",
+                )
+                .await;
+                Ok(())
+            } else {
+                self.mark_closed(session_id, reason).await
+            };
+            close_result.and(state_result)
         };
         let expiry_result = self
             .expire_permission_cards(
@@ -1084,6 +1103,20 @@ where
             .await;
         self.remove_stored_review_checkout(&row).await;
         close_outcome.and(expiry_result)
+    }
+
+    async fn mark_closed(&self, session_id: AgentSessionId, reason: String) -> Result<()> {
+        self.inner
+            .store
+            .writer()
+            .set_session_state_with_permission_expiry(
+                session_id,
+                SessionState::Closed,
+                Some(reason),
+                Some("This request ended when the crewmate was closed".to_owned()),
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn shutdown(&self) {
@@ -1111,14 +1144,25 @@ where
             tracing::warn!(session_id = %session_id, "session driver was already stopped");
         }
         let reviewer = live.role == SessionRole::Reviewer;
-        let result = if reviewer {
-            live.session.close().await
-        } else {
-            live.session.detach().await
-        };
-        if let Err(error) = result {
-            let operation = if reviewer { "close" } else { "detach" };
-            tracing::warn!(%error, session_id = %session_id, operation, "session shutdown finish failed");
+        if reviewer {
+            let result = match self.session_row(session_id).await {
+                Ok(row) => {
+                    self.close_reviewer_agent_session(&row, Some(live.session))
+                        .await
+                }
+                Err(error) => {
+                    tracing::warn!(%error, session_id = %session_id, "reviewer row read during shutdown failed");
+                    live.session
+                        .close()
+                        .await
+                        .map_err(|source| Error::Agent { session_id, source })
+                }
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, session_id = %session_id, "reviewer shutdown close failed");
+            }
+        } else if let Err(error) = live.session.detach().await {
+            tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
         }
         self.inner.mcp.revoke(live.grant);
         if let Err(error) = live.driver.await {
@@ -1381,17 +1425,44 @@ where
         self.remove_review_checkout(git, checkout).await;
     }
 
-    async fn close_stored_reviewer_session(&self, row: &crewdeck_types::AgentSession) {
-        if row.role != SessionRole::Reviewer {
-            return;
-        }
-        let state_dir = match controlled_state_path("review", row.id) {
-            Ok(path) => path,
-            Err(error) => {
-                tracing::warn!(%error, session_id = %row.id, "stored reviewer close state path was unavailable");
-                return;
-            }
+    async fn close_reviewer_agent_session(
+        &self,
+        row: &crewdeck_types::AgentSession,
+        session: Option<R::Session>,
+    ) -> Result<()> {
+        let Some(session) = session else {
+            return self.close_stored_reviewer_session(row).await;
         };
+        let already_closed = session.is_closed();
+        let session_id = row.id;
+        let close_result = match self.within_reviewer_close_limit(session.close()).await {
+            Some(Ok(())) => Ok(()),
+            Some(Err(source)) => Err(Error::Agent { session_id, source }),
+            None => Err(Error::ReviewerCloseTimeout { session_id }),
+        };
+        if close_result.is_ok() && !already_closed {
+            return Ok(());
+        }
+        if let Err(error) = &close_result {
+            tracing::warn!(%error, session_id = %session_id, "direct reviewer close failed; reconnecting");
+        }
+        self.close_stored_reviewer_session(row).await
+    }
+
+    async fn close_stored_reviewer_session(
+        &self,
+        row: &crewdeck_types::AgentSession,
+    ) -> Result<()> {
+        if row.role != SessionRole::Reviewer {
+            return Ok(());
+        }
+        let state_dir = controlled_state_path("review-close", row.id)?;
+        if let Err(error) = tokio::fs::remove_dir_all(&state_dir).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        let state_dir = create_controlled_state_dir("review-close", row.id).await?;
         let checkout = row
             .worktree_path
             .as_deref()
@@ -1419,20 +1490,39 @@ where
             built_in_tools: BuiltInTools::Enabled,
             ask_before_reads: true,
         };
-        match self
-            .inner
-            .runtime
-            .load_session(start, row.acp_session_id.clone())
-            .await
-        {
-            Ok(started) => {
-                if let Err(error) = started.session.close().await {
-                    tracing::warn!(%error, session_id = %row.id, "stored reviewer close failed");
-                }
+        let session_id = row.id;
+        let acp_session_id = row.acp_session_id.clone();
+        let close = async {
+            let started = match self.inner.runtime.load_session(start, acp_session_id).await {
+                Ok(started) => started,
+                Err(error) if missing_session(&error) => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            match started.session.close().await {
+                Ok(()) => Ok(()),
+                Err(error) if missing_session(&error) => Ok(()),
+                Err(error) => Err(error),
             }
-            Err(error) => {
-                tracing::warn!(%error, session_id = %row.id, "stored reviewer reconnect for close failed");
-            }
+        };
+        let outcome = self.within_reviewer_close_limit(close).await;
+        remove_controlled_state_dir("review-close", row.id).await;
+        match outcome {
+            Some(Ok(())) => Ok(()),
+            Some(Err(source)) => Err(Error::Agent { session_id, source }),
+            None => Err(Error::ReviewerCloseTimeout { session_id }),
+        }
+    }
+
+    async fn within_reviewer_close_limit<F>(&self, future: F) -> Option<F::Output>
+    where
+        F: Future,
+    {
+        let limit = i64::try_from(REVIEWER_CLOSE_TIMEOUT.as_millis()).unwrap_or(i64::MAX);
+        let clock = self.inner.store.clock();
+        let deadline = clock.now_ms().saturating_add(limit);
+        tokio::select! {
+            output = future => Some(output),
+            () = clock.sleep_until(deadline) => None,
         }
     }
 
@@ -1636,6 +1726,15 @@ async fn remove_controlled_state_dir(prefix: &str, id: AgentSessionId) {
     {
         tracing::warn!(%error, path = %path.display(), "controlled agent state cleanup failed");
     }
+}
+
+fn missing_session(error: &crewdeck_acp::Error) -> bool {
+    matches!(error, crewdeck_acp::Error::Rpc { code: -32002, .. })
+        || matches!(
+            error,
+            crewdeck_acp::Error::Rpc { code: -32016, message }
+                if message.eq_ignore_ascii_case("session not found")
+        )
 }
 
 enum Refusal {

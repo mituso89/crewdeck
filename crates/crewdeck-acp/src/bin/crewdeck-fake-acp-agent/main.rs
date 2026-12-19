@@ -251,6 +251,12 @@ async fn main() -> FakeResult<()> {
             }
             "session/load" => {
                 remember_session_request(&shared, &message).await;
+                if let Some(ms) = script
+                    .pointer("/sessionLoad/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
                 if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
@@ -320,6 +326,18 @@ async fn main() -> FakeResult<()> {
                 {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
+                let close_session = message
+                    .pointer("/params/sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if script
+                    .pointer("/sessionClose/exitFirst")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && close_request_count(&log_path, close_session)? == 1
+                {
+                    std::process::exit(0);
+                }
                 if let Some(id) = message.get("id") {
                     send(&outgoing, result_message(id, &json!({})));
                 }
@@ -355,6 +373,18 @@ async fn main() -> FakeResult<()> {
         Err(_) => std::process::exit(0),
     }
     Ok(())
+}
+
+fn close_request_count(log_path: &str, session_id: &str) -> FakeResult<usize> {
+    Ok(std::fs::read_to_string(log_path)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            entry["type"] == "received"
+                && entry["message"]["method"] == "session/close"
+                && entry["message"]["params"]["sessionId"] == session_id
+        })
+        .count())
 }
 
 fn was_prompted(log_path: &str, session_id: &str) -> FakeResult<bool> {

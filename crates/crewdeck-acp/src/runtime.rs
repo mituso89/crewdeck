@@ -76,6 +76,8 @@ pub trait AgentSession: Send + Sync {
 
     fn wait_closed(&self) -> impl Future<Output = ()> + Send;
 
+    fn is_closed(&self) -> bool;
+
     fn detach(self) -> impl Future<Output = Result<()>> + Send;
 
     fn close(self) -> impl Future<Output = Result<()>> + Send;
@@ -932,6 +934,10 @@ impl AgentSession for AcpSession {
         }
     }
 
+    fn is_closed(&self) -> bool {
+        self.shared.is_closed()
+    }
+
     async fn detach(self) -> Result<()> {
         self.finish(false).await
     }
@@ -945,11 +951,17 @@ impl AcpSession {
     async fn finish(self, allow_close_request: bool) -> Result<()> {
         let send_close = allow_close_request && self.close_supported && !self.shared.is_closed();
         self.shared.mark_closed();
+        let mut close_result = Ok(());
         if send_close {
             let request = self
                 .cx
                 .send_request(CloseSessionRequest::new(self.session_id.clone()));
-            let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
+            close_result =
+                match tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(error)) => Err(acp_error(error)),
+                    Err(_) => Err(Error::CloseTimeout),
+                };
         }
         if let Some(close) = mutex_lock(&self.close_tx).take() {
             let _ = close.send(());
@@ -959,7 +971,7 @@ impl AcpSession {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
         self.shared.flush_text();
-        Ok(())
+        close_result
     }
 
     fn check_open(&self) -> Result<()> {

@@ -5,8 +5,8 @@ use crate::support::{
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
-    AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, SessionRole,
-    SessionState, TaskEventKind, TaskState,
+    AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
+    SessionRole, SessionState, TaskEventKind, TaskState,
 };
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -1482,6 +1482,191 @@ async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
             if *session_id == session.id
                 && reason == "the review crewmate cannot resume after a restart; settle the task as done again for a fresh review"
     )));
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_reviewer_reconnects_when_the_close_transport_drops() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionClose"]["exitFirst"] = json!(true);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let row = fixture.session_row(session.id);
+
+    supervisor.close(session.id).await.expect("close reviewer");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    let lines = fixture.log_lines();
+    let load = lines
+        .iter()
+        .position(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/load"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .expect("reviewer reconnect after the dropped close");
+    let closes = lines[load..]
+        .iter()
+        .filter(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/close"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .count();
+    assert_eq!(closes, 1, "the reconnected reviewer was not closed");
+    let all_closes = lines
+        .iter()
+        .filter(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/close"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .count();
+    assert_eq!(
+        all_closes, 2,
+        "expected the dropped close and the reconnect close"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_reconciliation_bounds_a_hung_reviewer_reconnect_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionLoad"]["sleepMs"] = json!(60_000);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let row = fixture.session_row(session.id);
+    let acp_session_id = row.acp_session_id.clone();
+    let (fixture, supervisor) = fixture.crash(supervisor).await;
+
+    let reconciling = {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.reconcile_reviewers_at_startup().await })
+    };
+    fixture
+        .wait_for_log(move |lines| {
+            lines.iter().any(|line| {
+                line["type"] == "received"
+                    && line["message"]["method"] == "session/load"
+                    && line["message"]["params"]["sessionId"] == acp_session_id
+            })
+        })
+        .await;
+    let reconnect_pid = last_agent_pid(&fixture.log_lines());
+    fixture.clock.advance_to(TEST_START_MS + 20_000);
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), reconciling)
+        .await
+        .expect("reviewer reconnect close was not bounded")
+        .expect("reconcile join")
+        .expect("reconcile reviewers");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let lines = fixture.log_lines();
+    let load = lines
+        .iter()
+        .position(|line| {
+            line["type"] == "received"
+                && line["message"]["method"] == "session/load"
+                && line["message"]["params"]["sessionId"] == row.acp_session_id
+        })
+        .expect("reviewer reconnect");
+    assert!(
+        !lines[load..].iter().any(|line| {
+            line["type"] == "received" && line["message"]["method"] == "session/close"
+        }),
+        "the hung reconnect unexpectedly completed the close"
+    );
+    wait_for_process_exit(reconnect_pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    fixture
+        .store
+        .writer()
+        .record_review(
+            session.id,
+            ReviewVerdict::LooksGood,
+            "the change is sound".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .expect("record review");
+
+    fixture
+        .clock
+        .advance_to(TEST_START_MS + 30 * 60 * 1_000 + 1);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if fixture.session_row(session.id).state == SessionState::Closed {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("reported reviewer was not closed at the deadline");
+
+    assert!(
+        fixture.first_mate_messages().iter().all(|message| !matches!(
+            &message.body,
+            InboxMessageBody::CrewReport { session_id, report }
+                if *session_id == session.id
+                    && report == "The review crewmate did not finish within 30 minutes. crewdeck stopped it without a verdict."
+        )),
+        "a timeout report replaced the recorded verdict"
+    );
     fixture.stop(supervisor).await;
 }
 
