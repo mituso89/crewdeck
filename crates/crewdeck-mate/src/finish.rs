@@ -258,6 +258,9 @@ where
             .await
             .map_err(|error| map_git_error(&error))?;
         if inspection.landed {
+            git.validate_discard(task_id, &inspection.head)
+                .await
+                .map_err(|error| map_git_error(&error))?;
             git.keep(task_id, &inspection.head)
                 .await
                 .map_err(|error| map_git_error(&error))?;
@@ -558,7 +561,7 @@ where
 
     async fn settle_land(&self, task_id: TaskId) -> Result<(), MateToolError> {
         let body = format!(
-            "<p>The task branch was fast-forwarded into the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>.</p>",
+            "<p>The task branch was fast-forwarded into the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>. Kept refs do not include ignored files; any present in the task worktree were removed with it.</p>",
             escape_html(&Git::kept_ref(task_id))
         );
         self.settle_done(task_id, "Merged", "the user chose Land", body)
@@ -567,7 +570,7 @@ where
 
     async fn settle_discard(&self, task_id: TaskId, kept_ref: &str) -> Result<(), MateToolError> {
         let body = format!(
-            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files; ignored files were removed with the worktree.</p>",
+            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)
@@ -872,7 +875,7 @@ fn merge_card_body(
     }
     let short_head = head.chars().take(SHORT_HEAD_CHARS).collect::<String>();
     format!(
-        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine. Discarding removes the task branch and worktree. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files, while ignored files are removed with the worktree.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
+        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine and removes the task branch and worktree. Discarding removes them without merging. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree on either choice.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
         escape_html(base),
         commit_count,
         plural(commit_count, "commit", "commits"),

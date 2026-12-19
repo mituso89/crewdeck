@@ -113,7 +113,9 @@ For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the first mate posts a local merge card whose choices are `land` and `discard`.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
-Both `land` and `discard` keep the task's work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit, while ignored files are deleted with the worktree.
+Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
+Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
+Local land does not support task worktrees that use git submodules yet; `land` and `discard` refuse before changing anything, so finish those tasks with git by hand.
 `land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when landing would overwrite or remove an untracked or ignored file there.
 When `land` or `discard` is refused, the task stays waiting and the first mate is told why, so it can have the crewmate rebase and post a fresh merge card.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the first mate tells the user instead of retrying.

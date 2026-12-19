@@ -16,7 +16,8 @@ const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
 const KEPT_AUTHOR: &str = "crewdeck";
 const KEPT_EMAIL: &str = "crewdeck@localhost";
-const SNAPSHOT_MESSAGE: &str = "crewdeck: uncommitted changes kept at discard";
+const SNAPSHOT_MESSAGE: &str =
+    "crewdeck: tracked changes and new non-ignored files kept at discard";
 const JOIN_MESSAGE: &str = "crewdeck: earlier kept work joined with the new head";
 
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
@@ -175,6 +176,7 @@ impl Git {
     }
 
     async fn land_verified(&self, worktree: &TaskWorktree, head: &str) -> Result<LandReport> {
+        self.ensure_no_submodules(worktree).await?;
         let base_ref = Self::base_ref(&worktree.base);
         let base_before = self.rev_parse(&self.repo, &base_ref).await?;
         if self.is_ancestor(&worktree.path, head, &base_ref).await? {
@@ -422,16 +424,6 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let submodules = if artifacts.worktree_exists {
-            self.submodule_cleanup_state(&worktree.path).await?
-        } else {
-            SubmoduleCleanupState::default()
-        };
-        if submodules.dirty {
-            return Err(Error::SubmoduleDirty {
-                task_id: worktree.task_id,
-            });
-        }
         let kept_head = if dirty_files.is_empty() {
             head.to_owned()
         } else {
@@ -440,7 +432,7 @@ impl Git {
         let kept = self.keep_head(worktree.task_id, &kept_head).await?;
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
-            if uncommitted == DiscardUncommitted::Yes || submodules.initialized {
+            if uncommitted == DiscardUncommitted::Yes {
                 remove.push("--force".into());
             }
             remove.push(worktree.path.clone().into());
@@ -713,6 +705,7 @@ impl Git {
         }
         if worktree_exists {
             self.verify_checked_out(worktree).await?;
+            self.ensure_no_submodules(worktree).await?;
         }
         Ok(TaskArtifacts {
             worktree_exists,
@@ -750,45 +743,18 @@ impl Git {
         })
     }
 
-    async fn submodule_cleanup_state(&self, path: &Path) -> Result<SubmoduleCleanupState> {
-        let status = process::run(path, argv!["submodule", "status", "--recursive"]).await?;
-        let mut state = SubmoduleCleanupState::default();
-        for line in status
+    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<()> {
+        let entries = process::run(&worktree.path, argv!["ls-files", "--stage", "-z"]).await?;
+        if entries
             .stdout
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
+            .split(|byte| *byte == 0)
+            .any(|entry| entry.starts_with(b"160000 "))
         {
-            match line.first() {
-                Some(b' ') => state.initialized = true,
-                Some(b'+' | b'U') => {
-                    state.initialized = true;
-                    state.dirty = true;
-                }
-                Some(b'-') => {}
-                _ => {
-                    return Err(Error::MalformedOutput(
-                        "unexpected git submodule status record".to_owned(),
-                    ));
-                }
-            }
+            return Err(Error::SubmodulesUnsupported {
+                task_id: worktree.task_id,
+            });
         }
-        if state.initialized {
-            let dirty = process::run(
-                path,
-                argv![
-                    "submodule",
-                    "foreach",
-                    "--recursive",
-                    "--quiet",
-                    "git",
-                    "status",
-                    "--porcelain",
-                ],
-            )
-            .await?;
-            state.dirty |= dirty.stdout.iter().any(|byte| !byte.is_ascii_whitespace());
-        }
-        Ok(state)
+        Ok(())
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
@@ -1048,12 +1014,6 @@ impl Git {
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct SubmoduleCleanupState {
-    initialized: bool,
-    dirty: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
