@@ -936,7 +936,7 @@ async fn an_empty_loaded_first_mate_session_gets_the_preamble() {
     )
     .await
     .expect("restart first mate");
-    assert_eq!(mate.initial_session_resumed(), Some(false));
+    assert_eq!(mate.initial_session_resumed(), Some(true));
     fixture.post_user("hello after restart").await;
     fixture.wait_for_first_mate_empty().await;
 

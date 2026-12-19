@@ -47,6 +47,7 @@ struct RunningSession<S: AgentSession> {
     events: JoinHandle<()>,
     turn_text: mpsc::UnboundedSender<oneshot::Sender<String>>,
     used: bool,
+    resumed: bool,
 }
 
 pub(crate) async fn start_seat<M, C>(
@@ -81,7 +82,7 @@ where
             Err(error.to_string())
         }
     };
-    let initial_resumed = first.as_ref().ok().map(|running| running.used);
+    let initial_resumed = first.as_ref().ok().map(|running| running.resumed);
     let terminal = Arc::new(Mutex::new(None));
     let down = Arc::new(AtomicBool::new(false));
     let fallback_down = Arc::clone(&down);
@@ -236,7 +237,7 @@ where
     let death = death_watch(&started.session);
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
-    let _ = events.send(MateEvent::SessionOpened { resumed: used });
+    let _ = events.send(MateEvent::SessionOpened { resumed });
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
@@ -244,6 +245,7 @@ where
         events: forward,
         turn_text,
         used,
+        resumed,
     })
 }
 

@@ -596,8 +596,21 @@ fn a_first_mate_crash_before_interrupt_confirmation_reports_it_as_uncertain() {
     fixture.wait_crash_and_kill(&mut core);
     drop(core);
 
+    let id = task_id(&fixture.data);
+    let complete_interrupt_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"interrupt_crewmate","arguments":{
+                "taskId":id
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
     let core = fixture.restart(
-        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(&json!([
+            complete_interrupt_turn,
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
@@ -633,6 +646,51 @@ fn a_first_mate_crash_before_interrupt_confirmation_reports_it_as_uncertain() {
         !prompts[0].contains("interrupted the crewmate on task"),
         "the unconfirmed interrupt is not reported as completed: {}",
         prompts[0]
+    );
+    assert!(
+        prompts[0].contains("complete the requested interrupt or recovery only if it did not happen"),
+        "the uncertain interrupt must be completed when it did not happen: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("Do not repeat these actions."),
+        "uncertain actions must not be protected against repeating: {}",
+        prompts[0]
+    );
+    let post = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("restart");
+    let interrupts = support::mcp_results(&lines[post..], "interrupt_crewmate");
+    assert_eq!(
+        interrupts.len(),
+        1,
+        "the first mate completed the interrupt exactly once: {interrupts:?}"
+    );
+    assert!(
+        interrupts[0]["result"]["structuredContent"]["interrupted"] == json!(true),
+        "the interrupt succeeded: {interrupts:?}"
+    );
+    fn post_restart_cancels(dir: &Path) -> usize {
+        let crew_lines = read_log_lines(&dir.join("crew.jsonl"));
+        let Some(crew_post) = crew_lines.iter().rposition(|line| line["type"] == "start") else {
+            return 0;
+        };
+        crew_lines[crew_post..]
+            .iter()
+            .filter(|line| {
+                line["type"] == "received" && line["message"]["method"] == "session/cancel"
+            })
+            .count()
+    }
+    wait_for(
+        || post_restart_cancels(fixture.dir.path()) >= 1,
+        "the interrupt to reach the recovered crewmate",
+    );
+    assert_eq!(
+        post_restart_cancels(fixture.dir.path()),
+        1,
+        "the recovered crewmate was actually interrupted exactly once"
     );
     drop(core);
 }

@@ -191,7 +191,20 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             for action in &context.earlier_actions {
                 text.push_str(&format!("- {}\n", describe_action(action)));
             }
-            text.push_str("Do not repeat these actions.");
+            let uncertain = context.earlier_actions.iter().any(|action| {
+                !action.confirmed
+                    && matches!(
+                        action.kind,
+                        ActionKind::InterruptedCrewmate | ActionKind::RecoveredCrewmate
+                    )
+            });
+            if uncertain {
+                text.push_str(
+                    "Do not repeat the actions recorded as done. For each interrupt or recover request that may have happened, use read_state to check the current crewmate session state on that task and complete the requested interrupt or recovery only if it did not happen.",
+                );
+            } else {
+                text.push_str("Do not repeat these actions.");
+            }
         }
     }
     text.push_str(&where_things_stand(context));
@@ -477,6 +490,74 @@ mod tests {
         assert!(rendered.contains("#7 \"Fix the build\""));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("Do not create those tasks again"));
+    }
+
+    #[test]
+    fn redelivery_with_only_confirmed_actions_forbids_repeating_them() {
+        let project = project();
+        let task = task(project.id);
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        context.earlier_actions = vec![TurnAction {
+            task_id: task.id,
+            kind: ActionKind::InterruptedCrewmate,
+            confirmed: true,
+        }];
+        let rendered = render_message(&context);
+        assert!(
+            rendered.contains("Do not repeat these actions."),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("only if it did not happen"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("interrupted the crewmate on task"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn redelivery_with_an_unconfirmed_interrupt_asks_to_complete_it_when_missing() {
+        let project = project();
+        let task = task(project.id);
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        context.earlier_actions = vec![
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::CreatedTask {
+                    title: "Fix the build".to_owned(),
+                },
+                confirmed: true,
+            },
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::InterruptedCrewmate,
+                confirmed: false,
+            },
+        ];
+        let rendered = render_message(&context);
+        assert!(
+            rendered.contains("complete the requested interrupt or recovery only if it did not happen"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("Do not repeat these actions."),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("interrupt requested"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("may have happened"), "{rendered}");
     }
 
     #[test]
