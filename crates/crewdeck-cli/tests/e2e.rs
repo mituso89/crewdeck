@@ -166,7 +166,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     wait_for(|| !cards_json(&data, &repo).is_empty(), "the decision card");
     let cards = cards_json(&data, &repo);
     assert_eq!(cards.len(), 1, "{cards:?}");
-    assert_eq!(cards[0]["title"], "Merge Add hello.txt?");
+    assert_eq!(cards[0]["title"], "Merge \"Add hello.txt\"?");
     assert_eq!(cards[0]["shape"]["kind"], "decision");
     let options = cards[0]["shape"]["options"].as_array().expect("options");
     let choices = options
