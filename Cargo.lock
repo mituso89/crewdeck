@@ -914,6 +914,7 @@ dependencies = [
  "crewdeck-types",
  "getrandom 0.4.4",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
