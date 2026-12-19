@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::queries::CardOrigin;
-use crate::{Error, Result, queries};
+use crate::{Error, FirstMateAction, Result, queries};
 
 const QUEUE_DEPTH: usize = 256;
 
@@ -332,6 +332,7 @@ impl Writer {
             CardOrigin::App,
             None,
             true,
+            None,
         )
         .await
     }
@@ -353,6 +354,7 @@ impl Writer {
             CardOrigin::App,
             None,
             false,
+            None,
         )
         .await
     }
@@ -364,6 +366,18 @@ impl Writer {
         body_html: impl Into<String>,
         shape: CardShape,
     ) -> Result<Card> {
+        self.post_first_mate_card_with_action(task_id, title, body_html, shape, None)
+            .await
+    }
+
+    pub async fn post_first_mate_card_with_action(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<Card> {
         self.insert_task_card(
             task_id,
             CardContent {
@@ -374,6 +388,7 @@ impl Writer {
             CardOrigin::FirstMate,
             None,
             true,
+            mate_action,
         )
         .await
     }
@@ -399,6 +414,7 @@ impl Writer {
             CardOrigin::App,
             Some(MergeCardRecord::PullRequest { url, head }),
             true,
+            None,
         )
         .await
     }
@@ -410,6 +426,19 @@ impl Writer {
         body_html: impl Into<String>,
         shape: CardShape,
         merge: LocalMergeCardDetails,
+    ) -> Result<Card> {
+        self.emit_local_merge_card_with_action(task_id, title, body_html, shape, merge, None)
+            .await
+    }
+
+    pub async fn emit_local_merge_card_with_action(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        merge: LocalMergeCardDetails,
+        mate_action: Option<FirstMateAction>,
     ) -> Result<Card> {
         let branch = required("local merge branch", merge.branch)?;
         let base = required("local merge base", merge.base)?;
@@ -430,6 +459,7 @@ impl Writer {
                 head,
             }),
             false,
+            mate_action,
         )
         .await
     }
@@ -441,6 +471,7 @@ impl Writer {
         posted_by: CardOrigin,
         merge_record: Option<MergeCardRecord>,
         resume_on_resolve: bool,
+        mate_action: Option<FirstMateAction>,
     ) -> Result<Card> {
         let CardContent {
             title,
@@ -494,6 +525,7 @@ impl Writer {
                     };
                     queries::append_event(tx, task_id, now, kind)?;
                 }
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task_id, now)?;
                 Ok(card)
             },
             move |_| {
@@ -1034,6 +1066,16 @@ impl Writer {
         new: NewAgentSession,
         opening_prompt: String,
     ) -> Result<AgentSession> {
+        self.record_session_with_action(new, opening_prompt, None)
+            .await
+    }
+
+    pub async fn record_session_with_action(
+        &self,
+        new: NewAgentSession,
+        opening_prompt: String,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<AgentSession> {
         let opening_prompt = required("opening prompt", opening_prompt)?;
         let model = required("model", new.model)?;
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
@@ -1115,6 +1157,7 @@ impl Writer {
                 },
                 now,
             )?;
+            insert_mate_action_in_tx(tx, mate_action.as_ref(), session.task_id, now)?;
             Ok(session)
         },
         move |_| {
@@ -1160,6 +1203,11 @@ impl Writer {
         .await
     }
 
+    pub async fn record_first_mate_action(&self, action: FirstMateAction) -> Result<()> {
+        self.write(move |tx, now| insert_mate_action_in_tx(tx, Some(&action), action.task_id, now))
+            .await
+    }
+
     pub async fn record_first_mate_session(
         &self,
         agent: AgentKind,
@@ -1173,6 +1221,27 @@ impl Writer {
                  ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3",
                 params![agent.as_str(), acp_session_id, now],
             )?;
+            let open_task = tx
+                .query_row(
+                    "SELECT tasks.id FROM tasks
+                     JOIN projects ON projects.id = tasks.project_id
+                     WHERE projects.removed_at_ms IS NULL
+                       AND tasks.state IN ('queued', 'running', 'waiting')
+                     ORDER BY tasks.created_at_ms, tasks.id LIMIT 1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(task_id) = open_task {
+                queries::append_event(
+                    tx,
+                    task_id.parse().map_err(|error| {
+                        Error::Corrupt(format!("first mate activity task id: {error}"))
+                    })?,
+                    now,
+                    TaskEventKind::FirstMateSessionStartedFresh,
+                )?;
+            }
             Ok(())
         })
         .await
@@ -1209,33 +1278,6 @@ impl Writer {
                     model,
                     mode,
                 },
-            )?;
-            Ok(session)
-        })
-        .await
-    }
-
-    pub async fn replace_acp_session(
-        &self,
-        session_id: AgentSessionId,
-        acp_session_id: impl Into<String>,
-    ) -> Result<AgentSession> {
-        let acp_session_id = required("ACP session id", acp_session_id.into())?;
-        self.write(move |tx, now| {
-            let mut session = queries::require_agent_session(tx, session_id)?;
-            if session.state == SessionState::Closed {
-                return Err(Error::Invalid(format!("session {session_id} is closed")));
-            }
-            tx.execute(
-                "UPDATE agent_sessions SET acp_session_id = ?1 WHERE id = ?2",
-                params![acp_session_id, session_id.to_string()],
-            )?;
-            session.acp_session_id = acp_session_id;
-            queries::append_event(
-                tx,
-                session.task_id,
-                now,
-                TaskEventKind::SessionRecorded { session_id },
             )?;
             Ok(session)
         })
@@ -1343,6 +1385,15 @@ impl Writer {
         session_id: AgentSessionId,
         text: impl Into<String>,
     ) -> Result<InboxMessage> {
+        self.steer_session_with_action(session_id, text, None).await
+    }
+
+    pub async fn steer_session_with_action(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<InboxMessage> {
         let text = required("steer text", text.into())?;
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
@@ -1366,6 +1417,7 @@ impl Writer {
                         now,
                     )?;
                 }
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task.id, now)?;
                 Ok(message)
             },
             move |_| {
@@ -1421,6 +1473,19 @@ impl Writer {
         receipt_title: String,
         receipt_body_html: String,
     ) -> Result<(Task, Card)> {
+        self.settle_task_with_action(task_id, to, reason, receipt_title, receipt_body_html, None)
+            .await
+    }
+
+    pub async fn settle_task_with_action(
+        &self,
+        task_id: TaskId,
+        to: TaskState,
+        reason: String,
+        receipt_title: String,
+        receipt_body_html: String,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<(Task, Card)> {
         if !matches!(
             to,
             TaskState::Done | TaskState::Failed | TaskState::Cancelled
@@ -1467,6 +1532,7 @@ impl Writer {
                     },
                     now,
                 )?;
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task_id, now)?;
                 Ok((task, receipt))
             },
             move |_| {
@@ -1717,6 +1783,14 @@ fn transition_task_in_tx(
     Ok(task)
 }
 
+fn escape_html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn expire_decision_in_tx(
     tx: &Transaction<'_>,
     card_id: CardId,
@@ -1740,9 +1814,12 @@ fn expire_decision_in_tx(
     if answer.is_some() || expired_at_ms.is_some() {
         return Ok((card, false));
     }
+    card.body_html.push_str("<p>");
+    card.body_html.push_str(&escape_html_text(reason));
+    card.body_html.push_str("</p>");
     tx.execute(
-        "UPDATE cards SET expired_at_ms = ?1, resolved_at_ms = ?1 WHERE id = ?2",
-        params![now, card_id.to_string()],
+        "UPDATE cards SET expired_at_ms = ?1, resolved_at_ms = ?1, body_html = ?3 WHERE id = ?2",
+        params![now, card_id.to_string(), card.body_html],
     )?;
     *expired_at_ms = Some(now);
     card.resolved_at_ms = Some(now);
@@ -1926,6 +2003,24 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         }
     }
     Ok(card)
+}
+
+fn insert_mate_action_in_tx(
+    tx: &Transaction<'_>,
+    action: Option<&FirstMateAction>,
+    task_id: TaskId,
+    now: i64,
+) -> Result<()> {
+    let Some(action) = action else {
+        return Ok(());
+    };
+    if action.task_id != task_id {
+        return Err(Error::Invalid(format!(
+            "first mate action task {} does not match write task {task_id}",
+            action.task_id
+        )));
+    }
+    queries::insert_first_mate_action(tx, action, now)
 }
 
 fn require_live_session(tx: &Transaction<'_>, session_id: AgentSessionId) -> Result<AgentSession> {

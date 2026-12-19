@@ -166,7 +166,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
     };
     if context.redelivered {
         text.push_str(
-            "\n\nAn earlier attempt to handle this message did not finish; crewdeck may have stopped in the middle of it. Check what was already done before repeating anything; tasks and actions already taken for this message are listed below.",
+            "\n\nAn earlier attempt to handle this message did not finish; crewdeck may have stopped in the middle of it. Check what was already done before repeating anything; tasks created from it and actions recorded for it are listed below.",
         );
     }
     if !context.prior_tasks.is_empty() {
@@ -181,14 +181,18 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
         }
         text.push_str("Do not create those tasks again.");
     }
-    if !context.earlier_actions.is_empty() {
+    if context.redelivered {
         text.push_str(
-            "\n\nThe first mate stopped before it finished this message. It had already taken these actions for it:\n",
+            "\n\nThe first mate stopped before it finished this message. Actions already recorded for it:\n",
         );
-        for action in &context.earlier_actions {
-            text.push_str(&format!("- {}\n", describe_action(action)));
+        if context.earlier_actions.is_empty() {
+            text.push_str("- No actions were recorded.\n");
+        } else {
+            for action in &context.earlier_actions {
+                text.push_str(&format!("- {}\n", describe_action(action)));
+            }
+            text.push_str("Do not repeat these actions.");
         }
-        text.push_str("Do not repeat these actions.");
     }
     text.push_str(&where_things_stand(context));
     text
@@ -467,6 +471,22 @@ mod tests {
         assert!(rendered.contains("#7 \"Fix the build\""));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("Do not create those tasks again"));
+    }
+
+    #[test]
+    fn redelivery_without_recorded_actions_says_none_were_recorded() {
+        let project = project();
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        let rendered = render_message(&context);
+        assert!(rendered.contains("No actions were recorded."), "{rendered}");
+        assert!(
+            !rendered.contains("completed actions are listed below"),
+            "{rendered}"
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::{Error, Result, SCHEMA_VERSION, StoredSettings, queries};
+use crate::{Error, FirstMateAction, Result, SCHEMA_VERSION, StoredSettings, queries};
 
 #[derive(Debug)]
 pub struct Reader {
@@ -59,6 +59,10 @@ impl Reader {
         queries::tasks_from_message(&self.conn, origin)
     }
 
+    pub fn first_mate_actions(&self, message_id: InboxMessageId) -> Result<Vec<FirstMateAction>> {
+        queries::first_mate_actions(&self.conn, message_id)
+    }
+
     pub fn events(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
         queries::events(&self.conn, task_id)
     }
@@ -107,10 +111,6 @@ impl Reader {
         recipient: &InboxRecipient,
     ) -> Result<Vec<InboxMessage>> {
         queries::unacknowledged_inbox_messages(&self.conn, recipient)
-    }
-
-    pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
-        queries::has_acknowledged_inbox_message(&self.conn, recipient)
     }
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {

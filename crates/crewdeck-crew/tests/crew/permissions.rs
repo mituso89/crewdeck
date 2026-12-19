@@ -324,6 +324,62 @@ async fn interrupting_a_permission_request_expires_the_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_expires_a_waiting_permission_card_with_the_stop_reason() {
+    let fixture = crate::support::Fixture::new(&permission_script(&options(&[
+        ("allow_once", "allow_once"),
+        ("reject_once", "reject_once"),
+    ])))
+    .await;
+    let supervisor = fixture.supervisor();
+    supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (card_id, _) = permission_message(&fixture).await;
+    fixture.clock.advance_to(TEST_START_MS + 4_000);
+
+    supervisor.shutdown().await;
+
+    let card = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row");
+    assert!(
+        card.body_html.contains(
+            "<p>This request ended when crewdeck stopped; the crewmate will ask again if it still needs this</p>"
+        ),
+        "{}",
+        card.body_html
+    );
+    let reasons = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events")
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            crewdeck_types::TaskEventKind::DecisionExpired {
+                card_id: id,
+                reason,
+            } if id == card_id => Some(reason),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reasons,
+        vec![
+            "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this"
+                .to_owned()
+        ]
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_card_left_waiting_at_restart_is_expired() {
     let fixture = crate::support::Fixture::new(&permission_script(&options(&[
         ("allow_once", "allow_once"),
@@ -447,11 +503,14 @@ async fn recover_after_a_crash_expires_the_permission_card_left_waiting() {
 
     fixture.clock.advance_to(TEST_START_MS + 6_000);
     fixture.rewrite_script(&base_script(&serde_json::json!([immediate_turn()])));
-    let results = supervisor.resume_all().await.expect("resume all");
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, session.id);
     assert!(
-        matches!(results[0].1, crewdeck_crew::ResumeOutcome::Resumed(_)),
+        matches!(results[0].2, crewdeck_crew::ResumeOutcome::Resumed(_)),
         "{:?}",
         results[0].1
     );
@@ -472,21 +531,35 @@ async fn recover_after_a_crash_expires_the_permission_card_left_waiting() {
             ..
         } if at == TEST_START_MS + 6_000
     ));
-    let expiries = fixture
+    assert!(
+        card.body_html.contains(
+            "<p>This request ended when crewdeck stopped; the crewmate will ask again if it still needs this</p>"
+        ),
+        "{}",
+        card.body_html
+    );
+    let reasons = fixture
         .store
         .reader()
         .expect("reader")
         .events(fixture.task.id)
         .expect("events")
         .into_iter()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                crewdeck_types::TaskEventKind::DecisionExpired { card_id: id, .. } if id == card_id
-            )
+        .filter_map(|event| match event.kind {
+            crewdeck_types::TaskEventKind::DecisionExpired {
+                card_id: id,
+                reason,
+            } if id == card_id => Some(reason),
+            _ => None,
         })
-        .count();
-    assert_eq!(expiries, 1);
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reasons,
+        vec![
+            "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this"
+                .to_owned()
+        ]
+    );
     assert!(
         fixture
             .first_mate_messages()

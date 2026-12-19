@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{AgentModel, ClaudeSignIn, Clock, SystemClock};
+use crewdeck_types::{AgentModel, ClaudeSignIn, Clock, InboxMessageId, SystemClock, TaskId};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -26,6 +26,13 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct StoredSettings {
     pub claude_sign_in: ClaudeSignIn,
     pub agent_models: Vec<AgentModel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FirstMateAction {
+    pub message_id: InboxMessageId,
+    pub task_id: TaskId,
+    pub action: serde_json::Value,
 }
 
 #[derive(Debug)]

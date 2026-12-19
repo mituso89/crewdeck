@@ -1378,6 +1378,18 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "firstMateSessionStartedFresh"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "sessionSettingsChanged"
             },
             "sessionId": {

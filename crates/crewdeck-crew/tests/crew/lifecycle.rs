@@ -121,6 +121,23 @@ async fn resume_marks_the_session_dead_when_session_load_fails() {
                 if *session_id == session.id && reason.contains("load failed")
         )
     }));
+    let lines = fixture.log_lines();
+    assert_eq!(
+        methods(&lines)
+            .iter()
+            .filter(|method| *method == "session/load")
+            .count(),
+        3,
+        "transient load failures are retried before the crewmate is stopped"
+    );
+    assert_eq!(
+        methods(&lines)
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1,
+        "the failed load must not be replaced with a fresh session"
+    );
     fixture.stop(supervisor).await;
 }
 
@@ -580,7 +597,9 @@ async fn shutdown_does_not_hang_on_an_agent_that_never_answers_initialize() {
     fixture.stop(supervisor).await;
 }
 
-async fn spawn_refused_by_shutdown_stays_recoverable(initialize_sleep_ms: u64) {
+async fn spawn_refused_by_shutdown_is_reported_stopped_when_never_prompted(
+    initialize_sleep_ms: u64,
+) {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = base_script(&json!([immediate_turn()]));
     script["initialize"]["sleepMs"] = json!(initialize_sleep_ms);
@@ -621,28 +640,26 @@ async fn spawn_refused_by_shutdown_stays_recoverable(initialize_sleep_ms: u64) {
     )));
 
     let (fixture, supervisor) = fixture.restart(supervisor).await;
-    let mut script = base_script(&json!([immediate_turn()]));
-    script["sessionNew"]["sessionId"] = json!("fresh-session");
-    fixture.rewrite_script(&script);
-    let mut events = supervisor.subscribe();
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
     let resumed = supervisor.resume_all().await.expect("resume all");
     assert_eq!(resumed.len(), 1, "{resumed:?}");
     let (resumed_id, outcome) = resumed.into_iter().next().expect("resume result");
     assert_eq!(resumed_id, session_id);
-    let row = crate::support::resumed(outcome);
-    assert_eq!(row.state, SessionState::Active);
-    assert_eq!(row.acp_session_id, "fresh-session");
-    wait_for_turn(&mut events, session_id).await;
-    let lines = fixture.log_lines();
-    assert_eq!(received_prompts(&lines), vec!["open".to_owned()]);
-    let prompt = lines
-        .iter()
-        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/prompt")
-        .expect("opening prompt");
-    assert_eq!(prompt["message"]["params"]["sessionId"], "fresh-session");
+    assert!(matches!(outcome, ResumeOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(fixture.session_row(session_id).state, SessionState::Dead);
     assert_eq!(
         fixture.session_row(session_id).acp_session_id,
-        "fresh-session"
+        "fake-session"
+    );
+    let lines = fixture.log_lines();
+    assert!(received_prompts(&lines).is_empty());
+    assert_eq!(
+        methods(&lines)
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1,
+        "a crewmate that cannot be loaded must not start fresh"
     );
     assert_eq!(
         task_state(&fixture.store, fixture.task.id),
@@ -652,13 +669,13 @@ async fn spawn_refused_by_shutdown_stays_recoverable(initialize_sleep_ms: u64) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spawn_refused_by_shutdown_stays_recoverable_and_resumes_on_restart() {
-    spawn_refused_by_shutdown_stays_recoverable(300).await;
+async fn a_spawn_refused_by_shutdown_is_reported_stopped_when_never_prompted() {
+    spawn_refused_by_shutdown_is_reported_stopped_when_never_prompted(300).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spawn_finishing_after_the_shutdown_wait_stays_recoverable() {
-    spawn_refused_by_shutdown_stays_recoverable(6_000).await;
+async fn a_spawn_finishing_after_the_shutdown_wait_is_reported_stopped_when_never_prompted() {
+    spawn_refused_by_shutdown_is_reported_stopped_when_never_prompted(6_000).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

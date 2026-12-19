@@ -6,7 +6,8 @@ use std::sync::Barrier;
 use std::thread;
 
 use crewdeck_store::{
-    Error, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
+    Error, FirstMateAction, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store,
+    Writer,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
@@ -129,6 +130,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "agent_settings",
             "app_settings",
             "cards",
+            "first_mate_actions",
             "first_mate_session",
             "inbox_messages",
             "projects",
@@ -3818,6 +3820,84 @@ async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
         .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
         .unwrap();
     assert!(stored.is_none());
+}
+
+#[tokio::test]
+async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(task.project_id, "fix it".to_owned())
+        .await
+        .unwrap();
+    let action = FirstMateAction {
+        message_id: message.id,
+        task_id: task.id,
+        action: serde_json::json!({
+            "type": "postedCard",
+            "title": "Pick a color"
+        }),
+    };
+    let card = writer
+        .post_first_mate_card_with_action(
+            task.id,
+            "Pick a color",
+            "<p>which one</p>",
+            CardShape::Note,
+            Some(action.clone()),
+        )
+        .await
+        .unwrap();
+
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions, vec![action]);
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .card(card.id)
+            .unwrap()
+            .is_some()
+    );
+
+    let other = fixture.task_in(TaskState::Running).await;
+    let mismatched = FirstMateAction {
+        message_id: message.id,
+        task_id: other.id,
+        action: serde_json::json!({
+            "type": "postedCard",
+            "title": "Must not appear"
+        }),
+    };
+    let error = writer
+        .post_first_mate_card_with_action(
+            task.id,
+            "Must not appear",
+            "<p>no</p>",
+            CardShape::Note,
+            Some(mismatched),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .cards(task.id)
+            .unwrap()
+            .iter()
+            .all(|card| card.title != "Must not appear"),
+        "the card write rolled back with the action journal"
+    );
 }
 
 #[tokio::test]

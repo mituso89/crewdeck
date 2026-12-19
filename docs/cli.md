@@ -178,15 +178,20 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `crew.spawn.before-record`, `crew.spawn.after-record`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
+The named points are `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
 Release builds do not contain the hook.
 
 ## Restart recovery
 
 A core that is restarted on the same data folder picks up where it stopped.
-Crewmates that were live are resumed through ACP session loading when the agent supports it, or started fresh in their recorded worktree when their session never finished a turn; a crewmate that cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
-The first mate loads its stored session when the agent supports it, and otherwise starts fresh with a summary of the open tasks and cards in its first prompt.
-Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish; a message that never finishes after several attempts is reported as unhandled instead of looping.
+Crewmates that were live are resumed through ACP session loading when the agent supports it.
+Session loading is retried a few times for transient failures; a crewmate that still cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
+It is never silently restarted as a fresh session.
+The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
+Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
+For the first mate, a message that never finishes after several attempts is reported as unhandled instead of looping.
+For a crewmate, the session is marked stopped and the first mate is told instead of looping.
+Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.

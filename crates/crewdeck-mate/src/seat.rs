@@ -25,6 +25,8 @@ pub const MAX_RESTART_DELAY: Duration = Duration::from_secs(60);
 pub const MAX_TURN_ATTEMPTS: u32 = 3;
 pub const TURN_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DEATH_GRACE: Duration = Duration::from_millis(500);
+const SESSION_LOAD_ATTEMPTS: u32 = 3;
+const SESSION_LOAD_RETRY_DELAY: Duration = Duration::from_millis(100);
 const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
 const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
@@ -176,18 +178,33 @@ where
     if let Some((stored_agent, stored_id)) = stored
         && stored_agent == agent
     {
-        match runtime.load_session(request.clone(), stored_id).await {
-            Ok(loaded) => {
-                resumed = true;
-                started = Some(loaded);
-            }
-            Err(error) => {
-                let error = Error::from(error);
-                if is_lasting(&error) {
-                    mcp.revoke(grant.id);
-                    return Err(error);
+        let mut delay = SESSION_LOAD_RETRY_DELAY;
+        let mut attempt = 0;
+        while started.is_none() {
+            attempt += 1;
+            match runtime
+                .load_session(request.clone(), stored_id.clone())
+                .await
+            {
+                Ok(loaded) => {
+                    resumed = true;
+                    started = Some(loaded);
                 }
-                tracing::warn!(%error, "the first mate session could not be loaded; starting fresh");
+                Err(error) => {
+                    let error = Error::from(error);
+                    if is_lasting(&error) {
+                        mcp.revoke(grant.id);
+                        return Err(error);
+                    }
+                    if transient_session_load_error(&error) && attempt < SESSION_LOAD_ATTEMPTS {
+                        tracing::warn!(%error, attempt, "the first mate session load failed; retrying");
+                        tokio::time::sleep(delay).await;
+                        delay = delay.saturating_mul(2);
+                    } else {
+                        tracing::warn!(%error, "the first mate session could not be loaded; starting fresh");
+                        break;
+                    }
+                }
             }
         }
     }
@@ -602,7 +619,11 @@ where
             .as_ref()
             .filter(|entry| entry.message.id == message.id)
         {
-            context.earlier_actions.clone_from(&entry.actions);
+            for action in &entry.actions {
+                if !context.earlier_actions.contains(action) {
+                    context.earlier_actions.push(action.clone());
+                }
+            }
         }
         let rendered = prompt::render_message(&context);
         let text = if running.used {
@@ -822,6 +843,18 @@ where
     }
 }
 
+fn transient_session_load_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Agent(
+            crewdeck_acp::Error::Rpc { .. }
+                | crewdeck_acp::Error::Io(_)
+                | crewdeck_acp::Error::Spawn(_)
+                | crewdeck_acp::Error::Closed
+        )
+    )
+}
+
 fn is_lasting(error: &Error) -> bool {
     matches!(
         error,
@@ -959,6 +992,16 @@ async fn gather_context(
             _ => {}
         }
         let prior_tasks = reader.tasks_from_message(message.id)?;
+        let mut earlier_actions = Vec::new();
+        for action in reader.first_mate_actions(message.id)? {
+            let kind: ActionKind = serde_json::from_value(action.action).map_err(|error| {
+                crewdeck_store::Error::Corrupt(format!("first mate action body: {error}"))
+            })?;
+            earlier_actions.push(TurnAction {
+                task_id: action.task_id,
+                kind,
+            });
+        }
         Ok(RenderContext {
             message,
             project,
@@ -968,7 +1011,7 @@ async fn gather_context(
             local_merge_failure: None,
             local_merge_outcome: None,
             prior_tasks,
-            earlier_actions: Vec::new(),
+            earlier_actions,
             redelivered: false,
             open_tasks,
             open_cards,

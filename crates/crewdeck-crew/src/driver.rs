@@ -15,7 +15,7 @@ use crewdeck_types::{
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::CrewEvent;
+use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason};
 
 const MAX_REPORT_CHARS: usize = 8_000;
 const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
@@ -285,7 +285,9 @@ where
     let recipient = InboxRecipient::CrewSession {
         session_id: context.session_id,
     };
-    try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await;
+    if try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await {
+        return;
+    }
 
     loop {
         let mut stop = false;
@@ -341,8 +343,10 @@ where
                 true
             }
         };
-        if deliver {
-            try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await;
+        if deliver
+            && try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await
+        {
+            break;
         }
     }
 }
@@ -395,6 +399,7 @@ where
 {
     match completion.result {
         Ok(outcome) => {
+            crewdeck_types::crash_point("crew.turn.before-ack");
             let acknowledged = if in_flight.is_empty() {
                 let report = report_text(reply, outcome.stop_reason);
                 context
@@ -513,14 +518,15 @@ async fn try_deliver<S>(
     in_flight: &mut Vec<InFlight>,
     ready: &mut VecDeque<Completion>,
     reply: &mut String,
-) where
+) -> bool
+where
     S: AgentSession + Clone + 'static,
 {
     let pending = match context.inbox.unacknowledged(recipient).await {
         Ok(pending) => pending,
         Err(error) => {
             tracing::warn!(%error, session_id = %context.session_id, "crew inbox read failed");
-            return;
+            return false;
         }
     };
     let mut deliverable = Vec::new();
@@ -528,8 +534,12 @@ async fn try_deliver<S>(
         if in_flight.iter().any(|item| item.message_id == message.id) {
             continue;
         }
+        if message.delivery_attempts >= MAX_DELIVERY_ATTEMPTS {
+            stop_after_delivery_attempts(context, &message).await;
+            return true;
+        }
         match message_text(&message) {
-            Some(text) => deliverable.push((message.id, text)),
+            Some(text) => deliverable.push((message.id, text, message.delivery_attempts > 0)),
             None => {
                 tracing::warn!(session_id = %context.session_id, message_id = %message.id, "unsupported crew inbox message");
                 if let Err(error) = context.inbox.acknowledge(message.id).await {
@@ -539,49 +549,102 @@ async fn try_deliver<S>(
         }
     }
     if deliverable.is_empty() {
-        return;
+        return false;
     }
     if in_flight.is_empty() {
         reply.clear();
-        let (message_id, text) = deliverable.remove(0);
-        send_prompt(
-            context.session.clone(),
+        let (message_id, text, redelivered) = deliverable.remove(0);
+        if !send_prompt(
+            context,
             message_id,
             text,
+            redelivered,
             false,
             in_flight,
             ready,
         )
-        .await;
+        .await
+        {
+            return true;
+        }
         if context.steer != SteerMode::Merge {
-            return;
+            return false;
         }
     }
     if context.steer == SteerMode::Merge {
-        for (message_id, text) in deliverable {
-            send_prompt(
-                context.session.clone(),
+        for (message_id, text, redelivered) in deliverable {
+            if !send_prompt(
+                context,
                 message_id,
                 text,
+                redelivered,
                 true,
                 in_flight,
                 ready,
             )
-            .await;
+            .await
+            {
+                return true;
+            }
         }
+    }
+    false
+}
+
+async fn stop_after_delivery_attempts<S>(context: &DriverContext<S>, message: &InboxMessage)
+where
+    S: AgentSession + Clone + 'static,
+{
+    context.stop.store(true, Ordering::SeqCst);
+    let reason = delivery_limit_reason(message);
+    mark_dead(context, reason).await;
+    if let Err(error) = context.session.clone().detach().await {
+        tracing::warn!(%error, session_id = %context.session_id, "delivery-limited session detach failed");
+    }
+}
+
+async fn delivery_write_failed<S>(context: &DriverContext<S>, error: &crewdeck_store::Error)
+where
+    S: AgentSession + Clone + 'static,
+{
+    context.stop.store(true, Ordering::SeqCst);
+    let reason = format!("crewdeck could not record an inbox delivery: {error}");
+    mark_dead(context, reason).await;
+    if let Err(detach_error) = context.session.clone().detach().await {
+        tracing::warn!(%detach_error, session_id = %context.session_id, "delivery-error session detach failed");
     }
 }
 
 async fn send_prompt<S>(
-    session: S,
+    context: &DriverContext<S>,
     message_id: InboxMessageId,
     text: String,
+    redelivered: bool,
     steer: bool,
     in_flight: &mut Vec<InFlight>,
     ready: &mut VecDeque<Completion>,
-) where
+) -> bool
+where
     S: AgentSession + Clone + 'static,
 {
+    if let Err(error) = context
+        .store
+        .writer()
+        .start_inbox_delivery(message_id)
+        .await
+    {
+        tracing::warn!(%error, session_id = %context.session_id, message_id = %message_id, "crew inbox delivery recording failed");
+        delivery_write_failed(context, &error).await;
+        return false;
+    }
+    let text = if redelivered {
+        format!(
+            "An earlier attempt to deliver this message did not finish. Check the worktree for work already done before repeating anything.\n\n{text}"
+        )
+    } else {
+        text
+    };
+    let session = context.session.clone();
     let future = Box::pin(async move {
         if steer {
             session.steer(text).await
@@ -601,6 +664,7 @@ async fn send_prompt<S>(
         Some(result) => ready.push_back(Completion { message_id, result }),
         None => in_flight.push(item),
     }
+    true
 }
 
 async fn poll_in_flight(in_flight: &mut Vec<InFlight>) -> Completion {

@@ -118,6 +118,7 @@ pub enum TaskEventKind {
     SessionResumed {
         session_id: AgentSessionId,
     },
+    FirstMateSessionStartedFresh,
     SessionSettingsChanged {
         session_id: AgentSessionId,
         model: String,

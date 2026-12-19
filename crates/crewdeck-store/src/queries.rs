@@ -7,7 +7,7 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Error, Result, StoredSettings};
+use crate::{Error, FirstMateAction, Result, StoredSettings};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
 const TASK_COLUMNS: &str =
@@ -389,17 +389,56 @@ pub fn unacknowledged_inbox_messages(
     collect(conn, &sql, params![kind, session_id], inbox_message_row)
 }
 
-pub fn has_acknowledged_inbox_message(
+pub fn insert_first_mate_action(
     conn: &Connection,
-    recipient: &InboxRecipient,
-) -> Result<bool> {
-    let (kind, session_id) = recipient_parts(recipient);
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM inbox_messages
-         WHERE acknowledged_at_ms IS NOT NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2)",
-        params![kind, session_id],
-        |row| row.get::<_, bool>(0),
-    )?)
+    action: &FirstMateAction,
+    at_ms: i64,
+) -> Result<()> {
+    let message = require_inbox_message(conn, action.message_id)?;
+    if message.recipient != InboxRecipient::FirstMate {
+        return Err(Error::Invalid(format!(
+            "inbox message {} is not a first mate message",
+            action.message_id
+        )));
+    }
+    require_task(conn, action.task_id)?;
+    let body = serde_json::to_string(&action.action).map_err(|e| Error::Corrupt(e.to_string()))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO first_mate_actions (message_id, task_id, action, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            action.message_id.to_string(),
+            action.task_id.to_string(),
+            body,
+            at_ms
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn first_mate_actions(
+    conn: &Connection,
+    message_id: InboxMessageId,
+) -> Result<Vec<FirstMateAction>> {
+    let mut statement = conn.prepare(
+        "SELECT task_id, action FROM first_mate_actions WHERE message_id = ?1 ORDER BY seq",
+    )?;
+    let rows = statement.query_map([message_id.to_string()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut actions = Vec::new();
+    for row in rows {
+        let (task_id, action) = row?;
+        actions.push(FirstMateAction {
+            message_id,
+            task_id: task_id
+                .parse()
+                .map_err(|e| Error::Corrupt(format!("first mate action task id: {e}")))?,
+            action: serde_json::from_str(&action)
+                .map_err(|e| Error::Corrupt(format!("first mate action body: {e}")))?,
+        });
+    }
+    Ok(actions)
 }
 
 pub fn insert_inbox_message(

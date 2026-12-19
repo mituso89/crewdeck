@@ -38,10 +38,11 @@ The app and `crewdeck-cli run` share the same default data folder, and only one 
 
 If crewdeck or the computer stops at any point, reopening crewdeck picks up where it left off.
 Tasks, cards, stored card answers and queued inbox messages are kept in the database.
-Crewmates that were running are resumed where the agent supports it, or marked stopped with the reason, and the first mate is told.
+Crewmates that were running are resumed where the agent supports it, or marked stopped with the reason, and the first mate is told; they are never silently restarted fresh.
 The first mate resumes its own session or starts fresh with a summary of every open task and card.
-A message that was being handled when crewdeck stopped is delivered once more, and the first mate is told to check what was already done before repeating anything.
+A message that was being handled when crewdeck stopped is delivered once more, and the agent handling it is told to check what was already done before repeating anything.
 A stored merge answer is carried out once, even when the stop came in the middle of the merge.
+Open permission requests are expired because their waiting agent process is gone; the card says the crewmate will ask again if it still needs the permission.
 A damaged database is reported when crewdeck opens, and the file is left untouched.
 Power loss is covered because every write is synced to disk before crewdeck moves on.
 

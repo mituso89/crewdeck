@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewdeck_store::Store;
+use crewdeck_store::{FirstMateAction, Store};
 use crewdeck_types::{
     AgentSessionId, Clock, FiredTimer, InboxMessage, InboxMessageId, InboxRecipient, Timer,
 };
@@ -49,6 +49,19 @@ impl Inbox {
         text: impl Into<String>,
     ) -> Result<InboxMessage> {
         Ok(self.store.writer().steer_session(session_id, text).await?)
+    }
+
+    pub async fn steer_crew_session_with_action(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+        action: Option<FirstMateAction>,
+    ) -> Result<InboxMessage> {
+        Ok(self
+            .store
+            .writer()
+            .steer_session_with_action(session_id, text, action)
+            .await?)
     }
 
     pub async fn post_crew_report(

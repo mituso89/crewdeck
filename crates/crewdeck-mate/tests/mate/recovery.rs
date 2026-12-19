@@ -963,6 +963,11 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
         .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
         .count();
     assert_eq!(news, 2, "a fresh session replaced the lost one");
+    let loads = lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+        .count();
+    assert_eq!(loads, 3, "transient load failure retries");
     let prompts = received_prompts(&lines);
     assert!(
         prompts[1].starts_with("You are the first mate in crewdeck"),
@@ -976,6 +981,19 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
     );
     assert!(prompts[1].contains("open task title"), "{}", prompts[1]);
     assert!(prompts[1].contains("open card title"), "{}", prompts[1]);
+    let events = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(task.id)
+        .expect("events");
+    assert!(
+        events.iter().any(|event| matches!(
+            event.kind,
+            crewdeck_types::TaskEventKind::FirstMateSessionStartedFresh
+        )),
+        "the fresh start is recorded as durable activity"
+    );
     fixture.stop(mate, crew).await;
 }
 

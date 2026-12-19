@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::{
     PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
@@ -9,6 +10,9 @@ use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
 
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
+pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
+    "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
+pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 pub(crate) struct CardPermissions {
     store: Arc<Store>,
@@ -16,6 +20,7 @@ pub(crate) struct CardPermissions {
     forbidden: Vec<String>,
     allow_once: Vec<String>,
     own_tool_rules: Vec<String>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl CardPermissions {
@@ -25,6 +30,7 @@ impl CardPermissions {
         allow_once: Vec<String>,
         forbidden: Vec<String>,
         own_server: &str,
+        shutting_down: Arc<AtomicBool>,
     ) -> Self {
         let own_tool_rules = crewdeck_mcp::crew_tool_names()
             .into_iter()
@@ -36,6 +42,7 @@ impl CardPermissions {
             forbidden,
             allow_once,
             own_tool_rules,
+            shutting_down,
         }
     }
 
@@ -71,7 +78,11 @@ impl CardPermissions {
         let title = permission_title(&request);
         let body = permission_body(&request);
         let card_id = CardId::new();
-        let mut expiry = ExpireGuard::new(Arc::clone(&self.store), card_id);
+        let mut expiry = ExpireGuard::new(
+            Arc::clone(&self.store),
+            card_id,
+            Arc::clone(&self.shutting_down),
+        );
         let card = self
             .store
             .writer()
@@ -141,14 +152,16 @@ impl PermissionHandler for CardPermissions {
 struct ExpireGuard {
     store: Arc<Store>,
     card_id: CardId,
+    shutting_down: Arc<AtomicBool>,
     armed: bool,
 }
 
 impl ExpireGuard {
-    fn new(store: Arc<Store>, card_id: CardId) -> Self {
+    fn new(store: Arc<Store>, card_id: CardId, shutting_down: Arc<AtomicBool>) -> Self {
         Self {
             store,
             card_id,
+            shutting_down,
             armed: true,
         }
     }
@@ -165,12 +178,17 @@ impl Drop for ExpireGuard {
         }
         let store = Arc::clone(&self.store);
         let card_id = self.card_id;
+        let reason = if self.shutting_down.load(Ordering::SeqCst) {
+            PERMISSION_ENDED_AT_STOP
+        } else {
+            PERMISSION_WITHDRAWN
+        };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
                     match store
                         .writer()
-                        .expire_decision(card_id, PERMISSION_WITHDRAWN.to_owned())
+                        .expire_decision(card_id, reason.to_owned())
                         .await
                     {
                         Ok(_) | Err(crewdeck_store::Error::NotFound { .. }) => {}
