@@ -270,8 +270,16 @@ impl Writer {
         to: TaskState,
         reason: Option<String>,
     ) -> Result<Task> {
-        self.write(move |tx, now| transition_task_in_tx(tx, task_id, to, reason, now))
-            .await
+        self.write(move |tx, now| {
+            let task = queries::require_task(tx, task_id)?;
+            if holds_waiting(tx, &task, to)? {
+                return Err(Error::Invalid(format!(
+                    "task {task_id} is waiting on an open decision card; it stays waiting until the card is answered"
+                )));
+            }
+            transition_task_in_tx(tx, task_id, to, reason, now)
+        })
+        .await
     }
 
     pub async fn emit_card(
@@ -590,8 +598,19 @@ impl Writer {
             move |tx, now| {
                 let session = require_live_session(tx, session_id)?;
                 let current = queries::require_task(tx, session.task_id)?;
-                let informational = !matches!(to, TaskState::Running | TaskState::Waiting);
+                let informational = !matches!(to, TaskState::Running | TaskState::Waiting)
+                    || holds_waiting(tx, &current, to)?;
                 let task = if current.state == to || informational {
+                    queries::append_event(
+                        tx,
+                        current.id,
+                        now,
+                        TaskEventKind::StatusReported {
+                            session_id,
+                            state: to,
+                            reason: reason.clone(),
+                        },
+                    )?;
                     current
                 } else {
                     transition_task_in_tx(tx, session.task_id, to, Some(reason.clone()), now)?
@@ -728,7 +747,6 @@ impl Writer {
                     now,
                     TaskEventKind::NoteAcknowledged { card_id },
                 )?;
-                resume_when_clear(tx, card.task_id, now)?;
                 Ok(Card {
                     resolved_at_ms: Some(now),
                     ..card
@@ -818,7 +836,16 @@ impl Writer {
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         self.write(move |tx, now| {
-            queries::require_task(tx, new.task_id)?;
+            let task = queries::require_task(tx, new.task_id)?;
+            if matches!(
+                task.state,
+                TaskState::Done | TaskState::Failed | TaskState::Cancelled
+            ) {
+                return Err(Error::Invalid(format!(
+                    "task {} is already {}; it cannot start a new session",
+                    new.task_id, task.state
+                )));
+            }
             if let Some(existing) = tx
                 .query_row(
                     "SELECT id FROM agent_sessions WHERE task_id = ?1 AND state IN ('active', 'dead') ORDER BY created_at_ms, id LIMIT 1",
@@ -865,6 +892,15 @@ impl Writer {
                 now,
                 TaskEventKind::SessionRecorded { session_id: session.id },
             )?;
+            if task.state == TaskState::Queued {
+                transition_task_in_tx(
+                    tx,
+                    new.task_id,
+                    TaskState::Running,
+                    Some("crew session started".to_owned()),
+                    now,
+                )?;
+            }
             Ok(session)
         })
         .await
@@ -1048,7 +1084,7 @@ impl Writer {
                 )?;
                 let task = queries::require_task(tx, session.task_id)?;
                 if task.state == TaskState::Waiting
-                    && queries::open_decisions(tx, task.id)?.is_empty()
+                    && !holds_waiting(tx, &task, TaskState::Running)?
                 {
                     transition_task_in_tx(
                         tx,
@@ -1129,11 +1165,6 @@ impl Writer {
             move |tx, now| {
                 let mut task = queries::require_task(tx, task_id)?;
                 if task.state == TaskState::Waiting && to != TaskState::Cancelled {
-                    if !queries::open_decisions(tx, task_id)?.is_empty() {
-                        return Err(Error::Invalid(format!(
-                            "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
-                        )));
-                    }
                     task = transition_task_in_tx(
                         tx,
                         task_id,
@@ -1179,6 +1210,36 @@ impl Writer {
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| acknowledge_inbox_message_in_tx(tx, message_id, now),
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn acknowledge_inbox_message_with_reply(
+        &self,
+        message_id: InboxMessageId,
+        reply: Option<String>,
+    ) -> Result<InboxMessage> {
+        let reply = reply
+            .map(|reply| reply.trim().to_owned())
+            .filter(|reply| !reply.is_empty());
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let was_pending = queries::require_inbox_message(tx, message_id)?
+                    .acknowledged_at_ms
+                    .is_none();
+                let message = acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                if was_pending && matches!(&message.body, InboxMessageBody::UserMessage { .. }) {
+                    tx.execute(
+                        "UPDATE inbox_messages SET reply = ?1 WHERE id = ?2",
+                        params![reply, message_id.to_string()],
+                    )?;
+                }
+                Ok(message)
+            },
             move |_| {
                 inbox_version.send_modify(|version| *version += 1);
             },
@@ -1420,6 +1481,7 @@ fn expire_decision_in_tx(
             reason: reason.to_owned(),
         },
     )?;
+    resume_when_clear(tx, card.task_id, now)?;
     tx.execute(
         "UPDATE inbox_messages SET acknowledged_at_ms = ?1
          WHERE recipient_kind = 'first_mate'
@@ -1552,6 +1614,18 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         now,
         TaskEventKind::CardEmitted { card_id: card.id },
     )?;
+    if matches!(card.shape, CardShape::Decision { .. }) {
+        let task = queries::require_task(tx, task_id)?;
+        if matches!(task.state, TaskState::Queued | TaskState::Running) {
+            transition_task_in_tx(
+                tx,
+                task_id,
+                TaskState::Waiting,
+                Some("a decision card is open".to_owned()),
+                now,
+            )?;
+        }
+    }
     Ok(card)
 }
 
@@ -1586,33 +1660,28 @@ fn validate_recipient(tx: &Transaction<'_>, recipient: &InboxRecipient) -> Resul
     Ok(())
 }
 
+fn holds_waiting(tx: &Transaction<'_>, task: &Task, to: TaskState) -> Result<bool> {
+    Ok(task.state == TaskState::Waiting
+        && matches!(to, TaskState::Running | TaskState::Queued)
+        && !queries::open_decisions(tx, task.id)?.is_empty())
+}
+
 fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
     let task = queries::require_task(tx, task_id)?;
-    if task.state != TaskState::Waiting || !task.state.can_transition_to(TaskState::Running) {
+    if task.state != TaskState::Waiting || !queries::open_decisions(tx, task_id)?.is_empty() {
         return Ok(());
     }
-    let open: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM cards WHERE task_id = ?1 AND resolved_at_ms IS NULL",
-        [task_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if open > 0 {
-        return Ok(());
-    }
-    tx.execute(
-        "UPDATE tasks SET state = ?1, updated_at_ms = ?2 WHERE id = ?3",
-        params![TaskState::Running.as_str(), now, task_id.to_string()],
-    )?;
-    queries::append_event(
-        tx,
-        task_id,
-        now,
-        TaskEventKind::StateChanged {
-            from: TaskState::Waiting,
-            to: TaskState::Running,
-            reason: None,
-        },
-    )?;
+    let before = queries::state_before_waiting(tx, task_id)?;
+    let resumed = if before == TaskState::Queued
+        && queries::sessions(tx, task_id)?
+            .iter()
+            .all(|session| session.state == SessionState::Closed)
+    {
+        TaskState::Queued
+    } else {
+        TaskState::Running
+    };
+    transition_task_in_tx(tx, task_id, resumed, None, now)?;
     Ok(())
 }
 

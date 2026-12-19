@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decisionReceipt, noteReceipt, sentReceipt, statusLine } from "./receipt";
+import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
 
 describe("receipts", () => {
   it("decision receipt uses the label and task key", () => {
@@ -9,10 +9,6 @@ describe("receipts", () => {
 
   it("note receipt uses the card title", () => {
     expect(noteReceipt("Checks passed")).toBe('Noted "Checks passed"');
-  });
-
-  it("sent receipt names the first mate", () => {
-    expect(sentReceipt()).toBe("Sent to the first mate");
   });
 });
 

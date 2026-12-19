@@ -5,8 +5,8 @@ You talk to one first mate; it plans the work and hands each task to a crew of c
 Work comes back as cards: a decision to make or a result to see.
 
 It is written in Rust, with a Tauri 2 desktop shell and a React/TypeScript UI, and targets Linux, macOS and Windows.
-The project is at an early stage: the app window shows the main screen over typed IPC to the store, with a demo mode.
-Outside demo mode, what you type goes to a Devin first mate, which hands tasks to Devin crewmates; this needs the `devin` CLI on your `PATH`, signed in.
+The project is at an early stage: the app window shows the main screen over typed IPC to the store.
+What you type goes to a Devin first mate, which hands tasks to Devin crewmates; this needs the `devin` CLI on your `PATH`, signed in.
 If the first mate cannot start, for example because `devin` is missing or signed out, each message you type comes back as a note card that says why; Check again in the Agents section of Settings, or a restart of crewdeck, tries again.
 Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and model, and picks how Claude signs in: your Claude Code login or an Anthropic API key, which is kept in the OS credential store.
 
@@ -82,22 +82,25 @@ npm run build
 
 ## Run the app
 
-On Linux (including WSL2 with WSLg), one command runs the app in demo mode with a seeded store, off-screen under `xvfb-run` (install the `xvfb` package):
+On Linux (including WSL2 with WSLg), one command builds and runs the app off-screen under `xvfb-run` (install the `xvfb` package):
 
 ```sh
-cd ui && npm ci && npm run demo
+cd ui && npm ci && npm run app
 ```
 
 This is the form for checks and agents; it never opens a window on your display.
 To see the window yourself, run the visible form instead:
 
 ```sh
-cd ui && npm ci && npm run demo:visible
+cd ui && npm ci && npm run app:visible
 ```
 
-The demo seeds one project with queued, running, waiting and done tasks and two open cards, and one more card arrives about twelve seconds in.
-Demo mode runs no first mate, so anything you type comes back as a note card that says so.
-The demo store lives in a `demo` folder under the app cache directory (`~/.cache/dev.crewdeck.app/demo` on Linux); every demo start wipes and reseeds it.
+Both forms pass extra arguments after `--` to the app binary.
+Use `--data-dir <DIR>` for a separate data folder, for example `npm run app -- --data-dir /tmp/crewdeck-x`.
+Without it the app uses the default application data folder, shared with `crewdeck-cli run`; only one of them can own it at a time.
+
+The first mate and the crewmates launch the `devin` CLI by default.
+To launch something else, set the test hooks described in [docs/cli.md](docs/cli.md#test-hooks).
 
 For a release build:
 
@@ -107,16 +110,15 @@ cargo build --release -p crewdeck-app
 ```
 
 The app crate turns on `tauri/custom-protocol` by default, so the binary serves the bundled UI from `ui/dist`.
-The binary lands at `target/release/crewdeck`.
-Run it with `--demo` for demo mode, or without arguments to use the real store in the app data directory.
+The binary lands at `target/release/crewdeck` and takes the same `--data-dir <DIR>` flag.
 For checks, run it off-screen:
 
 ```sh
-xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 ./target/release/crewdeck --demo
+xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 ./target/release/crewdeck --data-dir /tmp/crewdeck-x
 ```
 
 To see the window yourself:
 
 ```sh
-./target/release/crewdeck --demo
+./target/release/crewdeck
 ```

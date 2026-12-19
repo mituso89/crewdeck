@@ -45,9 +45,9 @@ impl TaskState {
         use TaskState::{Cancelled, Done, Failed, Queued, Running, Waiting};
         matches!(
             (self, next),
-            (Queued, Running | Cancelled)
+            (Queued, Running | Waiting | Cancelled)
                 | (Running, Waiting | Done | Failed | Cancelled)
-                | (Waiting, Running | Cancelled)
+                | (Waiting, Queued | Running | Cancelled)
         )
     }
 
@@ -96,13 +96,15 @@ impl FromStr for TaskState {
 mod tests {
     use super::TaskState::{self, Cancelled, Done, Failed, Queued, Running, Waiting};
 
-    const ALLOWED: [(TaskState, TaskState); 8] = [
+    const ALLOWED: [(TaskState, TaskState); 10] = [
         (Queued, Running),
+        (Queued, Waiting),
         (Queued, Cancelled),
         (Running, Waiting),
         (Running, Done),
         (Running, Failed),
         (Running, Cancelled),
+        (Waiting, Queued),
         (Waiting, Running),
         (Waiting, Cancelled),
     ];

@@ -117,6 +117,18 @@ impl Inbox {
             .await?)
     }
 
+    pub async fn acknowledge_with_reply(
+        &self,
+        message_id: InboxMessageId,
+        reply: Option<String>,
+    ) -> Result<InboxMessage> {
+        Ok(self
+            .store
+            .writer()
+            .acknowledge_inbox_message_with_reply(message_id, reply)
+            .await?)
+    }
+
     pub async fn acknowledge_with_crew_report(
         &self,
         message_id: InboxMessageId,

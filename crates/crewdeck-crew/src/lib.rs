@@ -217,27 +217,6 @@ where
                 return Err(error.into());
             }
         };
-        if task.state == TaskState::Queued
-            && let Err(error) = self
-                .inner
-                .store
-                .writer()
-                .transition_task(
-                    task_id,
-                    TaskState::Running,
-                    Some("crew session started".to_owned()),
-                )
-                .await
-        {
-            self.abort_started_session(
-                session_id,
-                started.session,
-                grant.id,
-                format!("task startup transition failed: {error}"),
-            )
-            .await;
-            return Err(error.into());
-        }
         if let Err(error) = self
             .inner
             .inbox

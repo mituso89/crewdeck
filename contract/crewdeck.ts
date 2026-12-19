@@ -75,6 +75,15 @@ export interface DecisionOption {
   recommended?: boolean;
 }
 
+export interface Exchange {
+  messageId: InboxMessageId;
+  projectId: ProjectId;
+  text: string;
+  sentAtMs: number;
+  handledAtMs?: number | null;
+  reply?: string | null;
+}
+
 export interface InboxMessage {
   id: InboxMessageId;
   seq: number;
@@ -136,6 +145,7 @@ export interface Snapshot {
   tasks: Task[];
   openCards: Card[];
   activity: TaskEvent[];
+  exchange?: Exchange | null;
 }
 
 export interface StoreChanged {
@@ -180,7 +190,8 @@ export type TaskEventKind =
   | { type: "pullRequestMergeRefused"; cardId: CardId; url: string; expectedHead: string; actualHead?: string | null; reason: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
-  | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null };
+  | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }
+  | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string };
 
 export type TaskId = string;
 

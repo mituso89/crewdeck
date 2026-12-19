@@ -14,6 +14,7 @@ crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 dirs.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
 

@@ -508,6 +508,66 @@ async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_settles_a_task_with_an_open_crew_decision_as_done_and_expires_it() {
+    let ask_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "title":"Also add docs?",
+                "bodyHtml":"<p>Optional follow-up.</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"yes","label":"Yes"},
+                    {"id":"no","label":"No"}
+                ]}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([ask_turn]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    assert_ne!(
+        mcp_results(&lines, "settle_task")[0]["result"]["isError"],
+        true
+    );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(
+        state_changes(&fixture, task.id),
+        vec![
+            (TaskState::Queued, TaskState::Running),
+            (TaskState::Running, TaskState::Waiting),
+            (TaskState::Waiting, TaskState::Running),
+            (TaskState::Running, TaskState::Done),
+        ]
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .open_decisions(task.id)
+            .expect("open decisions")
+            .is_empty()
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_answer() {
     let fixture = Fixture::new(
         &json!([
@@ -765,4 +825,41 @@ async fn shutdown_mid_turn_leaves_the_message_unacknowledged() {
     let mcp = crate::support::unwrap_arc(shared_mcp, "test MCP server still shared").await;
     mcp.shutdown().await.expect("clean MCP shutdown");
     store.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_line_of_a_user_message_turn_is_stored_as_the_exchange_reply() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                {"type":"mcpCall","tool":"create_task","arguments":{
+                    "title":"Build the feature",
+                    "brief":"build it well"
+                }},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I looked at the repo and planned the work.\n\nThe crew has it under way."}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }, immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let exchange = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .snapshot()
+        .expect("snapshot")
+        .exchange
+        .expect("exchange");
+    assert_eq!(exchange.text, "please build the feature");
+    assert!(exchange.handled_at_ms.is_some());
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+    fixture.stop(mate, crew).await;
 }

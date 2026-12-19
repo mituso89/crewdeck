@@ -219,20 +219,6 @@ async fn report_status_follows_the_state_machine() {
     let grant = rig.server.register(rig.task(0)).await.expect("grant");
     let client = rig.client(&grant).await;
 
-    let invalid = client
-        .call_tool(
-            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
-                "state": "waiting", "reason": "skipping ahead"
-            }))),
-        )
-        .await
-        .expect("tool call");
-    assert_eq!(
-        invalid.is_error,
-        Some(true),
-        "queued -> waiting is a tool error"
-    );
-
     for state in ["running", "waiting"] {
         let result = client
             .call_tool(
@@ -244,6 +230,19 @@ async fn report_status_follows_the_state_machine() {
             .expect("tool call");
         assert_eq!(result.is_error, Some(false), "{state} succeeds");
     }
+    let invalid = client
+        .call_tool(
+            CallToolRequestParams::new("report_status").with_arguments(json_args(json!({
+                "state": "waiting", "reason": "again"
+            }))),
+        )
+        .await
+        .expect("tool call");
+    assert_eq!(
+        invalid.is_error,
+        Some(true),
+        "waiting -> waiting is a tool error"
+    );
     let reader = rig.store.reader().expect("reader");
     let task = reader.task(rig.task(0)).expect("task").expect("task row");
     assert_eq!(task.state, TaskState::Waiting);

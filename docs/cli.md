@@ -150,6 +150,7 @@ Help and version output print normally and exit with status 0.
 ## Test hooks
 
 `CREWDECK_FIRST_MATE_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
+The desktop app honors the same two variables.
 Each value is a JSON array of strings, with the program first and its arguments after it:
 
 ```sh

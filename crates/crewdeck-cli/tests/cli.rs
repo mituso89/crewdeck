@@ -87,10 +87,7 @@ fn plain_reads_keep_each_head_on_one_line_with_escaped_whitespace() {
     assert!(tasks.status.success());
     assert_eq!(
         String::from_utf8_lossy(&tasks.stdout),
-        format!(
-            "{}  {}  multi  Write\\thello\\r\\nfile\n",
-            task.id, task.state
-        )
+        format!("{}  waiting  multi  Write\\thello\\r\\nfile\n", task.id)
     );
     assert!(cards.status.success());
     let cards_stdout = String::from_utf8_lossy(&cards.stdout);

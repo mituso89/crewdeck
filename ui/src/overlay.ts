@@ -1,4 +1,4 @@
-export type Overlay = "none" | "maximized" | "activity" | "tasks";
+export type Overlay = "none" | "maximized" | "activity" | "tasks" | "board";
 
 export function toggleOverlay(current: Overlay, target: Exclude<Overlay, "none">): Overlay {
   return current === target ? "none" : target;

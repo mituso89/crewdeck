@@ -2,8 +2,8 @@ use std::str::FromStr;
 
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption,
-    InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId, Task,
-    TaskEvent, TaskEventKind, TaskId, Timer,
+    Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, Project, ProjectId,
+    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -229,6 +229,21 @@ pub fn task_from_message_title(
 pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE task_id = ?1 ORDER BY seq");
     collect(conn, &sql, [task_id.to_string()], event_row)
+}
+
+pub fn state_before_waiting(conn: &Connection, task_id: TaskId) -> Result<TaskState> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(body, '$.from') FROM task_events
+             WHERE task_id = ?1
+               AND json_extract(body, '$.type') = 'stateChanged'
+               AND json_extract(body, '$.to') = 'waiting'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id.to_string()],
+            |row| parse(row, 0),
+        )
+        .optional()?
+        .unwrap_or(TaskState::Running))
 }
 
 pub fn card(conn: &Connection, id: CardId) -> Result<Option<Card>> {
@@ -496,6 +511,58 @@ pub fn append_event(
     })
 }
 
+pub fn reply_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn latest_exchange(conn: &Connection) -> Result<Option<Exchange>> {
+    let row = conn
+        .query_row(
+            "SELECT inbox_messages.id, inbox_messages.body, inbox_messages.created_at_ms, inbox_messages.acknowledged_at_ms, inbox_messages.reply
+             FROM inbox_messages
+             JOIN projects ON projects.id = json_extract(inbox_messages.body, '$.projectId')
+             WHERE inbox_messages.recipient_kind = 'first_mate'
+               AND json_extract(inbox_messages.body, '$.type') = 'userMessage'
+               AND projects.removed_at_ms IS NULL
+             ORDER BY inbox_messages.seq DESC LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, body, created_at_ms, acknowledged_at_ms, reply)) = row else {
+        return Ok(None);
+    };
+    let body: InboxMessageBody =
+        serde_json::from_str(&body).map_err(|e| Error::Corrupt(e.to_string()))?;
+    let InboxMessageBody::UserMessage { project_id, text } = body else {
+        return Err(Error::Corrupt(
+            "inbox body type does not match its tag".to_owned(),
+        ));
+    };
+    Ok(Some(Exchange {
+        message_id: id
+            .parse::<InboxMessageId>()
+            .map_err(|e| Error::Corrupt(e.to_string()))?,
+        project_id,
+        text,
+        sent_at_ms: created_at_ms,
+        handled_at_ms: acknowledged_at_ms,
+        reply: reply.as_deref().and_then(reply_line),
+    }))
+}
+
 fn collect<T, P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
@@ -505,4 +572,21 @@ fn collect<T, P: rusqlite::Params>(
     let mut statement = conn.prepare_cached(sql)?;
     let rows = statement.query_map(params, map)?;
     Ok(rows.collect::<rusqlite::Result<Vec<T>>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reply_line;
+
+    #[test]
+    fn the_reply_line_is_the_last_non_empty_line_trimmed() {
+        assert_eq!(
+            reply_line("First paragraph.\n\nSecond line.\n"),
+            Some("Second line.".to_owned())
+        );
+        assert_eq!(reply_line("one\n\n   \n\t\n"), Some("one".to_owned()));
+        assert_eq!(reply_line(" padded  "), Some("padded".to_owned()));
+        assert_eq!(reply_line("\n  \n\t\n"), None);
+        assert_eq!(reply_line(""), None);
+    }
 }

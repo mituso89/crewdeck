@@ -3,18 +3,16 @@
 use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
-use crewdeck_app::{
-    AppState, answer_card, demo_arrival, demo_first_mate, snapshot, start_first_mate, submit_text,
-};
+use crewdeck_app::{AppState, answer_card, snapshot, start_first_mate, submit_text};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, InboxMessage, InboxMessageBody, InboxRecipient, ProjectId,
-    SessionState, SubmitText, Task, TaskEventKind, TaskId, TaskState,
+    AnswerCard, Card, CardShape, DecisionOption, InboxMessage, InboxMessageBody, InboxRecipient,
+    ProjectId, SessionState, SubmitText, Task, TaskEventKind, TaskState,
 };
 use tempfile::TempDir;
 
 struct Fixture {
     state: AppState,
-    arrival_task: TaskId,
+    project: ProjectId,
     _dir: TempDir,
 }
 
@@ -28,80 +26,55 @@ impl std::ops::Deref for Fixture {
 
 async fn seeded() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let (state, arrival_task) = AppState::demo(&dir.path().join("demo")).await.unwrap();
+    let state = AppState::open_with_parts(
+        &dir.path().join("crewdeck.db"),
+        Arc::new(crewdeck_app::MemorySecretStore::default()),
+        std::collections::HashMap::new(),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let writer = state.store.writer();
+    let project = writer
+        .create_project("demo", dir.path().to_string_lossy().into_owned())
+        .await
+        .unwrap();
     Fixture {
         state,
-        arrival_task,
+        project: project.id,
         _dir: dir,
     }
 }
 
-#[tokio::test]
-async fn demo_seed_builds_the_expected_fleet() {
-    let state = seeded().await;
-    let snap = snapshot(&state).await.unwrap();
-    assert_eq!(snap.projects.len(), 1);
-    assert_eq!(snap.projects[0].name, "crewdeck");
-    let count = |wanted: TaskState| {
-        snap.tasks
-            .iter()
-            .filter(|task| task.state == wanted)
-            .count()
-    };
-    assert_eq!(count(TaskState::Waiting), 2);
-    assert_eq!(count(TaskState::Running), 3);
-    assert_eq!(count(TaskState::Queued), 2);
-    assert_eq!(count(TaskState::Done), 1);
-    assert_eq!(snap.open_cards.len(), 2);
-    let first = &snap.open_cards[0];
-    assert_eq!(first.title, "Merge the message inbox?");
-    let CardShape::Decision { options, .. } = &first.shape else {
-        panic!("first card must be a decision");
-    };
-    assert_eq!(
-        options
-            .iter()
-            .map(|option| option.id.as_str())
-            .collect::<Vec<_>>(),
-        ["merge", "show-pr", "not-now"]
-    );
-    assert!(options[0].recommended);
-    assert!(!options[1].recommended);
-    assert!(!options[2].recommended);
-    assert!(!snap.activity.is_empty());
-    assert!(matches!(snap.open_cards[1].shape, CardShape::Note));
-}
-
-#[tokio::test]
-async fn demo_arrival_moves_a_running_task_to_waiting_with_a_new_card() {
-    let state = seeded().await;
-    let before = snapshot(&state).await.unwrap();
-    demo_arrival(&state.store, state.arrival_task)
+async fn running_task_with_card(fixture: &Fixture, title: &str, shape: CardShape) -> (Task, Card) {
+    let writer = fixture.state.store.writer();
+    let task = writer
+        .create_task(fixture.project, title, "brief")
         .await
         .unwrap();
-    let after = snapshot(&state).await.unwrap();
-    let count = |snap: &crewdeck_types::Snapshot, wanted: TaskState| {
-        snap.tasks
+    writer
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+    let card = writer
+        .emit_card(task.id, title, "<p>body</p>", shape)
+        .await
+        .unwrap();
+    (task, card)
+}
+
+fn decision_shape(ids: &[&str]) -> CardShape {
+    CardShape::Decision {
+        options: ids
             .iter()
-            .filter(|task| task.state == wanted)
-            .count()
-    };
-    assert_eq!(
-        count(&after, TaskState::Running),
-        count(&before, TaskState::Running) - 1
-    );
-    assert_eq!(
-        count(&after, TaskState::Waiting),
-        count(&before, TaskState::Waiting) + 1
-    );
-    assert_eq!(after.open_cards.len(), before.open_cards.len() + 1);
-    let arrived = after.open_cards.last().unwrap();
-    assert_eq!(arrived.title, "Show counts in the project switcher?");
-    let CardShape::Decision { options, .. } = &arrived.shape else {
-        panic!("arrival card must be a decision");
-    };
-    assert!(options[0].recommended);
-    assert!(after.last_seq > before.last_seq);
+            .map(|id| DecisionOption {
+                id: (*id).to_owned(),
+                label: format!("Option {id}"),
+                recommended: false,
+            })
+            .collect(),
+        answer: None,
+        expired_at_ms: None,
+    }
 }
 
 #[tokio::test]
@@ -170,25 +143,30 @@ async fn submit_text_refuses_an_unknown_project() {
 
 #[tokio::test]
 async fn answer_card_handles_decisions_and_notes() {
-    let state = seeded().await;
-    let snap = snapshot(&state).await.unwrap();
-    let decision = snap
-        .open_cards
-        .iter()
-        .find(|card| matches!(card.shape, CardShape::Decision { .. }))
-        .unwrap()
-        .clone();
-    let note = snap
-        .open_cards
-        .iter()
-        .find(|card| matches!(card.shape, CardShape::Note))
-        .unwrap()
-        .clone();
+    let fixture = seeded().await;
+    let state = &fixture.state;
+    let (decision_task, decision_card) = running_task_with_card(
+        &fixture,
+        "Merge the inbox?",
+        decision_shape(&["merge", "not-now"]),
+    )
+    .await;
+    let (note_task, note_card) =
+        running_task_with_card(&fixture, "Checks passed", CardShape::Note).await;
+    let state_of = |snap: &crewdeck_types::Snapshot, task: &Task| {
+        snap.tasks
+            .iter()
+            .find(|candidate| candidate.id == task.id)
+            .map(|candidate| candidate.state)
+    };
+    let before = snapshot(state).await.unwrap();
+    assert_eq!(state_of(&before, &decision_task), Some(TaskState::Waiting));
+    assert_eq!(state_of(&before, &note_task), Some(TaskState::Running));
 
     let err = answer_card(
-        &state,
+        state,
         AnswerCard {
-            card_id: decision.id,
+            card_id: decision_card.id,
             option_id: None,
             note: None,
         },
@@ -198,9 +176,9 @@ async fn answer_card_handles_decisions_and_notes() {
     assert!(err.message.contains("option"), "{}", err.message);
 
     let (answered, _) = answer_card(
-        &state,
+        state,
         AnswerCard {
-            card_id: decision.id,
+            card_id: decision_card.id,
             option_id: Some("merge".to_owned()),
             note: Some("go".to_owned()),
         },
@@ -214,9 +192,9 @@ async fn answer_card_handles_decisions_and_notes() {
     assert_eq!(answer.as_deref(), Some("merge"));
 
     let err = answer_card(
-        &state,
+        state,
         AnswerCard {
-            card_id: note.id,
+            card_id: note_card.id,
             option_id: Some("merge".to_owned()),
             note: None,
         },
@@ -226,9 +204,9 @@ async fn answer_card_handles_decisions_and_notes() {
     assert!(err.message.contains("no option"), "{}", err.message);
 
     let (acknowledged, _) = answer_card(
-        &state,
+        state,
         AnswerCard {
-            card_id: note.id,
+            card_id: note_card.id,
             option_id: None,
             note: None,
         },
@@ -237,110 +215,15 @@ async fn answer_card_handles_decisions_and_notes() {
     .unwrap();
     assert!(acknowledged.resolved_at_ms.is_some());
 
-    let after = snapshot(&state).await.unwrap();
+    let after = snapshot(state).await.unwrap();
     assert!(after.open_cards.is_empty());
-    assert!(
-        after
-            .tasks
-            .iter()
-            .all(|task| task.state != TaskState::Waiting)
-    );
+    assert_eq!(state_of(&after, &decision_task), Some(TaskState::Running));
+    assert_eq!(state_of(&after, &note_task), Some(TaskState::Running));
     assert!(after.activity.iter().any(|event| matches!(
         &event.kind,
-        TaskEventKind::DecisionAnswered { card_id, label, .. }
-            if *card_id == decision.id && label == "Merge"
+        TaskEventKind::DecisionAnswered { card_id, .. }
+            if *card_id == decision_card.id
     )));
-}
-
-#[tokio::test]
-async fn demo_arrival_lands_on_the_switcher_task_after_an_answer() {
-    let state = seeded().await;
-    let snap = snapshot(&state).await.unwrap();
-    let decision = snap
-        .open_cards
-        .iter()
-        .find(|card| matches!(card.shape, CardShape::Decision { .. }))
-        .unwrap()
-        .clone();
-    answer_card(
-        &state,
-        AnswerCard {
-            card_id: decision.id,
-            option_id: Some("merge".to_owned()),
-            note: None,
-        },
-    )
-    .await
-    .unwrap();
-
-    demo_arrival(&state.store, state.arrival_task)
-        .await
-        .unwrap();
-
-    let after = snapshot(&state).await.unwrap();
-    let arrived = after
-        .open_cards
-        .iter()
-        .find(|card| card.title == "Show counts in the project switcher?")
-        .unwrap();
-    let task = after
-        .tasks
-        .iter()
-        .find(|task| task.id == arrived.task_id)
-        .unwrap();
-    assert_eq!(task.title, "Add the project switcher");
-    assert_eq!(task.state, TaskState::Waiting);
-    let answered = after
-        .tasks
-        .iter()
-        .find(|task| task.id == decision.task_id)
-        .unwrap();
-    assert_eq!(answered.state, TaskState::Running);
-}
-
-#[tokio::test]
-async fn a_second_demo_start_begins_from_a_fresh_seeded_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let demo_dir = dir.path().join("demo");
-    let (state, _) = AppState::demo(&demo_dir).await.unwrap();
-    let fresh = snapshot(&state).await.unwrap();
-    let project_id = fresh.projects[0].id;
-    submit_text(
-        &state,
-        SubmitText {
-            project_id,
-            text: "left over from the last run".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    answer_card(
-        &state,
-        AnswerCard {
-            card_id: fresh.open_cards[1].id,
-            option_id: None,
-            note: None,
-        },
-    )
-    .await
-    .unwrap();
-    std::fs::write(demo_dir.join("stray.txt"), "stray").unwrap();
-    state.store.close().await;
-    drop(state);
-
-    let (again, _) = AppState::demo(&demo_dir).await.unwrap();
-    let reseeded = snapshot(&again).await.unwrap();
-    assert_eq!(reseeded.projects.len(), 1);
-    assert_eq!(reseeded.tasks.len(), fresh.tasks.len());
-    assert_eq!(reseeded.open_cards.len(), fresh.open_cards.len());
-    assert_eq!(reseeded.last_seq, fresh.last_seq);
-    assert!(
-        reseeded
-            .tasks
-            .iter()
-            .all(|task| task.title != "left over from the last run")
-    );
-    assert!(!demo_dir.join("stray.txt").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -713,7 +596,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
     assert_eq!(sessions[0].state, SessionState::Active);
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,
-        TaskState::Running
+        TaskState::Waiting
     );
 
     answer_card(
@@ -732,6 +615,10 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
             .any(|prompt| prompt.contains("work complete"))
     })
     .await;
+    assert_ne!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
     let crew_lines = std::fs::read_to_string(&crew_log).unwrap();
     assert!(crew_lines.contains("\"allow_once\""), "{crew_lines}");
     seat.shutdown().await;
@@ -899,71 +786,130 @@ async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_insta
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn demo_input_comes_back_as_a_note_card_that_says_no_first_mate_runs() {
-    let state = seeded().await;
-    let seat = demo_first_mate(Arc::clone(&state.store));
-    let before = snapshot(&state).await.unwrap();
-    let project_id = before.projects[0].id;
+async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
+    let project = state
+        .store
+        .writer()
+        .create_project("demo", repo.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let (mate_runtime, _mate_log) = scripted_agent(
+        &fake_agent_path(),
+        &dir.path().join("mate"),
+        "mate-session",
+        &serde_json::json!([{
+            "steps":[
+                {"type":"mcpCall","tool":"create_task","arguments":{
+                    "title":"Build the feature",
+                    "brief":"build it well"
+                },"saveAs":"created"},
+                {"type":"mcpCall","tool":"post_card","arguments":{
+                    "taskId":"{{created.task.id}}",
+                    "title":"Which way?",
+                    "bodyHtml":"<p>Pick one.</p>",
+                    "shape":{"kind":"decision","options":[
+                        {"id":"left","label":"Go left"},
+                        {"id":"right","label":"Go right"}
+                    ]}
+                }},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I looked at the repo and planned the work.\n\nThe crew has it under way."}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }, immediate_turn(), immediate_turn()]),
+    );
+    let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
+    let seat = start_first_mate(
+        Arc::clone(&state.store),
+        &dir.path().join("data"),
+        mate_runtime,
+        crew_runtime,
+    )
+    .await;
+    assert!(!seat.is_down());
 
-    let (message, _) = submit_text(
+    submit_text(
         &state,
         SubmitText {
-            project_id,
-            text: "fix the build".to_owned(),
+            project_id: project.id,
+            text: "please build the feature".to_owned(),
         },
     )
     .await
     .unwrap();
-    let snap = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let snap = snapshot(&state).await.unwrap();
-            if snap.open_cards.len() > before.open_cards.len() {
-                return snap;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
 
-    assert_eq!(snap.open_cards.len(), before.open_cards.len() + 1);
-    let card = snap
-        .open_cards
-        .iter()
-        .find(|card| card.title == crewdeck_mate::UNHANDLED_CARD_TITLE)
-        .unwrap();
-    assert!(matches!(card.shape, CardShape::Note));
-    assert!(
-        card.body_html
-            .contains("Demo mode has no first mate running."),
-        "{}",
-        card.body_html
-    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let snap = loop {
+        let snap = snapshot(&state).await.unwrap();
+        let ready = snap
+            .exchange
+            .as_ref()
+            .is_some_and(|exchange| exchange.handled_at_ms.is_some());
+        if ready {
+            break snap;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the exchange"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+
     let task = snap
         .tasks
         .iter()
-        .find(|task| task.id == card.task_id)
+        .find(|task| task.title == "Build the feature")
         .unwrap();
-    assert_eq!(task.title, "fix the build");
-    assert_eq!(task.state, TaskState::Cancelled);
-    assert_eq!(
-        state
-            .store
-            .reader()
-            .unwrap()
-            .tasks_from_message(message.id)
-            .unwrap()
-            .len(),
-        1
+    assert!(
+        snap.activity
+            .iter()
+            .any(|event| event.task_id == task.id
+                && matches!(event.kind, TaskEventKind::Created { .. })),
+        "{:?}",
+        snap.activity
     );
     assert!(
-        state
-            .store
-            .reader()
-            .unwrap()
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .unwrap()
-            .is_empty()
+        snap.activity.iter().any(|event| event.task_id == task.id
+            && matches!(event.kind, TaskEventKind::CardEmitted { .. })),
+        "{:?}",
+        snap.activity
+    );
+    let card = snap
+        .open_cards
+        .iter()
+        .find(|card| card.task_id == task.id)
+        .unwrap()
+        .clone();
+    assert!(matches!(card.shape, CardShape::Decision { .. }));
+    let exchange = snap.exchange.unwrap();
+    assert_eq!(exchange.text, "please build the feature");
+    assert!(exchange.handled_at_ms.is_some());
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+
+    answer_card(
+        &state,
+        AnswerCard {
+            card_id: card.id,
+            option_id: Some("right".to_owned()),
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let after = snapshot(&state).await.unwrap();
+    assert!(
+        after.activity.iter().any(|event| matches!(
+            &event.kind,
+            TaskEventKind::DecisionAnswered { card_id, .. } if *card_id == card.id
+        )),
+        "{:?}",
+        after.activity
     );
     seat.shutdown().await;
     state.store.close().await;

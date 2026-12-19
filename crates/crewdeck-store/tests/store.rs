@@ -8,7 +8,7 @@ use std::thread;
 use crewdeck_store::{Error, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
-    InboxRecipient, ProjectId, Task, TaskEventKind, TaskState,
+    InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -290,7 +290,7 @@ async fn every_allowed_transition_succeeds_and_appends_one_event() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 8);
+    assert_eq!(checked, 10);
 }
 
 #[tokio::test]
@@ -320,7 +320,7 @@ async fn every_refused_transition_changes_nothing() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 36 - 8);
+    assert_eq!(checked, 36 - 10);
 }
 
 #[tokio::test]
@@ -534,7 +534,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
     );
 
     writer
-        .set_session_state(first.id, crewdeck_types::SessionState::Dead, None)
+        .set_session_state(first.id, SessionState::Dead, None)
         .await
         .unwrap();
     let after_death = writer
@@ -1127,7 +1127,7 @@ async fn writes_against_missing_rows_or_empty_input_are_refused() {
         "{err}"
     );
     let err = writer
-        .transition_task(crewdeck_types::TaskId::new(), TaskState::Running, None)
+        .transition_task(TaskId::new(), TaskState::Running, None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::NotFound { kind: "task", .. }), "{err}");
@@ -1470,7 +1470,7 @@ async fn acknowledge_note_resolves_exactly_once() {
 }
 
 #[tokio::test]
-async fn resolving_the_last_open_card_moves_a_waiting_task_back_to_running() {
+async fn answering_the_last_open_decision_moves_a_waiting_task_back_to_running() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Waiting).await;
     let writer = fixture.store.writer();
@@ -1479,19 +1479,13 @@ async fn resolving_the_last_open_card_moves_a_waiting_task_back_to_running() {
         .emit_card(task.id, "Merge?", "", decision(&["yes", "no"]))
         .await
         .unwrap();
-    let note = writer
+    writer
         .emit_card(task.id, "Note", "", CardShape::Note)
         .await
         .unwrap();
-
-    writer.answer_decision(merge.id, "no", None).await.unwrap();
-    assert_eq!(
-        reader.task(task.id).unwrap().unwrap().state,
-        TaskState::Waiting
-    );
     let events_before = reader.events(task.id).unwrap().len();
 
-    writer.acknowledge_note(note.id).await.unwrap();
+    writer.answer_decision(merge.id, "no", None).await.unwrap();
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
@@ -1504,7 +1498,12 @@ async fn resolving_the_last_open_card_moves_a_waiting_task_back_to_running() {
             .map(|event| event.kind.clone())
             .collect::<Vec<_>>(),
         [
-            TaskEventKind::NoteAcknowledged { card_id: note.id },
+            TaskEventKind::DecisionAnswered {
+                card_id: merge.id,
+                option_id: "no".to_owned(),
+                label: "Option no".to_owned(),
+                note: None,
+            },
             TaskEventKind::StateChanged {
                 from: TaskState::Waiting,
                 to: TaskState::Running,
@@ -1644,7 +1643,7 @@ async fn migration_from_version_two_defaults_existing_sessions_to_active() {
         .session("00000000-0000-7000-8000-000000000003".parse().unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(session.state, crewdeck_types::SessionState::Active);
+    assert_eq!(session.state, SessionState::Active);
     assert_eq!(session.worktree_path, None);
     assert_eq!(reader.open_sessions().unwrap().len(), 1);
     store.close().await;
@@ -1657,7 +1656,7 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     let writer = fixture.store.writer();
     let session = recorded_session(&fixture, &task).await;
     let same = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Active, None)
+        .set_session_state(session.id, SessionState::Active, None)
         .await
         .unwrap();
     assert_eq!(same, session);
@@ -1666,12 +1665,12 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     let dead = writer
         .set_session_state(
             session.id,
-            crewdeck_types::SessionState::Dead,
+            SessionState::Dead,
             Some("process exited".to_owned()),
         )
         .await
         .unwrap();
-    assert_eq!(dead.state, crewdeck_types::SessionState::Dead);
+    assert_eq!(dead.state, SessionState::Dead);
     let reader = fixture.store.reader().unwrap();
     let events = reader.events(task.id).unwrap();
     assert_eq!(events.len(), before_events.len() + 1);
@@ -1679,8 +1678,8 @@ async fn session_state_transitions_write_events_and_dead_messages() {
         events.last().unwrap().kind,
         TaskEventKind::SessionStateChanged {
             session_id: session.id,
-            from: crewdeck_types::SessionState::Active,
-            to: crewdeck_types::SessionState::Dead,
+            from: SessionState::Active,
+            to: SessionState::Dead,
             reason: Some("process exited".to_owned()),
         }
     );
@@ -1697,22 +1696,18 @@ async fn session_state_transitions_write_events_and_dead_messages() {
     );
 
     let revived = writer
-        .set_session_state(
-            session.id,
-            crewdeck_types::SessionState::Active,
-            Some("resumed".to_owned()),
-        )
+        .set_session_state(session.id, SessionState::Active, Some("resumed".to_owned()))
         .await
         .unwrap();
-    assert_eq!(revived.state, crewdeck_types::SessionState::Active);
+    assert_eq!(revived.state, SessionState::Active);
     let closed = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+        .set_session_state(session.id, SessionState::Closed, None)
         .await
         .unwrap();
-    assert_eq!(closed.state, crewdeck_types::SessionState::Closed);
+    assert_eq!(closed.state, SessionState::Closed);
     assert_eq!(reader.open_sessions().unwrap().len(), 0);
     let err = writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Active, None)
+        .set_session_state(session.id, SessionState::Active, None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -1834,7 +1829,16 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 1);
+    assert_eq!(
+        events_after.last().unwrap().kind,
+        TaskEventKind::StatusReported {
+            session_id: session.id,
+            state: TaskState::Running,
+            reason: "reading the code".to_owned(),
+        }
+    );
     let messages = reader
         .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
         .unwrap();
@@ -1875,7 +1879,13 @@ async fn a_crew_done_or_failed_report_leaves_the_task_open_until_the_first_mate_
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Running
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 2);
+    assert!(
+        events_after[events_before.len()..]
+            .iter()
+            .all(|event| matches!(event.kind, TaskEventKind::StatusReported { .. }))
+    );
 
     let (waiting, _) = writer
         .report_session_status(session.id, TaskState::Waiting, "needs the user".to_owned())
@@ -1994,44 +2004,20 @@ async fn steering_a_task_waiting_on_an_open_decision_keeps_it_waiting() {
 }
 
 #[tokio::test]
-async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open() {
+async fn settling_a_waiting_task_as_done_expires_its_open_decision_and_goes_through_running() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
-    let session = recorded_session(&fixture, &task).await;
     let reader = fixture.store.reader().unwrap();
-    writer
-        .report_session_status(session.id, TaskState::Waiting, "pick one".to_owned())
-        .await
-        .unwrap();
     let card = writer
         .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a", "b"]))
         .await
         .unwrap();
-    let events_before = reader.events(task.id).unwrap();
-
-    let err = writer
-        .settle_task(
-            task.id,
-            TaskState::Done,
-            "finished".to_owned(),
-            "Done".to_owned(),
-            "<p>finished</p>".to_owned(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Invalid(_)), "{err}");
     assert_eq!(
         reader.task(task.id).unwrap().unwrap().state,
         TaskState::Waiting
     );
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
-    assert_eq!(reader.open_decisions(task.id).unwrap().len(), 1);
 
-    writer
-        .expire_decision(card.id, "no longer needed".to_owned())
-        .await
-        .unwrap();
     let (settled, _) = writer
         .settle_task(
             task.id,
@@ -2042,7 +2028,14 @@ async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open(
         )
         .await
         .unwrap();
+
     assert_eq!(settled.state, TaskState::Done);
+    assert!(reader.open_decisions(task.id).unwrap().is_empty());
+    let CardShape::Decision { expired_at_ms, .. } = reader.card(card.id).unwrap().unwrap().shape
+    else {
+        panic!("still a decision");
+    };
+    assert!(expired_at_ms.is_some());
     let changes = state_changes(&reader.events(task.id).unwrap());
     assert_eq!(
         changes[changes.len() - 2..],
@@ -2050,6 +2043,55 @@ async fn settling_a_waiting_task_goes_through_running_unless_a_decision_is_open(
             (TaskState::Waiting, TaskState::Running),
             (TaskState::Running, TaskState::Done)
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_task_whose_crewmate_died_with_an_open_decision_settles_as_failed() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let session = recorded_session(&fixture, &task).await;
+    let (card, _) = writer
+        .post_session_card(
+            session.id,
+            "Which DB?",
+            "<p>?</p>",
+            decision(&["lite", "pg"]),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_session_state(session.id, SessionState::Dead, Some("crashed".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+
+    let (settled, receipt) = writer
+        .settle_task(
+            task.id,
+            TaskState::Failed,
+            "the crewmate died".to_owned(),
+            "Failed".to_owned(),
+            "<p>the crewmate died</p>".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(settled.state, TaskState::Failed);
+    assert_eq!(receipt.shape, CardShape::Note);
+    assert!(reader.open_decisions(task.id).unwrap().is_empty());
+    assert!(
+        reader
+            .card(card.id)
+            .unwrap()
+            .unwrap()
+            .resolved_at_ms
+            .is_some()
     );
 }
 
@@ -2109,7 +2151,7 @@ async fn session_scoped_writes_refuse_a_closed_session() {
     let writer = fixture.store.writer();
     let session = recorded_session(&fixture, &task).await;
     writer
-        .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+        .set_session_state(session.id, SessionState::Closed, None)
         .await
         .unwrap();
     let err = writer
@@ -2753,5 +2795,664 @@ async fn migration_from_version_5_adds_the_task_origin_column() {
         )
         .unwrap();
     assert_eq!(index, "tasks_by_origin");
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_status_report_with_a_state_change_appends_only_the_state_change() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let reader = fixture.store.reader().unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "needs an answer".to_owned())
+        .await
+        .unwrap();
+
+    let events_after = reader.events(task.id).unwrap();
+    assert_eq!(events_after.len(), events_before.len() + 1);
+    assert!(matches!(
+        events_after.last().unwrap().kind,
+        TaskEventKind::StateChanged {
+            from: TaskState::Running,
+            to: TaskState::Waiting,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn acknowledge_with_reply_stores_the_reply_and_the_snapshot_exchange_shows_its_last_line() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "please fix the build".to_owned())
+        .await
+        .unwrap();
+
+    writer
+        .acknowledge_inbox_message_with_reply(
+            message.id,
+            Some("Details.\n\nThe crew has it under way.  ".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, message.id);
+    assert_eq!(exchange.project_id, project);
+    assert_eq!(exchange.text, "please fix the build");
+    assert!(exchange.handled_at_ms.is_some());
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored.as_deref(),
+        Some("Details.\n\nThe crew has it under way.")
+    );
+}
+
+#[tokio::test]
+async fn a_pending_exchange_has_no_handled_time_and_no_reply() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "hello".to_owned())
+        .await
+        .unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, message.id);
+    assert_eq!(exchange.handled_at_ms, None);
+    assert_eq!(exchange.reply, None);
+    assert_eq!(exchange.sent_at_ms, message.created_at_ms);
+}
+
+#[tokio::test]
+async fn a_removed_projects_message_is_not_the_snapshot_exchange() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let active = writer
+        .create_project("active", "/repos/active")
+        .await
+        .unwrap();
+    let removed = writer
+        .create_project("removed", "/repos/removed")
+        .await
+        .unwrap();
+    let active_message = writer
+        .post_user_message(active.id, "active work".to_owned())
+        .await
+        .unwrap();
+    writer
+        .post_user_message(removed.id, "removed work".to_owned())
+        .await
+        .unwrap();
+
+    writer.remove_project(removed.id).await.unwrap();
+
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.message_id, active_message.id);
+    assert_eq!(exchange.project_id, active.id);
+    assert_eq!(exchange.text, "active work");
+}
+
+#[tokio::test]
+async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "work".to_owned())
+        .await
+        .unwrap();
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("  \n ".to_owned()))
+        .await
+        .unwrap();
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("overwritten".to_owned()))
+        .await
+        .unwrap();
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+    let exchange = fixture
+        .store
+        .reader()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .exchange
+        .unwrap();
+    assert_eq!(exchange.reply, None);
+    assert!(exchange.handled_at_ms.is_some());
+}
+
+#[tokio::test]
+async fn acknowledge_with_reply_does_not_store_text_on_a_crew_report() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let session = recorded_session(&fixture, &task).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_crew_report(
+            InboxRecipient::FirstMate,
+            session.id,
+            "a long report".to_owned(),
+        )
+        .await
+        .unwrap();
+
+    writer
+        .acknowledge_inbox_message_with_reply(message.id, Some("the mate replied".to_owned()))
+        .await
+        .unwrap();
+
+    let stored: Option<String> = fixture
+        .raw()
+        .query_row(
+            "SELECT reply FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+}
+
+#[tokio::test]
+async fn cards_read_back_who_posted_them() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let mate_card = writer
+        .post_first_mate_card(task.id, "Mate", "<p>m</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let (crew_card, _) = writer
+        .post_session_card(session.id, "Crew", "<p>c</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let app_card = writer
+        .emit_card(task.id, "App", "<p>a</p>", CardShape::Note)
+        .await
+        .unwrap();
+
+    let raw = fixture.raw();
+    let poster_of = |id: CardId| {
+        raw.query_row(
+            "SELECT posted_by FROM cards WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(poster_of(mate_card.id), "first_mate");
+    assert_eq!(poster_of(crew_card.id), "crewmate");
+    assert_eq!(poster_of(app_card.id), "app");
+}
+
+#[tokio::test]
+async fn a_decision_card_makes_a_running_task_wait_until_it_is_answered() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+
+    let card = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a", "b"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    let changes = state_changes(&reader.events(task.id).unwrap());
+    assert_eq!(
+        changes[changes.len() - 2..],
+        [
+            (TaskState::Running, TaskState::Waiting),
+            (TaskState::Waiting, TaskState::Running)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_decision_card_on_a_queued_task_returns_it_to_queued_when_answered() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+
+    let card = writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+
+    writer.answer_decision(card.id, "b", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Queued
+    );
+}
+
+#[tokio::test]
+async fn a_queued_task_that_gained_a_live_session_while_waiting_resumes_as_running() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let card = writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
+        .await
+        .unwrap();
+    recorded_session(&fixture, &task).await;
+
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+}
+
+#[tokio::test]
+async fn a_task_waits_until_its_last_open_decision_is_answered_or_expired() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let first = writer
+        .emit_card(task.id, "One", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    let second = writer
+        .emit_card(task.id, "Two", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+
+    writer.answer_decision(first.id, "a", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+
+    writer
+        .expire_decision(second.id, "no longer needed".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+}
+
+#[tokio::test]
+async fn a_note_never_makes_a_task_wait_or_holds_it_waiting() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+
+    let note = writer
+        .emit_card(task.id, "FYI", "<p>fyi</p>", CardShape::Note)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+
+    let decision_card = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    writer
+        .answer_decision(decision_card.id, "a", None)
+        .await
+        .unwrap();
+    assert!(
+        reader
+            .card(note.id)
+            .unwrap()
+            .unwrap()
+            .resolved_at_ms
+            .is_none()
+    );
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+}
+
+#[tokio::test]
+async fn a_running_report_keeps_a_task_waiting_while_a_decision_is_open() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let session = recorded_session(&fixture, &task).await;
+    let card = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+
+    let (reported, message) = writer
+        .report_session_status(session.id, TaskState::Running, "still going".to_owned())
+        .await
+        .unwrap();
+
+    assert_eq!(reported.state, TaskState::Waiting);
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(
+        message.body,
+        InboxMessageBody::StatusReported {
+            session_id: session.id,
+            state: TaskState::Running,
+            reason: "still going".to_owned(),
+        }
+    );
+    assert!(matches!(
+        reader.events(task.id).unwrap().last().unwrap().kind,
+        TaskEventKind::StatusReported {
+            state: TaskState::Running,
+            ..
+        }
+    ));
+
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+}
+
+#[tokio::test]
+async fn a_direct_transition_cannot_take_a_task_out_of_waiting_while_a_decision_is_open() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    let events_before = reader.events(task.id).unwrap();
+
+    for to in [TaskState::Running, TaskState::Queued] {
+        let err = writer.transition_task(task.id, to, None).await.unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert_eq!(reader.events(task.id).unwrap(), events_before);
+
+    let cancelled = writer
+        .transition_task(task.id, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, TaskState::Cancelled);
+}
+
+#[tokio::test]
+async fn recording_a_session_starts_a_task_that_returned_to_queued() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .await
+        .unwrap();
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .task(task.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        TaskState::Queued
+    );
+
+    let session = recorded_session(&fixture, &task).await;
+
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Running
+    );
+    let events = reader.events(task.id).unwrap();
+    assert_eq!(
+        events[events.len() - 2..]
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>(),
+        [
+            TaskEventKind::SessionRecorded {
+                session_id: session.id,
+            },
+            TaskEventKind::StateChanged {
+                from: TaskState::Queued,
+                to: TaskState::Running,
+                reason: Some("crew session started".to_owned()),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn recording_a_session_for_a_finished_task_is_refused() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    for state in [TaskState::Done, TaskState::Failed, TaskState::Cancelled] {
+        let task = fixture.task_in(state).await;
+        let err = writer
+            .record_session(NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: format!("acp-{state}"),
+                worktree_path: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+        assert!(
+            fixture
+                .store
+                .reader()
+                .unwrap()
+                .sessions(task.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_from_version_nine_waits_on_open_decisions_and_restores_the_prior_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("../migrations/0001_initial.sql"),
+            include_str!("../migrations/0002_inbox.sql"),
+            include_str!("../migrations/0003_ui.sql"),
+            include_str!("../migrations/0004_crew_sessions.sql"),
+            include_str!("../migrations/0005_decision_expiry.sql"),
+            include_str!("../migrations/0006_settings.sql"),
+            include_str!("../migrations/0007_first_mate.sql"),
+            include_str!("../migrations/0008_first_mate_cards.sql"),
+            include_str!("../migrations/0009_first_mate_reply.sql"),
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 1000);
+             INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms, number) VALUES
+                ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'queued decision', '', 'queued', 1000, 1000, 1),
+                ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000001', 'running permission', '', 'running', 1000, 1000, 2),
+                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000001', 'note only', '', 'running', 1000, 1000, 3),
+                ('01960000-0000-7000-8000-000000000008', '01960000-0000-7000-8000-000000000001', 'running held by note', '', 'waiting', 1000, 1000, 4),
+                ('01960000-0000-7000-8000-000000000009', '01960000-0000-7000-8000-000000000001', 'queued held by note', '', 'waiting', 1000, 1000, 5),
+                ('01960000-0000-7000-8000-000000000010', '01960000-0000-7000-8000-000000000001', 'unrecorded waiting', '', 'waiting', 1000, 1000, 6);
+             INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by) VALUES
+                ('01960000-0000-7000-8000-000000000005', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{\"id\":\"a\",\"label\":\"A\",\"recommended\":false}]', NULL, 1000, 'first_mate'),
+                ('01960000-0000-7000-8000-000000000006', '01960000-0000-7000-8000-000000000003', 'Allow', '<p>?</p>', 'decision', '[{\"id\":\"allow\",\"label\":\"Allow\",\"recommended\":false}]', NULL, 1000, 'permission'),
+                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000004', 'FYI', '<p>fyi</p>', 'note', NULL, NULL, 1000, 'app'),
+                ('01960000-0000-7000-8000-000000000011', '01960000-0000-7000-8000-000000000008', 'Progress note', '<p>note</p>', 'note', NULL, NULL, 1000, 'crewmate'),
+                ('01960000-0000-7000-8000-000000000012', '01960000-0000-7000-8000-000000000010', 'Old note', '<p>note</p>', 'note', NULL, NULL, 1000, 'crewmate');
+             INSERT INTO task_events (task_id, at_ms, body) VALUES
+                ('01960000-0000-7000-8000-000000000008', 1100, '{\"type\":\"stateChanged\",\"from\":\"running\",\"to\":\"waiting\",\"reason\":\"waiting for the report\"}'),
+                ('01960000-0000-7000-8000-000000000009', 1100, '{\"type\":\"stateChanged\",\"from\":\"queued\",\"to\":\"waiting\",\"reason\":\"waiting for the report\"}');",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    let queued_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
+    let running_id: TaskId = "01960000-0000-7000-8000-000000000003".parse().unwrap();
+    let note_id: TaskId = "01960000-0000-7000-8000-000000000004".parse().unwrap();
+    let running_held_id: TaskId = "01960000-0000-7000-8000-000000000008".parse().unwrap();
+    let queued_held_id: TaskId = "01960000-0000-7000-8000-000000000009".parse().unwrap();
+    let unrecorded_id: TaskId = "01960000-0000-7000-8000-000000000010".parse().unwrap();
+    let queued_card: CardId = "01960000-0000-7000-8000-000000000005".parse().unwrap();
+    let running_card: CardId = "01960000-0000-7000-8000-000000000006".parse().unwrap();
+    let task = |id: TaskId| reader.task(id).unwrap().unwrap();
+    assert_eq!(task(queued_id).state, TaskState::Waiting);
+    assert_eq!(task(running_id).state, TaskState::Waiting);
+    assert_eq!(task(note_id).state, TaskState::Running);
+    assert_eq!(task(running_held_id).state, TaskState::Running);
+    assert_eq!(task(queued_held_id).state, TaskState::Queued);
+    assert_eq!(task(unrecorded_id).state, TaskState::Running);
+    assert!(task(queued_id).updated_at_ms > 1000);
+    assert!(task(running_id).updated_at_ms > 1000);
+    assert!(task(running_held_id).updated_at_ms > 1000);
+    assert!(task(queued_held_id).updated_at_ms > 1000);
+    assert!(task(unrecorded_id).updated_at_ms > 1000);
+    assert_eq!(task(note_id).updated_at_ms, 1000);
+    for (id, from) in [
+        (queued_id, TaskState::Queued),
+        (running_id, TaskState::Running),
+    ] {
+        let events = reader.events(id).unwrap();
+        assert_eq!(state_changes(&events), [(from, TaskState::Waiting)]);
+        assert!(events.iter().any(|event| match &event.kind {
+            TaskEventKind::StateChanged {
+                from: event_from,
+                to,
+                reason,
+            } => {
+                *event_from == from
+                    && *to == TaskState::Waiting
+                    && reason.as_deref() == Some("a decision card is open")
+            }
+            _ => false,
+        }));
+    }
+    assert!(reader.events(note_id).unwrap().is_empty());
+    for (id, before, after) in [
+        (running_held_id, TaskState::Running, TaskState::Running),
+        (queued_held_id, TaskState::Queued, TaskState::Queued),
+        (unrecorded_id, TaskState::Waiting, TaskState::Running),
+    ] {
+        let events = reader.events(id).unwrap();
+        let mut expected = vec![];
+        if before != TaskState::Waiting {
+            expected.push((before, TaskState::Waiting));
+        }
+        expected.push((TaskState::Waiting, after));
+        assert_eq!(state_changes(&events), expected);
+        assert_eq!(
+            events.last().unwrap().kind,
+            TaskEventKind::StateChanged {
+                from: TaskState::Waiting,
+                to: after,
+                reason: None,
+            }
+        );
+    }
+
+    let writer = store.writer();
+    writer
+        .answer_decision(queued_card, "a", None)
+        .await
+        .unwrap();
+    writer
+        .answer_decision(running_card, "allow", None)
+        .await
+        .unwrap();
+    assert_eq!(task(queued_id).state, TaskState::Queued);
+    assert_eq!(task(running_id).state, TaskState::Running);
+    assert_eq!(task(note_id).state, TaskState::Running);
+    assert_eq!(task(running_held_id).state, TaskState::Running);
+    assert_eq!(task(queued_held_id).state, TaskState::Queued);
+    assert_eq!(task(unrecorded_id).state, TaskState::Running);
     store.close().await;
 }

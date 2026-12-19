@@ -81,7 +81,7 @@ export function CardDeck({
             <span className={isDecision ? "kind" : "kind note"}>
               {"\u25CF"} {isDecision ? "DECISION" : "NOTE"}
             </span>
-            <span className="key">{taskKeyLabel} &middot; first mate</span>
+            <span className="key">{taskKeyLabel}</span>
             <span style={{ flex: 1 }} />
             <div className="card-tools">
               <button

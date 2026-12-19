@@ -4,21 +4,20 @@ import type { Card, Snapshot, Task } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { ActivityDock, TasksDock } from "./Docks";
+import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { SettingsPage } from "./SettingsPage";
+import { TaskBoard } from "./TaskBoard";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
+import { aboveInput, type Receipt } from "./exchange";
 import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
 import { projectKey, taskKey } from "./keys";
 import { decisionOptions } from "./options";
 import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
-import { decisionReceipt, noteReceipt, sentReceipt, statusLine } from "./receipt";
-
-interface Receipt {
-  text: string;
-  error: boolean;
-}
+import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
+import { createRefresher } from "./refresher";
 
 export function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -32,7 +31,6 @@ export function App() {
   const [leavingCard, setLeavingCard] = useState<Card | null>(null);
   const [enterMotion, setEnterMotion] = useState<EnterMotion>("rise");
   const [now, setNow] = useState(() => Date.now());
-  const lastSeq = useRef(0);
   const loaded = useRef(false);
   const prevCardCount = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -40,33 +38,38 @@ export function App() {
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
 
+  const refresher = useMemo(
+    () =>
+      createRefresher(() =>
+        snapshot()
+          .then((next) => {
+            setSnap(next);
+          })
+          .catch((cause: unknown) => {
+            setReceipt({
+              text: cause instanceof Error ? cause.message : String(cause),
+              error: true,
+              atMs: Date.now(),
+            });
+          }),
+      ),
+    [],
+  );
   const refresh = useCallback(() => {
-    snapshot()
-      .then((next) => {
-        if (next.lastSeq < lastSeq.current) {
-          return;
-        }
-        lastSeq.current = next.lastSeq;
-        setSnap(next);
-      })
-      .catch((cause: unknown) => {
-        setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
-      });
-  }, []);
+    refresher.request();
+  }, [refresher]);
 
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
-    refresh();
-  }, [refresh]);
+    refresher.request();
+  }, [refresher]);
 
   useEffect(() => {
-    refresh();
+    refresher.request();
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    onStoreChanged((payload) => {
-      if (payload.lastSeq > lastSeq.current) {
-        refresh();
-      }
+    onStoreChanged(() => {
+      refresher.request();
     }).then((off) => {
       if (disposed) {
         off();
@@ -80,7 +83,7 @@ export function App() {
       unlisten?.();
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresher]);
 
   const openCards = useMemo(() => snap?.openCards ?? [], [snap]);
   const cardsById = useMemo(() => new Map(openCards.map((card) => [card.id, card])), [openCards]);
@@ -166,9 +169,9 @@ export function App() {
       Promise.all([answerCard({ cardId: card.id, optionId, note: sentNote }), leave])
         .then(() => {
           if (label !== null && task) {
-            setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false });
+            setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false, atMs: Date.now() });
           } else {
-            setReceipt({ text: noteReceipt(card.title), error: false });
+            setReceipt({ text: noteReceipt(card.title), error: false, atMs: Date.now() });
           }
           dispatchDeck({ type: "answer", id: card.id });
           setOverlay((value) => closeOverlay(value, "maximized"));
@@ -176,7 +179,11 @@ export function App() {
         .catch((cause: unknown) => {
           dispatchDeck({ type: "stay" });
           refresh();
-          setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
         })
         .finally(() => {
           answering.current = false;
@@ -226,19 +233,30 @@ export function App() {
         inputRef.current?.focus();
         return;
       }
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setOverlay((value) => toggleOverlay(value, "board"));
+        return;
+      }
       if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
         event.preventDefault();
-        page(1);
+        if (overlay !== "board") {
+          page(1);
+        }
         return;
       }
       if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
         event.preventDefault();
-        page(-1);
+        if (overlay !== "board") {
+          page(-1);
+        }
         return;
       }
       if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
         event.preventDefault();
-        answerByKey(Number(event.key));
+        if (overlay !== "board") {
+          answerByKey(Number(event.key));
+        }
         return;
       }
       if (event.key === "Escape") {
@@ -263,10 +281,13 @@ export function App() {
       .then(() => {
         setInput("");
         setTyping(false);
-        setReceipt({ text: sentReceipt(), error: false });
       })
       .catch((cause: unknown) => {
-        setReceipt({ text: cause instanceof Error ? cause.message : String(cause), error: true });
+        setReceipt({
+          text: cause instanceof Error ? cause.message : String(cause),
+          error: true,
+          atMs: Date.now(),
+        });
       });
   }, [input, snap]);
 
@@ -295,10 +316,20 @@ export function App() {
         </span>
       </div>
       <div className="top-icons">
-        <button type="button" className="icon-btn" aria-label="Search">
-          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-            <circle cx="6.5" cy="6.5" r="4.5" />
-            <path d="m10 10 3.5 3.5" />
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Task board"
+          onClick={(event) => {
+            if (event.detail > 0) {
+              event.currentTarget.blur();
+            }
+            setOverlay((value) => toggleOverlay(value, "board"));
+          }}
+        >
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="12" height="12" rx="2" />
+            <path d="M6 1.5v12M10.5 1.5v12" />
           </svg>
         </button>
         <button type="button" className="icon-btn" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
@@ -311,7 +342,10 @@ export function App() {
       <div className="center">
         <Figure tasks={snap.tasks} typing={typing} dimmed={shownCard !== null} pulseKey={pulseKey} />
       </div>
-      {shownCard && (
+      {overlay === "board" && (
+        <TaskBoard tasks={snap.tasks} keyOf={keyOfTask} onClose={() => setOverlay("none")} />
+      )}
+      {overlay !== "board" && shownCard && (
         <CardDeck
           key={shownCard.id}
           card={shownCard}
@@ -331,9 +365,16 @@ export function App() {
           onPutAside={() => dispatchDeck({ type: "putAside", id: shownCard.id })}
         />
       )}
-      <div className={receipt ? (receipt.error ? "receipt error" : "receipt") : "receipt status"}>
-        {receipt ? receipt.text : (quietLine ?? "")}
-      </div>
+      {(() => {
+        const view = aboveInput(snap.exchange ?? null, receipt, now);
+        if (view.kind === "exchange") {
+          return <ExchangeLine text={view.text} reply={view.reply} />;
+        }
+        if (view.kind === "receipt") {
+          return <div className={view.error ? "receipt error" : "receipt"}>{view.text}</div>;
+        }
+        return <div className="receipt status">{quietLine ?? ""}</div>;
+      })()}
       <InputPill
         ref={inputRef}
         value={input}

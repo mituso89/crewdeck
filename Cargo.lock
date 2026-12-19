@@ -931,6 +931,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "dirs",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

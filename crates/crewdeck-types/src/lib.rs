@@ -14,7 +14,7 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use event::{TaskEvent, TaskEventKind};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
-pub use ipc::{AnswerCard, CommandError, Snapshot, StoreChanged, SubmitText};
+pub use ipc::{AnswerCard, CommandError, Exchange, Snapshot, StoreChanged, SubmitText};
 pub use project::Project;
 pub use session::{AgentKind, AgentSession, SessionState};
 pub use settings::{

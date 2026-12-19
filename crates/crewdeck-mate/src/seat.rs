@@ -10,10 +10,12 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::backend::{CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks};
+use crate::backend::{
+    ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
+};
 use crate::prompt::{self, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{Error, MateConfig, MateEvent, Result};
@@ -23,6 +25,7 @@ pub const MAX_TURN_ATTEMPTS: u32 = 3;
 pub const TURN_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DEATH_GRACE: Duration = Duration::from_millis(500);
 const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
+const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
 
 pub(crate) struct SeatParts {
@@ -38,6 +41,7 @@ struct RunningSession<S: AgentSession> {
     grant: GrantId,
     death: oneshot::Receiver<()>,
     events: JoinHandle<()>,
+    turn_text: mpsc::UnboundedSender<oneshot::Sender<String>>,
     used: bool,
 }
 
@@ -150,12 +154,14 @@ where
         }
     };
     let death = death_watch(&started.session);
-    let forward = forward_events(started.events, events.clone());
+    let (turn_text, control) = mpsc::unbounded_channel();
+    let forward = forward_events(started.events, control, events.clone());
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
         death,
         events: forward,
+        turn_text,
         used: false,
     })
 }
@@ -188,14 +194,40 @@ where
 }
 
 fn forward_events(
-    mut input: tokio::sync::mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
+    mut input: mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
+    mut control: mpsc::UnboundedReceiver<oneshot::Sender<String>>,
     events: broadcast::Sender<MateEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(event) = input.recv().await {
-            let _ = events.send(MateEvent::Session(event));
+        let mut buffer = String::new();
+        loop {
+            tokio::select! {
+                biased;
+                event = input.recv() => {
+                    match event {
+                        Some(event) => {
+                            if let crewdeck_acp::SessionEvent::AgentMessageChunk { text } = &event {
+                                buffer.push_str(text);
+                            }
+                            let _ = events.send(MateEvent::Session(event));
+                        }
+                        None => return,
+                    }
+                }
+                Some(reply_to) = control.recv() => {
+                    let _ = reply_to.send(std::mem::take(&mut buffer));
+                }
+            }
         }
     })
+}
+
+async fn take_turn_text<S: AgentSession>(running: &RunningSession<S>) -> String {
+    let (send, receive) = oneshot::channel();
+    if running.turn_text.send(send).is_err() {
+        return String::new();
+    }
+    receive.await.unwrap_or_default()
 }
 
 enum WaitOutcome {
@@ -268,6 +300,37 @@ fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
         .take()
         .map(|turn| turn.actions)
         .unwrap_or_default()
+}
+
+fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
+    let first = actions.first()?;
+    if let ActionKind::CreatedTask { title } = &first.kind
+        && actions.iter().any(|action| {
+            action.task_id == first.task_id && matches!(&action.kind, ActionKind::SpawnedCrewmate)
+        })
+    {
+        return Some(format!("Started {}.", reply_title(title)));
+    }
+    Some(match &first.kind {
+        ActionKind::CreatedTask { title } => format!("Created {}.", reply_title(title)),
+        ActionKind::SpawnedCrewmate => "Started the crewmate.".to_owned(),
+        ActionKind::SteeredCrewmate { .. } => "Steered the crewmate.".to_owned(),
+        ActionKind::InterruptedCrewmate => "Interrupted the crewmate.".to_owned(),
+        ActionKind::RecoveredCrewmate => "Restarted the crewmate.".to_owned(),
+        ActionKind::PostedCard { title } => {
+            format!("Posted \"{}\" for you.", reply_title(title))
+        }
+        ActionKind::SettledTask { .. } => "Settled the task.".to_owned(),
+    })
+}
+
+fn reply_title(title: &str) -> String {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = line.chars().take(FALLBACK_TITLE_LIMIT).collect();
+    if line.chars().count() > FALLBACK_TITLE_LIMIT {
+        short.push_str("...");
+    }
+    short
 }
 
 async fn report_failed(
@@ -423,6 +486,7 @@ where
         let _ = events.send(MateEvent::TurnStarted {
             message_id: message.id,
         });
+        let _ = take_turn_text(&running).await;
         let race = {
             let prompting = running.session.prompt(text);
             tokio::select! {
@@ -455,14 +519,20 @@ where
             TurnRace::Finished(Ok(outcome)) => {
                 running.used = true;
                 pending = None;
-                if let Err(error) = inbox.acknowledge(message.id).await {
+                let actions = take_actions(&current_turn);
+                let text = take_turn_text(&running).await;
+                let text = if text.trim().is_empty() {
+                    fallback_reply(&actions).unwrap_or(text)
+                } else {
+                    text
+                };
+                if let Err(error) = inbox.acknowledge_with_reply(message.id, Some(text)).await {
                     return Some(fatal_stop(running, &mcp, &events, error.into()).await);
                 }
                 let _ = events.send(MateEvent::TurnEnded {
                     message_id: message.id,
                     outcome,
                 });
-                *lock(&current_turn) = None;
                 backoff = config.restart_delay;
                 continue;
             }

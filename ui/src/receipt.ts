@@ -8,10 +8,6 @@ export function noteReceipt(title: string): string {
   return `Noted "${title}"`;
 }
 
-export function sentReceipt(): string {
-  return "Sent to the first mate";
-}
-
 export function statusLine(running: number, projectName: string | null): string | null {
   if (running === 0) {
     return null;
