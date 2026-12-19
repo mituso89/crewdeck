@@ -4,7 +4,7 @@ use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::MateToolError;
-use crewdeck_store::{LocalMergeDetails, Store};
+use crewdeck_store::{LocalMergeCardDetails, LocalMergeDetails, Store};
 use crewdeck_types::{
     AgentSession, Card, CardId, CardShape, DecisionOption, LocalMergeAction, Project, Task,
     TaskEvent, TaskEventKind, TaskId, TaskState,
@@ -107,6 +107,7 @@ struct LocalMergeCard {
     card_id: CardId,
     branch: String,
     base: String,
+    base_head: Option<String>,
     head: String,
 }
 
@@ -182,7 +183,11 @@ where
         let current = open
             .iter()
             .rev()
-            .find(|(_, record)| record.head == inspection.head && record.base == inspection.base)
+            .find(|(_, record)| {
+                record.head == inspection.head
+                    && record.base == inspection.base
+                    && record.base_head.as_deref() == Some(inspection.base_head.as_str())
+            })
             .map(|(card, _)| card.id);
         let mut waiting_card = None;
         for (card, record) in open {
@@ -193,6 +198,8 @@ where
                     "the task branch moved after this card was posted"
                 } else if record.base != inspection.base {
                     "the target branch changed after this card was posted"
+                } else if record.base_head.as_deref() != Some(inspection.base_head.as_str()) {
+                    "the target branch moved after this card was posted"
                 } else {
                     "a newer local merge card replaced this one"
                 };
@@ -204,7 +211,7 @@ where
             }
         }
         if let Some(card) = waiting_card {
-            let task = self.ensure_waiting(state.task).await?;
+            let task = self.ensure_waiting(state.task.id).await?;
             return Ok(PrepareLocalMerge::Waiting {
                 task,
                 card,
@@ -229,15 +236,16 @@ where
                     &summary,
                 ),
                 merge_card_shape(),
-                LocalMergeDetails {
+                LocalMergeCardDetails {
                     branch: inspection.branch.clone(),
                     base: inspection.base.clone(),
+                    base_head: inspection.base_head.clone(),
                     head: inspection.head.clone(),
                 },
             )
             .await
             .map_err(map_store_error)?;
-        let task = self.ensure_waiting(state.task).await?;
+        let task = self.ensure_waiting(state.task.id).await?;
         Ok(PrepareLocalMerge::Waiting {
             task,
             card: Box::new(card),
@@ -407,7 +415,11 @@ where
                             .await;
                     }
                 };
-                if let Err(error) = git.land_at(&worktree, &record.head).await {
+                if !inspection.landed
+                    && let Err(error) = git
+                        .land_at(&worktree, &record.head, &inspection.base_head)
+                        .await
+                {
                     let reason = error_chain(&error);
                     if is_internal_git_error(&error) {
                         return Err(MateToolError::Internal(reason));
@@ -574,6 +586,13 @@ where
                 actual_head: Some(inspection.head),
             });
         }
+        if !inspection.landed && record.base_head.as_deref() != Some(inspection.base_head.as_str())
+        {
+            return Err(PrepareFailure::Refused {
+                reason: "the target branch moved after this card was posted; ask the first mate to review the new target before landing".to_owned(),
+                actual_head: Some(inspection.head),
+            });
+        }
         if !inspection.dirty_files.is_empty() {
             return Err(PrepareFailure::Refused {
                 reason: format!(
@@ -631,7 +650,7 @@ where
             )
             .await
             .map_err(map_store_error)?;
-        self.ensure_waiting(state.task.clone()).await?;
+        self.ensure_waiting(state.task.id).await?;
         Ok(LocalMergeAnswer::Refused)
     }
 
@@ -699,24 +718,48 @@ where
         Ok(())
     }
 
-    async fn ensure_waiting(&self, task: Task) -> Result<Task, MateToolError> {
+    async fn ensure_waiting(&self, task_id: TaskId) -> Result<Task, MateToolError> {
+        let task = self.current_task(task_id).await?;
         match task.state {
             TaskState::Waiting => Ok(task),
-            TaskState::Running => self
-                .store
-                .writer()
-                .transition_task(
-                    task.id,
-                    TaskState::Waiting,
-                    Some("the work is ready for a local merge decision".to_owned()),
-                )
-                .await
-                .map_err(map_store_error),
+            TaskState::Running => {
+                let transitioned = self
+                    .store
+                    .writer()
+                    .transition_task(
+                        task_id,
+                        TaskState::Waiting,
+                        Some("the work is ready for a local merge decision".to_owned()),
+                    )
+                    .await;
+                match transitioned {
+                    Ok(task) => Ok(task),
+                    Err(error) => {
+                        let current = self.current_task(task_id).await?;
+                        if current.state == TaskState::Waiting {
+                            Ok(current)
+                        } else {
+                            Err(map_store_error(error))
+                        }
+                    }
+                }
+            }
             state => Err(MateToolError::Refused(format!(
-                "task {} is {state} and cannot wait for a local merge decision",
-                task.id
+                "task {task_id} is {state} and cannot wait for a local merge decision"
             ))),
         }
+    }
+
+    async fn current_task(&self, task_id: TaskId) -> Result<Task, MateToolError> {
+        read_store(&self.store, move |reader| {
+            reader
+                .task(task_id)?
+                .ok_or_else(|| crewdeck_store::Error::NotFound {
+                    kind: "task",
+                    id: task_id.to_string(),
+                })
+        })
+        .await
     }
 
     async fn state(&self, task_id: TaskId) -> Result<LocalState, MateToolError> {
@@ -819,11 +862,13 @@ fn local_merge_cards(events: &[TaskEvent]) -> Vec<LocalMergeCard> {
                 card_id,
                 branch,
                 base,
+                base_head,
                 head,
             } => Some(LocalMergeCard {
                 card_id: *card_id,
                 branch: branch.clone(),
                 base: base.clone(),
+                base_head: base_head.clone(),
                 head: head.clone(),
             }),
             _ => None,

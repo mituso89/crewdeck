@@ -1169,6 +1169,13 @@
             "base": {
               "type": "string"
             },
+            "baseHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
             "head": {
               "type": "string"
             }

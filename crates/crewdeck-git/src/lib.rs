@@ -158,10 +158,18 @@ impl Git {
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        self.land_verified(worktree, &head).await
+        let base_head = self
+            .rev_parse(&self.repo, &Self::base_ref(&worktree.base))
+            .await?;
+        self.land_verified(worktree, &head, &base_head).await
     }
 
-    pub async fn land_at(&self, worktree: &TaskWorktree, head: &str) -> Result<LandReport> {
+    pub async fn land_at(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        base_head: &str,
+    ) -> Result<LandReport> {
         let _writing = self.lock_writes().await?;
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
@@ -172,10 +180,15 @@ impl Git {
                 actual,
             });
         }
-        self.land_verified(worktree, head).await
+        self.land_verified(worktree, head, base_head).await
     }
 
-    async fn land_verified(&self, worktree: &TaskWorktree, head: &str) -> Result<LandReport> {
+    async fn land_verified(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        pinned_base_head: &str,
+    ) -> Result<LandReport> {
         self.ensure_no_submodules(worktree).await?;
         let base_ref = Self::base_ref(&worktree.base);
         let base_before = self.rev_parse(&self.repo, &base_ref).await?;
@@ -186,6 +199,13 @@ impl Git {
                 base_before: base_before.clone(),
                 base_after: base_before,
                 already_landed: true,
+            });
+        }
+        if base_before != pinned_base_head {
+            return Err(Error::BaseMoved {
+                base: worktree.base.clone(),
+                expected: pinned_base_head.to_owned(),
+                actual: base_before,
             });
         }
         if !self.is_ancestor(&worktree.path, &base_ref, head).await? {
@@ -203,6 +223,8 @@ impl Git {
                     files: changed_files,
                 });
             }
+            self.ensure_base_at(&worktree.base, &base_ref, pinned_base_head)
+                .await?;
             let merged = process::execute(
                 &checkout,
                 argv![
@@ -221,16 +243,37 @@ impl Git {
                 });
             }
         } else {
-            process::run(
+            let updated = process::execute(
                 &self.repo,
                 argv![
                     "update-ref",
                     base_ref.clone(),
                     head.to_owned(),
-                    base_before.clone(),
+                    pinned_base_head.to_owned(),
                 ],
             )
             .await?;
+            if !updated.status.success() {
+                match self.commit_of(&base_ref).await {
+                    Ok(Some(actual)) if actual == pinned_base_head => {}
+                    Ok(Some(actual)) => {
+                        return Err(Error::BaseMoved {
+                            base: worktree.base.clone(),
+                            expected: pinned_base_head.to_owned(),
+                            actual,
+                        });
+                    }
+                    Ok(None) => {
+                        return Err(Error::BaseMoved {
+                            base: worktree.base.clone(),
+                            expected: pinned_base_head.to_owned(),
+                            actual: "<missing>".to_owned(),
+                        });
+                    }
+                    Err(_) => {}
+                }
+                return Err(updated.failure());
+            }
         }
         let verification = async {
             let base_after = self.commit_of(&base_ref).await?;
@@ -1017,6 +1060,18 @@ impl Git {
             return Ok(None);
         }
         Err(output.failure())
+    }
+
+    async fn ensure_base_at(&self, base: &str, base_ref: &str, expected: &str) -> Result<()> {
+        let actual = self.rev_parse(&self.repo, base_ref).await?;
+        if actual == expected {
+            return Ok(());
+        }
+        Err(Error::BaseMoved {
+            base: base.to_owned(),
+            expected: expected.to_owned(),
+            actual,
+        })
     }
 
     async fn base_checkout(&self, base_ref: &str) -> Result<Option<PathBuf>> {

@@ -31,6 +31,7 @@ enum MergeCardRecord {
     Local {
         branch: String,
         base: String,
+        base_head: String,
         head: String,
     },
 }
@@ -45,6 +46,13 @@ struct CardContent {
 pub struct LocalMergeDetails {
     pub branch: String,
     pub base: String,
+    pub head: String,
+}
+
+pub struct LocalMergeCardDetails {
+    pub branch: String,
+    pub base: String,
+    pub base_head: String,
     pub head: String,
 }
 
@@ -401,10 +409,11 @@ impl Writer {
         title: impl Into<String>,
         body_html: impl Into<String>,
         shape: CardShape,
-        merge: LocalMergeDetails,
+        merge: LocalMergeCardDetails,
     ) -> Result<Card> {
         let branch = required("local merge branch", merge.branch)?;
         let base = required("local merge base", merge.base)?;
+        let base_head = required("local merge base head", merge.base_head)?;
         let head = required("local merge head", merge.head)?;
         self.insert_task_card(
             task_id,
@@ -414,7 +423,12 @@ impl Writer {
                 shape,
             },
             CardOrigin::FirstMate,
-            Some(MergeCardRecord::Local { branch, base, head }),
+            Some(MergeCardRecord::Local {
+                branch,
+                base,
+                base_head,
+                head,
+            }),
             false,
         )
         .await
@@ -463,14 +477,18 @@ impl Writer {
                                 head,
                             }
                         }
-                        MergeCardRecord::Local { branch, base, head } => {
-                            TaskEventKind::LocalMergeCardPosted {
-                                card_id: card.id,
-                                branch,
-                                base,
-                                head,
-                            }
-                        }
+                        MergeCardRecord::Local {
+                            branch,
+                            base,
+                            base_head,
+                            head,
+                        } => TaskEventKind::LocalMergeCardPosted {
+                            card_id: card.id,
+                            branch,
+                            base,
+                            base_head: Some(base_head),
+                            head,
+                        },
                     };
                     queries::append_event(tx, task_id, now, kind)?;
                 }

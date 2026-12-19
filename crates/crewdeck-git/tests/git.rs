@@ -1670,7 +1670,11 @@ async fn land_at_refuses_when_the_branch_head_moved() {
     fixture.commit_file(&worktree.path, "two.txt", "two\n", "two");
     let base_before = fixture.head();
 
-    let error = fixture.git.land_at(&worktree, &reviewed).await.unwrap_err();
+    let error = fixture
+        .git
+        .land_at(&worktree, &reviewed, &base_before)
+        .await
+        .unwrap_err();
 
     assert!(
         matches!(
@@ -1681,6 +1685,38 @@ async fn land_at_refuses_when_the_branch_head_moved() {
     );
     assert_eq!(fixture.head(), base_before);
     assert!(!fixture.repo.join("one.txt").exists());
+}
+
+#[tokio::test]
+async fn land_at_refuses_when_the_reviewed_base_head_moved() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let reviewed_base = fixture.head();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let moved_base = fixture.commit_file(&fixture.repo, "base.txt", "base\n", "move base");
+
+    let error = fixture
+        .git
+        .land_at(&worktree, &head, &reviewed_base)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::BaseMoved {
+                ref base,
+                ref expected,
+                ref actual,
+            } if base == "main" && expected == &reviewed_base && actual == &moved_base
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.head(), moved_base);
+    assert!(!fixture.repo.join("task.txt").exists());
+    assert!(worktree.path.is_dir());
+    assert!(fixture.branch_exists(&worktree.branch));
 }
 
 #[tokio::test]

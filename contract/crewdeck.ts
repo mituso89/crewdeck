@@ -190,7 +190,7 @@ export type TaskEventKind =
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeRefused"; cardId: CardId; url: string; expectedHead: string; actualHead?: string | null; reason: string }
-  | { type: "localMergeCardPosted"; cardId: CardId; branch: string; base: string; head: string }
+  | { type: "localMergeCardPosted"; cardId: CardId; branch: string; base: string; baseHead?: string | null; head: string }
   | { type: "localMerged"; cardId: CardId; branch: string; base: string; head: string }
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
   | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }

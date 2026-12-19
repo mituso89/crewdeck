@@ -49,6 +49,14 @@ pub enum Error {
     EmbeddedRepositoryUnsupported { task_id: TaskId, path: String },
     #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
     NotFastForward { base: String, branch: String },
+    #[error(
+        "target branch `{base}` moved after it was reviewed: expected {expected}, found {actual}; review the new target before landing"
+    )]
+    BaseMoved {
+        base: String,
+        expected: String,
+        actual: String,
+    },
     #[error("cannot land into `{base}` because its checkout at {} has uncommitted changes", .path.display())]
     BaseCheckoutDirty {
         base: String,

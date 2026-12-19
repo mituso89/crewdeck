@@ -297,6 +297,35 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
         "{body}"
     );
     assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    let lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
+    assert_ne!(settled["isError"], true, "{settled}");
+    assert_eq!(
+        settled["structuredContent"]["waitingFor"],
+        json!("localMerge"),
+        "{settled}"
+    );
+    assert_eq!(
+        settled["structuredContent"]["posted"],
+        json!(true),
+        "{settled}"
+    );
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .any(|event| matches!(
+                &event.kind,
+                TaskEventKind::LocalMergeCardPosted {
+                    card_id,
+                    base_head: Some(base_head),
+                    ..
+                } if *card_id == started.card.id && base_head.as_str() == started.base_head.as_str()
+            )),
+        "{:?}",
+        events(fixture, started.task.id)
+    );
 
     answer(fixture, &started.card, "land").await;
     wait_until(
@@ -372,6 +401,66 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
     );
 
     stop_started(started).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_death_after_posting_the_merge_card_redelivers_the_waiting_action() {
+    let settle_then_die = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"hello.txt was committed"
+            }},
+            {"type":"exit","once":true}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn(),
+            settle_then_die,
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+
+    let lines = fixture
+        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 3)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    let prompts = received_prompts(&lines);
+    assert!(
+        prompts[2].contains("posted the local merge card"),
+        "{}",
+        prompts[2]
+    );
+    assert!(
+        prompts[2].contains("waiting for the user's answer and is not settled yet"),
+        "{}",
+        prompts[2]
+    );
+    let merge_task = fixture
+        .tasks()
+        .into_iter()
+        .find(|task| task.title == "Add hello.txt")
+        .expect("hello task");
+    assert_eq!(merge_task.state, TaskState::Waiting);
+    assert_eq!(
+        events(&fixture, merge_task.id)
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::LocalMergeCardPosted { .. }))
+            .count(),
+        1
+    );
+
+    fixture.stop(mate, crew).await;
 }
 
 #[tokio::test]
@@ -990,12 +1079,85 @@ async fn land_is_refused_when_the_target_branch_diverged() {
             _ => None,
         })
         .expect("refusal event");
-    assert!(refusal.contains("not a fast-forward"), "{refusal}");
+    assert!(
+        refusal.contains("the target branch moved after this card was posted"),
+        "{refusal}"
+    );
     let prompt = wait_for_refusal_prompt(fixture, started.task.id).await;
     assert!(prompt.contains(&format!("Reason: {refusal}")), "{prompt}");
     assert!(prompt.contains("rebase"), "{prompt}");
 
     stop_started(started).await;
+}
+
+#[tokio::test]
+async fn land_is_refused_when_the_target_is_rewound_after_the_card() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::write(repo.join("base.txt"), "reviewed base\n").unwrap();
+    git_output(&repo, &["add", "base.txt"]);
+    git_output(&repo, &["commit", "-m", "reviewed base"]);
+    let pinned_base = git_output(&repo, &["rev-parse", "refs/heads/main"]);
+    let rewound_base = git_output(&repo, &["rev-parse", "refs/heads/main^"]);
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (merge_task, card) = wait_for_merge_card(&fixture).await;
+    let branch = format!("crewdeck/task/{}", merge_task.id);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        pinned_base
+    );
+    git_output(&repo, &["reset", "-q", "--hard", &rewound_base]);
+
+    answer(&fixture, &card, "land").await;
+    wait_until(
+        || {
+            events(&fixture, merge_task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        },
+        "the rewound-target refusal",
+    )
+    .await;
+
+    let refusal = events(&fixture, merge_task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused { reason, action, .. } => Some((reason, action)),
+            _ => None,
+        })
+        .expect("refusal event");
+    assert!(
+        refusal
+            .0
+            .contains("the target branch moved after this card was posted"),
+        "{}",
+        refusal.0
+    );
+    assert_eq!(refusal.1, LocalMergeAction::Land);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        rewound_base
+    );
+    assert!(!repo.join("hello.txt").exists());
+    assert!(ref_exists(&repo, &format!("refs/heads/{branch}")));
+    assert_eq!(task(&fixture, merge_task.id).state, TaskState::Waiting);
+    assert!(
+        events(&fixture, merge_task.id)
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+    );
+
+    fixture.stop(mate, crew).await;
 }
 
 #[tokio::test]
@@ -1085,6 +1247,81 @@ async fn settling_after_a_rebase_replaces_the_open_local_merge_card() {
         "{fresh:?}"
     );
     assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_after_the_target_moves_replaces_the_open_local_merge_card() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"review the moved target"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::write(repo.join("base.txt"), "target moved\n").unwrap();
+    git_output(&repo, &["add", "base.txt"]);
+    git_output(&repo, &["commit", "-m", "move target"]);
+    let moved_base = git_output(&repo, &["rev-parse", "refs/heads/main"]);
+
+    fixture.post_user("the target branch moved").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id).iter().any(|event| {
+                matches!(
+                    &event.kind,
+                    TaskEventKind::LocalMergeCardPosted {
+                        base_head: Some(base_head),
+                        ..
+                    } if *base_head == moved_base
+                )
+            })
+        },
+        "the moved-target merge card",
+    )
+    .await;
+
+    let merge_cards = events(fixture, started.task.id)
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::LocalMergeCardPosted {
+                card_id, base_head, ..
+            } => Some((*card_id, base_head.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
+    assert_eq!(merge_cards[0].1, Some(started.base_head.clone()));
+    assert_eq!(merge_cards[1].1, Some(moved_base));
+    let old = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.id == started.card.id)
+        .expect("original merge card");
+    assert!(
+        matches!(
+            &old.shape,
+            CardShape::Decision {
+                expired_at_ms: Some(_),
+                answer: None,
+                ..
+            }
+        ),
+        "{old:?}"
+    );
 
     stop_started(started).await;
 }
@@ -1403,7 +1640,10 @@ async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_first_mate_about_
             _ => None,
         })
         .expect("refusal event");
-    assert!(refusal.contains("not a fast-forward"), "{refusal}");
+    assert!(
+        refusal.contains("the target branch moved after this card was posted"),
+        "{refusal}"
+    );
     assert!(prompt.contains("Add second.txt"), "{prompt}");
     assert!(prompt.contains("Chosen option: Land (land)"), "{prompt}");
     assert!(prompt.contains(&format!("Reason: {refusal}")), "{prompt}");

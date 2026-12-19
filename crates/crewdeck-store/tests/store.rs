@@ -6,7 +6,7 @@ use std::sync::Barrier;
 use std::thread;
 
 use crewdeck_store::{
-    Error, LocalMergeDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
+    Error, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, ClaudeSignIn, DecisionOption, InboxMessageBody,
@@ -1527,9 +1527,10 @@ async fn answering_a_local_merge_card_leaves_the_task_waiting() {
             "Merge Fix the bug?",
             "<p>ready</p>",
             decision(&["land", "discard"]),
-            LocalMergeDetails {
+            LocalMergeCardDetails {
                 branch: "crewdeck/task/test".to_owned(),
                 base: "main".to_owned(),
+                base_head: "fedcba9876543210".to_owned(),
                 head: "0123456789abcdef".to_owned(),
             },
         )
@@ -1556,6 +1557,14 @@ async fn answering_a_local_merge_card_leaves_the_task_waiting() {
                 }
             ))
     );
+    assert!(reader.events(task.id).unwrap().iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::LocalMergeCardPosted {
+            card_id: event_card,
+            base_head: Some(base_head),
+            ..
+        } if *event_card == card.id && base_head.as_str() == "fedcba9876543210"
+    )));
 }
 
 #[tokio::test]
