@@ -281,7 +281,7 @@ impl Forge {
         }
         if project.care == CareLevel::Default
             && self
-                .review_line_at(card.task_id, &record.head)
+                .review_html_at(card.task_id, &record.head)
                 .await?
                 .is_none()
         {
@@ -362,7 +362,7 @@ impl Forge {
             short_head(&actual_head)
         );
         if project.care == CareLevel::Default
-            && self.review_line_at(task_id, &actual_head).await?.is_none()
+            && self.review_html_at(task_id, &actual_head).await?.is_none()
         {
             reason.push_str(
                 "; the new head has no matching review, so a new review is needed before it can be merged",
@@ -511,8 +511,8 @@ impl Forge {
                 .expire_decision(stale.card.id, "the pull request head moved".to_owned())
                 .await?;
         }
-        let review_line = self.review_line_at(task_id, &status.head).await?;
-        if project.care == CareLevel::Default && review_line.is_none() {
+        let review_html = self.review_html_at(task_id, &status.head).await?;
+        if project.care == CareLevel::Default && review_html.is_none() {
             for open in open_cards.iter().filter(|open| open.head == status.head) {
                 self.store
                     .writer()
@@ -580,7 +580,7 @@ impl Forge {
             .emit_pull_request_merge_card(
                 task_id,
                 format!("Merge \"{}\"?", status.title),
-                merge_card_body(status, review_line.as_deref()),
+                merge_card_body(status, review_html.as_deref()),
                 shape,
                 status.url.clone(),
                 status.head.clone(),
@@ -589,7 +589,7 @@ impl Forge {
         Ok(MergeCardOutcome::Posted(card))
     }
 
-    async fn review_line_at(&self, task_id: TaskId, head: &str) -> Result<Option<String>> {
+    async fn review_html_at(&self, task_id: TaskId, head: &str) -> Result<Option<String>> {
         let head = head.to_owned();
         self.read_store(move |reader| {
             let events = reader.events(task_id)?;
@@ -597,7 +597,7 @@ impl Forge {
             let model_identities = reader.session_model_identities(task_id)?;
             Ok(
                 crewdeck_types::verified_review_at(&events, &sessions, &model_identities, &head)
-                    .map(|(_, review)| review.summary_line()),
+                    .map(|(_, review)| review.summary_html()),
             )
         })
         .await
@@ -893,7 +893,7 @@ fn decision_answer(card: &Card) -> Option<&str> {
     answer.as_deref()
 }
 
-fn merge_card_body(pr: &PullRequest, review_line: Option<&str>) -> String {
+fn merge_card_body(pr: &PullRequest, review_html: Option<&str>) -> String {
     let passed = pr
         .checks
         .iter()
@@ -926,9 +926,7 @@ fn merge_card_body(pr: &PullRequest, review_line: Option<&str>) -> String {
             .collect::<Vec<_>>()
             .join("")
     };
-    let review = review_line
-        .map(|line| format!("<p>{}</p>", escape_html(line)))
-        .unwrap_or_default();
+    let review = review_html.unwrap_or_default();
     format!(
         "{}<p><a href=\"{}\">PR #{}</a> · head <code>{}</code> · {}</p><ul>{}</ul>",
         review,

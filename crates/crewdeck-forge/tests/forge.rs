@@ -133,16 +133,19 @@ impl Fixture {
     async fn record_review(&self, task: &Task, head: &str) {
         let writer = self.store.writer();
         writer
-            .record_session(NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id: task.id,
-                agent: AgentKind::Devin,
-                model: "swe".to_owned(),
-                mode: None,
-                acp_session_id: format!("builder-{}", AgentSessionId::new()),
-                worktree_path: None,
-                role: SessionRole::Builder,
-            })
+            .record_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: "swe".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("builder-{}", AgentSessionId::new()),
+                    worktree_path: None,
+                    role: SessionRole::Builder,
+                },
+                "opening prompt".to_owned(),
+            )
             .await
             .unwrap();
         let session_id = AgentSessionId::new();
@@ -1945,16 +1948,19 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
     fixture
         .store
         .writer()
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "swe-2-1-medium".to_owned(),
-            mode: None,
-            acp_session_id: "builder-acp".to_owned(),
-            worktree_path: None,
-            role: SessionRole::Builder,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "swe-2-1-medium".to_owned(),
+                mode: None,
+                acp_session_id: "builder-acp".to_owned(),
+                worktree_path: None,
+                role: SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let reviewer = fixture

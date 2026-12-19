@@ -63,6 +63,26 @@ impl Review {
         let head: String = self.head.chars().take(12).collect();
         format!("Review: {verdict} · {} · head {head}", self.reviewer_model)
     }
+
+    #[must_use]
+    pub fn summary_html(&self) -> String {
+        format!("<p>{}</p>", escape_html(&self.summary_line()))
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 pub fn latest_review(events: &[TaskEvent]) -> Option<(AgentSessionId, &Review)> {
@@ -168,6 +188,16 @@ mod tests {
         assert_eq!(
             review.summary_line(),
             "Review: looks good · opus · head 1234567890ab"
+        );
+    }
+
+    #[test]
+    fn summary_html_escapes_the_summary_line() {
+        let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
+        review.reviewer_model = "op&us<'\"".to_owned();
+        assert_eq!(
+            review.summary_html(),
+            "<p>Review: looks good · op&amp;us&lt;&#39;&quot; · head 1234567890ab</p>"
         );
     }
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
@@ -6,8 +7,9 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::MateToolError;
 use crewdeck_store::{FirstMateAction, LocalMergeCardDetails, LocalMergeDetails, Store};
 use crewdeck_types::{
-    AgentSession, Card, CardId, CardShape, DecisionOption, LocalMergeAction, Project, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState,
+    AgentSession, AgentSessionId, Card, CardId, CardShape, CareLevel, DecisionOption,
+    LocalMergeAction, Project, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    verified_review_at,
 };
 
 use crate::backend::{
@@ -102,6 +104,7 @@ struct LocalState {
     sessions: Vec<AgentSession>,
     cards: Vec<Card>,
     events: Vec<TaskEvent>,
+    model_identities: HashMap<AgentSessionId, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +189,22 @@ where
                 open.push((card.clone(), record.clone()));
             }
         }
+        let review_html = review_html_at(&state, &inspection.head);
+        if state.project.care == CareLevel::Default && review_html.is_none() {
+            for (card, record) in &open {
+                if record.head == inspection.head {
+                    self.store
+                        .writer()
+                        .expire_decision(card.id, "the task head has no matching review".to_owned())
+                        .await
+                        .map_err(map_store_error)?;
+                }
+            }
+            return Err(MateToolError::Refused(format!(
+                "a review is needed for head {} before crewdeck can offer a local merge card; call settle_task with outcome done again so the review can run",
+                inspection.head
+            )));
+        }
         let current = open
             .iter()
             .rev()
@@ -246,6 +265,7 @@ where
                     &inspection.head,
                     &summary,
                     rebase_needed,
+                    review_html.as_deref(),
                 ),
                 merge_card_shape(rebase_needed),
                 LocalMergeCardDetails {
@@ -411,7 +431,7 @@ where
                 );
             if !already_merged {
                 let prepared = self
-                    .prepare_answered_worktree(&git, state.task.id, record)
+                    .prepare_answered_worktree(&git, state.task.id, record, state.project.care)
                     .await;
                 let (worktree, inspection) = match prepared {
                     Ok(prepared) => prepared,
@@ -440,7 +460,14 @@ where
                         .land_at(&worktree, &record.head, &inspection.base_head)
                         .await
                 {
-                    let reason = error_chain(&error);
+                    let mut reason = error_chain(&error);
+                    if state.project.care == CareLevel::Default
+                        && matches!(error, crewdeck_git::Error::HeadMoved { .. })
+                    {
+                        reason.push_str(
+                            "; a new review is needed for the new head before landing it; call settle_task with outcome done again so the review can run",
+                        );
+                    }
                     if is_internal_git_error(&error) {
                         return Err(MateToolError::Internal(reason));
                     }
@@ -565,6 +592,7 @@ where
         git: &Git,
         task_id: TaskId,
         record: &LocalMergeCard,
+        care: CareLevel,
     ) -> Result<(crewdeck_git::TaskWorktree, crewdeck_git::Inspection), PrepareFailure> {
         let worktree = git
             .open_worktree(task_id)
@@ -575,8 +603,13 @@ where
             .await
             .map_err(|error| prepare_git_failure(&error))?;
         if inspection.head != record.head {
+            let reason = if care == CareLevel::Default {
+                "the task branch moved after this card was posted; a new review is needed for the new head before landing it; call settle_task with outcome done again so the review can run".to_owned()
+            } else {
+                "the task branch moved after this card was posted; ask the first mate to review the new head before landing or discarding it".to_owned()
+            };
             return Err(PrepareFailure::Refused {
-                reason: "the task branch moved after this card was posted; ask the first mate to review the new head before landing or discarding it".to_owned(),
+                reason,
                 actual_head: Some(inspection.head),
             });
         }
@@ -785,6 +818,7 @@ where
                 sessions: reader.sessions(task_id)?,
                 cards: reader.cards(task_id)?,
                 events: reader.events(task_id)?,
+                model_identities: reader.session_model_identities(task_id)?,
             })
         })
         .await
@@ -819,6 +853,7 @@ where
                     sessions: reader.sessions(task_id)?,
                     cards: reader.cards(task_id)?,
                     events: reader.events(task_id)?,
+                    model_identities: reader.session_model_identities(task_id)?,
                 },
             )))
         })
@@ -847,6 +882,16 @@ fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {
     } else {
         RefusalAftermath::Unchanged
     }
+}
+
+fn review_html_at(state: &LocalState, head: &str) -> Option<String> {
+    verified_review_at(
+        &state.events,
+        &state.sessions,
+        &state.model_identities,
+        head,
+    )
+    .map(|(_, review)| review.summary_html())
 }
 
 fn local_merge_details(record: &LocalMergeCard) -> LocalMergeDetails {
@@ -994,6 +1039,7 @@ fn merge_card_body(
     head: &str,
     summary: &crewdeck_git::ChangeSummary,
     rebase_needed: bool,
+    review_html: Option<&str>,
 ) -> String {
     let commit_count = summary.subjects.len();
     let file_count = summary.files.len();
@@ -1023,8 +1069,9 @@ fn merge_card_body(
             escape_html(base),
         )
     };
+    let review = review_html.unwrap_or_default();
     format!(
-        "<p>{choices}</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
+        "{review}<p>{choices}</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
         commit_count,
         plural(commit_count, "commit", "commits"),
         file_count,

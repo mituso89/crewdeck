@@ -281,6 +281,7 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
     assert_eq!(options[1].label, "Discard");
     assert!(options[0].recommended);
     let body = &started.card.body_html;
+    assert!(!body.contains("Review:"), "{body}");
     assert!(body.contains("The crewmate finished this work"), "{body}");
     assert!(
         body.contains("What changed: 1 commit touching 1 file"),

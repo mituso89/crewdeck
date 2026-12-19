@@ -165,6 +165,42 @@ async fn wait_for_task_state(fixture: &Fixture, task_id: TaskId, state: TaskStat
     .expect("timed out waiting for the task state");
 }
 
+async fn land_local_merge(fixture: &Fixture, task_id: TaskId) {
+    land_local_merge_card_count(fixture, task_id, 1).await;
+}
+
+async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: usize) {
+    let store = std::sync::Arc::clone(&fixture.store);
+    let card_id = tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        loop {
+            let cards = store
+                .reader()
+                .expect("reader")
+                .events(task_id)
+                .expect("events")
+                .iter()
+                .filter_map(|event| match event.kind {
+                    TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(card_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if cards.len() >= count {
+                return cards[cards.len() - 1];
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for the local merge card");
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "land", None)
+        .await
+        .expect("answer local merge card");
+    wait_for_task_state(fixture, task_id, TaskState::Done).await;
+}
+
 async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
     let store = std::sync::Arc::clone(&fixture.store);
     tokio::time::timeout(std::time::Duration::from_secs(10), async move {
@@ -248,7 +284,19 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     let mate_lines = fixture
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    let builder_before_merge = fixture
+        .sessions(task.id)
+        .into_iter()
+        .find(|session| session.role == SessionRole::Builder)
+        .expect("builder session");
+    let builder_worktree = std::path::PathBuf::from(
+        builder_before_merge
+            .worktree_path
+            .as_ref()
+            .expect("builder worktree"),
+    );
+    let builder_head = git_output(&builder_worktree, &["rev-parse", "HEAD"]);
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
     let first_settle = &mcp_results(&first_mate_lines, "settle_task")[0]["result"];
     assert_eq!(first_settle["isError"], false);
@@ -260,7 +308,26 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     );
     let second_settle = &mcp_results(&mate_lines, "settle_task")[1]["result"];
     assert_eq!(second_settle["isError"], false);
-    assert_eq!(second_settle["structuredContent"]["task"]["state"], "done");
+    assert_eq!(
+        second_settle["structuredContent"]["waitingFor"],
+        "localMerge"
+    );
+    assert_eq!(
+        second_settle["structuredContent"]["task"]["state"],
+        "waiting"
+    );
+    let review_line = format!(
+        "<p>Review: looks good · opus · head {}</p>",
+        &builder_head[..12]
+    );
+    assert!(
+        second_settle["structuredContent"]["localMergeCard"]["bodyHtml"]
+            .as_str()
+            .expect("local merge card body")
+            .starts_with(&review_line),
+        "{}",
+        second_settle["structuredContent"]["localMergeCard"]["bodyHtml"]
+    );
 
     let sessions = fixture.sessions(task.id);
     let builder = sessions
@@ -277,10 +344,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     assert_eq!(builder.state, SessionState::Closed);
     let events = task_events(&fixture, task.id);
     let (_, request) = latest_review_request(&events).expect("review request");
-    let builder_head = git_output(
-        std::path::Path::new(builder.worktree_path.as_ref().expect("builder worktree")),
-        &["rev-parse", "HEAD"],
-    );
+    assert!(!builder_worktree.exists());
     assert_eq!(request.head, builder_head);
     assert_eq!(request.builder_model, "swe-2-1-medium");
     assert_eq!(request.reviewer_model, "opus");
