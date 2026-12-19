@@ -498,25 +498,7 @@ where
                     })
                     .await;
             }
-            if let Err(error) = self.close_crew(&state.sessions).await {
-                let reason = match error {
-                    MateToolError::Internal(reason) => {
-                        return Err(MateToolError::Internal(reason));
-                    }
-                    MateToolError::Refused(reason) => reason,
-                };
-                return self
-                    .refuse(Refusal {
-                        state: &state,
-                        card,
-                        record,
-                        actual_head: Some(record.head.clone()),
-                        reason,
-                        action: LocalMergeAction::Discard,
-                        aftermath: RefusalAftermath::Unchanged,
-                    })
-                    .await;
-            }
+            self.close_crew(&state.sessions).await?;
             let report = match git
                 .discard_task(state.task.id, &record.head, DiscardUncommitted::Yes)
                 .await
