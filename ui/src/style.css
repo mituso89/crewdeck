@@ -450,6 +450,9 @@ button:focus-visible, input:focus-visible {
   padding: 3px 8px;
 }
 .kind.note { color: var(--muted); background: var(--high); }
+.kind.permission { color: var(--hot); background: rgba(255,162,87,.12); }
+.kind.merge { color: #b8a6ff; background: rgba(184,166,255,.12); }
+.kind.decision { color: var(--accent); background: var(--accent-tint); }
 .card .key {
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
@@ -482,6 +485,18 @@ button:focus-visible, input:focus-visible {
   width: 100%;
   border: 0;
   display: block;
+}
+.card-text {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150,180,255,.26) transparent;
 }
 
 .reply {

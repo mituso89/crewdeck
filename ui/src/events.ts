@@ -40,9 +40,9 @@ export function eventWords(event: TaskEvent): string {
     case "cardEmitted":
       return "Sent a card";
     case "decisionAnswered":
-      return `Chose "${kind.label}"`;
+      return `You chose "${kind.label}"`;
     case "noteAcknowledged":
-      return "Noted";
+      return "You acknowledged it";
     case "decisionExpired":
       return "Card expired";
     case "pullRequestOpened":

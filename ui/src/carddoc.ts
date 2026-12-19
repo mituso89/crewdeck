@@ -1,3 +1,7 @@
+export function hasHtmlMarkup(body: string): boolean {
+  return /<\/?[a-z!][^>]*>|&[a-z0-9#]+;/i.test(body);
+}
+
 export function buildCardDocument(bodyHtml: string, fontDataUrl: string): string {
   return `<!DOCTYPE html>
 <html>
@@ -19,6 +23,12 @@ html { scrollbar-width: thin; scrollbar-color: rgba(150,180,255,.26) transparent
 ::-webkit-scrollbar-thumb { background: rgba(150,180,255,.26); border-radius: 3px; }
 body { font-family: "IBM Plex Sans", sans-serif; font-size: 14px; line-height: 1.55; color: #98a4bd; }
 p { margin: 0; overflow-wrap: anywhere; }
+p + p { margin-top: 8px; }
+dl { margin: 0; }
+dt { color: #e9eef8; font-weight: 500; }
+dd { margin: 2px 0 8px; }
+ul { margin: 4px 0 8px 18px; padding: 0; }
+li { margin: 2px 0; overflow-wrap: anywhere; }
 .faint { color: #6f7b94; margin-top: 4px; }
 a { color: #7fdcff; text-decoration-color: rgba(127,220,255,.4); text-underline-offset: 2px; }
 code { font-size: 12.5px; color: #e9eef8; font-family: "IBM Plex Mono", ui-monospace, monospace; }
