@@ -440,22 +440,16 @@ where
             .model
             .clone()
             .unwrap_or_else(|| request.reviewer_model.clone());
-        let same_model = reviewer_model == request.builder_model;
-        let reviewer_model_pinned = project
-            .reviewer_model
-            .as_deref()
-            .is_some_and(|model| !model.trim().is_empty());
-        if reviewer_model_pinned && same_model {
+        if reviewer_model == request.builder_model {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
             }
             self.inner.mcp.revoke(grant.id);
             self.remove_review_checkout(&git, &checkout).await;
-            return Err(Error::PinnedReviewerModelIsBuilder {
+            return Err(Error::ReviewerModelIsBuilder {
                 model: reviewer_model,
             });
         }
-        request.same_model = same_model;
         request.reviewer_model = reviewer_model.clone();
         let row = self
             .inner

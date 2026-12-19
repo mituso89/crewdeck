@@ -604,7 +604,6 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
             base: "main".to_owned(),
             builder_model: "swe-2-1-medium".to_owned(),
             reviewer_model: "opus".to_owned(),
-            same_model: false,
         },
         prompt: "review this".to_owned(),
     }
@@ -780,7 +779,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
     assert!(
         matches!(
             error,
-            crewdeck_crew::Error::PinnedReviewerModelIsBuilder { ref model }
+            crewdeck_crew::Error::ReviewerModelIsBuilder { ref model }
                 if model == "swe-2-high"
         ),
         "{error}"
@@ -824,7 +823,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_recorded() {
+async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     fixture.rewrite_script(&aliased_model_script());
     let repo = fixture.dir.path().join("repo");
@@ -836,34 +835,59 @@ async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_record
         .await
         .expect("run task");
     let supervisor = fixture.supervisor();
-    let mut events = supervisor.subscribe();
     let mut spawn = review_spawn(&fixture, head);
     spawn.request.builder_model = "swe-2-high".to_owned();
     spawn.request.reviewer_model = "swe-2".to_owned();
 
-    let session = supervisor
+    let reviewer_session_id = spawn.session_id;
+    let error = supervisor
         .spawn_reviewer(spawn)
         .await
-        .expect("spawn reviewer");
-    wait_for_turn(&mut events, session.id).await;
+        .expect_err("same-model reviewer alias");
 
-    assert_eq!(session.model, "swe-2-high");
-    let events_read = fixture
-        .store
-        .reader()
-        .expect("reader")
-        .events(fixture.task.id)
-        .expect("events");
-    let request = events_read
-        .iter()
-        .find_map(|event| match &event.kind {
-            TaskEventKind::ReviewRequested { request, .. } => Some(request),
-            _ => None,
+    assert!(
+        matches!(
+            error,
+            crewdeck_crew::Error::ReviewerModelIsBuilder { ref model }
+                if model == "swe-2-high"
+        ),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .sessions(fixture.task.id)
+            .expect("sessions")
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .events(fixture.task.id)
+            .expect("events")
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    let checkout_name = reviewer_session_id.to_string();
+    let diff_name = format!("{}.diff", reviewer_session_id);
+    let leftovers = std::fs::read_dir(&reviews)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name == &checkout_name || name == &diff_name)
+                .collect::<Vec<_>>()
         })
-        .expect("review request");
-    assert_eq!(request.reviewer_model, "swe-2-high");
-    assert!(request.same_model);
-    supervisor.close(session.id).await.expect("close reviewer");
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "review artifacts remained: {leftovers:?}"
+    );
     fixture.stop(supervisor).await;
 }
 

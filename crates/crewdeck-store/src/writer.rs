@@ -1128,6 +1128,11 @@ impl Writer {
                 "a review session must have the reviewer role".to_owned(),
             ));
         }
+        if request.reviewer_model == request.builder_model {
+            return Err(Error::Invalid(
+                "review could not run: no different model available".to_owned(),
+            ));
+        }
         self.record_session_inner(new, None, Some(request), None)
             .await
     }
@@ -1445,7 +1450,6 @@ impl Writer {
                     head: request.head.clone(),
                     verdict,
                     reviewer_model: request.reviewer_model.clone(),
-                    same_model: request.same_model,
                     summary,
                     findings,
                 };

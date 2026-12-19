@@ -130,9 +130,8 @@ impl Fixture {
         (task, head, pr)
     }
 
-    async fn record_review(&self, task: &Task, head: &str, same_model: bool) {
+    async fn record_review(&self, task: &Task, head: &str) {
         let writer = self.store.writer();
-        let reviewer_model = if same_model { "swe" } else { "opus" };
         let session_id = AgentSessionId::new();
         let reviewer = writer
             .record_review_session(
@@ -140,7 +139,7 @@ impl Fixture {
                     id: session_id,
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: reviewer_model.to_owned(),
+                    model: "opus".to_owned(),
                     mode: None,
                     acp_session_id: format!("review-{session_id}"),
                     worktree_path: None,
@@ -150,8 +149,7 @@ impl Fixture {
                     head: head.to_owned(),
                     base: "main".to_owned(),
                     builder_model: "swe".to_owned(),
-                    reviewer_model: reviewer_model.to_owned(),
-                    same_model,
+                    reviewer_model: "opus".to_owned(),
                 },
             )
             .await
@@ -585,36 +583,6 @@ async fn a_default_care_merge_card_is_not_posted_without_a_review_at_that_head()
 }
 
 #[tokio::test]
-async fn a_default_care_merge_card_is_posted_with_a_visible_same_model_review_summary() {
-    let fixture = Fixture::new();
-    let (task, head, _) = fixture.open_pr().await;
-    fixture
-        .store
-        .writer()
-        .set_project_care(task.project_id, CareLevel::Default)
-        .await
-        .unwrap();
-    fixture.record_review(&task, &head, true).await;
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    let MergeCardOutcome::Posted(card) = outcome else {
-        panic!("expected a reviewed merge card, got {outcome:?}");
-    };
-    assert!(
-        card.body_html
-            .starts_with("<p>Review: looks good · swe · head "),
-        "{}",
-        card.body_html
-    );
-    assert!(
-        card.body_html.contains("(same model as the builder)</p>"),
-        "{}",
-        card.body_html
-    );
-}
-
-#[tokio::test]
 async fn a_commit_after_review_refuses_merge_and_posts_no_card_for_the_unreviewed_head() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.open_pr().await;
@@ -624,7 +592,7 @@ async fn a_commit_after_review_refuses_merge_and_posts_no_card_for_the_unreviewe
         .set_project_care(task.project_id, CareLevel::Default)
         .await
         .unwrap();
-    fixture.record_review(&task, &head, false).await;
+    fixture.record_review(&task, &head).await;
     let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
         panic!("reviewed merge card was not posted");
     };
@@ -1980,7 +1948,6 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 base: "base".to_owned(),
                 builder_model: "swe-2-1-medium".to_owned(),
                 reviewer_model: "opus<review>".to_owned(),
-                same_model: false,
             },
         )
         .await

@@ -141,7 +141,6 @@ export interface Review {
   head: string;
   verdict: ReviewVerdict;
   reviewerModel: string;
-  sameModel: boolean;
   summary: string;
   findings: ReviewFinding[];
 }
@@ -157,7 +156,6 @@ export interface ReviewRequest {
   base: string;
   builderModel: string;
   reviewerModel: string;
-  sameModel: boolean;
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";

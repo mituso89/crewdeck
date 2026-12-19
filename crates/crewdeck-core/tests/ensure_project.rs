@@ -105,7 +105,6 @@ async fn first_mate_startup_marks_an_open_review_session_dead_before_starting() 
                 base: "base".to_owned(),
                 builder_model: "swe-2-1-medium".to_owned(),
                 reviewer_model: "opus".to_owned(),
-                same_model: false,
             },
         )
         .await

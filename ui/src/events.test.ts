@@ -162,13 +162,11 @@ describe("eventWords", () => {
       base: "b",
       builderModel: "swe",
       reviewerModel: "opus",
-      sameModel: false,
     };
     const review = {
       head: "h",
       verdict: "looksGood" as const,
       reviewerModel: "opus",
-      sameModel: false,
       summary: "fine",
       findings: [],
     };
@@ -229,7 +227,6 @@ describe("eventDot", () => {
       head: "h",
       verdict: "looksGood" as const,
       reviewerModel: "opus",
-      sameModel: false,
       summary: "fine",
       findings: [],
     };

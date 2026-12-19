@@ -35,7 +35,6 @@ pub struct ReviewRequest {
     pub base: String,
     pub builder_model: String,
     pub reviewer_model: String,
-    pub same_model: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -44,7 +43,6 @@ pub struct Review {
     pub head: String,
     pub verdict: ReviewVerdict,
     pub reviewer_model: String,
-    pub same_model: bool,
     pub summary: String,
     pub findings: Vec<ReviewFinding>,
 }
@@ -61,11 +59,7 @@ impl Review {
             }
         };
         let head: String = self.head.chars().take(12).collect();
-        let mut line = format!("Review: {verdict} · {} · head {head}", self.reviewer_model);
-        if self.same_model {
-            line.push_str(" (same model as the builder)");
-        }
-        line
+        format!("Review: {verdict} · {} · head {head}", self.reviewer_model)
     }
 }
 
@@ -107,7 +101,6 @@ mod tests {
             head: head.to_owned(),
             verdict,
             reviewer_model: "opus".to_owned(),
-            same_model: false,
             summary: "summary".to_owned(),
             findings: (0..findings)
                 .map(|index| ReviewFinding {
@@ -143,16 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn summary_line_discloses_the_same_model() {
-        let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
-        review.same_model = true;
-        assert_eq!(
-            review.summary_line(),
-            "Review: looks good · opus · head 1234567890ab (same model as the builder)"
-        );
-    }
-
-    #[test]
     fn latest_review_and_request_follow_sequence_order() {
         let first = AgentSessionId::new();
         let second = AgentSessionId::new();
@@ -175,7 +158,6 @@ mod tests {
                         base: "base".to_owned(),
                         builder_model: "swe".to_owned(),
                         reviewer_model: "opus".to_owned(),
-                        same_model: false,
                     },
                 },
             ),

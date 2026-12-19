@@ -739,9 +739,6 @@
         "reviewerModel": {
           "type": "string"
         },
-        "sameModel": {
-          "type": "boolean"
-        },
         "summary": {
           "type": "string"
         },
@@ -756,7 +753,6 @@
         "head",
         "verdict",
         "reviewerModel",
-        "sameModel",
         "summary",
         "findings"
       ]
@@ -798,17 +794,13 @@
         },
         "reviewerModel": {
           "type": "string"
-        },
-        "sameModel": {
-          "type": "boolean"
         }
       },
       "required": [
         "head",
         "base",
         "builderModel",
-        "reviewerModel",
-        "sameModel"
+        "reviewerModel"
       ]
     },
     "ReviewVerdict": {

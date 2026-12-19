@@ -112,6 +112,7 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
 A pin equal to the crew model is rejected.
+If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> reviewer model is now <model|automatic>`.

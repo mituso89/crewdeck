@@ -100,7 +100,6 @@ impl Rig {
                     base: "base".to_owned(),
                     builder_model: "swe-2-1-medium".to_owned(),
                     reviewer_model: "opus".to_owned(),
-                    same_model: false,
                 },
             )
             .await

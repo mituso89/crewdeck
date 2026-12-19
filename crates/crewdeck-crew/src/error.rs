@@ -59,9 +59,9 @@ pub enum Error {
     #[error("review session {0} cannot be resumed")]
     ReviewerNotResumable(AgentSessionId),
     #[error(
-        "the pinned reviewer model resolved to the builder model {model}; choose a different reviewer model or automatic selection"
+        "review could not run: no different model available because the reviewer model is the builder model {model}"
     )]
-    PinnedReviewerModelIsBuilder { model: String },
+    ReviewerModelIsBuilder { model: String },
     #[error("model check failed")]
     ModelCheck {
         #[source]

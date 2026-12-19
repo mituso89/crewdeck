@@ -3692,7 +3692,6 @@ fn test_request(head: &str) -> ReviewRequest {
         base: "base".to_owned(),
         builder_model: "swe-2-1-medium".to_owned(),
         reviewer_model: "opus".to_owned(),
-        same_model: false,
     }
 }
 
@@ -4386,6 +4385,38 @@ async fn builder_and_reviewer_open_sessions_are_scoped_by_role() {
 }
 
 #[tokio::test]
+async fn a_review_request_for_the_builder_model_is_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let mut request = test_request("head");
+    request.reviewer_model = request.builder_model.clone();
+
+    let error = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            request,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
+        "{error}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.sessions(task.id).unwrap().is_empty());
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .all(|event| { !matches!(event.kind, TaskEventKind::ReviewRequested { .. }) })
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_report() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -4416,7 +4447,6 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
 
     assert_eq!(review.head, "0123456789abcdef0123456789abcdef01234567");
     assert_eq!(review.reviewer_model, "opus");
-    assert!(!review.same_model);
     assert_eq!(review.findings, findings);
     let reader = fixture.store.reader().unwrap();
     let events = reader.events(task.id).unwrap();

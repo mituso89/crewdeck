@@ -128,7 +128,7 @@ where
                 error_chain(&error)
             ))
         })?;
-        let (reviewer_model, same_model) = choose_reviewer_model(
+        let reviewer_model = choose_reviewer_model(
             &builder_model,
             self.project.reviewer_model.as_deref(),
             &advertised,
@@ -139,7 +139,6 @@ where
             base: inspection.base_head.clone(),
             builder_model,
             reviewer_model,
-            same_model,
         };
         let reviewer_session_id = AgentSessionId::new();
         let material = git
@@ -174,7 +173,6 @@ where
             }
         };
         let request = ReviewRequest {
-            same_model: session.model == request.builder_model,
             reviewer_model: session.model.clone(),
             ..request
         };
@@ -192,21 +190,23 @@ pub(crate) fn choose_reviewer_model(
     builder: &str,
     configured: Option<&str>,
     advertised: &[ModelOption],
-) -> Result<(String, bool), String> {
+) -> Result<String, String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
         if configured == builder {
             return Err(format!(
-                "the review could not run because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
+                "review could not run: no different model available because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
             ));
         }
-        return Ok((configured.to_owned(), false));
+        return Ok(configured.to_owned());
     }
     match advertised
         .iter()
         .find(|model| model.id != builder && !routing_entry(model))
     {
-        Some(model) => Ok((model.id.clone(), false)),
-        None => Ok((builder.to_owned(), true)),
+        Some(model) => Ok(model.id.clone()),
+        None => Err(
+            "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care".to_owned(),
+        ),
     }
 }
 
@@ -244,7 +244,7 @@ mod tests {
                 Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
             ),
-            Ok(("opus".to_owned(), false))
+            Ok("opus".to_owned())
         );
     }
 
@@ -265,7 +265,7 @@ mod tests {
                 None,
                 &advertised(&["custom", "swe-2-1-medium", "opus"])
             ),
-            Ok(("custom".to_owned(), false))
+            Ok("custom".to_owned())
         );
         assert_eq!(
             choose_reviewer_model(
@@ -273,7 +273,7 @@ mod tests {
                 None,
                 &advertised(&["opus", "swe-1", "swe-2-1-medium"])
             ),
-            Ok(("swe-1".to_owned(), false))
+            Ok("swe-1".to_owned())
         );
     }
 
@@ -287,31 +287,33 @@ mod tests {
         ];
         assert_eq!(
             choose_reviewer_model("swe-2-1-medium", None, &advertised),
-            Ok(("opus".to_owned(), false))
+            Ok("opus".to_owned())
         );
     }
 
     #[test]
-    fn the_builder_model_is_the_disclosed_fallback_when_no_advertised_model_differs() {
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &advertised(&["swe-2-1-medium"])),
-            Ok(("swe-2-1-medium".to_owned(), true))
-        );
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &[]),
-            Ok(("swe-2-1-medium".to_owned(), true))
-        );
+    fn automatic_selection_is_refused_when_no_advertised_model_differs() {
+        for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
+            let error = choose_reviewer_model("swe-2-1-medium", None, &advertised)
+                .expect_err("automatic same-model selection must be refused");
+            assert!(
+                error.contains("review could not run: no different model available"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
-    fn routing_entries_do_not_count_as_a_different_fallback_model() {
+    fn routing_entries_do_not_count_as_a_different_automatic_model() {
         let advertised = vec![
             model("adaptive", "Adaptive", None),
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &advertised),
-            Ok(("swe-2-1-medium".to_owned(), true))
+        let error = choose_reviewer_model("swe-2-1-medium", None, &advertised)
+            .expect_err("routing entries must not satisfy independent review");
+        assert!(
+            error.contains("review could not run: no different model available"),
+            "{error}"
         );
     }
 }

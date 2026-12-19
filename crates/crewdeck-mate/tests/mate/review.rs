@@ -1,6 +1,5 @@
 use crewdeck_types::{
-    CareLevel, SessionRole, SessionState, TaskEventKind, TaskId, TaskState, latest_review,
-    latest_review_request,
+    CareLevel, SessionRole, SessionState, TaskEventKind, TaskId, TaskState, latest_review_request,
 };
 use serde_json::{Value, json};
 
@@ -285,12 +284,10 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     assert_eq!(request.head, builder_head);
     assert_eq!(request.builder_model, "swe-2-1-medium");
     assert_eq!(request.reviewer_model, "opus");
-    assert!(!request.same_model);
     let reviews = review_events(&fixture, task.id);
     assert_eq!(reviews.len(), 1);
     assert_eq!(reviews[0].head, builder_head);
     assert_eq!(reviews[0].reviewer_model, "opus");
-    assert!(!reviews[0].same_model);
 
     let crew_lines = fixture
         .wait_for_crew_log(|lines| lines.iter().filter(|line| line["type"] == "start").count() >= 3)
@@ -621,7 +618,6 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
     let events = task_events(&fixture, task.id);
     let (_, request) = latest_review_request(&events).expect("review request");
     assert_eq!(request.reviewer_model, "gemini");
-    assert!(!request.same_model);
     let reviewer = fixture
         .sessions(task.id)
         .into_iter()
@@ -632,59 +628,52 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn when_only_the_builder_model_is_advertised_the_same_model_is_recorded() {
-    let shared_model_turns = json!([{
-        "steps":[
-            {"type":"writeFile","path":"change.txt","contents":"change\n","once":true},
-            {"type":"run","program":"git","args":["add","change.txt"],"once":true},
-            {"type":"run","program":"git","args":["commit","-m","build change"],"once":true},
-            {"type":"update","once":true,"update":{
-                "sessionUpdate":"agent_message_chunk",
-                "content":{"type":"text","text":"built"}
-            }},
-            review_report_step("looksGood", "the change is sound", &json!([]), false)
-        ],
-        "response":{"stopReason":"end_turn","usage":null}
-    }]);
+async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_different_model_is_available()
+ {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
-        &json!([
-            create_spawn_turn("Build the feature"),
-            settle_done_turn(),
-            settle_done_turn()
-        ]),
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
         &builder_turns,
     )
     .await;
     install_crew_script(
         &fixture,
         &builder_turns,
-        "swe-2-1-medium",
-        &shared_model_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
         &["swe-2-1-medium"],
     );
     let (mate, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
-    let task = fixture.tasks().remove(0);
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
     fixture.wait_for_first_mate_empty().await;
 
-    let events = task_events(&fixture, task.id);
-    let (_, request) = latest_review_request(&events).expect("review request");
-    assert_eq!(request.reviewer_model, "swe-2-1-medium");
-    assert!(request.same_model);
-    let (_, review) = latest_review(&events).expect("review");
-    assert_eq!(review.reviewer_model, "swe-2-1-medium");
-    assert!(review.same_model);
+    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], true);
+    let message = settle["content"][0]["text"].as_str().expect("error text");
     assert!(
-        review
-            .summary_line()
-            .contains("(same model as the builder)")
+        message.contains("review could not run: no different model available"),
+        "{message}"
     );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    assert!(
+        fixture
+            .sessions(task.id)
+            .iter()
+            .all(|session| session.role == SessionRole::Builder)
+    );
+    assert!(task_events(&fixture, task.id).iter().all(|event| !matches!(
+        event.kind,
+        TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
+    )));
     fixture.stop(mate, crew).await;
 }
 
