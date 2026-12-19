@@ -153,6 +153,10 @@ export interface Snapshot {
   exchange?: Exchange | null;
 }
 
+export type StartupView =
+  | { kind: "ready" }
+  | { kind: "busy"; folder: string };
+
 export interface StoreChanged {
   lastSeq: number;
 }

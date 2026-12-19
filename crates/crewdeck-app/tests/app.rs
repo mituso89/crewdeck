@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
-use crewdeck_app::{AppState, answer_card, snapshot, start_first_mate, submit_text};
+use crewdeck_app::{
+    AppState, StartupAttempt, answer_card, attempt_startup, snapshot, start_first_mate, submit_text,
+};
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
     AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
@@ -1100,4 +1102,21 @@ fn the_app_data_folder_lock_refuses_a_second_app_and_any_other_core() {
     ));
     drop(lock);
     assert!(crewdeck_app::lock_data_folder(&data).is_ok());
+}
+
+#[test]
+fn startup_attempt_reports_busy_then_ready_when_the_folder_lock_is_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let held = crewdeck_app::lock_data_folder(&data).unwrap();
+
+    let busy = attempt_startup(&data).unwrap();
+    assert!(matches!(
+        busy,
+        StartupAttempt::Busy { ref folder } if folder == &data.to_string_lossy().into_owned()
+    ));
+
+    drop(held);
+    let ready = attempt_startup(&data).unwrap();
+    assert!(matches!(ready, StartupAttempt::Ready(_)));
 }

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use crewdeck_types::{
     AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AnswerCard, Card,
     CommandError, InboxMessage, Project, RemoveProject, SetAgentModel, SettingsView, Snapshot,
-    StoreChanged, SubmitText, Task, TaskEvent, Timer,
+    StartupView, StoreChanged, SubmitText, Task, TaskEvent, Timer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -88,6 +88,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<Snapshot>();
     generator.subschema_for::<SubmitText>();
     generator.subschema_for::<AnswerCard>();
+    generator.subschema_for::<StartupView>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<CommandError>();
     generator.subschema_for::<SettingsView>();

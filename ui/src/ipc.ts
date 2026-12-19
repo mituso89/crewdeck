@@ -12,9 +12,18 @@ import type {
   SetAgentModel,
   SettingsView,
   Snapshot,
+  StartupView,
   StoreChanged,
   SubmitText,
 } from "@contract";
+
+export function startup(): Promise<StartupView> {
+  return invoke<StartupView>("startup");
+}
+
+export function retryStartup(): Promise<StartupView> {
+  return invoke<StartupView>("retry_startup");
+}
 
 export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
