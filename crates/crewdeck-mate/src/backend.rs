@@ -48,6 +48,7 @@ pub(crate) enum ActionKind {
     PostedCard { title: String },
     SettledTask { state: TaskState },
     WaitingOnLocalMerge,
+    WaitedForReview { started: bool },
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -133,48 +134,61 @@ where
                     title: title.clone(),
                 },
             )),
+            MateCall::SettleTask { .. }
+            | MateCall::CreateTask { .. }
+            | MateCall::ReadState { .. } => None,
+        };
+        let settle = match &call {
             MateCall::SettleTask {
                 task_id, outcome, ..
-            } => Some((
-                *task_id,
-                ActionKind::SettledTask {
-                    state: TaskState::from(*outcome),
-                },
-            )),
-            MateCall::CreateTask { .. } | MateCall::ReadState { .. } => None,
+            } => Some((*task_id, TaskState::from(*outcome))),
+            _ => None,
         };
         let result = self.run(call).await;
-        if let Ok(value) = &result
-            && let Some((task_id, kind)) = action
-        {
-            let kind = match kind {
-                ActionKind::SettledTask { .. } if value.get("waitingFor").is_some() => {
+        if let Ok(value) = &result {
+            if let Some((task_id, kind)) = action {
+                let kind = match kind {
+                    ActionKind::SpawnedCrewmate
+                        if value.get("alreadyRunning").and_then(Value::as_bool) == Some(true) =>
+                    {
+                        None
+                    }
+                    ActionKind::SteeredCrewmate { .. }
+                        if value.get("alreadyQueued").and_then(Value::as_bool) == Some(true) =>
+                    {
+                        None
+                    }
+                    kind => Some(kind),
+                };
+                if let Some(kind) = kind {
+                    self.record(TurnAction {
+                        task_id,
+                        kind,
+                        confirmed: true,
+                    });
+                }
+            }
+            if let Some((task_id, state)) = settle {
+                let kind = if value.get("waitingFor").and_then(Value::as_str) == Some("review") {
+                    Some(ActionKind::WaitedForReview {
+                        started: value.get("started").and_then(Value::as_bool) == Some(true),
+                    })
+                } else if value.get("waitingFor").is_some() {
                     Some(ActionKind::WaitingOnLocalMerge)
-                }
-                ActionKind::SettledTask { .. }
-                    if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
-                        || value.get("alreadySettled").and_then(Value::as_bool) == Some(true) =>
+                } else if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
+                    || value.get("alreadySettled").and_then(Value::as_bool) == Some(true)
                 {
                     None
+                } else {
+                    Some(ActionKind::SettledTask { state })
+                };
+                if let Some(kind) = kind {
+                    self.record(TurnAction {
+                        task_id,
+                        kind,
+                        confirmed: true,
+                    });
                 }
-                ActionKind::SpawnedCrewmate
-                    if value.get("alreadyRunning").and_then(Value::as_bool) == Some(true) =>
-                {
-                    None
-                }
-                ActionKind::SteeredCrewmate { .. }
-                    if value.get("alreadyQueued").and_then(Value::as_bool) == Some(true) =>
-                {
-                    None
-                }
-                kind => Some(kind),
-            };
-            if let Some(kind) = kind {
-                self.record(TurnAction {
-                    task_id,
-                    kind,
-                    confirmed: true,
-                });
             }
         }
         result

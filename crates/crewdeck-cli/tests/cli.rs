@@ -585,6 +585,13 @@ fn care_and_reviewer_model_go_through_the_running_core() {
         String::from_utf8_lossy(&auto.stdout),
         "project repo reviewer model is now automatic\n"
     );
+    let same = run_cli(&data, &["reviewer-model", "swe-2", "--project", repo_arg]);
+    assert_eq!(same.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&same.stderr).contains(
+            "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection"
+        )
+    );
     let invalid = run_cli(&data, &["care", "careful", "--project", repo_arg]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("care must be quick or default"));

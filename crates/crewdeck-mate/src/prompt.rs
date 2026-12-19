@@ -378,6 +378,12 @@ fn describe_action(action: &TurnAction) -> String {
         ActionKind::WaitingOnLocalMerge => format!(
             "posted the local merge card on task {task}; the task is waiting for the user's answer and is not settled yet"
         ),
+        ActionKind::WaitedForReview { started: true } => {
+            format!("started the independent review on task {task}")
+        }
+        ActionKind::WaitedForReview { started: false } => {
+            format!("settle_task on task {task} waited for the independent review")
+        }
     }
 }
 
@@ -755,6 +761,39 @@ mod tests {
         assert!(rendered.contains("Use SQLite (sqlite)"), "{rendered}");
         assert!(rendered.contains("keep it small"), "{rendered}");
         assert!(rendered.contains("#7 \"Fix the build\""), "{rendered}");
+    }
+
+    #[test]
+    fn redelivery_describes_review_waits_without_calling_them_settled() {
+        let project = project();
+        let task = task(project.id);
+        let original = message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        });
+        let mut context = context(original);
+        context.earlier_actions = vec![
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::WaitedForReview { started: true },
+                confirmed: true,
+            },
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::WaitedForReview { started: false },
+                confirmed: true,
+            },
+        ];
+        let rendered = render_message(&context);
+        assert!(
+            rendered.contains("started the independent review on task"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("waited for the independent review"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("settled task"), "{rendered}");
     }
 
     #[test]

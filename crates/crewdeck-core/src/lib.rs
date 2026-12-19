@@ -302,7 +302,7 @@ pub async fn set_project_reviewer_model(
     let project = ensure_project(store, path).await?;
     store
         .writer()
-        .set_project_reviewer_model(project.id, model)
+        .set_project_reviewer_model(project.id, model, CREW_MODEL)
         .await
         .map_err(|error| command_error(&error))
 }

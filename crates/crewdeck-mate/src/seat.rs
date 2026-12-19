@@ -408,6 +408,12 @@ fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnLocalMerge => {
             "Posted the merge question; the task is waiting for your answer.".to_owned()
         }
+        ActionKind::WaitedForReview { started: true } => {
+            "Started the independent review.".to_owned()
+        }
+        ActionKind::WaitedForReview { started: false } => {
+            "The independent review is still running.".to_owned()
+        }
     })
 }
 
@@ -1075,4 +1081,34 @@ async fn gather_context(
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use crewdeck_types::TaskId;
+
+    use super::{ActionKind, TurnAction, fallback_reply};
+
+    #[test]
+    fn review_wait_fallbacks_do_not_claim_the_task_was_settled() {
+        let task_id = TaskId::new();
+        let started = [TurnAction {
+            task_id,
+            kind: ActionKind::WaitedForReview { started: true },
+            confirmed: true,
+        }];
+        assert_eq!(
+            fallback_reply(&started).as_deref(),
+            Some("Started the independent review.")
+        );
+        let waiting = [TurnAction {
+            task_id,
+            kind: ActionKind::WaitedForReview { started: false },
+            confirmed: true,
+        }];
+        assert_eq!(
+            fallback_reply(&waiting).as_deref(),
+            Some("The independent review is still running.")
+        );
+    }
 }

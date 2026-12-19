@@ -37,6 +37,19 @@ fn settle_done_turn() -> Value {
     })
 }
 
+fn settle_done_empty_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is finished"
+            }}
+        ],
+        "error":{"code":-32021,"message":"The model ended its turn without a response"}
+    })
+}
+
 fn steer_turn(text: &str) -> Value {
     json!({
         "steps":[
@@ -96,6 +109,26 @@ fn model_config(values: &[&str]) -> Value {
     }])
 }
 
+fn crew_script(
+    builder_turns: &Value,
+    reviewer_model: &str,
+    reviewer_turns: &Value,
+    advertised: &[&str],
+    signed_in: bool,
+) -> Value {
+    let mut script = base_script("crew-session-{pid}", builder_turns);
+    let state = if signed_in {
+        "authenticated"
+    } else {
+        "unauthenticated"
+    };
+    script["initialize"]["authStatus"] = json!(true);
+    script["authStatus"] = json!({"state":state});
+    script["configOptions"] = model_config(advertised);
+    script["modelTurns"] = json!({reviewer_model: reviewer_turns});
+    script
+}
+
 fn install_crew_script(
     fixture: &Fixture,
     builder_turns: &Value,
@@ -103,12 +136,13 @@ fn install_crew_script(
     reviewer_turns: &Value,
     advertised: &[&str],
 ) {
-    let mut script = base_script("crew-session-{pid}", builder_turns);
-    script["initialize"]["authStatus"] = json!(true);
-    script["authStatus"] = json!({"state":"authenticated"});
-    script["configOptions"] = model_config(advertised);
-    script["modelTurns"] = json!({reviewer_model: reviewer_turns});
-    fixture.replace_crew_script(&script);
+    fixture.replace_crew_script(&crew_script(
+        builder_turns,
+        reviewer_model,
+        reviewer_turns,
+        advertised,
+        true,
+    ));
 }
 
 async fn wait_for_task_state(fixture: &Fixture, task_id: TaskId, state: TaskState) {
@@ -295,6 +329,58 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_response_after_starting_a_review_says_the_review_started() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            settle_done_empty_turn(),
+            immediate_turn()
+        ]),
+        &builder_turns,
+    )
+    .await;
+    install_crew_script(
+        &fixture,
+        &builder_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["swe-2-1-medium", "opus"],
+    );
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.post_user("please settle it").await;
+
+    fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let exchange = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .snapshot()
+        .expect("snapshot")
+        .exchange
+        .expect("exchange");
+    assert_eq!(exchange.text, "please settle it");
+    assert_eq!(
+        exchange.reply.as_deref(),
+        Some("Started the independent review.")
+    );
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quick_care_skips_the_review_gate() {
     let fixture = Fixture::new(
         &json!([
@@ -453,7 +539,11 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
     fixture
         .store
         .writer()
-        .set_project_reviewer_model(fixture.project.id, Some("gemini".to_owned()))
+        .set_project_reviewer_model(
+            fixture.project.id,
+            Some("gemini".to_owned()),
+            "swe-2-1-medium",
+        )
         .await
         .expect("reviewer model");
     install_crew_script(
@@ -544,6 +634,58 @@ async fn when_only_the_builder_model_is_advertised_the_same_model_is_recorded() 
             .summary_line()
             .contains("(same model as the builder)")
     );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_model_discovery_fails_settle_reports_the_reason_without_starting_a_review() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &builder_turns,
+    )
+    .await;
+    fixture.replace_crew_script(&crew_script(
+        &builder_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["swe-2-1-medium", "opus"],
+        false,
+    ));
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], true);
+    let message = settle["content"][0]["text"].as_str().expect("error text");
+    assert!(
+        message.contains(
+            "the review could not run because the crew agent's models could not be discovered"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("sign-in required"), "{message}");
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    assert!(
+        fixture
+            .sessions(task.id)
+            .iter()
+            .all(|session| session.role == SessionRole::Builder)
+    );
+    assert!(task_events(&fixture, task.id).iter().all(|event| !matches!(
+        event.kind,
+        TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
+    )));
     fixture.stop(mate, crew).await;
 }
 

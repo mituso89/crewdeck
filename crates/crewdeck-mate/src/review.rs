@@ -122,18 +122,25 @@ where
             })
             .map(|session| session.model.clone())
             .unwrap_or_else(|| self.crew_model.to_owned());
-        let advertised = match self.crew.models().await {
-            Ok(models) => models.into_iter().map(|model| model.id).collect::<Vec<_>>(),
-            Err(error) => {
-                tracing::warn!(%error, "review model check failed");
-                Vec::new()
-            }
-        };
+        let advertised = self
+            .crew
+            .models()
+            .await
+            .map_err(|error| {
+                MateToolError::Refused(format!(
+                    "the review could not run because the crew agent's models could not be discovered: {}",
+                    error_chain(&error)
+                ))
+            })?
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>();
         let (reviewer_model, same_model) = choose_reviewer_model(
             &builder_model,
             self.project.reviewer_model.as_deref(),
             &advertised,
-        );
+        )
+        .map_err(MateToolError::Refused)?;
         let request = ReviewRequest {
             head,
             base: inspection.base_head,
@@ -164,50 +171,18 @@ pub(crate) fn choose_reviewer_model(
     builder: &str,
     configured: Option<&str>,
     advertised: &[String],
-) -> (String, bool) {
+) -> Result<(String, bool), String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
-        return (configured.to_owned(), configured == builder);
+        if configured == builder {
+            return Err(format!(
+                "the review could not run because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
+            ));
+        }
+        return Ok((configured.to_owned(), false));
     }
-    let builder_lower = builder.to_lowercase();
-    let swe_builder = builder_lower.starts_with("swe");
-    if advertised.is_empty() {
-        return if swe_builder {
-            ("opus".to_owned(), false)
-        } else {
-            ("swe".to_owned(), false)
-        };
-    }
-    let pick = if swe_builder {
-        ["opus", "sonnet", "gpt", "codex", "gemini"]
-            .into_iter()
-            .find_map(|family| {
-                advertised.iter().find(|model| {
-                    model.to_lowercase().contains(family) && model.as_str() != builder
-                })
-            })
-            .or_else(|| {
-                advertised.iter().find(|model| {
-                    !model.to_lowercase().starts_with("swe") && model.as_str() != builder
-                })
-            })
-            .or_else(|| advertised.iter().find(|model| model.as_str() != builder))
-    } else {
-        advertised
-            .iter()
-            .find(|model| {
-                let lower = model.to_lowercase();
-                lower.contains("swe-2-1") || lower.contains("swe-2.1")
-            })
-            .or_else(|| {
-                advertised
-                    .iter()
-                    .find(|model| model.to_lowercase().starts_with("swe"))
-            })
-            .or_else(|| advertised.iter().find(|model| model.as_str() != builder))
-    };
-    match pick {
-        Some(model) => (model.clone(), model == builder),
-        None => (builder.to_owned(), true),
+    match advertised.iter().find(|model| model.as_str() != builder) {
+        Some(model) => Ok((model.clone(), false)),
+        None => Ok((builder.to_owned(), true)),
     }
 }
 
@@ -224,93 +199,51 @@ mod tests {
         assert_eq!(
             choose_reviewer_model(
                 "swe-2-1-medium",
-                Some("opus"),
+                Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
             ),
-            ("opus".to_owned(), false)
-        );
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", Some("swe-2-1-medium"), &[]),
-            ("swe-2-1-medium".to_owned(), true)
+            Ok(("opus".to_owned(), false))
         );
     }
 
     #[test]
-    fn an_empty_advertised_list_uses_the_documented_cross_family_default() {
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &[]),
-            ("opus".to_owned(), false)
-        );
-        assert_eq!(
-            choose_reviewer_model("opus", None, &[]),
-            ("swe".to_owned(), false)
-        );
+    fn a_configured_reviewer_model_equal_to_the_builder_is_refused() {
+        let error = choose_reviewer_model("swe-2-1-medium", Some("swe-2-1-medium"), &[])
+            .expect_err("the builder model pin must be refused");
+        assert!(error.contains("pinned reviewer model"), "{error}");
+        assert!(error.contains("swe-2-1-medium"), "{error}");
+        assert!(error.contains("builder model"), "{error}");
     }
 
     #[test]
-    fn a_swe_builder_prefers_opus_then_the_other_families_in_order() {
-        let models = advertised(&["codex-1", "sonnet-4", "opus-4"]);
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &models),
-            ("opus-4".to_owned(), false)
-        );
-        let models = advertised(&["codex-1", "sonnet-4"]);
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &models),
-            ("sonnet-4".to_owned(), false)
-        );
-        let models = advertised(&["gemini-3", "gpt-5", "codex-1"]);
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &models),
-            ("gpt-5".to_owned(), false)
-        );
-    }
-
-    #[test]
-    fn a_swe_builder_falls_back_to_any_non_swe_then_any_different_model() {
+    fn the_default_reviewer_is_the_first_advertised_model_different_from_the_builder() {
         assert_eq!(
             choose_reviewer_model(
                 "swe-2-1-medium",
                 None,
-                &advertised(&["swe-2-1-medium", "custom"])
+                &advertised(&["custom", "swe-2-1-medium", "opus"])
             ),
-            ("custom".to_owned(), false)
+            Ok(("custom".to_owned(), false))
         );
-        assert_eq!(
-            choose_reviewer_model(
-                "swe-2-1-medium",
-                None,
-                &advertised(&["swe-2-1-medium", "swe-2-1-large"])
-            ),
-            ("swe-2-1-large".to_owned(), false)
-        );
-        assert_eq!(
-            choose_reviewer_model("swe-2-1-medium", None, &advertised(&["swe-2-1-medium"])),
-            ("swe-2-1-medium".to_owned(), true)
-        );
-    }
-
-    #[test]
-    fn a_non_swe_builder_prefers_swe_2_1_then_any_swe_then_any_different_model() {
         assert_eq!(
             choose_reviewer_model(
                 "opus",
                 None,
-                &advertised(&["swe-1", "swe-2-1-medium", "other"])
+                &advertised(&["opus", "swe-1", "swe-2-1-medium"])
             ),
-            ("swe-2-1-medium".to_owned(), false)
+            Ok(("swe-1".to_owned(), false))
+        );
+    }
+
+    #[test]
+    fn the_builder_model_is_the_disclosed_fallback_when_no_advertised_model_differs() {
+        assert_eq!(
+            choose_reviewer_model("swe-2-1-medium", None, &advertised(&["swe-2-1-medium"])),
+            Ok(("swe-2-1-medium".to_owned(), true))
         );
         assert_eq!(
-            choose_reviewer_model("opus", None, &advertised(&["swe-1", "other"])),
-            ("swe-1".to_owned(), false)
-        );
-        assert_eq!(
-            choose_reviewer_model("opus", None, &advertised(&["other"])),
-            ("other".to_owned(), false)
-        );
-        assert_eq!(
-            choose_reviewer_model("opus", None, &advertised(&["opus"])),
-            ("opus".to_owned(), true)
+            choose_reviewer_model("swe-2-1-medium", None, &[]),
+            Ok(("swe-2-1-medium".to_owned(), true))
         );
     }
 }

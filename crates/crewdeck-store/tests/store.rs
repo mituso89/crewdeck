@@ -4295,15 +4295,23 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
         .unwrap();
     assert_eq!(project.care, crewdeck_types::CareLevel::Quick);
     let project = writer
-        .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()))
+        .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()), "swe-2")
         .await
         .unwrap();
     assert_eq!(project.reviewer_model.as_deref(), Some("opus"));
     let project = writer
-        .set_project_reviewer_model(project.id, Some("   ".to_owned()))
+        .set_project_reviewer_model(project.id, Some("   ".to_owned()), "swe-2")
         .await
         .unwrap();
     assert_eq!(project.reviewer_model, None);
+    let error = writer
+        .set_project_reviewer_model(project.id, Some(" swe-2 ".to_owned()), "swe-2")
+        .await
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("reviewer model"), "{message}");
+    assert!(message.contains("crew model swe-2"), "{message}");
+    assert!(message.contains("different model"), "{message}");
     let reader = fixture.store.reader().unwrap();
     let stored = reader.project(project.id).unwrap().unwrap();
     assert_eq!(stored.care, crewdeck_types::CareLevel::Quick);
