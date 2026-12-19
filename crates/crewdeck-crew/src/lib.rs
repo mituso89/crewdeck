@@ -42,6 +42,8 @@ pub struct SpawnRequest {
     pub prompt: String,
 }
 
+pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
+
 #[derive(Debug)]
 pub enum ResumeOutcome {
     Resumed(crewdeck_types::AgentSession),
@@ -188,19 +190,23 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
+        crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
             .store
             .writer()
-            .record_session(NewAgentSession {
-                id: session_id,
-                task_id,
-                agent: self.inner.runtime.profile().agent,
-                model,
-                mode,
-                acp_session_id: started.session.acp_session_id().to_owned(),
-                worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
-            })
+            .record_session(
+                NewAgentSession {
+                    id: session_id,
+                    task_id,
+                    agent: self.inner.runtime.profile().agent,
+                    model,
+                    mode,
+                    acp_session_id: started.session.acp_session_id().to_owned(),
+                    worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
+                },
+                request.prompt,
+            )
             .await;
         let row = match row {
             Ok(row) => row,
@@ -222,21 +228,7 @@ where
                 return Err(error.into());
             }
         };
-        if let Err(error) = self
-            .inner
-            .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, request.prompt)
-            .await
-        {
-            self.abort_started_session(
-                session_id,
-                started.session,
-                grant.id,
-                format!("opening prompt could not be posted: {error}"),
-            )
-            .await;
-            return Err(error.into());
-        }
+        crewdeck_types::crash_point("crew.spawn.after-record");
         self.start_driver(
             reservation,
             started,
@@ -311,9 +303,62 @@ where
         Ok(results)
     }
 
+    pub async fn recover_after_restart(&self) -> Result<Vec<CrewRecovery>> {
+        let store = Arc::clone(&self.inner.store);
+        let rows = match tokio::task::spawn_blocking(move || store.reader()?.open_sessions()).await
+        {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut results = Vec::new();
+        for row in rows {
+            if row.state != SessionState::Active {
+                continue;
+            }
+            if driver::lock(&self.inner.live)
+                .sessions
+                .contains_key(&row.id)
+            {
+                continue;
+            }
+            if row.agent != self.inner.runtime.profile().agent {
+                let reason = format!("crewdeck restarted without a {} crew runtime", row.agent);
+                self.mark_dead(row.id, reason.clone()).await;
+                results.push((
+                    row.id,
+                    row.task_id,
+                    ResumeOutcome::Failed(Error::WrongAgent {
+                        session_id: row.id,
+                        agent: row.agent,
+                    }),
+                ));
+                continue;
+            }
+            let outcome = match self.recover_impl(row.id, true).await {
+                Ok(session) => ResumeOutcome::Resumed(session),
+                Err(Error::SessionStarting(_)) => continue,
+                Err(Error::TaskFinished { task_id, state }) => {
+                    ResumeOutcome::ClosedTaskFinished { task_id, state }
+                }
+                Err(error) => ResumeOutcome::Failed(error),
+            };
+            results.push((row.id, row.task_id, outcome));
+        }
+        Ok(results)
+    }
+
     pub async fn recover(
         &self,
         session_id: AgentSessionId,
+    ) -> Result<crewdeck_types::AgentSession> {
+        self.recover_impl(session_id, false).await
+    }
+
+    async fn recover_impl(
+        &self,
+        session_id: AgentSessionId,
+        restart: bool,
     ) -> Result<crewdeck_types::AgentSession> {
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -334,7 +379,8 @@ where
         let (task, project) = match self.task_and_project(row.task_id).await {
             Ok(pair) => pair,
             Err(error) => {
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                    .await;
                 return Err(error);
             }
         };
@@ -352,7 +398,8 @@ where
                     task_id: row.task_id,
                     source,
                 };
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                    .await;
                 return Err(error);
             }
         };
@@ -363,11 +410,13 @@ where
                 stored: row.worktree_path.clone().unwrap_or_default(),
                 found,
             };
-            self.mark_dead(session_id, error.to_string()).await;
+            self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                .await;
             return Err(error);
         }
         if let Err(error) = self.expire_permission_cards(session_id).await {
-            self.mark_dead(session_id, error.to_string()).await;
+            self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                .await;
             return Err(error);
         }
         let grant = match self
@@ -379,7 +428,8 @@ where
             Ok(grant) => grant,
             Err(error) => {
                 let error = Error::from(error);
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                    .await;
                 return Err(error);
             }
         };
@@ -395,6 +445,7 @@ where
             .runtime
             .load_session(start, row.acp_session_id.clone())
             .await;
+        let mut loaded_ok = false;
         let started = match loaded {
             Err(source @ crewdeck_acp::Error::Rpc { .. }) => {
                 match self.finished_a_turn(session_id).await {
@@ -406,20 +457,27 @@ where
                     Err(error) => Err(error),
                 }
             }
-            other => other.map_err(|source| Error::Agent { session_id, source }),
+            other => {
+                loaded_ok = other.is_ok();
+                other.map_err(|source| Error::Agent { session_id, source })
+            }
         };
-        let started = match started {
+        let mut started = match started {
             Ok(started) => started,
             Err(error) => {
                 self.inner.mcp.revoke(grant.id);
-                let reason = match &error {
+                let cause = match &error {
                     Error::Agent { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
-                self.mark_dead(session_id, reason).await;
+                self.mark_dead(session_id, death_reason(restart, cause))
+                    .await;
                 return Err(error);
             }
         };
+        if loaded_ok {
+            while started.events.try_recv().is_ok() {}
+        }
         let mut result = row.clone();
         started
             .session
@@ -437,10 +495,21 @@ where
                 if let Err(detach_error) = started.session.detach().await {
                     tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after resume failure failed");
                 }
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(session_id, death_reason(restart, error.to_string()))
+                    .await;
                 return Err(error.into());
             }
             result.state = SessionState::Active;
+        }
+        if row.state == SessionState::Active
+            && let Err(error) = self
+                .inner
+                .store
+                .writer()
+                .record_session_resumed(session_id)
+                .await
+        {
+            tracing::warn!(%error, session_id = %session_id, "session resume event could not be recorded");
         }
         self.start_driver(reservation, started, &grant, Refusal::Detach)
             .await?;
@@ -612,28 +681,6 @@ where
         }
     }
 
-    async fn abort_started_session(
-        &self,
-        session_id: AgentSessionId,
-        session: R::Session,
-        grant: crewdeck_mcp::GrantId,
-        reason: String,
-    ) {
-        if let Err(error) = session.close().await {
-            tracing::warn!(%error, session_id = %session_id, "agent cleanup after spawn failure failed");
-        }
-        self.inner.mcp.revoke(grant);
-        if let Err(error) = self
-            .inner
-            .store
-            .writer()
-            .set_session_state(session_id, SessionState::Closed, Some(reason))
-            .await
-        {
-            tracing::warn!(%error, session_id = %session_id, "spawn failure state marker failed");
-        }
-    }
-
     fn start_request(
         &self,
         session_id: AgentSessionId,
@@ -776,4 +823,12 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+fn death_reason(restart: bool, cause: String) -> String {
+    if restart {
+        format!("the crewmate could not be resumed after crewdeck restarted: {cause}")
+    } else {
+        cause
+    }
 }

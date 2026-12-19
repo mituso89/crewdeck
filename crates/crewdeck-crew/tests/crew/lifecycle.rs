@@ -660,3 +660,206 @@ async fn a_spawn_refused_by_shutdown_stays_recoverable_and_resumes_on_restart() 
 async fn a_spawn_finishing_after_the_shutdown_wait_stays_recoverable() {
     spawn_refused_by_shutdown_stays_recoverable(6_000).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_after_restart_resumes_active_sessions_and_records_the_event() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
+    assert_eq!(results.len(), 1);
+    let (session_id, task_id, outcome) = results.into_iter().next().expect("recovery");
+    assert_eq!(session_id, session.id);
+    assert_eq!(task_id, fixture.task.id);
+    let row = crate::support::resumed(outcome);
+    assert_eq!(row.state, SessionState::Active);
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert!(
+        events_read.iter().any(|event| matches!(
+            &event.kind,
+            TaskEventKind::SessionResumed { session_id: id } if *id == session.id
+        )),
+        "events: {events_read:?}"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_after_restart_leaves_dead_sessions_alone() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    fixture
+        .store
+        .writer()
+        .set_session_state(session.id, SessionState::Dead, Some("stopped".to_owned()))
+        .await
+        .expect("mark dead");
+    fixture
+        .store
+        .writer()
+        .acknowledge_inbox_message(
+            fixture
+                .first_mate_messages()
+                .iter()
+                .find(|message| matches!(&message.body, InboxMessageBody::SessionDied { .. }))
+                .expect("session died message")
+                .id,
+        )
+        .await
+        .expect("ack died message");
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
+    assert!(results.is_empty(), "{results:?}");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    assert!(
+        !fixture
+            .first_mate_messages()
+            .iter()
+            .any(|message| matches!(&message.body, InboxMessageBody::SessionDied { .. })),
+        "the first mate must not be told again"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let other = fixture.extra_task("other agent work").await;
+    let foreign = fixture
+        .store
+        .writer()
+        .record_session(
+            crewdeck_store::NewAgentSession {
+                id: crewdeck_types::AgentSessionId::new(),
+                task_id: other.id,
+                agent: crewdeck_types::AgentKind::Claude,
+                model: "opus".to_owned(),
+                mode: None,
+                acp_session_id: "claude-acp".to_owned(),
+                worktree_path: None,
+            },
+            "opening".to_owned(),
+        )
+        .await
+        .expect("record foreign session");
+    let supervisor = fixture.supervisor();
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
+    assert_eq!(results.len(), 1);
+    let (session_id, _, outcome) = &results[0];
+    assert_eq!(*session_id, foreign.id);
+    assert!(matches!(outcome, ResumeOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(fixture.session_row(foreign.id).state, SessionState::Dead);
+    let died = fixture
+        .first_mate_messages()
+        .iter()
+        .find_map(|message| match &message.body {
+            InboxMessageBody::SessionDied { session_id, reason } if *session_id == foreign.id => {
+                Some(reason.clone())
+            }
+            _ => None,
+        })
+        .expect("session died message");
+    assert!(
+        died.contains("crewdeck restarted without a claude crew runtime"),
+        "{died}"
+    );
+    let state = task_state(&fixture.store, other.id);
+    assert_eq!(state, TaskState::Running, "task state must not change");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_after_restart_reports_unloadable_sessions_as_stopped_with_the_restart_reason() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionLoad"]["error"] = json!({"code":-32603,"message":"load failed"});
+    fixture.rewrite_script(&script);
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
+    assert_eq!(results.len(), 1);
+    let (session_id, _, outcome) = &results[0];
+    assert_eq!(*session_id, session.id);
+    assert!(matches!(outcome, ResumeOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let died = fixture
+        .first_mate_messages()
+        .iter()
+        .find_map(|message| match &message.body {
+            InboxMessageBody::SessionDied { session_id, reason } if *session_id == session.id => {
+                Some(reason.clone())
+            }
+            _ => None,
+        })
+        .expect("session died message");
+    assert!(died.contains("could not be resumed after crewdeck restarted"), "{died}");
+    assert!(died.contains("load failed"), "{died}");
+    let state = task_state(&fixture.store, fixture.task.id);
+    assert_eq!(state, TaskState::Running, "task state must not change");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_after_restart_drops_replayed_history_from_the_reply() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let mut script = base_script(&json!([immediate_turn(), immediate_turn()]));
+    script["sessionLoad"]["updates"] = json!([
+        {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old history chunk"}}
+    ]);
+    fixture.rewrite_script(&script);
+    let results = supervisor
+        .recover_after_restart()
+        .await
+        .expect("recover after restart");
+    assert_eq!(results.len(), 1);
+    crate::support::resumed(results.into_iter().next().expect("recovery").2);
+    fixture
+        .store
+        .writer()
+        .steer_session(session.id, "continue")
+        .await
+        .expect("steer");
+    fixture.wait_for_crew_empty(session.id).await;
+    let reports: Vec<_> = fixture
+        .first_mate_messages()
+        .into_iter()
+        .filter_map(|message| match &message.body {
+            InboxMessageBody::CrewReport { report, .. } => Some(report.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reports.iter().all(|report| !report.contains("old history chunk")),
+        "reports: {reports:?}"
+    );
+    fixture.stop(supervisor).await;
+}
