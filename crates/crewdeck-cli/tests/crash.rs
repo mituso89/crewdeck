@@ -291,7 +291,7 @@ struct CrashFixture {
 
 impl CrashFixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let data = dir.path().join("data");
         let repo = dir.path().join("repo");
         init_repo(&repo);
@@ -342,12 +342,12 @@ impl CrashFixture {
         kill_core(core, self.dir.path());
     }
 
-    fn mate_script(&self, turns: Value) -> Value {
-        script_json("mate-session", &turns)
+    fn mate_script(&self, turns: &Value) -> Value {
+        script_json("mate-session", turns)
     }
 
-    fn crew_script(&self, turns: Value) -> Value {
-        script_json("crew-session", &turns)
+    fn crew_script(&self, turns: &Value) -> Value {
+        script_json("crew-session", turns)
     }
 }
 
@@ -388,13 +388,13 @@ fn crash_mid_spawn_before_record_recovers_exactly_once() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             create_spawn_turn(),
             settle_done_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([crew_commit_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
     );
     let card = wait_for_merge_card(&fixture.data);
     assert_eq!(card["purpose"], "merge", "{card:?}");
@@ -468,13 +468,13 @@ fn crash_mid_spawn_after_record_resumes_the_session() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             create_spawn_turn(),
             settle_done_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([crew_commit_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
     );
     wait_for(
         || core.stdout().contains("resumed crewmate"),
@@ -532,12 +532,12 @@ fn crash_mid_settle_leaves_one_answerable_merge_card() {
 
     let id = task_id(&fixture.data);
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             settle_done_turn_for(&id),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     let card = wait_for_merge_card(&fixture.data);
     assert_eq!(card["purpose"], "merge", "{card:?}");
@@ -571,12 +571,12 @@ fn crash_mid_land_finishes_exactly_once_after_restart() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             immediate_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
     );
     let id = task_id(&fixture.data);
     wait_for(
@@ -635,12 +635,12 @@ fn crash_mid_card_answer_acts_on_the_stored_answer_exactly_once() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             immediate_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
     );
     let id = task_id(&fixture.data);
     wait_for(
@@ -673,12 +673,12 @@ fn crash_mid_inbox_delivery_redelivers_once_in_order() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             create_spawn_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
         || {
@@ -789,10 +789,10 @@ fn an_unloadable_crewmate_is_reported_stopped_after_restart() {
     }
     drop(core);
 
-    let mut crew_script = fixture.crew_script(json!([immediate_turn(), immediate_turn()]));
+    let mut crew_script = fixture.crew_script(&json!([immediate_turn(), immediate_turn()]));
     crew_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             immediate_turn(),
             immediate_turn(),
             immediate_turn()
@@ -858,8 +858,8 @@ fn the_first_mate_resumes_its_session_after_a_crash() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn()])),
-        &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
         || core.stdout().contains("first mate resumed its session"),
@@ -941,11 +941,11 @@ fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
     core.child.wait().expect("wait for the core");
     drop(core);
 
-    let mut mate_script = fixture.mate_script(json!([immediate_turn(), immediate_turn()]));
+    let mut mate_script = fixture.mate_script(&json!([immediate_turn(), immediate_turn()]));
     mate_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
     let core = fixture.restart(
         &mate_script,
-        &fixture.crew_script(json!([immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
     );
     wait_for(
         || core.stdout().contains("first mate started a fresh session"),
@@ -1013,8 +1013,8 @@ fn an_open_decision_card_survives_a_crash_and_stays_answerable() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn()])),
-        &fixture.crew_script(json!([immediate_turn()])),
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
     );
     wait_for(
         || core.stdout().contains("press Ctrl-C to stop"),
@@ -1065,12 +1065,12 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([
+        &fixture.mate_script(&json!([
             immediate_turn(),
             immediate_turn(),
             immediate_turn()
         ])),
-        &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
         || core.stdout().contains("resumed crewmate"),
