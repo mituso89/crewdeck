@@ -1,4 +1,4 @@
-use crewdeck_git::ReviewMaterial;
+use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
 use crewdeck_types::{
     Card, CardShape, InboxMessage, InboxMessageBody, Project, ReviewRequest, ReviewVerdict,
     SessionRole, Task,
@@ -67,17 +67,33 @@ pub(crate) fn reviewer_brief(
     request: &ReviewRequest,
     material: &ReviewMaterial,
 ) -> String {
+    let log_note = if material.log_truncated {
+        "\nThe commit log is truncated; the complete diff file is authoritative for the change."
+    } else {
+        ""
+    };
+    let diff_note = if material.diff_truncated {
+        format!(
+            "The inline diff is truncated to the first {REVIEW_DIFF_INLINE_CAP} bytes. The complete diff is in `{}`; read it in pages with the file tool.",
+            material.diff_path.display()
+        )
+    } else {
+        format!(
+            "The complete diff follows inline and is also in `{}`.",
+            material.diff_path.display()
+        )
+    };
     format!(
         "You are a review crewmate in crewdeck. You give an independent opinion on another crewmate's change for task \"{}\" ({}).\n\
          You never edit files, commit, push, or decide; the first mate decides.\n\
          Task brief: {}\n\
          The builder's commit {} is available in a detached checkout. Read files in it as needed using the checkout path given at the end of this brief. Shell commands are refused.\n\
-         crewdeck has already collected the committed diff, log, and changed file list for `{}...{}`; they follow below.\n\
+         crewdeck has already collected the committed diff, log, and changed file list for `{}...{}`; they follow below. {}\n\
          When done, call the crewdeck report_status tool once with a review: verdict looksGood or needsChanges and findings, each with file, line, and a short note, and a one-sentence summary as reason.\n\
          Use needsChanges only for problems that should be fixed before landing.\n\
          \n\
          ## Commits\n\
-         {}\n\
+         {}{}\n\
          \n\
          ## Changed files\n\
          {}\n\
@@ -90,10 +106,47 @@ pub(crate) fn reviewer_brief(
         request.head,
         request.base,
         request.head,
+        diff_note,
         material.log,
-        material.files.join("\n"),
+        log_note,
+        render_review_files(material),
         material.diff
     )
+}
+
+const REVIEW_FILE_LIST_CAP: usize = 64 * 1024;
+
+fn render_review_files(material: &ReviewMaterial) -> String {
+    if material.files.is_empty() {
+        return "none".to_owned();
+    }
+    let mut rendered = String::new();
+    let mut omitted = material.files_truncated;
+    for file in &material.files {
+        let added = file
+            .added
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let deleted = file
+            .deleted
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let line = format!("+{added} -{deleted} {}\n", file.path);
+        if rendered.len() + line.len() > REVIEW_FILE_LIST_CAP {
+            omitted = true;
+            break;
+        }
+        rendered.push_str(&line);
+    }
+    while rendered.ends_with('\n') {
+        rendered.pop();
+    }
+    if omitted {
+        rendered.push_str(
+            "\nAdditional files are omitted here; the complete diff file contains every changed file.",
+        );
+    }
+    rendered
 }
 
 pub(crate) fn render_message(context: &RenderContext) -> String {
@@ -508,6 +561,123 @@ mod tests {
         assert!(brief.contains("report_status"));
         assert!(brief.contains("post_card"));
         assert!(brief.contains("implement the feature exactly"));
+    }
+
+    #[test]
+    fn a_truncated_review_brief_points_to_the_complete_diff_and_shows_file_counts() {
+        let project = project();
+        let task = task(project.id);
+        let request = ReviewRequest {
+            head: "0123456789abcdef".to_owned(),
+            base: "fedcba9876543210".to_owned(),
+            builder_model: "swe".to_owned(),
+            reviewer_model: "opus".to_owned(),
+            same_model: false,
+        };
+        let diff_path = std::path::PathBuf::from("/tmp/review.diff");
+        let material = ReviewMaterial {
+            diff: "diff excerpt".to_owned(),
+            diff_path: diff_path.clone(),
+            diff_truncated: true,
+            log: "commit log".to_owned(),
+            log_truncated: false,
+            files: vec![crewdeck_git::ReviewFileStat {
+                path: "src/lib.rs".to_owned(),
+                added: Some(3),
+                deleted: Some(2),
+            }],
+            files_truncated: false,
+        };
+
+        let brief = reviewer_brief(&task, &request, &material);
+
+        assert!(brief.contains("truncated"), "{brief}");
+        assert!(brief.contains(&diff_path.display().to_string()), "{brief}");
+        assert!(brief.contains("+3 -2 src/lib.rs"), "{brief}");
+        assert!(brief.contains("diff excerpt"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_review_diff_produces_a_bounded_brief_and_a_complete_diff_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo");
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "crewdeck test"]);
+        run(&["config", "user.email", "crewdeck@example.test"]);
+        std::fs::write(repo.join("base.txt"), "base\n").expect("base");
+        run(&["add", "base.txt"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let base = git_output(&repo, &["rev-parse", "HEAD"]);
+        let mut content = "x".repeat(REVIEW_DIFF_INLINE_CAP + 4096);
+        content.push_str("\nend-marker\n");
+        std::fs::write(repo.join("large.txt"), content).expect("large");
+        run(&["add", "large.txt"]);
+        run(&["commit", "-q", "-m", "large change"]);
+        let head = git_output(&repo, &["rev-parse", "HEAD"]);
+        let git = crewdeck_git::Git::new(&repo, temp.path().join("worktrees"));
+        let material = git
+            .review_material(&repo, &base, &head, "large-review")
+            .await
+            .expect("review material");
+        let project = project();
+        let task = task(project.id);
+        let request = ReviewRequest {
+            head,
+            base,
+            builder_model: "swe".to_owned(),
+            reviewer_model: "opus".to_owned(),
+            same_model: false,
+        };
+
+        let brief = reviewer_brief(&task, &request, &material);
+
+        assert!(material.diff_truncated);
+        assert!(
+            brief.len() < REVIEW_DIFF_INLINE_CAP + 8192,
+            "{}",
+            brief.len()
+        );
+        assert!(
+            !brief.contains("end-marker"),
+            "the inline diff was not bounded"
+        );
+        assert!(brief.contains("truncated"), "{brief}");
+        assert!(
+            brief.contains(&material.diff_path.display().to_string()),
+            "{brief}"
+        );
+        let full = std::fs::read_to_string(&material.diff_path).expect("full diff");
+        assert!(
+            full.contains("+end-marker\n"),
+            "the spooled diff is incomplete"
+        );
+    }
+
+    fn git_output(repo: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
     #[test]

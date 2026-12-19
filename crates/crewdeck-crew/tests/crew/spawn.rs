@@ -4,8 +4,8 @@ use crate::support::{
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
-    CardShape, DecisionOption, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
-    TaskEventKind, TaskState,
+    AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, SessionRole,
+    SessionState, TaskEventKind, TaskState,
 };
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -591,9 +591,14 @@ fn aliased_model_script() -> serde_json::Value {
     script
 }
 
-fn review_spawn(task_id: crewdeck_types::TaskId, head: String) -> ReviewSpawn {
+fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
+    let session_id = AgentSessionId::new();
+    let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    std::fs::create_dir_all(&reviews).expect("reviews dir");
+    std::fs::write(reviews.join(format!("{session_id}.diff")), "diff\n").expect("review diff");
     ReviewSpawn {
-        task_id,
+        session_id,
+        task_id: fixture.task.id,
         request: ReviewRequest {
             head,
             base: "main".to_owned(),
@@ -624,7 +629,7 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
     let mut events = supervisor.subscribe();
 
     let session = supervisor
-        .spawn_reviewer(review_spawn(fixture.task.id, head.clone()))
+        .spawn_reviewer(review_spawn(&fixture, head.clone()))
         .await
         .expect("spawn reviewer");
     wait_for_turn(&mut events, session.id).await;
@@ -717,22 +722,29 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
         .iter()
         .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
         .expect("session new");
-    let controlled_cwd = fixture
-        .dir
-        .path()
-        .join("agent-state")
-        .join(session.id.to_string());
-    assert_eq!(
+    let controlled_cwd = std::path::PathBuf::from(
         new_session["message"]["params"]["cwd"]
             .as_str()
             .expect("cwd"),
-        controlled_cwd.to_string_lossy()
+    );
+    assert_eq!(
+        controlled_cwd
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned),
+        Some(format!("crewdeck-review-{}", session.id))
     );
     assert!(!controlled_cwd.starts_with(&checkout));
+    assert!(!controlled_cwd.starts_with(fixture.dir.path().join("agent-state")));
+    assert!(!controlled_cwd.starts_with(fixture.dir.path().join("repo")));
     assert!(controlled_cwd.is_dir());
+    let diff = checkout.with_file_name(format!("{}.diff", session.id));
+    assert!(diff.is_file(), "the review diff exists while reviewing");
 
     supervisor.close(session.id).await.expect("close reviewer");
     assert!(!checkout.exists(), "the review checkout was removed");
+    assert!(!diff.exists(), "the review diff was removed");
+    assert!(!controlled_cwd.exists(), "the reviewer state was removed");
     fixture.stop(supervisor).await;
 }
 
@@ -749,7 +761,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
         .await
         .expect("run task");
     let supervisor = fixture.supervisor();
-    let mut spawn = review_spawn(fixture.task.id, head);
+    let mut spawn = review_spawn(&fixture, head);
     spawn.request.builder_model = "swe-2-high".to_owned();
     spawn.request.reviewer_model = "swe-2".to_owned();
     fixture
@@ -759,6 +771,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
         .await
         .expect("pin reviewer model");
 
+    let reviewer_session_id = spawn.session_id;
     let error = supervisor
         .spawn_reviewer(spawn)
         .await
@@ -792,13 +805,20 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
             .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
     );
     let reviews = fixture.dir.path().join("worktrees").join("reviews");
+    let checkout_name = reviewer_session_id.to_string();
+    let diff_name = format!("{}.diff", reviewer_session_id);
+    let leftovers = std::fs::read_dir(&reviews)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name == &checkout_name || name == &diff_name)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     assert!(
-        !reviews.exists()
-            || std::fs::read_dir(&reviews)
-                .expect("reviews")
-                .next()
-                .is_none(),
-        "the review checkout was not removed"
+        leftovers.is_empty(),
+        "review artifacts remained: {leftovers:?}"
     );
     fixture.stop(supervisor).await;
 }
@@ -817,7 +837,7 @@ async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_record
         .expect("run task");
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
-    let mut spawn = review_spawn(fixture.task.id, head);
+    let mut spawn = review_spawn(&fixture, head);
     spawn.request.builder_model = "swe-2-high".to_owned();
     spawn.request.reviewer_model = "swe-2".to_owned();
 
@@ -861,7 +881,7 @@ async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_ch
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
-        .spawn_reviewer(review_spawn(fixture.task.id, head))
+        .spawn_reviewer(review_spawn(&fixture, head))
         .await
         .expect("spawn reviewer");
     wait_for_turn(&mut events, session.id).await;
@@ -906,7 +926,7 @@ async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
-        .spawn_reviewer(review_spawn(fixture.task.id, head))
+        .spawn_reviewer(review_spawn(&fixture, head))
         .await
         .expect("spawn reviewer");
     wait_for_turn(&mut events, session.id).await;
@@ -969,5 +989,25 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
             .collect::<Vec<_>>(),
         ["swe-2-1-medium", "opus"]
     );
+    let lines = fixture.log_lines();
+    let new_session = lines
+        .iter()
+        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .expect("model check session");
+    let cwd = std::path::PathBuf::from(
+        new_session["message"]["params"]["cwd"]
+            .as_str()
+            .expect("model check cwd"),
+    );
+    assert!(
+        cwd.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("crewdeck-model-check-")),
+        "{}",
+        cwd.display()
+    );
+    assert!(!cwd.starts_with(fixture.dir.path().join("repo")));
+    assert!(!cwd.starts_with(fixture.dir.path().join("agent-state")));
+    assert!(!cwd.exists(), "the model check state was removed");
     fixture.stop(supervisor).await;
 }

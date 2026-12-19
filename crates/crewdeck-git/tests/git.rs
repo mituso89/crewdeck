@@ -306,11 +306,14 @@ async fn review_material_contains_the_diff_log_and_files_without_running_externa
 
     let material = fixture
         .git
-        .review_material(&worktree.path, &base, &head)
+        .review_material(&worktree.path, &base, &head, "review-material")
         .await
         .unwrap();
 
-    assert_eq!(material.files, vec!["feature.txt"]);
+    assert_eq!(material.files.len(), 1);
+    assert_eq!(material.files[0].path, "feature.txt");
+    assert_eq!(material.files[0].added, Some(1));
+    assert_eq!(material.files[0].deleted, Some(0));
     assert!(
         material
             .diff
@@ -325,6 +328,164 @@ async fn review_material_contains_the_diff_log_and_files_without_running_externa
         material.diff
     );
     assert!(material.log.contains("feature work"), "{}", material.log);
+}
+
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+#[tokio::test]
+async fn review_checkout_does_not_run_repository_hooks_or_smudge_filters() {
+    let fixture = Fixture::new();
+    let hook_marker = fixture.repo.join("post-checkout-ran");
+    let filter_marker = fixture.repo.join("smudge-ran");
+    let hooks = fixture.repo.join("committed-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(
+        hooks.join("post-checkout"),
+        format!("#!/bin/sh\necho hook > {}\n", shell_quote(&hook_marker)),
+    )
+    .unwrap();
+    write_file(
+        &fixture.repo,
+        "filter.sh",
+        &format!(
+            "#!/bin/sh\necho filter > {}\nprintf 'smudged\\n'\n",
+            shell_quote(&filter_marker)
+        ),
+    );
+    write_file(
+        &fixture.repo,
+        ".gitattributes",
+        "filtered.txt filter=evil\n",
+    );
+    write_file(&fixture.repo, "filtered.txt", "original\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for script in [hooks.join("post-checkout"), fixture.repo.join("filter.sh")] {
+            let mut permissions = fs::metadata(&script).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(script, permissions).unwrap();
+        }
+    }
+    git(&fixture.repo, &argv!["add", "-A"]);
+    git(
+        &fixture.repo,
+        &argv![
+            "update-index",
+            "--chmod=+x",
+            "committed-hooks/post-checkout",
+            "filter.sh",
+        ],
+    );
+    git(
+        &fixture.repo,
+        &argv!["commit", "-q", "-m", "add review execution traps"],
+    );
+    let head = git(&fixture.repo, &argv!["rev-parse", "HEAD"]);
+    git(
+        &fixture.repo,
+        &argv!["config", "core.hooksPath", hooks.clone()],
+    );
+    git(
+        &fixture.repo,
+        &argv![
+            "config",
+            "filter.evil.smudge",
+            fixture.repo.join("filter.sh"),
+        ],
+    );
+
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-safe", &head)
+        .await
+        .unwrap();
+
+    assert_eq!(git(&checkout, &argv!["rev-parse", "HEAD"]), head);
+    assert!(!hook_marker.exists(), "the post-checkout hook ran");
+    assert!(!filter_marker.exists(), "the smudge filter ran");
+    assert_eq!(
+        fs::read_to_string(checkout.join("filtered.txt")).unwrap(),
+        "original\n"
+    );
+}
+
+#[tokio::test]
+async fn large_review_diffs_are_spooled_complete_while_the_inline_copy_is_bounded() {
+    let fixture = Fixture::new();
+    let base = fixture.head();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let mut content = "x".repeat(crewdeck_git::REVIEW_DIFF_INLINE_CAP + 4096);
+    content.push_str("\nend-marker\n");
+    let head = fixture.commit_file(&worktree.path, "large.txt", &content, "large change");
+
+    let material = fixture
+        .git
+        .review_material(&worktree.path, &base, &head, "review-large")
+        .await
+        .unwrap();
+
+    assert!(material.diff_truncated);
+    assert!(material.diff.len() <= crewdeck_git::REVIEW_DIFF_INLINE_CAP);
+    assert!(!material.diff.contains("end-marker"));
+    let full = fs::read_to_string(&material.diff_path).unwrap();
+    assert!(full.len() > crewdeck_git::REVIEW_DIFF_INLINE_CAP);
+    assert!(
+        full.contains("+end-marker\n"),
+        "the spooled diff is incomplete"
+    );
+    assert_eq!(
+        material.diff_path,
+        fixture.worktrees.join("reviews").join("review-large.diff")
+    );
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-large", &head)
+        .await
+        .unwrap();
+    fixture.git.remove_review_checkout(&checkout).await.unwrap();
+    assert!(
+        !material.diff_path.exists(),
+        "the diff was not removed with the checkout"
+    );
+}
+
+#[tokio::test]
+async fn review_material_reports_per_file_counts_and_rename_paths() {
+    let fixture = Fixture::new();
+    let base = fixture.head();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    git(&worktree.path, &argv!["mv", "initial.txt", "renamed.txt"]);
+    write_file(&worktree.path, "new.txt", "one\ntwo\n");
+    git(&worktree.path, &argv!["add", "new.txt"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "-m", "rename and add"],
+    );
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+
+    let material = fixture
+        .git
+        .review_material(&worktree.path, &base, &head, "review-counts")
+        .await
+        .unwrap();
+
+    let rename = material
+        .files
+        .iter()
+        .find(|file| file.path == "initial.txt => renamed.txt")
+        .unwrap();
+    assert_eq!((rename.added, rename.deleted), (Some(0), Some(0)));
+    let added = material
+        .files
+        .iter()
+        .find(|file| file.path == "new.txt")
+        .unwrap();
+    assert_eq!((added.added, added.deleted), (Some(2), Some(0)));
 }
 
 #[tokio::test]

@@ -3,8 +3,8 @@ use crewdeck_crew::{CrewSupervisor, ReviewSpawn};
 use crewdeck_git::Git;
 use crewdeck_mcp::MateToolError;
 use crewdeck_types::{
-    AgentSession, CareLevel, Project, ReviewRequest, SessionRole, SessionState, Task,
-    latest_review, latest_review_request,
+    AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
+    Task, latest_review, latest_review_request,
 };
 use serde_json::{Value, json};
 
@@ -141,19 +141,38 @@ where
             reviewer_model,
             same_model,
         };
+        let reviewer_session_id = AgentSessionId::new();
         let material = git
-            .review_material(&worktree.path, &inspection.base_head, &head)
+            .review_material(
+                &worktree.path,
+                &inspection.base_head,
+                &head,
+                &reviewer_session_id.to_string(),
+            )
             .await
             .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
-        let session = self
+        let session = match self
             .crew
             .spawn_reviewer(ReviewSpawn {
+                session_id: reviewer_session_id,
                 task_id: task.id,
                 prompt: reviewer_brief(task, &request, &material),
                 request: request.clone(),
             })
             .await
-            .map_err(map_crew_error)?;
+        {
+            Ok(session) => session,
+            Err(error) => {
+                let checkout = git
+                    .worktrees()
+                    .join("reviews")
+                    .join(reviewer_session_id.to_string());
+                if let Err(cleanup_error) = git.remove_review_checkout(&checkout).await {
+                    tracing::warn!(%cleanup_error, checkout = %checkout.display(), "review material cleanup after spawn failure failed");
+                }
+                return Err(map_crew_error(error));
+            }
+        };
         let request = ReviewRequest {
             same_model: session.model == request.builder_model,
             reviewer_model: session.model.clone(),

@@ -229,7 +229,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         )]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (mate, crew) = fixture.start_with_nested_crew_state().await;
     fixture.post_user("please build the feature").await;
 
     let first_mate_lines = fixture
@@ -326,12 +326,30 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         .expect("reviewer cwd");
     let checkout = reviewer.worktree_path.as_deref().expect("review checkout");
     let checkout_path = std::path::Path::new(checkout);
-    assert!(!std::path::Path::new(controlled_cwd).starts_with(checkout_path));
+    let controlled_cwd_path = std::path::Path::new(controlled_cwd);
+    assert!(!controlled_cwd_path.starts_with(checkout_path));
+    assert!(!controlled_cwd_path.starts_with(fixture.dir.path().join("repo")));
+    assert!(crew_lines.iter().any(|line| {
+        line["type"] == "received"
+            && line["message"]["method"] == "session/new"
+            && line["message"]["params"]["cwd"]
+                .as_str()
+                .is_some_and(|cwd| {
+                    let path = std::path::Path::new(cwd);
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("crewdeck-model-check-"))
+                        && !path.starts_with(fixture.dir.path().join("repo"))
+                })
+    }));
     assert_eq!(
         checkout_path.parent().and_then(|parent| parent.file_name()),
         Some(std::ffi::OsStr::new("reviews"))
     );
     assert!(!checkout_path.exists());
+    assert!(!controlled_cwd_path.exists());
+    let review_diff = checkout_path.with_file_name(format!("{}.diff", reviewer.id));
+    assert!(!review_diff.exists());
     let reviewer_prompt = received_prompts(&crew_lines)
         .into_iter()
         .find(|prompt| prompt.contains("You are a review crewmate"))
@@ -350,7 +368,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         "{reviewer_prompt}"
     );
     assert!(
-        reviewer_prompt.contains("## Changed files\nchange.txt"),
+        reviewer_prompt.contains("## Changed files\n+1 -0 change.txt"),
         "{reviewer_prompt}"
     );
     assert!(

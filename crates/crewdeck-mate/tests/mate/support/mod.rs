@@ -112,19 +112,34 @@ impl Fixture {
     }
 
     pub fn supervisor(&self) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_state_dir(self.dir.path().join("crew-state"))
+    }
+
+    pub fn supervisor_with_state_dir(&self, state_dir: PathBuf) -> CrewSupervisor<AcpRuntime> {
         CrewSupervisor::new(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
             self.crew_runtime(),
             CrewConfig {
                 worktrees_dir: self.dir.path().join("worktrees"),
-                state_dir: self.dir.path().join("crew-state"),
+                state_dir,
             },
         )
     }
 
     pub async fn start(&self) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
-        let crew = self.supervisor();
+        self.start_with_crew(self.supervisor()).await
+    }
+
+    pub async fn start_with_nested_crew_state(&self) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
+        let crew = self.supervisor_with_state_dir(self.dir.path().join("repo").join("crew-state"));
+        self.start_with_crew(crew).await
+    }
+
+    async fn start_with_crew(
+        &self,
+        crew: CrewSupervisor<AcpRuntime>,
+    ) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
         let mate = FirstMate::start(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),

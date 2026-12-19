@@ -52,6 +52,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 
 #[derive(Debug, Clone)]
 pub struct ReviewSpawn {
+    pub session_id: AgentSessionId,
     pub task_id: TaskId,
     pub request: ReviewRequest,
     pub prompt: String,
@@ -287,19 +288,26 @@ where
     }
 
     pub async fn models(&self) -> Result<Vec<ModelOption>> {
-        let dir = self.inner.config.state_dir.join("model-check");
-        tokio::fs::create_dir_all(&dir).await?;
+        let dir = create_controlled_state_dir("model-check", AgentSessionId::new()).await?;
         let request = CheckRequest {
             cwd: dir.clone(),
-            state_dir: dir,
+            state_dir: dir.clone(),
             credentials: Credentials::default(),
         };
-        match tokio::time::timeout(Duration::from_secs(30), self.inner.runtime.check(request)).await
+        let result =
+            match tokio::time::timeout(Duration::from_secs(30), self.inner.runtime.check(request))
+                .await
+            {
+                Ok(Ok(report)) => Ok(report.models),
+                Ok(Err(source)) => Err(Error::ModelCheck { source }),
+                Err(_) => Err(Error::ModelCheckTimeout),
+            };
+        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+            && error.kind() != std::io::ErrorKind::NotFound
         {
-            Ok(Ok(report)) => Ok(report.models),
-            Ok(Err(source)) => Err(Error::ModelCheck { source }),
-            Err(_) => Err(Error::ModelCheckTimeout),
+            tracing::warn!(%error, dir = %dir.display(), "model check state cleanup failed");
         }
+        result
     }
 
     pub async fn reconcile_reviewers_at_startup(&self) -> Result<()> {
@@ -336,6 +344,7 @@ where
 
     pub async fn spawn_reviewer(&self, spawn: ReviewSpawn) -> Result<crewdeck_types::AgentSession> {
         let ReviewSpawn {
+            session_id,
             task_id,
             mut request,
             prompt,
@@ -352,7 +361,6 @@ where
                 state: task.state,
             });
         }
-        let session_id = AgentSessionId::new();
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
             Reserve::ShuttingDown => return Err(Error::ShuttingDown),
@@ -362,14 +370,41 @@ where
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
-        let checkout = git
+        let diff_path = git
+            .review_diff_path(&session_id.to_string())
+            .map_err(|source| Error::Worktree { task_id, source })?;
+        let checkout = match git
             .create_review_checkout(&session_id.to_string(), &request.head)
             .await
-            .map_err(|source| Error::Worktree { task_id, source })?;
-        if let Err(error) = tokio::fs::create_dir_all(self.reviewer_state_dir(session_id)).await {
+        {
+            Ok(checkout) => checkout,
+            Err(source) => {
+                let checkout = self
+                    .inner
+                    .config
+                    .worktrees_dir
+                    .join("reviews")
+                    .join(session_id.to_string());
+                self.remove_review_checkout(&git, &checkout).await;
+                return Err(Error::Worktree { task_id, source });
+            }
+        };
+        if !diff_path.is_file() {
             self.remove_review_checkout(&git, &checkout).await;
-            return Err(error.into());
+            return Err(Error::Worktree {
+                task_id,
+                source: crewdeck_git::Error::Invalid(
+                    "the review diff artifact is missing".to_owned(),
+                ),
+            });
         }
+        let state_dir = match create_controlled_state_dir("review", session_id).await {
+            Ok(state_dir) => state_dir,
+            Err(error) => {
+                self.remove_review_checkout(&git, &checkout).await;
+                return Err(error);
+            }
+        };
         let grant = match self
             .inner
             .mcp
@@ -387,8 +422,9 @@ where
             checkout.display()
         );
         let start = self.reviewer_start_request(
-            session_id,
             &checkout,
+            &diff_path,
+            state_dir,
             request.reviewer_model.clone(),
             &grant,
         );
@@ -1064,12 +1100,12 @@ where
 
     fn reviewer_start_request(
         &self,
-        session_id: AgentSessionId,
         checkout: &Path,
+        diff_path: &Path,
+        state_dir: PathBuf,
         model: String,
         grant: &SessionGrant,
     ) -> StartRequest {
-        let state_dir = self.reviewer_state_dir(session_id);
         StartRequest {
             cwd: state_dir.clone(),
             state_dir: state_dir.clone(),
@@ -1079,6 +1115,7 @@ where
                 MCP_SERVER_NAME,
                 checkout,
                 &state_dir,
+                diff_path,
             )),
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
@@ -1091,14 +1128,11 @@ where
         }
     }
 
-    fn reviewer_state_dir(&self, session_id: AgentSessionId) -> PathBuf {
-        self.inner.config.state_dir.join(session_id.to_string())
-    }
-
     async fn remove_stored_review_checkout(&self, row: &crewdeck_types::AgentSession) {
         if row.role != SessionRole::Reviewer {
             return;
         }
+        remove_controlled_state_dir("review", row.id).await;
         let Some(path) = row.worktree_path.as_deref() else {
             return;
         };
@@ -1137,6 +1171,11 @@ where
     }
 
     async fn remove_review_checkout(&self, git: &Git, checkout: &Path) {
+        if let Some(name) = checkout.file_name().and_then(|name| name.to_str())
+            && let Ok(session_id) = name.parse::<AgentSessionId>()
+        {
+            remove_controlled_state_dir("review", session_id).await;
+        }
         if let Err(error) = git.remove_review_checkout(checkout).await {
             tracing::warn!(%error, checkout = %checkout.display(), "review checkout removal failed");
         }
@@ -1239,6 +1278,52 @@ where
             return Err(Error::UnknownTask(task_id));
         };
         Ok((task, project))
+    }
+}
+
+fn controlled_state_path(prefix: &str, id: AgentSessionId) -> std::io::Result<PathBuf> {
+    let temp = std::env::temp_dir().canonicalize()?;
+    if temp
+        .ancestors()
+        .any(|ancestor| ancestor.join(".git").exists())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the system temporary directory is inside a git repository",
+        ));
+    }
+    Ok(temp.join(format!("crewdeck-{prefix}-{id}")))
+}
+
+async fn create_controlled_state_dir(prefix: &str, id: AgentSessionId) -> Result<PathBuf> {
+    let path = controlled_state_path(prefix, id)?;
+    tokio::fs::create_dir(&path).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Err(error) =
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).await
+        {
+            let _ = tokio::fs::remove_dir_all(&path).await;
+            return Err(error.into());
+        }
+    }
+    Ok(path)
+}
+
+async fn remove_controlled_state_dir(prefix: &str, id: AgentSessionId) {
+    let path = match controlled_state_path(prefix, id) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(%error, "controlled agent state path was unavailable");
+            return;
+        }
+    };
+    if let Err(error) = tokio::fs::remove_dir_all(&path).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %path.display(), "controlled agent state cleanup failed");
     }
 }
 

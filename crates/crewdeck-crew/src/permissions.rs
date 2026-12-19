@@ -19,10 +19,11 @@ pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
     checkout: PathBuf,
     workspace: PathBuf,
+    diff: PathBuf,
 }
 
 impl ReviewerPermissions {
-    pub(crate) fn new(own_server: &str, checkout: &Path, workspace: &Path) -> Self {
+    pub(crate) fn new(own_server: &str, checkout: &Path, workspace: &Path, diff: &Path) -> Self {
         let report_status_rule = format!("mcp__{own_server}__report_status");
         let checkout = checkout
             .canonicalize()
@@ -30,10 +31,12 @@ impl ReviewerPermissions {
         let workspace = workspace
             .canonicalize()
             .unwrap_or_else(|_| workspace.to_path_buf());
+        let diff = diff.canonicalize().unwrap_or_else(|_| diff.to_path_buf());
         Self {
             report_status_rule,
             checkout,
             workspace,
+            diff,
         }
     }
 
@@ -75,7 +78,7 @@ impl ReviewerPermissions {
     fn locations_confined(&self, locations: &[PathBuf]) -> bool {
         locations
             .iter()
-            .all(|location| confined_path(&self.workspace, &self.checkout, location))
+            .all(|location| confined_path(&self.workspace, &self.checkout, &self.diff, location))
     }
 }
 
@@ -89,14 +92,14 @@ impl PermissionHandler for ReviewerPermissions {
     }
 }
 
-fn confined_path(workspace: &Path, checkout: &Path, path: &Path) -> bool {
+fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) -> bool {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
         workspace.join(path)
     };
     if let Ok(candidate) = candidate.canonicalize() {
-        return candidate.starts_with(checkout);
+        return candidate.starts_with(checkout) || candidate == diff;
     }
     if candidate
         .components()
@@ -107,7 +110,7 @@ fn confined_path(workspace: &Path, checkout: &Path, path: &Path) -> bool {
     let Some(candidate) = canonicalize_lenient(&candidate) else {
         return false;
     };
-    candidate.starts_with(checkout)
+    candidate.starts_with(checkout) || candidate == diff
 }
 
 fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
@@ -418,7 +421,7 @@ mod reviewer_tests {
     }
 
     fn reviewer(root: &Path) -> ReviewerPermissions {
-        ReviewerPermissions::new("crewdeck", root, root)
+        ReviewerPermissions::new("crewdeck", root, root, root)
     }
 
     fn request(kind: ToolKind, command: Option<&str>) -> PermissionRequest {
@@ -532,7 +535,7 @@ mod reviewer_tests {
         std::fs::create_dir(&checkout).expect("checkout");
         std::fs::create_dir(&workspace).expect("workspace");
         std::fs::write(checkout.join("file.rs"), "fn main() {}\n").expect("inside file");
-        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace);
+        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace, &checkout);
 
         let relative = locate(request(ToolKind::Read, None), PathBuf::from("file.rs"));
         assert_eq!(
@@ -543,6 +546,37 @@ mod reviewer_tests {
         assert_eq!(
             permissions.decide(absolute).await,
             PermissionDecision::AllowOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn the_review_diff_file_is_readable_outside_the_checkout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let checkout = temp.path().join("checkout");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&checkout).expect("checkout");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let diff = temp.path().join("review.diff");
+        std::fs::write(&diff, "diff\n").expect("diff");
+        let outside = temp.path().join("outside.txt");
+        std::fs::write(&outside, "outside\n").expect("outside");
+        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace, &diff);
+
+        let read_diff = locate(
+            request(ToolKind::Read, None),
+            diff.canonicalize().expect("diff"),
+        );
+        assert_eq!(
+            permissions.decide(read_diff).await,
+            PermissionDecision::AllowOnce
+        );
+        let read_outside = locate(
+            request(ToolKind::Read, None),
+            outside.canonicalize().expect("outside"),
+        );
+        assert_eq!(
+            permissions.decide(read_outside).await,
+            PermissionDecision::RejectOnce
         );
     }
 
