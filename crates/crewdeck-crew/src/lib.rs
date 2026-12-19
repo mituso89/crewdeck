@@ -156,19 +156,32 @@ where
                 state: task.state,
             });
         }
-        if let Some(existing) = self.open_session_for_task(task_id).await? {
+        let sessions = self.sessions_for_task(task_id).await?;
+        if let Some(existing) = sessions
+            .iter()
+            .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+        {
             return Err(Error::TaskHasOpenSession {
                 task_id,
                 session_id: existing.id,
             });
         }
+        let session_was_started = !sessions.is_empty();
         let git = Git::new(
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
-            Err(crewdeck_git::Error::NotFound(_)) => {
+            Err(source) => {
+                if session_was_started
+                    || !matches!(
+                        source,
+                        crewdeck_git::Error::NotFound(_) | crewdeck_git::Error::NotOwned { .. }
+                    )
+                {
+                    return Err(Error::Worktree { task_id, source });
+                }
                 match git.create_worktree(task_id, request.base).await {
                     Ok(worktree) => worktree,
                     Err(crewdeck_git::Error::AlreadyExists(_)) => git
@@ -178,7 +191,6 @@ where
                     Err(source) => return Err(Error::Worktree { task_id, source }),
                 }
             }
-            Err(source) => return Err(Error::Worktree { task_id, source }),
         };
         let worktree_path = canonical_worktree_path(&worktree.path);
         let session_id = AgentSessionId::new();
@@ -847,16 +859,12 @@ where
         Ok(())
     }
 
-    async fn open_session_for_task(
+    async fn sessions_for_task(
         &self,
         task_id: TaskId,
-    ) -> Result<Option<crewdeck_types::AgentSession>> {
+    ) -> Result<Vec<crewdeck_types::AgentSession>> {
         let store = Arc::clone(&self.inner.store);
-        let sessions =
-            tokio::task::spawn_blocking(move || store.reader()?.sessions(task_id)).await??;
-        Ok(sessions
-            .into_iter()
-            .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead)))
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.sessions(task_id)).await??)
     }
 
     async fn session_row(

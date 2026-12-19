@@ -32,6 +32,10 @@ pub enum Error {
     KeptWorkExists { task_id: TaskId, reference: String },
     #[error("worktree for task {0} was not found")]
     NotFound(TaskId),
+    #[error(
+        "an earlier worktree creation for task {task_id} stopped partway and cannot be cleaned up safely; everything was left untouched: {reason}"
+    )]
+    PartialCreateUnsafe { task_id: TaskId, reason: String },
     #[error("worktree for task {task_id} is not recognized as crewdeck-owned: {reason}")]
     NotOwned { task_id: TaskId, reason: String },
     #[error("worktree for task {task_id} has uncommitted changes")]

@@ -89,6 +89,13 @@ impl Git {
         self.validate_base(&base).await?;
         let path = self.worktree_path(task_id);
         let branch = Self::branch_name(task_id);
+        let base_commit = self.rev_parse(&self.repo, &Self::base_ref(&base)).await?;
+        if self.open_worktree(task_id).await.is_ok() {
+            return Err(Error::AlreadyExists(task_id));
+        }
+        if let Some(record) = self.creation_record(task_id).await? {
+            self.recover_partial_create(task_id, &record).await?;
+        }
         if path.exists()
             || self.branch_exists(&branch).await?
             || self.marker_exists(task_id).await?
@@ -103,10 +110,23 @@ impl Git {
             });
         }
         std::fs::create_dir_all(&self.worktrees)?;
-        if let Err(err) = self.add_worktree(task_id, &path, &branch, &base).await {
+        self.write_creation_record(
+            task_id,
+            &WorktreeCreationRecord {
+                path: comparable_path(&path).to_string_lossy().into_owned(),
+                branch: branch.clone(),
+                base_commit: base_commit.clone(),
+            },
+        )
+        .await?;
+        if let Err(err) = self
+            .add_worktree(task_id, &path, &branch, &base, &base_commit)
+            .await
+        {
             self.cleanup_failed_create(&path, &branch, task_id).await;
             return Err(err);
         }
+        self.clear_creation_record(task_id).await?;
         Ok(TaskWorktree {
             task_id,
             path,
@@ -145,6 +165,7 @@ impl Git {
             base,
         };
         self.verify(&worktree).await?;
+        self.clear_creation_record(task_id).await?;
         Ok(worktree)
     }
 
@@ -537,6 +558,7 @@ impl Git {
         if artifacts.base_recorded {
             self.remove_base_record(&worktree.branch).await?;
         }
+        self.clear_creation_record(worktree.task_id).await?;
         Ok(())
     }
 
@@ -562,12 +584,196 @@ impl Git {
         Ok(lock.lock_owned().await)
     }
 
+    async fn creation_record(&self, task_id: TaskId) -> Result<Option<WorktreeCreationRecord>> {
+        let output = process::execute(
+            &self.repo,
+            argv!["config", "--get", Self::creation_key(task_id)],
+        )
+        .await?;
+        if output.status.success() {
+            let text = stdout_line(output)?;
+            let record = serde_json::from_str(&text).map_err(|error| {
+                Error::MalformedOutput(format!(
+                    "the worktree creation record for task {task_id} is invalid: {error}"
+                ))
+            })?;
+            return Ok(Some(record));
+        }
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        Err(output.failure())
+    }
+
+    async fn write_creation_record(
+        &self,
+        task_id: TaskId,
+        record: &WorktreeCreationRecord,
+    ) -> Result<()> {
+        let encoded = serde_json::to_string(record).map_err(|error| {
+            Error::MalformedOutput(format!(
+                "the worktree creation record for task {task_id} could not be encoded: {error}"
+            ))
+        })?;
+        process::run(
+            &self.repo,
+            argv!["config", Self::creation_key(task_id), encoded],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn clear_creation_record(&self, task_id: TaskId) -> Result<()> {
+        let output = process::execute(
+            &self.repo,
+            argv!["config", "--unset", Self::creation_key(task_id)],
+        )
+        .await?;
+        if output.status.success() || output.status.code() == Some(5) {
+            return Ok(());
+        }
+        Err(output.failure())
+    }
+
+    async fn recover_partial_create(
+        &self,
+        task_id: TaskId,
+        record: &WorktreeCreationRecord,
+    ) -> Result<()> {
+        let path = self.worktree_path(task_id);
+        let branch = Self::branch_name(task_id);
+        if comparable_path(Path::new(&record.path)) != comparable_path(&path)
+            || record.branch != branch
+        {
+            return Err(Error::PartialCreateUnsafe {
+                task_id,
+                reason: "the recorded path or branch does not match this task".to_owned(),
+            });
+        }
+        ensure_worktree_path_is_not_symlink(task_id, &path)?;
+        let branch_exists = self.branch_exists(&branch).await?;
+        if branch_exists {
+            let head = self
+                .rev_parse(&self.repo, &Self::branch_ref(&branch))
+                .await?;
+            if head != record.base_commit {
+                return Err(Error::PartialCreateUnsafe {
+                    task_id,
+                    reason: "the task branch has commits beyond the recorded base".to_owned(),
+                });
+            }
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                let empty = std::fs::read_dir(&path)?.next().is_none();
+                if empty {
+                    std::fs::remove_dir(&path)?;
+                } else {
+                    if !self
+                        .untouched_checkout(&path, &branch, &record.base_commit)
+                        .await
+                    {
+                        return Err(Error::PartialCreateUnsafe {
+                            task_id,
+                            reason: "the worktree has changes beyond the recorded checkout"
+                                .to_owned(),
+                        });
+                    }
+                    let removed =
+                        process::execute(&self.repo, argv!["worktree", "remove", path.clone()])
+                            .await?;
+                    if !removed.status.success() {
+                        return Err(Error::PartialCreateUnsafe {
+                            task_id,
+                            reason: format!(
+                                "git could not remove the partial worktree: {}",
+                                removed.stderr.trim()
+                            ),
+                        });
+                    }
+                }
+            }
+            Ok(_) => {
+                return Err(Error::PartialCreateUnsafe {
+                    task_id,
+                    reason: "the worktree path is not a directory".to_owned(),
+                });
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if branch_exists {
+            process::run(
+                &self.repo,
+                argv![
+                    "update-ref",
+                    "-d",
+                    Self::branch_ref(&branch),
+                    record.base_commit.clone(),
+                ],
+            )
+            .await?;
+        }
+        if self.marker_exists(task_id).await? {
+            process::run(
+                &self.repo,
+                argv!["symbolic-ref", "-d", Self::marker_ref(task_id)],
+            )
+            .await?;
+        }
+        if self.configured_base_if_present(&branch).await?.is_some() {
+            self.remove_base_record(&branch).await?;
+        }
+        self.clear_creation_record(task_id).await?;
+        Ok(())
+    }
+
+    async fn untouched_checkout(&self, path: &Path, branch: &str, base_commit: &str) -> bool {
+        let Ok(checked_out) =
+            process::execute(path, argv!["symbolic-ref", "-q", "--short", "HEAD"]).await
+        else {
+            return false;
+        };
+        if !checked_out.status.success() {
+            return false;
+        }
+        match stdout_line(checked_out) {
+            Ok(checked_out) if checked_out == branch => {}
+            _ => return false,
+        }
+        let Ok(head) = process::execute(path, argv!["rev-parse", "HEAD"]).await else {
+            return false;
+        };
+        if !head.status.success() {
+            return false;
+        }
+        match stdout_line(head) {
+            Ok(head) if head == base_commit => {}
+            _ => return false,
+        }
+        let Ok(dirty_files) = self.dirty_files(path).await else {
+            return false;
+        };
+        if !dirty_files.is_empty() {
+            return false;
+        }
+        match self.has_ignored_files(path).await {
+            Ok(ignored) => !ignored,
+            Err(_) => false,
+        }
+    }
+
     async fn add_worktree(
         &self,
         task_id: TaskId,
         path: &Path,
         branch: &str,
         base: &str,
+        base_commit: &str,
     ) -> Result<()> {
         process::run(
             &self.repo,
@@ -577,10 +783,11 @@ impl Git {
                 "-b",
                 branch.to_owned(),
                 path.to_path_buf(),
-                Self::base_ref(base),
+                base_commit.to_owned(),
             ],
         )
         .await?;
+        crewdeck_types::crash_point("git.worktree.before-marker");
         process::run(
             &self.repo,
             argv![
@@ -1259,6 +1466,17 @@ impl Git {
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
+
+    fn creation_key(task_id: TaskId) -> String {
+        format!("crewdeck.task-{task_id}.creating")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct WorktreeCreationRecord {
+    path: String,
+    branch: String,
+    base_commit: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1390,6 +1608,28 @@ fn collect_module_repositories(path: &Path, repositories: &mut Vec<PathBuf>) -> 
         }
     }
     Ok(())
+}
+
+fn comparable_path(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            let mut comparable = canonical;
+            for component in missing.iter().rev() {
+                comparable.push(component);
+            }
+            return comparable;
+        }
+        let Some(parent) = current.parent() else {
+            return path.to_path_buf();
+        };
+        let Some(name) = current.file_name() else {
+            return path.to_path_buf();
+        };
+        missing.push(name.to_os_string());
+        current = parent;
+    }
 }
 
 fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {

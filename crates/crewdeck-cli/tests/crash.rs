@@ -12,8 +12,8 @@ use crewdeck_store::Reader;
 use crewdeck_types::{SessionState, TaskEventKind};
 use serde_json::{Value, json};
 use support::{
-    git_output, immediate_turn, init_repo, read_log_lines, received_prompts, run_cli, start_core,
-    wait_for,
+    git_output, immediate_turn, init_repo, read_log_lines, received_prompts, run_cli, run_git,
+    start_core, wait_for,
 };
 
 fn script_json(session_id: &str, turns: &Value) -> Value {
@@ -481,6 +481,142 @@ fn crash_mid_spawn_before_record_recovers_exactly_once() {
 }
 
 #[test]
+fn a_crash_mid_worktree_creation_recreates_the_clean_partial_worktree() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("git.worktree.before-marker", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let partial = fixture.data.join("worktrees").join(&id);
+    assert!(partial.is_dir(), "the crash left a partial worktree");
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
+    );
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["purpose"], "merge", "{card:?}");
+
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let partial = std::fs::canonicalize(partial).expect("canonical worktree path");
+    assert_eq!(
+        sessions[0].worktree_path.as_deref(),
+        Some(partial.to_string_lossy().as_ref())
+    );
+    let worktrees = std::fs::read_dir(fixture.data.join("worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 1, "exactly one worktree");
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let prompts = received_prompts(&crew_lines);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the opening prompt exactly once: {prompts:?}"
+    );
+    drop(store_reader);
+    drop(core);
+}
+
+#[test]
+fn a_crash_mid_worktree_creation_leaves_changed_work_and_tells_the_first_mate() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("git.worktree.before-marker", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let partial = fixture.data.join("worktrees").join(&id);
+    assert!(partial.is_dir(), "the crash left a partial worktree");
+    std::fs::write(partial.join("keep-me.txt"), "not crewdeck work\n").expect("write kept file");
+    run_git(&partial, &["add", "keep-me.txt"]);
+    run_git(
+        &partial,
+        &[
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "Keep this work",
+        ],
+    );
+    let kept_head = git_output(&partial, &["rev-parse", "HEAD"]);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+            post_restart_mcp_results(&lines, "spawn_crewmate").len() == 1
+        },
+        "the retried spawn tool result",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let spawns = post_restart_mcp_results(&lines, "spawn_crewmate");
+    let result = serde_json::to_string(&spawns[0]["result"]).expect("spawn result json");
+    assert!(
+        result.contains("stopped partway"),
+        "the first mate is told why creation stopped: {result}"
+    );
+    assert!(
+        result.contains("commits beyond the recorded base"),
+        "the first mate is told why cleanup was refused: {result}"
+    );
+    assert!(
+        result.contains("everything was left untouched"),
+        "the first mate is told the artifact was preserved: {result}"
+    );
+
+    assert_eq!(git_output(&partial, &["rev-parse", "HEAD"]), kept_head);
+    assert_eq!(
+        std::fs::read_to_string(partial.join("keep-me.txt")).expect("kept file"),
+        "not crewdeck work\n"
+    );
+    let store_reader = reader(&fixture.data);
+    assert!(
+        store_reader
+            .sessions(id.parse().expect("task id"))
+            .expect("sessions")
+            .is_empty(),
+        "no crewmate session was created"
+    );
+    let worktrees = std::fs::read_dir(fixture.data.join("worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 1, "the partial worktree is the only worktree");
+    drop(store_reader);
+    drop(core);
+}
+
+#[test]
 fn a_first_mate_crash_before_ack_redelivers_with_the_completed_steer_listed() {
     let fixture = CrashFixture::new();
     let steer_turn = json!({
@@ -648,7 +784,8 @@ fn a_first_mate_crash_before_interrupt_confirmation_reports_it_as_uncertain() {
         prompts[0]
     );
     assert!(
-        prompts[0].contains("complete the requested interrupt or recovery only if it did not happen"),
+        prompts[0]
+            .contains("complete the requested interrupt or recovery only if it did not happen"),
         "the uncertain interrupt must be completed when it did not happen: {}",
         prompts[0]
     );
@@ -1161,6 +1298,18 @@ fn crash_mid_inbox_delivery_redelivers_once_in_order() {
 
 fn received_prompts_after_restart(lines: &[Value]) -> usize {
     post_restart_prompts(lines).len()
+}
+
+fn post_restart_mcp_results(lines: &[Value], tool: &str) -> Vec<Value> {
+    let restart = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted agent");
+    lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "mcpResult" && line["tool"] == tool)
+        .cloned()
+        .collect()
 }
 
 fn post_restart_prompts(lines: &[Value]) -> Vec<String> {

@@ -546,17 +546,15 @@ mod tests {
         ];
         let rendered = render_message(&context);
         assert!(
-            rendered.contains("complete the requested interrupt or recovery only if it did not happen"),
+            rendered
+                .contains("complete the requested interrupt or recovery only if it did not happen"),
             "{rendered}"
         );
         assert!(
             !rendered.contains("Do not repeat these actions."),
             "{rendered}"
         );
-        assert!(
-            rendered.contains("interrupt requested"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("interrupt requested"), "{rendered}");
         assert!(rendered.contains("may have happened"), "{rendered}");
     }
 

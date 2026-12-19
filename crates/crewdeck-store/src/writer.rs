@@ -1190,7 +1190,7 @@ impl Writer {
                 }
                 let tasks = unhandled_failure_tasks_in_tx(tx, &message, &reason, now)?;
                 let cards =
-                    insert_failure_notes_in_tx(tx, &tasks, card_title, card_body_html, now)?;
+                    insert_failure_notes_in_tx(tx, &tasks, &card_title, &card_body_html, now)?;
                 acknowledge_inbox_message_in_tx(tx, message_id, now)?;
                 Ok(cards)
             },
@@ -1221,7 +1221,7 @@ impl Writer {
                 }
                 let tasks = with_mate_action_tasks_in_tx(tx, &message, tasks)?;
                 let cards =
-                    insert_failure_notes_in_tx(tx, &tasks, card_title, card_body_html, now)?;
+                    insert_failure_notes_in_tx(tx, &tasks, &card_title, &card_body_html, now)?;
                 acknowledge_inbox_message_in_tx(tx, message_id, now)?;
                 Ok(cards)
             },
@@ -2169,8 +2169,8 @@ fn unhandled_failure_tasks_in_tx(
 fn insert_failure_notes_in_tx(
     tx: &Transaction<'_>,
     tasks: &[TaskId],
-    title: String,
-    body_html: String,
+    title: &str,
+    body_html: &str,
     now: i64,
 ) -> Result<Vec<Card>> {
     let mut cards = Vec::with_capacity(tasks.len());
@@ -2180,8 +2180,8 @@ fn insert_failure_notes_in_tx(
             CardDraft {
                 id: CardId::new(),
                 task_id: *task_id,
-                title: title.clone(),
-                body_html: body_html.clone(),
+                title: title.to_owned(),
+                body_html: body_html.to_owned(),
                 shape: CardShape::Note,
                 kind: "note",
                 options: None,
