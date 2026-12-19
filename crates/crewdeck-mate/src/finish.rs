@@ -177,9 +177,7 @@ where
         let current = open
             .iter()
             .rev()
-            .find(|(_, record)| {
-                record.head == inspection.head && record.base == inspection.base
-            })
+            .find(|(_, record)| record.head == inspection.head && record.base == inspection.base)
             .map(|(card, _)| card.id);
         let mut waiting_card = None;
         for (card, record) in open {
