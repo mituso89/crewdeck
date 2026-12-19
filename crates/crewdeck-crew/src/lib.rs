@@ -11,7 +11,7 @@ use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, CheckRequest, Credentials, McpServerSpec,
     ModelOption, StartRequest,
 };
-use crewdeck_git::Git;
+use crewdeck_git::{Git, ReviewDiffGuard};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{FirstMateAction, NewAgentSession, Store};
@@ -56,12 +56,13 @@ pub struct SpawnRequest {
 
 pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
     pub request: ReviewRequest,
     pub prompt: String,
+    pub diff_guard: ReviewDiffGuard,
 }
 
 #[derive(Debug)]
@@ -397,6 +398,7 @@ where
             task_id,
             mut request,
             prompt,
+            diff_guard,
         } = spawn;
         let clock = self.inner.store.clock();
         if cancellation.is_cancelled() {
@@ -606,6 +608,7 @@ where
             return Err(error);
         }
         self.start_review_timeout(session_id, timeout_session, review_deadline);
+        diff_guard.disarm();
         Ok(row)
     }
 

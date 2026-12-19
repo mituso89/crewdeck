@@ -197,6 +197,10 @@ impl Git {
         Ok(self.reviews_dir().join(format!("{name}.diff")))
     }
 
+    pub fn review_diff_guard(&self, name: &str) -> Result<ReviewDiffGuard> {
+        Ok(ReviewDiffGuard::new(self.review_diff_path(name)?))
+    }
+
     pub async fn remove_review_checkout(&self, path: &Path) -> Result<()> {
         let reviews = self.reviews_dir();
         let Some(name) = path.file_name() else {
@@ -1753,6 +1757,30 @@ pub struct Inspection {
     pub ahead_of_base: usize,
     pub landed: bool,
     pub can_fast_forward: bool,
+}
+
+#[derive(Debug)]
+pub struct ReviewDiffGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl ReviewDiffGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ReviewDiffGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

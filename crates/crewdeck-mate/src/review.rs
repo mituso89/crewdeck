@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use crewdeck_acp::{AgentRuntime, ModelOption};
 use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
-use crewdeck_git::Git;
+use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::MateToolError;
 use crewdeck_types::{
     AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
@@ -140,15 +141,15 @@ where
                 reviewer_model,
             };
             let reviewer_session_id = AgentSessionId::new();
-            let material = git
-                .review_material(
-                    &worktree.path,
-                    &inspection.base_head,
-                    &head,
-                    &reviewer_session_id.to_string(),
-                )
-                .await
-                .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+            let (material, diff_guard) = owned_review_material(
+                &git,
+                &worktree.path,
+                &inspection.base_head,
+                &head,
+                &reviewer_session_id.to_string(),
+            )
+            .await
+            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
             let session = match self
                 .crew
                 .spawn_reviewer(ReviewSpawn {
@@ -156,18 +157,12 @@ where
                     task_id: task.id,
                     prompt: reviewer_brief(task, &request, &material),
                     request: request.clone(),
+                    diff_guard,
                 })
                 .await
             {
                 Ok(session) => session,
                 Err(error) => {
-                    let checkout = git
-                        .worktrees()
-                        .join("reviews")
-                        .join(reviewer_session_id.to_string());
-                    if let Err(cleanup_error) = git.remove_review_checkout(&checkout).await {
-                        tracing::warn!(%cleanup_error, checkout = %checkout.display(), "review material cleanup after spawn failure failed");
-                    }
                     if automatic && matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
                         continue;
                     }
@@ -188,6 +183,18 @@ where
         }
         Err(MateToolError::Refused(NO_DIFFERENT_MODEL_ERROR.to_owned()))
     }
+}
+
+async fn owned_review_material(
+    git: &Git,
+    dir: &Path,
+    base: &str,
+    head: &str,
+    name: &str,
+) -> Result<(ReviewMaterial, ReviewDiffGuard), crewdeck_git::Error> {
+    let guard = git.review_diff_guard(name)?;
+    let material = git.review_material(dir, base, head, name).await?;
+    Ok((material, guard))
 }
 
 const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care";
@@ -226,9 +233,13 @@ fn routing_entry(model: &ModelOption) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::path::Path;
+    use std::task::Context;
+
     use crewdeck_acp::ModelOption;
 
-    use super::reviewer_model_candidates;
+    use super::{owned_review_material, reviewer_model_candidates};
 
     fn model(id: &str, name: &str, description: Option<&str>) -> ModelOption {
         ModelOption {
@@ -321,5 +332,70 @@ mod tests {
             error.contains("review could not run: no different model available"),
             "{error}"
         );
+    }
+
+    fn run_git(repo: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn git_output(repo: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("git output utf8")
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn cancelling_review_material_collection_removes_the_diff_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo dir");
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "crewdeck test"]);
+        run_git(&repo, &["config", "user.email", "crewdeck@example.test"]);
+        std::fs::write(repo.join("change.txt"), "before\n").expect("write base");
+        run_git(&repo, &["add", "change.txt"]);
+        run_git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git_output(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("change.txt"), "after\n").expect("write change");
+        run_git(&repo, &["add", "change.txt"]);
+        run_git(&repo, &["commit", "-q", "-m", "change"]);
+        let head = git_output(&repo, &["rev-parse", "HEAD"]);
+        let git = crewdeck_git::Git::new(&repo, temp.path().join("worktrees"));
+        let diff_path = git.review_diff_path("cancelled-review").expect("diff path");
+        let mut collection = Box::pin(owned_review_material(
+            &git,
+            &repo,
+            &base,
+            &head,
+            "cancelled-review",
+        ));
+        let waker = std::task::Waker::noop();
+        let mut context = Context::from_waker(waker);
+
+        assert!(collection.as_mut().poll(&mut context).is_pending());
+        assert!(diff_path.is_file());
+        drop(collection);
+
+        assert!(!diff_path.exists());
     }
 }

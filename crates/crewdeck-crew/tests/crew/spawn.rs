@@ -650,6 +650,13 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
     let reviews = fixture.dir.path().join("worktrees").join("reviews");
     std::fs::create_dir_all(&reviews).expect("reviews dir");
     std::fs::write(reviews.join(format!("{session_id}.diff")), "diff\n").expect("review diff");
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    let diff_guard = git
+        .review_diff_guard(&session_id.to_string())
+        .expect("review diff guard");
     ReviewSpawn {
         session_id,
         task_id: fixture.task.id,
@@ -660,6 +667,7 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
             reviewer_model: "opus".to_owned(),
         },
         prompt: "review this".to_owned(),
+        diff_guard,
     }
 }
 
