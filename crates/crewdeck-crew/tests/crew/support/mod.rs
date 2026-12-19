@@ -400,6 +400,7 @@ fn kill_process(pid: u64) {
 fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).expect("repo dir");
     run_git(repo, &["init", "-b", "main"]);
+    run_git(repo, &["config", "core.autocrlf", "false"]);
     run_git(repo, &["config", "user.email", "crewdeck@example.test"]);
     run_git(repo, &["config", "user.name", "crewdeck"]);
     std::fs::write(repo.join("README.md"), "demo\n").expect("write readme");
