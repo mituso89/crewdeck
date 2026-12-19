@@ -49,6 +49,36 @@ enum RefusalAftermath {
     WorktreeAlreadyRemoved,
 }
 
+enum PrepareFailure {
+    Internal(String),
+    Refused {
+        reason: String,
+        actual_head: Option<String>,
+    },
+}
+
+fn prepare_git_failure(error: &crewdeck_git::Error) -> PrepareFailure {
+    if is_internal_git_error(error) {
+        PrepareFailure::Internal(error_chain(error))
+    } else {
+        PrepareFailure::Refused {
+            reason: error_chain(error),
+            actual_head: moved_actual_head(error).map(str::to_owned),
+        }
+    }
+}
+
+fn is_internal_git_error(error: &crewdeck_git::Error) -> bool {
+    matches!(
+        error,
+        crewdeck_git::Error::Process { .. }
+            | crewdeck_git::Error::Io(_)
+            | crewdeck_git::Error::MalformedOutput(_)
+            | crewdeck_git::Error::LandVerificationFailed { .. }
+            | crewdeck_git::Error::CleanupIncomplete { .. }
+    )
+}
+
 struct Refusal<'a> {
     state: &'a LocalState,
     card: &'a Card,
@@ -147,17 +177,21 @@ where
         let current = open
             .iter()
             .rev()
-            .find(|(_, record)| record.head == inspection.head)
+            .find(|(_, record)| {
+                record.head == inspection.head && record.base == inspection.base
+            })
             .map(|(card, _)| card.id);
         let mut waiting_card = None;
         for (card, record) in open {
             if Some(card.id) == current {
                 waiting_card = Some(Box::new(card));
             } else {
-                let reason = if record.head == inspection.head {
-                    "a newer local merge card replaced this one"
-                } else {
+                let reason = if record.head != inspection.head {
                     "the task branch moved after this card was posted"
+                } else if record.base != inspection.base {
+                    "the target branch changed after this card was posted"
+                } else {
+                    "a newer local merge card replaced this one"
                 };
                 self.store
                     .writer()
@@ -334,7 +368,13 @@ where
                     .await;
                 let (worktree, inspection) = match prepared {
                     Ok(prepared) => prepared,
-                    Err((reason, actual_head)) => {
+                    Err(PrepareFailure::Internal(reason)) => {
+                        return Err(MateToolError::Internal(reason));
+                    }
+                    Err(PrepareFailure::Refused {
+                        reason,
+                        actual_head,
+                    }) => {
                         return self
                             .refuse(Refusal {
                                 state: &state,
@@ -350,7 +390,7 @@ where
                 };
                 if let Err(error) = git.land_at(&worktree, &record.head).await {
                     let reason = error_chain(&error);
-                    if matches!(error, crewdeck_git::Error::LandVerificationFailed { .. }) {
+                    if is_internal_git_error(&error) {
                         return Err(MateToolError::Internal(reason));
                     }
                     let actual_head = moved_actual_head(&error)
@@ -410,6 +450,9 @@ where
             let git = self.git(&state.project);
             if let Err(error) = git.validate_discard(state.task.id, &record.head).await {
                 let reason = error_chain(&error);
+                if is_internal_git_error(&error) {
+                    return Err(MateToolError::Internal(reason));
+                }
                 let actual_head = moved_actual_head(&error).map(str::to_owned);
                 return self
                     .refuse(Refusal {
@@ -425,7 +468,10 @@ where
             }
             if let Err(error) = self.close_crew(&state.sessions).await {
                 let reason = match error {
-                    MateToolError::Refused(reason) | MateToolError::Internal(reason) => reason,
+                    MateToolError::Internal(reason) => {
+                        return Err(MateToolError::Internal(reason));
+                    }
+                    MateToolError::Refused(reason) => reason,
                 };
                 return self
                     .refuse(Refusal {
@@ -446,7 +492,7 @@ where
                 Ok(report) => report,
                 Err(error) => {
                     let reason = error_chain(&error);
-                    if matches!(error, crewdeck_git::Error::CleanupIncomplete { .. }) {
+                    if is_internal_git_error(&error) {
                         return Err(MateToolError::Internal(reason));
                     }
                     let actual_head = moved_actual_head(&error).map(str::to_owned);
@@ -485,30 +531,38 @@ where
         git: &Git,
         task_id: TaskId,
         record: &LocalMergeCard,
-    ) -> Result<(crewdeck_git::TaskWorktree, crewdeck_git::Inspection), (String, Option<String>)>
-    {
-        let worktree = match git.open_worktree(task_id).await {
-            Ok(worktree) => worktree,
-            Err(error) => return Err((error_chain(&error), None)),
-        };
-        let inspection = match git.inspect(&worktree).await {
-            Ok(inspection) => inspection,
-            Err(error) => return Err((error_chain(&error), None)),
-        };
+    ) -> Result<(crewdeck_git::TaskWorktree, crewdeck_git::Inspection), PrepareFailure> {
+        let worktree = git
+            .open_worktree(task_id)
+            .await
+            .map_err(|error| prepare_git_failure(&error))?;
+        let inspection = git
+            .inspect(&worktree)
+            .await
+            .map_err(|error| prepare_git_failure(&error))?;
         if inspection.head != record.head {
-            return Err((
-                "the task branch moved after this card was posted; ask the first mate to review the new head before landing or discarding it".to_owned(),
-                Some(inspection.head),
-            ));
+            return Err(PrepareFailure::Refused {
+                reason: "the task branch moved after this card was posted; ask the first mate to review the new head before landing or discarding it".to_owned(),
+                actual_head: Some(inspection.head),
+            });
+        }
+        if inspection.base != record.base {
+            return Err(PrepareFailure::Refused {
+                reason: format!(
+                    "the target branch changed from `{}` to `{}` after this card was posted; ask the first mate to review the new target before landing",
+                    record.base, inspection.base
+                ),
+                actual_head: Some(inspection.head),
+            });
         }
         if !inspection.dirty_files.is_empty() {
-            return Err((
-                format!(
+            return Err(PrepareFailure::Refused {
+                reason: format!(
                     "the task worktree has uncommitted changes: {}",
                     dirty_file_list(&inspection.dirty_files)
                 ),
-                Some(inspection.head),
-            ));
+                actual_head: Some(inspection.head),
+            });
         }
         Ok((worktree, inspection))
     }
@@ -919,13 +973,9 @@ pub(crate) fn dirty_file_list(files: &[DirtyFile]) -> String {
 }
 
 fn map_git_error(error: &crewdeck_git::Error) -> MateToolError {
-    match error {
-        crewdeck_git::Error::Process { .. }
-        | crewdeck_git::Error::Io(_)
-        | crewdeck_git::Error::LandVerificationFailed { .. }
-        | crewdeck_git::Error::CleanupIncomplete { .. } => {
-            MateToolError::Internal(error_chain(error))
-        }
-        _ => MateToolError::Refused(error_chain(error)),
+    if is_internal_git_error(error) {
+        MateToolError::Internal(error_chain(error))
+    } else {
+        MateToolError::Refused(error_chain(error))
     }
 }

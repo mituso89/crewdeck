@@ -195,6 +195,9 @@ fn describe_action(action: &TurnAction) -> String {
         ActionKind::RecoveredCrewmate => format!("recovered the crewmate on task {task}"),
         ActionKind::PostedCard { title } => format!("posted the card \"{title}\" on task {task}"),
         ActionKind::SettledTask { state } => format!("settled task {task} as {state}"),
+        ActionKind::WaitingOnLocalMerge => format!(
+            "posted the local merge card on task {task}; the task is waiting for the user's answer and is not settled yet"
+        ),
     }
 }
 

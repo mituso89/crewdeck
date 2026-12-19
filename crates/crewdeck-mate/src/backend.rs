@@ -40,6 +40,7 @@ pub(crate) enum ActionKind {
     RecoveredCrewmate,
     PostedCard { title: String },
     SettledTask { state: TaskState },
+    WaitingOnLocalMerge,
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -136,9 +137,15 @@ where
             MateCall::CreateTask { .. } | MateCall::ReadState { .. } => None,
         };
         let result = self.run(call).await;
-        if result.is_ok()
+        if let Ok(value) = &result
             && let Some((task_id, kind)) = action
         {
+            let kind = match kind {
+                ActionKind::SettledTask { .. } if value.get("waitingFor").is_some() => {
+                    ActionKind::WaitingOnLocalMerge
+                }
+                kind => kind,
+            };
             self.record(TurnAction { task_id, kind });
         }
         result
