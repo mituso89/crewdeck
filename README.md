@@ -32,7 +32,7 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 
 The headless CLI is documented in [docs/cli.md](docs/cli.md).
 It runs the same Devin first mate and Devin crewmates as the app, without a window.
-The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time: whichever starts second exits with `crewdeck is already running on this data folder`.
+The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time: a second `crewdeck-cli run` exits with `crewdeck is already running on this data folder`, while a second app stays open with a notice and a Retry button.
 
 ## Build and test
 
