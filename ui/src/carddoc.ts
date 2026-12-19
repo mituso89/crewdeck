@@ -21,7 +21,7 @@ html { scrollbar-width: thin; scrollbar-color: rgba(150,180,255,.26) transparent
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(150,180,255,.26); border-radius: 3px; }
-body { font-family: "IBM Plex Sans", sans-serif; font-size: 14px; line-height: 1.55; color: #98a4bd; }
+body { box-sizing: border-box; padding-bottom: 40px; font-family: "IBM Plex Sans", sans-serif; font-size: 14px; line-height: 1.45; color: #98a4bd; }
 p { margin: 0; overflow-wrap: anywhere; }
 p + p { margin-top: 8px; }
 dl { margin: 0; }
