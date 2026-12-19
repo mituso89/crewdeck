@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
@@ -10,8 +9,7 @@ use crewdeck_git::Git;
 use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskEventKind, TaskId,
-    TaskState,
+    AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -361,13 +359,8 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, MateToolError> {
-        let (task, sessions, open_decisions, events) = read_store(&self.store, move |reader| {
-            Ok((
-                require_task(reader, task_id)?,
-                reader.sessions(task_id)?,
-                reader.open_decisions(task_id)?,
-                reader.events(task_id)?,
-            ))
+        let (task, sessions) = read_store(&self.store, move |reader| {
+            Ok((require_task(reader, task_id)?, reader.sessions(task_id)?))
         })
         .await?;
         let to = TaskState::from(outcome);
@@ -380,21 +373,6 @@ where
         let through_running = task.state == TaskState::Waiting
             && !task.state.can_transition_to(to)
             && TaskState::Running.can_transition_to(to);
-        let local_merge_cards = events
-            .iter()
-            .filter_map(|event| match &event.kind {
-                TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(*card_id),
-                _ => None,
-            })
-            .collect::<HashSet<_>>();
-        let has_unmanaged_decision = open_decisions
-            .iter()
-            .any(|card| !local_merge_cards.contains(&card.id));
-        if through_running && has_unmanaged_decision {
-            return Err(MateToolError::Refused(format!(
-                "task {task_id} is waiting on an open decision card; wait for the answer or cancel the task"
-            )));
-        }
         if !is_finished(task.state) && !through_running && !task.state.can_transition_to(to) {
             return Err(MateToolError::Refused(format!(
                 "task {task_id} is {} and cannot become {to}; cancel it instead",

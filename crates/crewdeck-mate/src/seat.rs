@@ -324,6 +324,9 @@ fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
             format!("Posted \"{}\" for you.", reply_title(title))
         }
         ActionKind::SettledTask { .. } => "Settled the task.".to_owned(),
+        ActionKind::WaitingOnLocalMerge => {
+            "Posted the merge question; the task is waiting for your answer.".to_owned()
+        }
     })
 }
 
