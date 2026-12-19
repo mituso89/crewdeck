@@ -29,15 +29,18 @@ async fn crew_recipient(store: &Store) -> InboxRecipient {
         .await
         .unwrap();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "swe".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "swe".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     InboxRecipient::CrewSession {

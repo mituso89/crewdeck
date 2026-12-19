@@ -16,8 +16,7 @@ const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose";
 const SESSION_COLUMNS: &str =
     "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms";
-const INBOX_COLUMNS: &str =
-    "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms";
+const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
 fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
@@ -166,6 +165,7 @@ fn inbox_message_row(row: &Row<'_>) -> rusqlite::Result<InboxMessage> {
         body: json(row, 4)?,
         created_at_ms: row.get(5)?,
         acknowledged_at_ms: row.get(6)?,
+        delivery_attempts: row.get(7)?,
     })
 }
 
@@ -424,7 +424,18 @@ pub fn insert_inbox_message(
         body,
         created_at_ms,
         acknowledged_at_ms: None,
+        delivery_attempts: 0,
     })
+}
+
+pub fn first_mate_session(conn: &Connection) -> Result<Option<(AgentKind, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT agent, acp_session_id FROM first_mate_session WHERE id = 1",
+            [],
+            |row| Ok((parse::<AgentKind>(row, 0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?)
 }
 
 pub fn due_timers(conn: &Connection, now_ms: i64) -> Result<Vec<Timer>> {

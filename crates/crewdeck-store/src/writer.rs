@@ -1029,11 +1029,17 @@ impl Writer {
         .await
     }
 
-    pub async fn record_session(&self, new: NewAgentSession) -> Result<AgentSession> {
+    pub async fn record_session(
+        &self,
+        new: NewAgentSession,
+        opening_prompt: String,
+    ) -> Result<AgentSession> {
+        let opening_prompt = required("opening prompt", opening_prompt)?;
         let model = required("model", new.model)?;
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
-        self.write(move |tx, now| {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(move |tx, now| {
             let task = queries::require_task(tx, new.task_id)?;
             if matches!(
                 task.state,
@@ -1099,7 +1105,75 @@ impl Writer {
                     now,
                 )?;
             }
+            queries::insert_inbox_message(
+                tx,
+                &InboxRecipient::CrewSession {
+                    session_id: session.id,
+                },
+                InboxMessageBody::UserText {
+                    text: opening_prompt,
+                },
+                now,
+            )?;
             Ok(session)
+        },
+        move |_| {
+            inbox_version.send_modify(|version| *version += 1);
+        },
+        )
+        .await
+    }
+
+    pub async fn record_session_resumed(&self, session_id: AgentSessionId) -> Result<AgentSession> {
+        self.write(move |tx, now| {
+            let session = queries::require_agent_session(tx, session_id)?;
+            if session.state != SessionState::Active {
+                return Err(Error::Invalid(format!(
+                    "session {session_id} is {}; only an active session can be recorded as resumed",
+                    session.state
+                )));
+            }
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::SessionResumed { session_id },
+            )?;
+            Ok(session)
+        })
+        .await
+    }
+
+    pub async fn start_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
+        self.write(move |tx, _now| {
+            let mut message = queries::require_inbox_message(tx, message_id)?;
+            if message.acknowledged_at_ms.is_some() {
+                return Ok(message);
+            }
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1 WHERE id = ?1",
+                [message_id.to_string()],
+            )?;
+            message.delivery_attempts = message.delivery_attempts.saturating_add(1);
+            Ok(message)
+        })
+        .await
+    }
+
+    pub async fn record_first_mate_session(
+        &self,
+        agent: AgentKind,
+        acp_session_id: String,
+    ) -> Result<()> {
+        let acp_session_id = required("ACP session id", acp_session_id)?;
+        self.write(move |tx, now| {
+            tx.execute(
+                "INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3",
+                params![agent.as_str(), acp_session_id, now],
+            )?;
+            Ok(())
         })
         .await
     }

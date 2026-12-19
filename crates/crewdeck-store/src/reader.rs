@@ -75,6 +75,10 @@ impl Reader {
         queries::open_decisions(&self.conn, task_id)
     }
 
+    pub fn open_cards(&self) -> Result<Vec<Card>> {
+        queries::open_cards(&self.conn)
+    }
+
     pub fn session(&self, id: AgentSessionId) -> Result<Option<AgentSession>> {
         queries::session(&self.conn, id)
     }
@@ -85,6 +89,10 @@ impl Reader {
 
     pub fn open_sessions(&self) -> Result<Vec<AgentSession>> {
         queries::open_sessions(&self.conn)
+    }
+
+    pub fn first_mate_session(&self) -> Result<Option<(crewdeck_types::AgentKind, String)>> {
+        queries::first_mate_session(&self.conn)
     }
 
     pub fn oldest_unacknowledged_inbox_message(

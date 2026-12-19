@@ -588,15 +588,18 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
         .await
         .unwrap();
     let permission_session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "permission-session".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "permission-session".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let (permission, _) = writer

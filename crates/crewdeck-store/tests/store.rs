@@ -129,6 +129,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "agent_settings",
             "app_settings",
             "cards",
+            "first_mate_session",
             "inbox_messages",
             "projects",
             "task_events",
@@ -492,28 +493,34 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let first = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
 
     let second = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-2".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-2".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -541,15 +548,18 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
         .await
         .unwrap();
     let after_death = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-3".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-3".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -567,15 +577,18 @@ async fn expired_decisions_leave_the_open_list_and_cannot_be_answered() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let (card, message) = writer
@@ -1058,15 +1071,18 @@ async fn agent_sessions_round_trip_for_every_agent() {
         let task = fixture.task_in(TaskState::Running).await;
         recorded.push(
             writer
-                .record_session(NewAgentSession {
-                    id: AgentSessionId::new(),
-                    task_id: task.id,
-                    agent,
-                    model: format!("{agent}-model"),
-                    mode: mode.map(str::to_owned),
-                    acp_session_id: format!("{agent}-acp-1"),
-                    worktree_path: None,
-                })
+                .record_session(
+                    NewAgentSession {
+                        id: AgentSessionId::new(),
+                        task_id: task.id,
+                        agent,
+                        model: format!("{agent}-model"),
+                        mode: mode.map(str::to_owned),
+                        acp_session_id: format!("{agent}-acp-1"),
+                        worktree_path: None,
+                    },
+                    "opening prompt".to_owned(),
+                )
                 .await
                 .unwrap(),
         );
@@ -1096,15 +1112,18 @@ async fn agent_sessions_round_trip_for_every_agent() {
 
     let duplicate_task = fixture.task_in(TaskState::Running).await;
     let duplicate = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: duplicate_task.id,
-            agent: AgentKind::Devin,
-            model: "m".to_owned(),
-            mode: None,
-            acp_session_id: "devin-acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: duplicate_task.id,
+                agent: AgentKind::Devin,
+                model: "m".to_owned(),
+                mode: None,
+                acp_session_id: "devin-acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(duplicate, Error::AlreadyExists(_)), "{duplicate}");
@@ -1163,15 +1182,18 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "old-model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "old-model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
 
@@ -1363,15 +1385,18 @@ async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() 
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let reader = fixture.store.reader().unwrap();
@@ -1398,15 +1423,18 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let error = writer
@@ -1668,20 +1696,36 @@ async fn snapshot_activity_is_capped_at_fifty_events() {
 }
 
 async fn recorded_session(fixture: &Fixture, task: &Task) -> crewdeck_types::AgentSession {
-    fixture
+    let session = fixture
         .store
         .writer()
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: Some("ask".to_owned()),
-            acp_session_id: format!("acp-{}", AgentSessionId::new()),
-            worktree_path: Some("/worktrees/task".to_owned()),
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: Some("ask".to_owned()),
+                acp_session_id: format!("acp-{}", AgentSessionId::new()),
+                worktree_path: Some("/worktrees/task".to_owned()),
+            },
+            "opening prompt".to_owned(),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let recipient = InboxRecipient::CrewSession {
+        session_id: session.id,
+    };
+    for message in reader.unacknowledged_inbox_messages(&recipient).unwrap() {
+        fixture
+            .store
+            .writer()
+            .acknowledge_inbox_message(message.id)
+            .await
+            .unwrap();
+    }
+    session
 }
 
 #[tokio::test]
@@ -3390,15 +3434,18 @@ async fn recording_a_session_for_a_finished_task_is_refused() {
     for state in [TaskState::Done, TaskState::Failed, TaskState::Cancelled] {
         let task = fixture.task_in(state).await;
         let err = writer
-            .record_session(NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id: task.id,
-                agent: AgentKind::Devin,
-                model: "model".to_owned(),
-                mode: None,
-                acp_session_id: format!("acp-{state}"),
-                worktree_path: None,
-            })
+            .record_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: "model".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("acp-{state}"),
+                    worktree_path: None,
+                },
+                "opening prompt".to_owned(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -3671,4 +3718,181 @@ async fn migration_from_version_11_backfills_card_purposes() {
             "{id}"
         );
     }
+}
+
+#[tokio::test]
+async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "do the work".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let messages = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+            session_id: session.id,
+        })
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        matches!(&messages[0].body, InboxMessageBody::UserText { text } if text == "do the work"),
+        "{:?}",
+        messages[0].body
+    );
+    assert_eq!(messages[0].delivery_attempts, 0);
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionRecorded { .. }))
+    );
+}
+
+#[tokio::test]
+async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "do the work".to_owned(),
+        )
+        .await
+        .unwrap();
+    writer.record_session_resumed(session.id).await.unwrap();
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "{events:?}"
+    );
+    writer
+        .set_session_state(session.id, SessionState::Dead, None)
+        .await
+        .unwrap();
+    let error = writer.record_session_resumed(session.id).await.unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+}
+
+#[tokio::test]
+async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer.post_user_message(project, "hello").await.unwrap();
+    let first = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(first.delivery_attempts, 1);
+    let second = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(second.delivery_attempts, 2);
+    writer.acknowledge_inbox_message(message.id).await.unwrap();
+    let after_ack = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(after_ack.delivery_attempts, 2);
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert!(stored.is_none());
+}
+
+#[tokio::test]
+async fn first_mate_session_roundtrips_and_updates() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .first_mate_session()
+            .unwrap()
+            .is_none()
+    );
+    writer
+        .record_first_mate_session(AgentKind::Devin, "acp-mate-1".to_owned())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, (AgentKind::Devin, "acp-mate-1".to_owned()));
+    writer
+        .record_first_mate_session(AgentKind::Devin, "acp-mate-2".to_owned())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, (AgentKind::Devin, "acp-mate-2".to_owned()));
+}
+
+#[tokio::test]
+async fn a_damaged_database_is_reported_at_open_and_left_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let store = Store::open(&path).unwrap();
+        let writer = store.writer();
+        let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+        for index in 0..5 {
+            writer
+                .create_task(project.id, format!("task {index}"), "brief")
+                .await
+                .unwrap();
+        }
+        store.close().await;
+    }
+    assert!(
+        !dir.path().join("crewdeck.db-wal").exists(),
+        "wal file should be checkpointed away"
+    );
+    let length = std::fs::metadata(&path).unwrap().len();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(length / 2).unwrap();
+    drop(file);
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open(&path).unwrap_err();
+    let message = match error {
+        Error::Corrupt(message) => message,
+        other => panic!("expected Error::Corrupt, got {other}"),
+    };
+    assert!(
+        message.contains(&path.display().to_string()),
+        "message should name the database path: {message}"
+    );
+    assert!(message.contains("damaged"), "{message}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "file was modified");
 }

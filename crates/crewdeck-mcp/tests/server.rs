@@ -63,15 +63,18 @@ impl Rig {
     async fn session(&self, task_id: TaskId) -> AgentSessionId {
         self.store
             .writer()
-            .record_session(NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id,
-                agent: AgentKind::Devin,
-                model: "model".to_owned(),
-                mode: None,
-                acp_session_id: format!("acp-{}", AgentSessionId::new()),
-                worktree_path: None,
-            })
+            .record_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id,
+                    agent: AgentKind::Devin,
+                    model: "model".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("acp-{}", AgentSessionId::new()),
+                    worktree_path: None,
+                },
+                "opening prompt".to_owned(),
+            )
             .await
             .expect("session")
             .id
