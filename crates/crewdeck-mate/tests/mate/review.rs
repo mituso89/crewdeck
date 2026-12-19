@@ -4,7 +4,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+    Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines, received_prompts,
 };
 
 fn create_spawn_turn(title: &str) -> Value {
@@ -832,6 +832,288 @@ async fn a_reviewer_death_is_rendered_as_a_review_failure() {
         .find(|session| session.role == SessionRole::Reviewer)
         .expect("reviewer");
     assert_eq!(reviewer.state, SessionState::Dead);
+    fixture.stop(mate, crew).await;
+}
+
+fn restartable_reviewer_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"sleepMs","ms":5000,"once":true},
+            review_report_step("looksGood", "the change is sound", &json!([]), false)
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn settle_interrupt_and_settle_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is finished"
+            }},
+            {"type":"sleepMs","ms":150},
+            {"type":"mcpCall","tool":"interrupt_crewmate","arguments":{
+                "taskId":"{{created.task.id}}"
+            }},
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is finished"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn repeated_good_reviewer_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"sleepMs","ms":400},
+            review_report_step("looksGood", "the change is sound", &json!([]), true),
+            review_report_step("looksGood", "the change is sound", &json!([]), false)
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupting_a_review_stops_it_and_settling_again_starts_a_fresh_review() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_interrupt_and_settle_turn(),
+            settle_done_turn()
+        ]),
+        &builder_turns,
+    )
+    .await;
+    install_crew_script(
+        &fixture,
+        &builder_turns,
+        "opus",
+        &json!([restartable_reviewer_turn()]),
+        &["swe-2-1-medium", "opus"],
+    );
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let mate_lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .await;
+    let task = fixture.tasks().remove(0);
+    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let interrupt = &mcp_results(&mate_lines, "interrupt_crewmate")[0]["result"];
+    assert_eq!(interrupt["isError"], false, "{interrupt}");
+    assert_eq!(interrupt["structuredContent"]["reviewStopped"], true);
+    let sessions = fixture.sessions(task.id);
+    let reviewers = sessions
+        .iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .collect::<Vec<_>>();
+    assert_eq!(reviewers.len(), 2);
+    assert!(
+        reviewers
+            .iter()
+            .all(|session| session.state == SessionState::Closed)
+    );
+    let events = task_events(&fixture, task.id);
+    let first_reviewer = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::ReviewRequested { session_id, .. } => Some(*session_id),
+            _ => None,
+        })
+        .expect("first review request");
+    assert!(events.iter().all(|event| !matches!(
+        &event.kind,
+        TaskEventKind::Reviewed { session_id, .. } if *session_id == first_reviewer
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(review_events(&fixture, task.id).len(), 1);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_review() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            settle_done_turn()
+        ]),
+        &builder_turns,
+    )
+    .await;
+    install_crew_script(
+        &fixture,
+        &builder_turns,
+        "opus",
+        &json!([restartable_reviewer_turn()]),
+        &["swe-2-1-medium", "opus"],
+    );
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .await;
+
+    let task = fixture.tasks().remove(0);
+    wait_for_review_request(&fixture, task.id).await;
+    fixture
+        .clock
+        .advance_to(crate::support::TEST_START_MS + 30 * 60 * 1_000 + 1);
+
+    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let sessions = fixture.sessions(task.id);
+    let reviewers = sessions
+        .iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .collect::<Vec<_>>();
+    assert_eq!(reviewers.len(), 2);
+    assert!(
+        reviewers
+            .iter()
+            .all(|session| session.state == SessionState::Closed)
+    );
+    let events = task_events(&fixture, task.id);
+    let first_reviewer = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::ReviewRequested { session_id, .. } => Some(*session_id),
+            _ => None,
+        })
+        .expect("first review request");
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::SessionStateChanged { session_id, to: SessionState::Closed, reason, .. }
+            if *session_id == first_reviewer
+                && reason.as_deref().is_some_and(|reason| reason.contains("30 minutes"))
+    )));
+    assert!(events.iter().all(|event| !matches!(
+        &event.kind,
+        TaskEventKind::Reviewed { session_id, .. } if *session_id == first_reviewer
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(review_events(&fixture, task.id).len(), 1);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_builder_commit_while_closing_gets_a_fresh_review_before_done() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            settle_done_turn()
+        ]),
+        &builder_turns,
+    )
+    .await;
+    let mut script = crew_script(
+        &builder_turns,
+        "opus",
+        &json!([repeated_good_reviewer_turn()]),
+        &["swe-2-1-medium", "opus"],
+        true,
+    );
+    script["sessionClose"] = json!({"sleepMs":500});
+    fixture.replace_crew_script(&script);
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture
+        .wait_for_mate_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .await;
+
+    let task = fixture.tasks().remove(0);
+    wait_for_review_request(&fixture, task.id).await;
+    let builder = fixture
+        .sessions(task.id)
+        .into_iter()
+        .find(|session| session.role == SessionRole::Builder)
+        .expect("builder session");
+    let builder_acp = builder.acp_session_id.clone();
+    let builder_worktree =
+        std::path::PathBuf::from(builder.worktree_path.as_ref().expect("builder worktree"));
+    let crew_log = fixture.crew_log.clone();
+    let commit_during_close = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+            loop {
+                let closing = read_log_lines(&crew_log).iter().any(|line| {
+                    line["type"] == "received"
+                        && line["message"]["method"] == "session/close"
+                        && line["message"]["params"]["sessionId"] == builder_acp
+                });
+                if closing {
+                    std::fs::write(builder_worktree.join("change.txt"), "change\nsecond\n")
+                        .expect("write second change");
+                    git_output(&builder_worktree, &["add", "change.txt"]);
+                    git_output(&builder_worktree, &["commit", "-m", "commit during close"]);
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap_or(false)
+    });
+
+    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    fixture.wait_for_first_mate_empty().await;
+    assert!(
+        commit_during_close.await.expect("close watcher"),
+        "the builder close was not observed"
+    );
+
+    let events = task_events(&fixture, task.id);
+    let requests = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => Some(request.head.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let reviews = review_events(&fixture, task.id)
+        .into_iter()
+        .map(|review| review.head)
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2, "{events:?}");
+    assert_eq!(reviews.len(), 2, "{events:?}");
+    assert_ne!(requests[0], requests[1]);
+    assert_eq!(reviews[0], requests[0]);
+    assert_eq!(reviews[1], requests[1]);
+    let builder = fixture
+        .sessions(task.id)
+        .into_iter()
+        .find(|session| session.role == SessionRole::Builder)
+        .expect("builder session");
+    let final_head = git_output(
+        std::path::Path::new(builder.worktree_path.as_ref().expect("builder worktree")),
+        &["rev-parse", "HEAD"],
+    );
+    assert_eq!(requests[1], final_head);
     fixture.stop(mate, crew).await;
 }
 

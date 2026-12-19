@@ -376,6 +376,11 @@ impl CrewdeckTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let caller = caller(&context)?;
+        if caller.role == SessionRole::Reviewer {
+            return Ok(tool_error(
+                "a review crewmate cannot read the task board; review the checkout and diff you were given",
+            ));
+        }
         let store = Arc::clone(&self.store);
         let task_id = caller.task_id;
         let read = tokio::task::spawn_blocking(move || {

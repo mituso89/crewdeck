@@ -32,6 +32,11 @@ const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
 const SESSION_LOAD_ATTEMPTS: u32 = 3;
 const SESSION_LOAD_RETRY_DELAY: Duration = Duration::from_millis(100);
 pub(crate) const MAX_DELIVERY_ATTEMPTS: u32 = 3;
+const REVIEW_TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+const REVIEW_TIMEOUT_REASON: &str =
+    "the review crewmate did not finish within 30 minutes; it was stopped without a verdict";
+const REVIEW_TIMEOUT_REPORT: &str =
+    "The review crewmate did not finish within 30 minutes. crewdeck stopped it without a verdict.";
 
 #[derive(Debug, Clone)]
 pub struct CrewConfig {
@@ -424,7 +429,7 @@ where
         let start = self.reviewer_start_request(
             &checkout,
             &diff_path,
-            state_dir,
+            &state_dir,
             request.reviewer_model.clone(),
             &grant,
         );
@@ -506,6 +511,7 @@ where
             self.remove_review_checkout(&git, &checkout).await;
             return Err(error.into());
         }
+        let timeout_session = started.session.clone();
         if let Err(error) = self
             .start_driver(
                 reservation,
@@ -520,6 +526,7 @@ where
             self.remove_review_checkout(&git, &checkout).await;
             return Err(error);
         }
+        self.start_review_timeout(session_id, timeout_session);
         Ok(row)
     }
 
@@ -560,6 +567,52 @@ where
             .cancel()
             .await
             .map_err(|source| Error::Agent { session_id, source })
+    }
+
+    pub async fn stop_unfinished_review(
+        &self,
+        session_id: AgentSessionId,
+        reason: String,
+        report: Option<String>,
+    ) -> Result<bool> {
+        let claimed = self
+            .inner
+            .store
+            .writer()
+            .close_unfinished_review(session_id, reason, report)
+            .await?;
+        if !claimed {
+            return Ok(false);
+        }
+        self.close(session_id).await?;
+        Ok(true)
+    }
+
+    fn start_review_timeout(&self, session_id: AgentSessionId, session: R::Session) {
+        let clock = self.inner.store.clock();
+        let limit = i64::try_from(REVIEW_TIME_LIMIT.as_millis()).unwrap_or(i64::MAX);
+        let deadline = clock.now_ms().saturating_add(limit);
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = clock.sleep_until(deadline) => {}
+                () = session.wait_closed() => return,
+            }
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let crew = CrewSupervisor { inner };
+            if let Err(error) = crew
+                .stop_unfinished_review(
+                    session_id,
+                    REVIEW_TIMEOUT_REASON.to_owned(),
+                    Some(REVIEW_TIMEOUT_REPORT.to_owned()),
+                )
+                .await
+            {
+                tracing::warn!(%error, session_id = %session_id, "review timeout close failed");
+            }
+        });
     }
 
     pub async fn resume_all(&self) -> Result<Vec<(AgentSessionId, ResumeOutcome)>> {
@@ -1096,19 +1149,19 @@ where
         &self,
         checkout: &Path,
         diff_path: &Path,
-        state_dir: PathBuf,
+        state_dir: &Path,
         model: String,
         grant: &SessionGrant,
     ) -> StartRequest {
         StartRequest {
-            cwd: state_dir.clone(),
-            state_dir: state_dir.clone(),
+            cwd: state_dir.to_path_buf(),
+            state_dir: state_dir.to_path_buf(),
             model: Some(model),
             mode: None,
             permissions: Arc::new(ReviewerPermissions::new(
                 MCP_SERVER_NAME,
                 checkout,
-                &state_dir,
+                state_dir,
                 diff_path,
             )),
             credentials: Credentials::default(),

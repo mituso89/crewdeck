@@ -9,7 +9,8 @@ use crewdeck_git::Git;
 use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
 use crewdeck_store::{FirstMateAction, Reader, Store};
 use crewdeck_types::{
-    AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId, TaskState,
+    AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
+    TaskState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -378,7 +379,32 @@ where
     }
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
-        let session = self.required_open_session(task_id).await?;
+        let sessions = read_store(&self.store, move |reader| reader.sessions(task_id)).await?;
+        if let Some(reviewer) = sessions.iter().find(|session| {
+            session.role == crewdeck_types::SessionRole::Reviewer
+                && session.state == SessionState::Active
+        }) {
+            let stopped = self
+                .crew
+                .stop_unfinished_review(
+                    reviewer.id,
+                    "the first mate interrupted the review; it was stopped without a verdict"
+                        .to_owned(),
+                    None,
+                )
+                .await
+                .map_err(map_crew_error)?;
+            if stopped {
+                return Ok(json!({
+                    "interrupted": true,
+                    "reviewStopped": true,
+                    "review": "stopped without a verdict; call settle_task with outcome done again for a fresh review"
+                }));
+            }
+        }
+        let session = open_session(&sessions).cloned().ok_or_else(|| {
+            MateToolError::Refused(format!("task {task_id} has no crewmate session"))
+        })?;
         self.journal_standalone_with_confirmation(task_id, &ActionKind::InterruptedCrewmate, false)
             .await?;
         self.crew
@@ -487,8 +513,11 @@ where
         })
         .await?;
         let to = TaskState::from(outcome);
-        if outcome == SettleOutcome::Done && !is_finished(task.state) {
-            let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &self.crew_model);
+        let verify_reviewed_head = outcome == SettleOutcome::Done
+            && project.care == CareLevel::Default
+            && !is_finished(task.state);
+        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &self.crew_model);
+        if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
@@ -557,6 +586,12 @@ where
         for session_id in open {
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
+        }
+        if verify_reviewed_head {
+            match gate.before_done(&task).await? {
+                GateOutcome::Pass => {}
+                GateOutcome::Waiting(value) => return Ok(value),
+            }
         }
         let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
             Some(

@@ -411,9 +411,9 @@ impl Git {
         args: Vec<OsString>,
         limit: usize,
     ) -> Result<process::Executed> {
-        Ok(process::execute_limited(dir, review_command(args), limit)
+        process::execute_limited(dir, review_command(args), limit)
             .await?
-            .require_success()?)
+            .require_success()
     }
 
     pub async fn land(&self, worktree: &TaskWorktree) -> Result<LandReport> {

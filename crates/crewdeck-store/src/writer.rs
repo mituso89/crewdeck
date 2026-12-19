@@ -1599,6 +1599,80 @@ impl Writer {
         .await
     }
 
+    pub async fn close_unfinished_review(
+        &self,
+        session_id: AgentSessionId,
+        reason: String,
+        report: Option<String>,
+    ) -> Result<bool> {
+        let reason = required("review close reason", reason)?;
+        let report = report
+            .map(|report| required("review close report", report))
+            .transpose()?;
+        let has_report = report.is_some();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let mut session = queries::require_agent_session(tx, session_id)?;
+                if session.role != SessionRole::Reviewer {
+                    return Err(Error::Invalid(format!(
+                        "session {session_id} is not a review crewmate"
+                    )));
+                }
+                if session.state != SessionState::Active {
+                    return Ok(false);
+                }
+                let already_reported = queries::events(tx, session.task_id)?.iter().any(|event| {
+                    matches!(
+                        &event.kind,
+                        TaskEventKind::Reviewed {
+                            session_id: reported_by,
+                            ..
+                        } if *reported_by == session_id
+                    )
+                });
+                if already_reported {
+                    return Ok(false);
+                }
+                let recipient = InboxRecipient::CrewSession { session_id };
+                if queries::has_acknowledged_inbox_message(tx, &recipient)? {
+                    return Ok(false);
+                }
+                tx.execute(
+                    "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
+                    params![SessionState::Closed.as_str(), session_id.to_string()],
+                )?;
+                queries::append_event(
+                    tx,
+                    session.task_id,
+                    now,
+                    TaskEventKind::SessionStateChanged {
+                        session_id,
+                        from: session.state,
+                        to: SessionState::Closed,
+                        reason: Some(reason.clone()),
+                    },
+                )?;
+                session.state = SessionState::Closed;
+                if let Some(report) = report.clone() {
+                    queries::insert_inbox_message(
+                        tx,
+                        &InboxRecipient::FirstMate,
+                        InboxMessageBody::CrewReport { session_id, report },
+                        now,
+                    )?;
+                }
+                Ok(true)
+            },
+            move |closed| {
+                if *closed && has_report {
+                    inbox_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
+        .await
+    }
+
     pub async fn post_user_message(
         &self,
         project_id: ProjectId,

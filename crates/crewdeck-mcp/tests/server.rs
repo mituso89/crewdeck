@@ -946,6 +946,16 @@ async fn reviewer_report_status_records_a_review_and_first_mate_message() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewer_cannot_post_cards_or_report_a_state() {
     let rig = Rig::start(1).await;
+    rig.store
+        .writer()
+        .emit_card(
+            rig.task(0),
+            "board note".to_owned(),
+            "<p>private board context</p>".to_owned(),
+            CardShape::Note,
+        )
+        .await
+        .expect("board card");
     let session_id = rig.reviewer(rig.task(0), "review-acp").await;
     let grant = rig
         .server
@@ -989,6 +999,15 @@ async fn reviewer_cannot_post_cards_or_report_a_state() {
         .await
         .expect("missing review answer");
     assert_eq!(no_review.is_error, Some(true));
+    let read = client
+        .call_tool(CallToolRequestParams::new("read_task"))
+        .await
+        .expect("read answer");
+    assert_eq!(read.is_error, Some(true));
+    assert!(
+        format!("{read:?}").contains("cannot read the task board"),
+        "{read:?}"
+    );
     client.cancel().await.expect("cancel");
     rig.stop().await;
 }

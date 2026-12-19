@@ -409,6 +409,19 @@ pub fn unacknowledged_inbox_messages(
     collect(conn, &sql, params![kind, session_id], inbox_message_row)
 }
 
+pub fn has_acknowledged_inbox_message(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+) -> Result<bool> {
+    let (kind, session_id) = recipient_parts(recipient);
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM inbox_messages
+         WHERE acknowledged_at_ms IS NOT NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2)",
+        params![kind, session_id],
+        |row| row.get::<_, bool>(0),
+    )?)
+}
+
 pub fn insert_first_mate_action(
     conn: &Connection,
     action: &FirstMateAction,

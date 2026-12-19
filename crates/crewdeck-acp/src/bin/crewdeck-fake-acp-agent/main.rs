@@ -308,6 +308,12 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/close" => {
+                if let Some(ms) = script
+                    .pointer("/sessionClose/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
                 if let Some(id) = message.get("id") {
                     send(&outgoing, result_message(id, &json!({})));
                 }
