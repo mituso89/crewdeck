@@ -30,23 +30,6 @@ fn create_spawn_turn() -> Value {
     })
 }
 
-fn post_decision_turn() -> Value {
-    json!({
-        "steps":[
-            {"type":"mcpCall","tool":"post_card","arguments":{
-                "taskId":"{{created.task.id}}",
-                "title":"Ship hello.txt?",
-                "bodyHtml":"<p>The commit is ready.</p>",
-                "shape":{"kind":"decision","options":[
-                    {"id":"ack","label":"Ship it"},
-                    {"id":"hold","label":"Hold"}
-                ]}
-            }}
-        ],
-        "response":{"stopReason":"end_turn","usage":null}
-    })
-}
-
 fn settle_done_turn() -> Value {
     json!({
         "steps":[
@@ -171,7 +154,6 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     init_repo(&repo);
     let mate_turns = json!([
         create_spawn_turn(),
-        post_decision_turn(),
         settle_done_turn(),
         immediate_turn(),
         immediate_turn(),
@@ -184,8 +166,14 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     wait_for(|| !cards_json(&data, &repo).is_empty(), "the decision card");
     let cards = cards_json(&data, &repo);
     assert_eq!(cards.len(), 1, "{cards:?}");
-    assert_eq!(cards[0]["title"], "Ship hello.txt?");
+    assert_eq!(cards[0]["title"], "Merge Add hello.txt?");
     assert_eq!(cards[0]["shape"]["kind"], "decision");
+    let options = cards[0]["shape"]["options"].as_array().expect("options");
+    let choices = options
+        .iter()
+        .map(|option| option["id"].as_str().expect("option id"))
+        .collect::<Vec<_>>();
+    assert_eq!(choices, vec!["land", "discard"]);
     let card_id = cards[0]["id"].as_str().expect("card id").to_owned();
 
     let tasks = tasks_json(&data, &repo);
@@ -210,7 +198,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         "hello"
     );
 
-    answer(&data, &card_id, "ack");
+    answer(&data, &card_id, "land");
     wait_for(
         || {
             tasks_json(&data, &repo)
@@ -219,18 +207,39 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         },
         "the task to settle",
     );
+    assert!(repo.join("hello.txt").is_file());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("hello.txt")).expect("landed hello.txt"),
+        "hello\n"
+    );
+    let branch_tip = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()
+        .expect("show-ref task branch");
+    assert!(!branch_tip.success());
     let mate_lines = read_log_lines(&dir.path().join("mate.jsonl"));
     let prompts = received_prompts(&mate_lines);
+    assert!(!prompts.is_empty());
     assert!(
-        prompts
+        !prompts
             .iter()
             .any(|prompt| prompt.contains("The user answered a decision card")),
+        "prompts: {prompts:?}"
+    );
+    assert!(
+        !prompts.iter().any(|prompt| prompt.contains(&card_id)),
         "prompts: {prompts:?}"
     );
     let open = cards_json(&data, &repo);
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0]["shape"]["kind"], "note");
-    assert_eq!(open[0]["title"], "Done: Add hello.txt");
+    assert_eq!(open[0]["title"], "Merged: Add hello.txt");
     let receipt_id = open[0]["id"].as_str().expect("receipt id").to_owned();
 
     answer(&data, &receipt_id, "ack");

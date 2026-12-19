@@ -112,6 +112,8 @@ export type InboxRecipient =
 
 export type KeyState = "saved" | "missing" | "unavailable";
 
+export type LocalMergeAction = "land" | "discard";
+
 export interface Project {
   id: ProjectId;
   name: string;
@@ -188,6 +190,10 @@ export type TaskEventKind =
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeRefused"; cardId: CardId; url: string; expectedHead: string; actualHead?: string | null; reason: string }
+  | { type: "localMergeCardPosted"; cardId: CardId; branch: string; base: string; baseHead?: string | null; head: string }
+  | { type: "localMerged"; cardId: CardId; branch: string; base: string; head: string }
+  | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
+  | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }

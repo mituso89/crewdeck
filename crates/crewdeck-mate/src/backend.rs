@@ -13,6 +13,7 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
+use crate::finish::{LocalFinish, LocalMergeAnswer, PrepareLocalMerge, dirty_file_list};
 use crate::prompt::crewmate_brief;
 
 #[derive(Debug, Clone)]
@@ -37,6 +38,7 @@ pub(crate) enum ActionKind {
     RecoveredCrewmate,
     PostedCard { title: String },
     SettledTask { state: TaskState },
+    WaitingOnLocalMerge,
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -133,9 +135,15 @@ where
             MateCall::CreateTask { .. } | MateCall::ReadState { .. } => None,
         };
         let result = self.run(call).await;
-        if result.is_ok()
+        if let Ok(value) = &result
             && let Some((task_id, kind)) = action
         {
+            let kind = match kind {
+                ActionKind::SettledTask { .. } if value.get("waitingFor").is_some() => {
+                    ActionKind::WaitingOnLocalMerge
+                }
+                kind => kind,
+            };
             self.record(TurnAction { task_id, kind });
         }
         result
@@ -371,12 +379,55 @@ where
                 task.state
             )));
         }
+        if outcome == SettleOutcome::Done && !is_finished(task.state) {
+            let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
+            match finish.prepare_done(task_id).await? {
+                PrepareLocalMerge::Ready => {}
+                PrepareLocalMerge::Waiting {
+                    task,
+                    card,
+                    posted,
+                    rebase_needed,
+                } => {
+                    let mut result = json!({
+                        "task": task,
+                        "localMergeCard": card,
+                        "waitingFor": "localMerge",
+                        "posted": posted,
+                    });
+                    if rebase_needed {
+                        result["rebaseNeeded"] = json!(
+                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again"
+                        );
+                    }
+                    return Ok(result);
+                }
+                PrepareLocalMerge::Finished { task } => {
+                    return Ok(json!({"task": task, "finishedByLocalMerge": true}));
+                }
+                PrepareLocalMerge::DirtyWorktree { files } => {
+                    return Err(MateToolError::Refused(format!(
+                        "the task worktree has uncommitted changes: {}; ask the crewmate to commit or remove them before settling",
+                        dirty_file_list(&files)
+                    )));
+                }
+            }
+        }
         let open = open_session(&sessions).map(|session| session.id);
         let mut session_closed = false;
         if let Some(session_id) = open {
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
         }
+        let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
+            Some(
+                LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+                    .cleanup_landed(task_id)
+                    .await?,
+            )
+        } else {
+            None
+        };
         if task.state != to || session_closed {
             let receipt_title = format!("{}: {}", receipt_kind(outcome), task.title);
             let receipt_body = format!("<p>{}</p>", escape_html(&reason));
@@ -386,10 +437,25 @@ where
                 .settle_task(task_id, to, reason, receipt_title, receipt_body)
                 .await
                 .map_err(map_store_error)?;
-            Ok(json!({"task": settled, "receipt": receipt}))
+            let mut result = json!({"task": settled, "receipt": receipt});
+            if cleanup.is_some_and(|cleanup| cleanup.worktree_kept_for_ignored_files) {
+                result["localMergeNotice"] = json!(
+                    "the task is landed; its folder was kept because it holds ignored files the user may want"
+                );
+            }
+            Ok(result)
         } else {
             Ok(json!({"task": task, "alreadySettled": true}))
         }
+    }
+
+    pub(crate) async fn answer_local_merge(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Result<LocalMergeAnswer, MateToolError> {
+        LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+            .answer_card(card_id)
+            .await
     }
 
     async fn task_project_sessions(
@@ -422,7 +488,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-async fn read_store<T, F>(store: &Arc<Store>, query: F) -> Result<T, MateToolError>
+pub(crate) async fn read_store<T, F>(store: &Arc<Store>, query: F) -> Result<T, MateToolError>
 where
     T: Send + 'static,
     F: FnOnce(&Reader) -> crewdeck_store::Result<T> + Send + 'static,
@@ -434,7 +500,7 @@ where
         .map_err(map_store_error)
 }
 
-fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
+pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     sessions
         .iter()
         .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
@@ -463,7 +529,7 @@ pub(crate) fn escape_html(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn error_chain(error: &(dyn StdError + 'static)) -> String {
+pub(crate) fn error_chain(error: &(dyn StdError + 'static)) -> String {
     let mut parts = Vec::new();
     let mut current = Some(error);
     while let Some(error) = current {
@@ -476,7 +542,7 @@ fn error_chain(error: &(dyn StdError + 'static)) -> String {
     parts.join(": ")
 }
 
-fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
+pub(crate) fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
     let chain = error_chain(&error);
     let refused = matches!(
         error,
@@ -495,7 +561,7 @@ fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
     }
 }
 
-fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
+pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
     match error {
         crewdeck_crew::Error::Worktree { .. }
         | crewdeck_crew::Error::TaskHasOpenSession { .. }

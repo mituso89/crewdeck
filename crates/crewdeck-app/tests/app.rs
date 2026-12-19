@@ -420,6 +420,7 @@ fn git(repo: &std::path::Path, args: &[&str]) {
 fn init_repo(repo: &std::path::Path) {
     std::fs::create_dir_all(repo).unwrap();
     git(repo, &["init", "-b", "main"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
     git(repo, &["config", "user.email", "crewdeck@example.test"]);
     git(repo, &["config", "user.name", "crewdeck"]);
     std::fs::write(repo.join("README.md"), "demo\n").unwrap();

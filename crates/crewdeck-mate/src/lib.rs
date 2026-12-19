@@ -1,4 +1,5 @@
 mod backend;
+mod finish;
 mod prompt;
 mod seat;
 mod unhandled;

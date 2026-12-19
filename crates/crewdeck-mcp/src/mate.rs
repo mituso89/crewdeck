@@ -359,7 +359,9 @@ impl MateTools {
         self.call(context, call).await
     }
 
-    #[tool(description = "Finish a task as done, failed, or cancelled and close its crewmate.")]
+    #[tool(
+        description = "Finish a task as done, failed, or cancelled. Done posts a local merge card first when unlanded branch work remains and then leaves the task waiting for the user."
+    )]
     async fn settle_task(
         &self,
         Parameters(input): Parameters<SettleTaskInput>,

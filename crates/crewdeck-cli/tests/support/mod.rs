@@ -129,6 +129,7 @@ fn run_status(mut command: Command, timeout: Duration, description: &str) -> Exi
 pub fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).expect("repo dir");
     run_git(repo, &["init", "-b", "main"]);
+    run_git(repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("README.md"), "demo\n").expect("write readme");
     run_git(repo, &["add", "README.md"]);
     run_git(

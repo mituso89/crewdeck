@@ -103,6 +103,52 @@ describe("eventWords", () => {
         event({ type: "statusReported", sessionId: "s", state: "waiting", reason: "needs an answer" }),
       ),
     ).toBe("Reported: needs an answer");
+    expect(
+      eventWords(event({ type: "localMergeCardPosted", cardId: "c", branch: "b", base: "main", head: "h" })),
+    ).toBe("Merge question sent");
+    expect(
+      eventWords(event({ type: "localMerged", cardId: "c", branch: "b", base: "main", head: "h" })),
+    ).toBe("Merged");
+    expect(
+      eventWords(
+        event({
+          type: "localMergeRefused",
+          cardId: "c",
+          branch: "b",
+          base: "main",
+          expectedHead: "h",
+          actualHead: "n",
+          reason: "dirty",
+          action: "land",
+        }),
+      ),
+    ).toBe("Merge refused");
+    expect(
+      eventWords(
+        event({
+          type: "localMergeRefused",
+          cardId: "c",
+          branch: "b",
+          base: "main",
+          expectedHead: "h",
+          actualHead: "n",
+          reason: "dirty",
+          action: "discard",
+        }),
+      ),
+    ).toBe("Discard refused");
+    expect(
+      eventWords(
+        event({
+          type: "localDiscarded",
+          cardId: "c",
+          branch: "b",
+          base: "main",
+          head: "h",
+          keptRef: "refs/crewdeck/kept/t",
+        }),
+      ),
+    ).toBe("Discarded");
   });
 });
 
@@ -121,9 +167,28 @@ describe("eventDot", () => {
     ).toBe("idle");
     expect(eventDot(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("accent");
     expect(eventDot(event({ type: "cardEmitted", cardId: "c" }))).toBe("hot");
+    expect(
+      eventDot(event({ type: "pullRequestMergeCardPosted", cardId: "c", url: "u", head: "h" })),
+    ).toBe("hot");
+    expect(
+      eventDot(event({ type: "localMergeCardPosted", cardId: "c", branch: "b", base: "main", head: "h" })),
+    ).toBe("hot");
     expect(eventDot(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe("accent");
     expect(
       eventDot(event({ type: "pullRequestMergeAccepted", cardId: "c", url: "u", head: "h" })),
+    ).toBe("accent");
+    expect(eventDot(event({ type: "localMerged", cardId: "c", branch: "b", base: "main", head: "h" }))).toBe("accent");
+    expect(
+      eventDot(
+        event({
+          type: "localDiscarded",
+          cardId: "c",
+          branch: "b",
+          base: "main",
+          head: "h",
+          keptRef: "refs/crewdeck/kept/t",
+        }),
+      ),
     ).toBe("accent");
   });
 });

@@ -14,6 +14,11 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
+const KEPT_AUTHOR: &str = "crewdeck";
+const KEPT_EMAIL: &str = "crewdeck@localhost";
+const SNAPSHOT_MESSAGE: &str =
+    "crewdeck: tracked changes and new non-ignored files kept at discard";
+const JOIN_MESSAGE: &str = "crewdeck: earlier kept work joined with the new head";
 
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
@@ -127,6 +132,7 @@ impl Git {
 
     pub async fn open_worktree(&self, task_id: TaskId) -> Result<TaskWorktree> {
         let path = self.worktree_path(task_id);
+        ensure_worktree_path_is_not_symlink(task_id, &path)?;
         if !path.is_dir() {
             return Err(Error::NotFound(task_id));
         }
@@ -152,10 +158,42 @@ impl Git {
         let _writing = self.lock_writes().await?;
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        let base_head = self
+            .rev_parse(&self.repo, &Self::base_ref(&worktree.base))
+            .await?;
+        self.land_verified(worktree, &head, &base_head).await
+    }
+
+    pub async fn land_at(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        base_head: &str,
+    ) -> Result<LandReport> {
+        let _writing = self.lock_writes().await?;
+        self.verify(worktree).await?;
+        self.validate_base(&worktree.base).await?;
+        let actual = self.rev_parse(&worktree.path, "HEAD").await?;
+        if actual != head {
+            return Err(Error::HeadMoved {
+                expected: head.to_owned(),
+                actual,
+            });
+        }
+        self.land_verified(worktree, head, base_head).await
+    }
+
+    async fn land_verified(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        pinned_base_head: &str,
+    ) -> Result<LandReport> {
+        self.ensure_no_submodules(worktree).await?;
         let base_ref = Self::base_ref(&worktree.base);
         let base_before = self.rev_parse(&self.repo, &base_ref).await?;
-        let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        if self.is_ancestor(&worktree.path, &head, &base_ref).await? {
+        if self.is_ancestor(&worktree.path, head, &base_ref).await? {
             return Ok(LandReport {
                 base: worktree.base.clone(),
                 branch: worktree.branch.clone(),
@@ -164,33 +202,113 @@ impl Git {
                 already_landed: true,
             });
         }
-        if !self.is_ancestor(&worktree.path, &base_ref, &head).await? {
+        if base_before != pinned_base_head {
+            return Err(Error::BaseMoved {
+                base: worktree.base.clone(),
+                expected: pinned_base_head.to_owned(),
+                actual: base_before,
+            });
+        }
+        if !self.is_ancestor(&worktree.path, &base_ref, head).await? {
             return Err(Error::NotFastForward {
                 base: worktree.base.clone(),
                 branch: worktree.branch.clone(),
             });
         }
         if let Some(checkout) = self.base_checkout(&base_ref).await? {
-            process::run(&checkout, argv!["merge", "--ff-only", head.clone()]).await?;
+            let changed_files = self.tracked_changes(&checkout).await?;
+            if !changed_files.is_empty() {
+                return Err(Error::BaseCheckoutDirty {
+                    base: worktree.base.clone(),
+                    path: checkout,
+                    files: changed_files,
+                });
+            }
+            self.ensure_base_at(&worktree.base, &base_ref, pinned_base_head)
+                .await?;
+            let merged = process::execute(
+                &checkout,
+                argv![
+                    "merge",
+                    "--no-overwrite-ignore",
+                    "--ff-only",
+                    head.to_owned()
+                ],
+            )
+            .await?;
+            if !merged.status.success() {
+                if let Some(moved) = self
+                    .base_move_since(&worktree.base, &base_ref, pinned_base_head)
+                    .await
+                {
+                    return Err(moved);
+                }
+                let reason = merged.stderr.trim().to_owned();
+                if is_base_checkout_refusal(&reason) {
+                    return Err(Error::BaseCheckoutRefused {
+                        base: worktree.base.clone(),
+                        path: checkout,
+                        reason,
+                    });
+                }
+                return Err(merged.failure());
+            }
         } else {
-            process::run(
+            let updated = process::execute(
                 &self.repo,
                 argv![
                     "update-ref",
                     base_ref.clone(),
-                    head.clone(),
-                    base_before.clone(),
+                    head.to_owned(),
+                    pinned_base_head.to_owned(),
                 ],
             )
             .await?;
+            if !updated.status.success() {
+                if let Some(moved) = self
+                    .base_move_since(&worktree.base, &base_ref, pinned_base_head)
+                    .await
+                {
+                    return Err(moved);
+                }
+                return Err(updated.failure());
+            }
         }
-        let base_after = self.rev_parse(&self.repo, &base_ref).await?;
-        if base_after != head {
-            return Err(Error::MalformedOutput(
-                "the fast-forward completed but the base does not point at the task head"
-                    .to_owned(),
-            ));
+        let verification = async {
+            let base_after = self.commit_of(&base_ref).await?;
+            let contained = match base_after.as_deref() {
+                Some(base_after) => self.is_ancestor(&self.repo, head, base_after).await?,
+                None => false,
+            };
+            Ok::<(Option<String>, bool), Error>((base_after, contained))
         }
+        .await;
+        let base_after = match verification {
+            Ok((Some(base_after), true)) => base_after,
+            Ok((Some(actual), false)) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: format!(
+                        "the target branch now points at {actual}, which does not contain the reviewed commit"
+                    ),
+                });
+            }
+            Ok((None, _)) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: "the target branch is missing now".to_owned(),
+                });
+            }
+            Err(error) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: format!("checking the target branch failed: {error}"),
+                });
+            }
+        };
         Ok(LandReport {
             base: worktree.base.clone(),
             branch: worktree.branch.clone(),
@@ -200,49 +318,235 @@ impl Git {
         })
     }
 
+    pub async fn change_summary(
+        &self,
+        worktree: &TaskWorktree,
+        base_head: &str,
+        head: &str,
+    ) -> Result<ChangeSummary> {
+        self.verify(worktree).await?;
+        let numstat = process::run(
+            &worktree.path,
+            argv![
+                "diff",
+                "--numstat",
+                "-z",
+                "--no-renames",
+                format!("{base_head}...{head}"),
+            ],
+        )
+        .await?;
+        let (files, insertions, deletions) = parse_numstat(&numstat.stdout)?;
+        let log = process::run(
+            &worktree.path,
+            argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
+        )
+        .await?;
+        let mut subjects = log
+            .stdout
+            .split(|byte| *byte == 0)
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect::<Vec<_>>();
+        if subjects.last().is_some_and(String::is_empty) {
+            subjects.pop();
+        }
+        Ok(ChangeSummary {
+            files,
+            insertions,
+            deletions,
+            subjects,
+        })
+    }
+
     pub async fn discard(
         &self,
         worktree: &TaskWorktree,
         uncommitted: DiscardUncommitted,
     ) -> Result<DiscardReport> {
         let _writing = self.lock_writes().await?;
-        self.verify(worktree).await?;
-        let dirty_files = self.dirty_files(&worktree.path).await?;
+        let artifacts = self
+            .verify_cleanup_ownership(worktree, Some(&worktree.base))
+            .await?;
+        let Some(head) = self.cleanup_head(worktree, artifacts).await? else {
+            return Err(Error::NotFound(worktree.task_id));
+        };
+        self.discard_verified(worktree, &head, uncommitted, artifacts)
+            .await
+    }
+
+    pub async fn validate_discard(&self, task_id: TaskId, head: &str) -> Result<()> {
+        let _writing = self.lock_writes().await?;
+        self.verify_discard_task(task_id, head).await?;
+        Ok(())
+    }
+
+    pub async fn discard_task(
+        &self,
+        task_id: TaskId,
+        head: &str,
+        uncommitted: DiscardUncommitted,
+    ) -> Result<DiscardReport> {
+        let _writing = self.lock_writes().await?;
+        let (worktree, artifacts) = self.verify_discard_task(task_id, head).await?;
+        self.discard_verified(&worktree, head, uncommitted, artifacts)
+            .await
+    }
+
+    async fn verify_discard_task(
+        &self,
+        task_id: TaskId,
+        head: &str,
+    ) -> Result<(TaskWorktree, TaskArtifacts)> {
+        let branch = Self::branch_name(task_id);
+        let base = self
+            .configured_base_if_present(&branch)
+            .await?
+            .unwrap_or_default();
+        let worktree = TaskWorktree {
+            task_id,
+            path: self.worktree_path(task_id),
+            branch,
+            base,
+        };
+        let artifacts = self.verify_cleanup_ownership(&worktree, None).await?;
+        self.verify_pinned_cleanup_head(&worktree, artifacts, head)
+            .await?;
+        Ok((worktree, artifacts))
+    }
+
+    async fn cleanup_head(
+        &self,
+        worktree: &TaskWorktree,
+        artifacts: TaskArtifacts,
+    ) -> Result<Option<String>> {
+        if artifacts.worktree_exists {
+            return Ok(Some(self.rev_parse(&worktree.path, "HEAD").await?));
+        }
+        if artifacts.branch_exists {
+            return Ok(Some(
+                self.rev_parse(&self.repo, &Self::branch_ref(&worktree.branch))
+                    .await?,
+            ));
+        }
+        Ok(None)
+    }
+
+    async fn verify_pinned_cleanup_head(
+        &self,
+        worktree: &TaskWorktree,
+        artifacts: TaskArtifacts,
+        head: &str,
+    ) -> Result<()> {
+        let actual = self
+            .cleanup_head(worktree, artifacts)
+            .await?
+            .unwrap_or_else(|| head.to_owned());
+        if actual == head {
+            return Ok(());
+        }
+        if !artifacts.worktree_exists {
+            let kept = Self::kept_ref(worktree.task_id);
+            if let Some(kept_head) = self.commit_of(&kept).await?
+                && self.is_ancestor(&self.repo, head, &kept_head).await?
+            {
+                return Err(Error::PartialCleanupHeadMoved {
+                    expected: head.to_owned(),
+                    actual,
+                    kept,
+                });
+            }
+        }
+        Err(Error::HeadMoved {
+            expected: head.to_owned(),
+            actual,
+        })
+    }
+
+    async fn discard_verified(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        uncommitted: DiscardUncommitted,
+        artifacts: TaskArtifacts,
+    ) -> Result<DiscardReport> {
+        let dirty_files = if artifacts.worktree_exists {
+            self.dirty_files(&worktree.path).await?
+        } else {
+            Vec::new()
+        };
         if !dirty_files.is_empty() && uncommitted == DiscardUncommitted::No {
             return Err(Error::WorktreeDirty {
                 task_id: worktree.task_id,
                 files: dirty_files,
             });
         }
-        let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        let kept = if self.base_contains(&worktree.base, &head).await? {
-            self.release_kept(worktree.task_id, &head).await?;
-            None
+        let kept_head = if dirty_files.is_empty() {
+            head.to_owned()
         } else {
-            Some(self.keep_head(worktree.task_id, &head).await?)
+            self.snapshot(&worktree.path, head).await?
         };
-        let mut remove = argv!["worktree", "remove"];
-        if uncommitted == DiscardUncommitted::Yes {
-            remove.push("--force".into());
+        let kept = self.keep_head(worktree.task_id, &kept_head).await?;
+        if artifacts.worktree_exists {
+            let mut remove = argv!["worktree", "remove"];
+            if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
+            {
+                remove.push("--force".into());
+            }
+            remove.push(worktree.path.clone().into());
+            process::run(&self.repo, remove).await?;
         }
-        remove.push(worktree.path.clone().into());
-        process::run(&self.repo, remove).await?;
-        process::run(
-            &self.repo,
-            argv!["update-ref", "-d", Self::branch_ref(&worktree.branch), head,],
-        )
-        .await?;
-        process::run(
-            &self.repo,
-            argv!["symbolic-ref", "-d", Self::marker_ref(worktree.task_id)],
-        )
-        .await?;
-        self.remove_base_record(&worktree.branch).await?;
+        if let Err(source) = self.remove_task_artifacts(worktree, head, artifacts).await {
+            return Err(Error::CleanupIncomplete {
+                task_id: worktree.task_id,
+                kept: kept.reference.clone(),
+                source: Box::new(source),
+            });
+        }
         Ok(DiscardReport {
             task_id: worktree.task_id,
             removed_path: worktree.path.clone(),
             kept,
         })
+    }
+
+    async fn remove_task_artifacts(
+        &self,
+        worktree: &TaskWorktree,
+        head: &str,
+        artifacts: TaskArtifacts,
+    ) -> Result<()> {
+        if artifacts.branch_exists {
+            process::run(
+                &self.repo,
+                argv![
+                    "update-ref",
+                    "-d",
+                    Self::branch_ref(&worktree.branch),
+                    head.to_owned(),
+                ],
+            )
+            .await?;
+        }
+        if artifacts.marker_exists {
+            process::run(
+                &self.repo,
+                argv!["symbolic-ref", "-d", Self::marker_ref(worktree.task_id)],
+            )
+            .await?;
+        }
+        if artifacts.base_recorded {
+            self.remove_base_record(&worktree.branch).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn task_branch_exists(&self, task_id: TaskId) -> Result<bool> {
+        self.branch_exists(&Self::branch_name(task_id)).await
+    }
+
+    pub async fn keep(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
+        let _writing = self.lock_writes().await?;
+        self.keep_head(task_id, head).await
     }
 
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
@@ -295,11 +599,13 @@ impl Git {
     }
 
     async fn cleanup_failed_create(&self, path: &Path, branch: &str, task_id: TaskId) {
-        let _ = process::execute(
-            &self.repo,
-            argv!["worktree", "remove", "--force", path.to_path_buf()],
-        )
-        .await;
+        if ensure_worktree_path_is_not_symlink(task_id, path).is_ok() {
+            let _ = process::execute(
+                &self.repo,
+                argv!["worktree", "remove", "--force", path.to_path_buf()],
+            )
+            .await;
+        }
         let _ = process::execute(
             &self.repo,
             argv!["update-ref", "-d", Self::branch_ref(branch)],
@@ -331,6 +637,7 @@ impl Git {
                 reason: "the path or branch does not match the task id".to_owned(),
             });
         }
+        ensure_worktree_path_is_not_symlink(worktree.task_id, &worktree.path)?;
         if !worktree.path.is_dir() {
             return Err(Error::NotFound(worktree.task_id));
         }
@@ -360,6 +667,20 @@ impl Git {
                 reason: "the task branch is missing".to_owned(),
             });
         }
+        self.verify_checked_out(worktree).await?;
+        let configured = self
+            .configured_base(&worktree.branch, worktree.task_id)
+            .await?;
+        if configured != worktree.base {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the recorded base does not match the caller".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn verify_checked_out(&self, worktree: &TaskWorktree) -> Result<()> {
         let checked_out = process::execute(
             &worktree.path,
             argv!["symbolic-ref", "-q", "--short", "HEAD"],
@@ -380,33 +701,101 @@ impl Git {
                 reason: "the worktree is on another branch".to_owned(),
             });
         }
-        let configured = self
-            .configured_base(&worktree.branch, worktree.task_id)
-            .await?;
-        if configured != worktree.base {
+        Ok(())
+    }
+
+    async fn verify_cleanup_ownership(
+        &self,
+        worktree: &TaskWorktree,
+        expected_base: Option<&str>,
+    ) -> Result<TaskArtifacts> {
+        let expected_path = self.worktree_path(worktree.task_id);
+        let expected_branch = Self::branch_name(worktree.task_id);
+        if worktree.path != expected_path || worktree.branch != expected_branch {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the path or branch does not match the task id".to_owned(),
+            });
+        }
+        ensure_worktree_path_is_not_symlink(worktree.task_id, &worktree.path)?;
+        if std::fs::symlink_metadata(&worktree.path).is_ok() && !worktree.path.is_dir() {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the worktree path is not a directory".to_owned(),
+            });
+        }
+        let worktree_exists = worktree.path.is_dir();
+        let branch_exists = self.branch_exists(&worktree.branch).await?;
+        let marker_ref = Self::marker_ref(worktree.task_id);
+        let marker =
+            process::execute(&self.repo, argv!["symbolic-ref", "-q", marker_ref.clone()]).await?;
+        let marker_exists = if marker.status.success() {
+            if stdout_line(marker)? != Self::branch_ref(&worktree.branch) {
+                return Err(Error::NotOwned {
+                    task_id: worktree.task_id,
+                    reason: "the branch marker points elsewhere".to_owned(),
+                });
+            }
+            true
+        } else if marker.status.code() == Some(1) {
+            if self.ref_exists(&marker_ref).await? {
+                return Err(Error::NotOwned {
+                    task_id: worktree.task_id,
+                    reason: "the branch marker is not symbolic".to_owned(),
+                });
+            }
+            false
+        } else {
+            return Err(marker.failure());
+        };
+        let configured = self.configured_base_if_present(&worktree.branch).await?;
+        if let (Some(expected), Some(configured)) = (expected_base, configured.as_deref())
+            && configured != expected
+        {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
                 reason: "the recorded base does not match the caller".to_owned(),
             });
         }
-        Ok(())
+        let base_recorded = configured.is_some();
+        if !marker_exists && !base_recorded && (worktree_exists || branch_exists) {
+            return Err(Error::NotOwned {
+                task_id: worktree.task_id,
+                reason: "the branch marker and recorded base are missing".to_owned(),
+            });
+        }
+        let unreferenced_module_cache_present = if worktree_exists {
+            self.verify_checked_out(worktree).await?;
+            self.ensure_no_submodules(worktree).await?
+        } else {
+            false
+        };
+        Ok(TaskArtifacts {
+            worktree_exists,
+            branch_exists,
+            marker_exists,
+            base_recorded,
+            unreferenced_module_cache_present,
+        })
     }
 
     async fn inspect_verified(&self, worktree: &TaskWorktree) -> Result<Inspection> {
+        self.ensure_no_submodules(worktree).await?;
         let dirty_files = self.dirty_files(&worktree.path).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         let base_ref = Self::base_ref(&worktree.base);
         let base_head = self.rev_parse(&self.repo, &base_ref).await?;
         let ahead_output = process::run(
             &worktree.path,
-            argv!["rev-list", "--count", format!("{base_ref}..HEAD")],
+            argv!["rev-list", "--count", format!("{base_head}..{head}")],
         )
         .await?;
         let ahead_text = stdout_line(ahead_output)?;
         let ahead_of_base = ahead_text.parse::<usize>().map_err(|e| {
             Error::MalformedOutput(format!("invalid ahead count `{ahead_text}`: {e}"))
         })?;
-        let landed = self.is_ancestor(&worktree.path, "HEAD", &base_ref).await?;
+        let landed = self.is_ancestor(&worktree.path, &head, &base_head).await?;
+        let can_fast_forward = self.is_ancestor(&worktree.path, &base_head, &head).await?;
         Ok(Inspection {
             task_id: worktree.task_id,
             path: worktree.path.clone(),
@@ -417,53 +806,261 @@ impl Git {
             dirty_files,
             ahead_of_base,
             landed,
+            can_fast_forward,
         })
     }
 
+    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<bool> {
+        let entries = process::run(&worktree.path, argv!["ls-files", "--stage", "-z"]).await?;
+        let modules = self.submodule_modules(&worktree.path).await?;
+        let module_cache_present = modules.is_dir();
+        if entries
+            .stdout
+            .split(|byte| *byte == 0)
+            .any(|entry| entry.starts_with(b"160000 "))
+            || self.gitmodules_declares_submodule(&worktree.path).await?
+            || self
+                .referenced_submodule_cache(&worktree.path, &modules)
+                .await?
+        {
+            return Err(Error::SubmodulesUnsupported {
+                task_id: worktree.task_id,
+            });
+        }
+        if let Some(path) = self.embedded_repository(&worktree.path).await? {
+            return Err(Error::EmbeddedRepositoryUnsupported {
+                task_id: worktree.task_id,
+                path,
+            });
+        }
+        Ok(module_cache_present)
+    }
+
+    async fn submodule_modules(&self, root: &Path) -> Result<PathBuf> {
+        let root = std::fs::canonicalize(root)?;
+        let modules =
+            stdout_line(process::run(&root, argv!["rev-parse", "--git-path", "modules"]).await?)?;
+        Ok(resolve_git_path(&root, &modules))
+    }
+
+    async fn gitmodules_declares_submodule(&self, root: &Path) -> Result<bool> {
+        let output = process::execute(
+            root,
+            argv![
+                "config",
+                "--file",
+                ".gitmodules",
+                "--get-regexp",
+                "^submodule[.]"
+            ],
+        )
+        .await?;
+        if output.status.success() {
+            Ok(true)
+        } else if output.status.code() == Some(1) {
+            Ok(false)
+        } else {
+            Err(output.failure())
+        }
+    }
+
+    async fn referenced_submodule_cache(&self, root: &Path, modules: &Path) -> Result<bool> {
+        let root = std::fs::canonicalize(root)?;
+        let mut module_repositories = Vec::new();
+        collect_module_repositories(modules, &mut module_repositories)?;
+        for module in module_repositories {
+            if self.module_referenced_by(&root, &module).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn module_referenced_by(&self, root: &Path, module: &Path) -> Result<bool> {
+        let output = process::execute(
+            root,
+            argv![
+                "config",
+                "--file",
+                module.join("config"),
+                "--get",
+                "core.worktree"
+            ],
+        )
+        .await?;
+        let configured = if output.status.success() {
+            stdout_line(output)?
+        } else if output.status.code() == Some(1) {
+            return Ok(false);
+        } else {
+            return Err(output.failure());
+        };
+        let worktree = resolve_git_path(module, &configured);
+        let worktree = match std::fs::canonicalize(&worktree) {
+            Ok(worktree) => worktree,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !worktree.starts_with(root) {
+            return Ok(false);
+        }
+        match std::fs::symlink_metadata(worktree.join(".git")) {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let output = process::execute(&worktree, argv!["rev-parse", "--absolute-git-dir"]).await?;
+        if !output.status.success() {
+            return Err(output.failure());
+        }
+        let gitdir = std::fs::canonicalize(stdout_line(output)?)?;
+        Ok(gitdir == std::fs::canonicalize(module)?)
+    }
+
+    async fn embedded_repository(&self, root: &Path) -> Result<Option<String>> {
+        let entries = process::run(
+            root,
+            argv![
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z"
+            ],
+        )
+        .await?;
+        for candidate in repository_candidates(&entries.stdout) {
+            match std::fs::symlink_metadata(root.join(&candidate).join(".git")) {
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            return Ok(Some(candidate.to_string_lossy().into_owned()));
+        }
+        Ok(None)
+    }
+
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
+        self.status(path, "--untracked-files=all").await
+    }
+
+    pub async fn has_ignored_files(&self, path: &Path) -> Result<bool> {
         let output = process::run(
             path,
-            argv!["status", "--porcelain=v1", "--untracked-files=all", "-z",],
+            argv![
+                "status",
+                "--ignored",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "-z"
+            ],
+        )
+        .await?;
+        Ok(parse_dirty_files(&output.stdout)?
+            .into_iter()
+            .any(|file| file.index_status == '!' && file.worktree_status == '!'))
+    }
+
+    async fn tracked_changes(&self, path: &Path) -> Result<Vec<DirtyFile>> {
+        self.status(path, "--untracked-files=no").await
+    }
+
+    async fn status(&self, path: &Path, untracked: &str) -> Result<Vec<DirtyFile>> {
+        let output = process::run(
+            path,
+            argv!["status", "--porcelain=v1", untracked.to_owned(), "-z"],
         )
         .await?;
         parse_dirty_files(&output.stdout)
     }
 
+    async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
+        let index =
+            stdout_line(process::run(path, argv!["rev-parse", "--git-path", "index"]).await?)?;
+        let index = resolve_git_path(path, &index);
+        let temporary = tempfile::Builder::new()
+            .prefix("crewdeck-index-")
+            .tempdir()?;
+        let temporary_index = temporary.path().join("index");
+        if index.exists() {
+            std::fs::copy(&index, &temporary_index)?;
+        }
+        let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        process::run_with_env(path, argv!["add", "--all"], &environment).await?;
+        let tree =
+            stdout_line(process::run_with_env(path, argv!["write-tree"], &environment).await?)?;
+        commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
+    }
+
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
         let reference = Self::kept_ref(task_id);
-        if let Some(old) = self.commit_of(&reference).await? {
-            if old != head && !self.is_ancestor(&self.repo, &old, head).await? {
-                return Err(Error::KeptRefConflict { reference });
-            }
-            process::run(
-                &self.repo,
-                argv!["update-ref", reference.clone(), head.to_owned(), old],
-            )
-            .await?;
-        } else {
+        let Some(old) = self.commit_of(&reference).await? else {
             process::run(
                 &self.repo,
                 argv!["update-ref", reference.clone(), head.to_owned()],
             )
             .await?;
+            return Ok(KeptRef {
+                reference,
+                head: head.to_owned(),
+            });
+        };
+        if self.is_ancestor(&self.repo, head, &old).await? {
+            return Ok(KeptRef {
+                reference,
+                head: old,
+            });
         }
+        let kept = if self.is_ancestor(&self.repo, &old, head).await? {
+            head.to_owned()
+        } else {
+            commit_tree(
+                &self.repo,
+                format!("{head}^{{tree}}"),
+                &[&old, head],
+                JOIN_MESSAGE,
+            )
+            .await?
+        };
+        process::run(
+            &self.repo,
+            argv!["update-ref", reference.clone(), kept.clone(), old],
+        )
+        .await?;
         Ok(KeptRef {
             reference,
-            head: head.to_owned(),
+            head: kept,
         })
     }
 
-    async fn release_kept(&self, task_id: TaskId, head: &str) -> Result<()> {
-        let reference = Self::kept_ref(task_id);
-        if let Some(old) = self.commit_of(&reference).await?
-            && self.is_ancestor(&self.repo, &old, head).await?
-        {
-            process::run(&self.repo, argv!["update-ref", "-d", reference, old]).await?;
+    pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
+        self.validate_base_name(base).await?;
+        if !(4..=64).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(Error::Invalid(
+                "head must be a hexadecimal commit id".to_owned(),
+            ));
         }
-        Ok(())
-    }
-
-    async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
         match self.commit_of(&Self::base_ref(base)).await? {
             Some(base_head) => self.is_ancestor(&self.repo, head, &base_head).await,
             None => Ok(false),
@@ -471,6 +1068,14 @@ impl Git {
     }
 
     async fn validate_base(&self, base: &str) -> Result<()> {
+        self.validate_base_name(base).await?;
+        if self.commit_of(&Self::base_ref(base)).await?.is_none() {
+            return Err(Error::BaseNotFound(base.to_owned()));
+        }
+        Ok(())
+    }
+
+    async fn validate_base_name(&self, base: &str) -> Result<()> {
         if base.is_empty() || base.starts_with('-') || base.chars().any(char::is_control) {
             return Err(Error::Invalid(
                 "base must be a local branch name without control characters".to_owned(),
@@ -488,9 +1093,6 @@ impl Git {
             return Err(Error::Invalid(format!(
                 "base `{base}` is not a valid git branch name"
             )));
-        }
-        if self.commit_of(&reference).await?.is_none() {
-            return Err(Error::BaseNotFound(base.to_owned()));
         }
         Ok(())
     }
@@ -516,18 +1118,53 @@ impl Git {
     }
 
     async fn configured_base(&self, branch: &str, task_id: TaskId) -> Result<String> {
-        let output =
-            process::execute(&self.repo, argv!["config", "--get", Self::base_key(branch)]).await?;
-        if !output.status.success() {
-            if output.status.code() != Some(1) {
-                return Err(output.failure());
-            }
-            return Err(Error::NotOwned {
+        self.configured_base_if_present(branch)
+            .await?
+            .ok_or_else(|| Error::NotOwned {
                 task_id,
                 reason: "the recorded base is missing".to_owned(),
-            });
+            })
+    }
+
+    async fn configured_base_if_present(&self, branch: &str) -> Result<Option<String>> {
+        let output =
+            process::execute(&self.repo, argv!["config", "--get", Self::base_key(branch)]).await?;
+        if output.status.success() {
+            return Ok(Some(stdout_line(output)?));
         }
-        stdout_line(output)
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        Err(output.failure())
+    }
+
+    async fn base_move_since(&self, base: &str, base_ref: &str, expected: &str) -> Option<Error> {
+        match self.commit_of(base_ref).await {
+            Ok(Some(actual)) if actual == expected => None,
+            Ok(Some(actual)) => Some(Error::BaseMoved {
+                base: base.to_owned(),
+                expected: expected.to_owned(),
+                actual,
+            }),
+            Ok(None) => Some(Error::BaseMoved {
+                base: base.to_owned(),
+                expected: expected.to_owned(),
+                actual: "<missing>".to_owned(),
+            }),
+            Err(_) => None,
+        }
+    }
+
+    async fn ensure_base_at(&self, base: &str, base_ref: &str, expected: &str) -> Result<()> {
+        let actual = self.rev_parse(&self.repo, base_ref).await?;
+        if actual == expected {
+            return Ok(());
+        }
+        Err(Error::BaseMoved {
+            base: base.to_owned(),
+            expected: expected.to_owned(),
+            actual,
+        })
     }
 
     async fn base_checkout(&self, base_ref: &str) -> Result<Option<PathBuf>> {
@@ -614,13 +1251,23 @@ impl Git {
         format!("{TASK_MARKER_PREFIX}{task_id}")
     }
 
-    fn kept_ref(task_id: TaskId) -> String {
+    #[must_use]
+    pub fn kept_ref(task_id: TaskId) -> String {
         format!("{KEPT_PREFIX}{task_id}")
     }
 
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TaskArtifacts {
+    worktree_exists: bool,
+    branch_exists: bool,
+    marker_exists: bool,
+    base_recorded: bool,
+    unreferenced_module_cache_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,6 +1289,7 @@ pub struct Inspection {
     pub dirty_files: Vec<DirtyFile>,
     pub ahead_of_base: usize,
     pub landed: bool,
+    pub can_fast_forward: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -650,6 +1298,14 @@ pub struct DirtyFile {
     pub original_path: Option<String>,
     pub index_status: char,
     pub worktree_status: char,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSummary {
+    pub files: Vec<String>,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub subjects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,13 +1327,94 @@ pub enum DiscardUncommitted {
 pub struct DiscardReport {
     pub task_id: TaskId,
     pub removed_path: PathBuf,
-    pub kept: Option<KeptRef>,
+    pub kept: KeptRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptRef {
     pub reference: String,
     pub head: String,
+}
+
+async fn commit_tree(dir: &Path, tree: String, parents: &[&str], message: &str) -> Result<String> {
+    let mut args = argv![
+        "-c",
+        format!("user.name={KEPT_AUTHOR}"),
+        "-c",
+        format!("user.email={KEPT_EMAIL}"),
+        "commit-tree",
+        "--no-gpg-sign",
+    ];
+    for parent in parents {
+        args.push("-p".into());
+        args.push((*parent).into());
+    }
+    args.push("-m".into());
+    args.push(message.into());
+    args.push(tree.into());
+    stdout_line(process::run(dir, args).await?)
+}
+
+fn resolve_git_path(root: &Path, path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
+fn collect_module_repositories(path: &Path, repositories: &mut Vec<PathBuf>) -> Result<()> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if path.join("HEAD").is_file() && path.join("config").is_file() {
+            repositories.push(path);
+        } else {
+            collect_module_repositories(&path, repositories)?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::NotOwned {
+            task_id,
+            reason: "the worktree path is a symbolic link".to_owned(),
+        }),
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_base_checkout_refusal(stderr: &str) -> bool {
+    stderr.contains("would be overwritten by merge")
+        || stderr.contains("would be removed by merge")
+        || stderr.contains("would lose untracked files")
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {
@@ -688,6 +1425,72 @@ fn stdout_line(output: process::Executed) -> Result<String> {
         .strip_suffix('\r')
         .unwrap_or(without_lf)
         .to_owned())
+}
+
+fn repository_candidates(bytes: &[u8]) -> Vec<PathBuf> {
+    let mut candidates = std::collections::BTreeSet::new();
+    for field in bytes.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let path = git_path(field);
+        let mut candidate = PathBuf::new();
+        for component in path.components() {
+            candidate.push(component.as_os_str());
+            candidates.insert(candidate.clone());
+        }
+    }
+    candidates.into_iter().collect()
+}
+
+#[cfg(unix)]
+fn git_path(field: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+
+    PathBuf::from(std::ffi::OsStr::from_bytes(field))
+}
+
+#[cfg(not(unix))]
+fn git_path(field: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(field).into_owned())
+}
+
+fn parse_numstat(bytes: &[u8]) -> Result<(Vec<String>, u64, u64)> {
+    let mut files = Vec::new();
+    let mut insertions = 0_u64;
+    let mut deletions = 0_u64;
+    for field in bytes.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        let first_tab = field
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
+        let second_offset = field[first_tab + 1..]
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
+        let second_tab = first_tab + 1 + second_offset;
+        let added = parse_numstat_count(&field[..first_tab])?;
+        let removed = parse_numstat_count(&field[first_tab + 1..second_tab])?;
+        insertions = insertions.saturating_add(added);
+        deletions = deletions.saturating_add(removed);
+        files.push(String::from_utf8_lossy(&field[second_tab + 1..]).into_owned());
+    }
+    Ok((files, insertions, deletions))
+}
+
+fn parse_numstat_count(field: &[u8]) -> Result<u64> {
+    if field == b"-" {
+        return Ok(0);
+    }
+    let text = std::str::from_utf8(field).map_err(|error| {
+        Error::MalformedOutput(format!("git numstat count was not UTF-8: {error}"))
+    })?;
+    text.parse::<u64>().map_err(|error| {
+        Error::MalformedOutput(format!("invalid git numstat count `{text}`: {error}"))
+    })
 }
 
 fn parse_dirty_files(bytes: &[u8]) -> Result<Vec<DirtyFile>> {

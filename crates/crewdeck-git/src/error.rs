@@ -28,7 +28,7 @@ pub enum Error {
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]
     AlreadyExists(TaskId),
-    #[error("task {task_id} has unlanded work kept at `{reference}`")]
+    #[error("task {task_id} already has work kept at `{reference}`")]
     KeptWorkExists { task_id: TaskId, reference: String },
     #[error("worktree for task {0} was not found")]
     NotFound(TaskId),
@@ -39,10 +39,63 @@ pub enum Error {
         task_id: TaskId,
         files: Vec<DirtyFile>,
     },
+    #[error(
+        "worktree for task {task_id} uses git submodules, which local land does not support yet; nothing was changed, so finish it with git by hand"
+    )]
+    SubmodulesUnsupported { task_id: TaskId },
+    #[error(
+        "worktree for task {task_id} contains an embedded git repository at `{path}`, which local land does not support yet; nothing was changed, so finish it with git by hand"
+    )]
+    EmbeddedRepositoryUnsupported { task_id: TaskId, path: String },
     #[error("cannot land `{branch}` into `{base}`: it is not a fast-forward")]
     NotFastForward { base: String, branch: String },
-    #[error("kept ref `{reference}` already contains unrelated work")]
-    KeptRefConflict { reference: String },
+    #[error(
+        "target branch `{base}` moved after it was reviewed: expected {expected}, found {actual}; review the new target before landing"
+    )]
+    BaseMoved {
+        base: String,
+        expected: String,
+        actual: String,
+    },
+    #[error("cannot land into `{base}` because its checkout at {} has uncommitted changes", .path.display())]
+    BaseCheckoutDirty {
+        base: String,
+        path: PathBuf,
+        files: Vec<DirtyFile>,
+    },
+    #[error("cannot land into `{base}`: git refused to update its checkout at {}: {reason}", .path.display())]
+    BaseCheckoutRefused {
+        base: String,
+        path: PathBuf,
+        reason: String,
+    },
+    #[error(
+        "the fast-forward of {head} into `{base}` completed, but {detail}; inspect `{base}` before retrying"
+    )]
+    LandVerificationFailed {
+        base: String,
+        head: String,
+        detail: String,
+    },
+    #[error("task branch head moved after it was reviewed: expected {expected}, found {actual}")]
+    HeadMoved { expected: String, actual: String },
+    #[error(
+        "the task worktree was already removed; the task branch now points at {actual} instead of the reviewed commit {expected} and was left untouched; the reviewed head is recoverable from `{kept}`"
+    )]
+    PartialCleanupHeadMoved {
+        expected: String,
+        actual: String,
+        kept: String,
+    },
+    #[error(
+        "the task worktree is gone but cleanup did not finish; the work is kept at `{kept}`: {source}"
+    )]
+    CleanupIncomplete {
+        task_id: TaskId,
+        kept: String,
+        #[source]
+        source: Box<Error>,
+    },
     #[error("project folder {} does not exist", .0.display())]
     ProjectFolderMissing(PathBuf),
     #[error("project path {} is not a folder", .0.display())]

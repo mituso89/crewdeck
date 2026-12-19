@@ -122,6 +122,11 @@ where
         self.inner.events.subscribe()
     }
 
+    #[must_use]
+    pub fn worktrees_dir(&self) -> &std::path::Path {
+        &self.inner.config.worktrees_dir
+    }
+
     pub async fn spawn(&self, request: SpawnRequest) -> Result<crewdeck_types::AgentSession> {
         if request.prompt.trim().is_empty() {
             return Err(

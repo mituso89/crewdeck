@@ -48,19 +48,35 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+    execute_with_env(dir, args, &[]).await
+}
+
+pub(crate) async fn execute_with_env(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Result<Executed> {
     let command = display_command(&args);
     let mut git = tokio::process::Command::new("git");
     for name in REPOSITORY_ENV {
         git.env_remove(name);
     }
-    let output = git
-        .current_dir(dir)
+    for (name, value) in environment {
+        git.env(name, value);
+    }
+    git.current_dir(dir)
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::piped());
+    let child = git.spawn().map_err(|source| Error::Process {
+        command: command.clone(),
+        source,
+    })?;
+    let output = child
+        .wait_with_output()
         .await
         .map_err(|source| Error::Process {
             command: command.clone(),
@@ -76,6 +92,16 @@ pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed>
 
 pub(crate) async fn run(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
     execute(dir, args).await?.require_success()
+}
+
+pub(crate) async fn run_with_env(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> Result<Executed> {
+    execute_with_env(dir, args, environment)
+        .await?
+        .require_success()
 }
 
 fn display_command(args: &[OsString]) -> String {

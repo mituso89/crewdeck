@@ -9,14 +9,15 @@ use crewdeck_acp::{
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient};
+use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::{
     ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
 };
-use crate::prompt::{self, RenderContext};
+use crate::finish::LocalMergeAnswer;
+use crate::prompt::{self, LocalMergeOutcome, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{Error, MateConfig, MateEvent, Result};
 
@@ -69,7 +70,6 @@ where
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
     ));
-    let backend: Arc<dyn FirstMateBackend> = backend;
     let first = match open_session(&runtime, &config, &mcp, &backend, &events).await {
         Ok(running) => Ok(running),
         Err(error) if is_lasting(&error) => return Err(error),
@@ -117,18 +117,21 @@ where
     })
 }
 
-async fn open_session<M>(
+async fn open_session<M, C>(
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
 ) -> Result<RunningSession<M::Session>>
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
-    let grant = match mcp.register_first_mate(Arc::clone(backend)) {
+    let backend: Arc<dyn FirstMateBackend> = Arc::<MateBackend<C>>::clone(backend);
+    let grant = match mcp.register_first_mate(backend) {
         Ok(grant) => grant,
         Err(error) => return Err(error.into()),
     };
@@ -321,6 +324,9 @@ fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
             format!("Posted \"{}\" for you.", reply_title(title))
         }
         ActionKind::SettledTask { .. } => "Settled the task.".to_owned(),
+        ActionKind::WaitingOnLocalMerge => {
+            "Posted the merge question; the task is waiting for your answer.".to_owned()
+        }
     })
 }
 
@@ -371,11 +377,11 @@ fn stopped(events: &broadcast::Sender<MateEvent>, error: Error) -> Error {
     clippy::too_many_arguments,
     reason = "the seat loop owns the cooperating parts of one task"
 )]
-async fn seat_loop<M>(
+async fn seat_loop<M, C>(
     store: Arc<Store>,
     mcp: Arc<McpServer>,
     runtime: M,
-    backend: Arc<dyn FirstMateBackend>,
+    backend: Arc<MateBackend<C>>,
     config: MateConfig,
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
@@ -385,6 +391,8 @@ async fn seat_loop<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     let inbox = Inbox::new(Arc::clone(&store));
     let clock = store.clock();
@@ -456,6 +464,47 @@ where
             WaitOutcome::Message(Ok(message)) => message,
         };
 
+        let mut local_merge_failure = None;
+        let mut local_merge_outcome = None;
+        if let InboxMessageBody::DecisionAnswered {
+            card_id,
+            task_id,
+            note,
+            ..
+        } = &message.body
+        {
+            let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
+            match backend.answer_local_merge(*card_id).await {
+                Ok(answer) => {
+                    let outcome = match answer {
+                        LocalMergeAnswer::Landed => Some(LocalMergeOutcome::Landed {
+                            kept_ref: crewdeck_git::Git::kept_ref(*task_id),
+                        }),
+                        LocalMergeAnswer::Discarded => Some(LocalMergeOutcome::Discarded {
+                            kept_ref: crewdeck_git::Git::kept_ref(*task_id),
+                        }),
+                        LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        if has_note {
+                            local_merge_outcome = Some(outcome);
+                        } else {
+                            if let Err(error) = inbox.acknowledge(message.id).await {
+                                return Some(
+                                    fatal_stop(running, &mcp, &events, error.into()).await,
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                }
+                Err(
+                    crewdeck_mcp::MateToolError::Refused(reason)
+                    | crewdeck_mcp::MateToolError::Internal(reason),
+                ) => local_merge_failure = Some(reason),
+            }
+        }
+
         let project_id = match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
             _ => None,
@@ -471,6 +520,8 @@ where
                 return Some(fatal_stop(running, &mcp, &events, error).await);
             }
         };
+        context.local_merge_failure = local_merge_failure;
+        context.local_merge_outcome = local_merge_outcome;
         if let Some(entry) = pending
             .as_ref()
             .filter(|entry| entry.message.id == message.id)
@@ -623,12 +674,12 @@ where
     clippy::too_many_arguments,
     reason = "restarting needs the seat dependencies and the backoff state together"
 )]
-async fn restart_after_death<M>(
+async fn restart_after_death<M, C>(
     old: RunningSession<M::Session>,
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
@@ -637,6 +688,8 @@ async fn restart_after_death<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     old.events.abort();
     mcp.revoke(old.grant);
@@ -651,11 +704,11 @@ where
     clippy::too_many_arguments,
     reason = "reopening needs the seat dependencies and the backoff state together"
 )]
-async fn reopen_session<M>(
+async fn reopen_session<M, C>(
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<dyn FirstMateBackend>,
+    backend: &Arc<MateBackend<C>>,
     events: &broadcast::Sender<MateEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
@@ -664,6 +717,8 @@ async fn reopen_session<M>(
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
 {
     loop {
         let delay = *backoff;
@@ -746,6 +801,7 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
         let mut project = None;
         let mut task = None;
         let mut card = None;
+        let mut local_merge_refusal = None;
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
@@ -760,8 +816,22 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
                     task = reader.task(found.task_id)?;
                 }
             }
-            InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            InboxMessageBody::DecisionAnswered {
+                task_id, card_id, ..
+            } => {
                 task = reader.task(*task_id)?;
+                local_merge_refusal =
+                    reader
+                        .events(*task_id)?
+                        .into_iter()
+                        .find_map(|event| match event.kind {
+                            TaskEventKind::LocalMergeRefused {
+                                card_id: refused,
+                                reason,
+                                ..
+                            } if refused == *card_id => Some(reason),
+                            _ => None,
+                        });
             }
             InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
         }
@@ -779,6 +849,9 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
             project,
             task,
             card,
+            local_merge_refusal,
+            local_merge_failure: None,
+            local_merge_outcome: None,
             prior_tasks,
             earlier_actions: Vec::new(),
         })

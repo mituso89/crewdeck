@@ -64,6 +64,10 @@ impl Fixture {
         write_script(&self.mate_script, script);
     }
 
+    pub fn replace_crew_script(&self, script: &Value) {
+        write_script(&self.crew_script, script);
+    }
+
     pub fn mate_runtime(&self) -> AcpRuntime {
         self.mate_runtime_for(AgentProfile::devin())
     }
@@ -254,6 +258,7 @@ fn fake_runtime(
 pub fn init_repo(repo: &Path) {
     std::fs::create_dir_all(repo).expect("repo dir");
     run_git(repo, &["init", "-b", "main"]);
+    run_git(repo, &["config", "core.autocrlf", "false"]);
     run_git(repo, &["config", "user.email", "crewdeck@example.test"]);
     run_git(repo, &["config", "user.name", "crewdeck"]);
     std::fs::write(repo.join("README.md"), "demo\n").expect("write readme");
