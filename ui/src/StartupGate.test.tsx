@@ -81,6 +81,31 @@ describe("StartupGate", () => {
     await act(async () => root.unmount());
   });
 
+  it("shows startup errors and offers retry", async () => {
+    startupMock.mockRejectedValue(new Error("database is corrupt"));
+    const { container, root } = await renderGate();
+    expect(container.textContent).toContain("crewdeck could not open its data folder");
+    expect(container.textContent).toContain("database is corrupt");
+    expect(container.textContent).toContain("Retry");
+    await act(async () => root.unmount());
+  });
+
+  it("shows retry errors instead of the still-in-use line", async () => {
+    startupMock.mockResolvedValue({ kind: "busy", folder: "/data/crewdeck" });
+    retryMock.mockRejectedValue(new Error("lock file cannot be read"));
+    const { container, root } = await renderGate();
+    const button = [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Retry"),
+    );
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("lock file cannot be read");
+    expect(container.textContent).not.toContain("Still in use");
+    await act(async () => root.unmount());
+  });
+
   it("mounts the app once startup is ready", async () => {
     startupMock.mockResolvedValue({ kind: "ready" });
     const ipc = await ipcModule();

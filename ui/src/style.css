@@ -51,16 +51,20 @@ button:focus-visible, input:focus-visible {
 
 .startup-notice {
   position: absolute;
-  left: 50%;
+  left: 0;
+  right: 0;
   top: 50%;
-  transform: translate(-50%, -50%);
-  width: min(520px, calc(100vw - 48px));
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  transform: translateY(-50%);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   background: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 24px 48px rgba(0,0,0,.5);
-  padding: 28px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+  padding: 28px 24px;
   text-align: center;
+}
+.startup-content {
+  width: min(560px, 100%);
+  margin: 0 auto;
 }
 .startup-notice h1 {
   margin: 0;
@@ -336,6 +340,15 @@ button:focus-visible, input:focus-visible {
   color: var(--muted);
   white-space: nowrap;
 }
+.dock-list .dock-row {
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.45;
+}
+.dock-list .dock-row .dot,
+.dock-list .dock-row .mark {
+  margin-top: 5px;
+}
 .dock-row .key {
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-size: 11.5px;
@@ -345,6 +358,13 @@ button:focus-visible, input:focus-visible {
 .dock-row .title {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.dock-list .dock-row .title {
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .dock-row .age {
   margin-left: auto;
@@ -411,8 +431,8 @@ button:focus-visible, input:focus-visible {
   position: absolute;
   left: 0;
   right: 0;
-  top: -22px;
-  height: calc(100vh - 232px);
+  top: -42px;
+  height: calc(100vh - 196px);
 }
 .card.enter { animation: cardRise 420ms var(--ease) both; }
 .card.enter.delayed { animation-delay: 600ms; }
