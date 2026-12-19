@@ -132,6 +132,7 @@ impl Git {
 
     pub async fn open_worktree(&self, task_id: TaskId) -> Result<TaskWorktree> {
         let path = self.worktree_path(task_id);
+        ensure_worktree_path_is_not_symlink(task_id, &path)?;
         if !path.is_dir() {
             return Err(Error::NotFound(task_id));
         }
@@ -236,11 +237,21 @@ impl Git {
             )
             .await?;
             if !merged.status.success() {
-                return Err(Error::BaseCheckoutRefused {
-                    base: worktree.base.clone(),
-                    path: checkout,
-                    reason: merged.stderr.trim().to_owned(),
-                });
+                if let Some(moved) = self
+                    .base_move_since(&worktree.base, &base_ref, pinned_base_head)
+                    .await
+                {
+                    return Err(moved);
+                }
+                let reason = merged.stderr.trim().to_owned();
+                if is_base_checkout_refusal(&reason) {
+                    return Err(Error::BaseCheckoutRefused {
+                        base: worktree.base.clone(),
+                        path: checkout,
+                        reason,
+                    });
+                }
+                return Err(merged.failure());
             }
         } else {
             let updated = process::execute(
@@ -254,23 +265,11 @@ impl Git {
             )
             .await?;
             if !updated.status.success() {
-                match self.commit_of(&base_ref).await {
-                    Ok(Some(actual)) if actual == pinned_base_head => {}
-                    Ok(Some(actual)) => {
-                        return Err(Error::BaseMoved {
-                            base: worktree.base.clone(),
-                            expected: pinned_base_head.to_owned(),
-                            actual,
-                        });
-                    }
-                    Ok(None) => {
-                        return Err(Error::BaseMoved {
-                            base: worktree.base.clone(),
-                            expected: pinned_base_head.to_owned(),
-                            actual: "<missing>".to_owned(),
-                        });
-                    }
-                    Err(_) => {}
+                if let Some(moved) = self
+                    .base_move_since(&worktree.base, &base_ref, pinned_base_head)
+                    .await
+                {
+                    return Err(moved);
                 }
                 return Err(updated.failure());
             }
@@ -599,11 +598,13 @@ impl Git {
     }
 
     async fn cleanup_failed_create(&self, path: &Path, branch: &str, task_id: TaskId) {
-        let _ = process::execute(
-            &self.repo,
-            argv!["worktree", "remove", "--force", path.to_path_buf()],
-        )
-        .await;
+        if ensure_worktree_path_is_not_symlink(task_id, path).is_ok() {
+            let _ = process::execute(
+                &self.repo,
+                argv!["worktree", "remove", "--force", path.to_path_buf()],
+            )
+            .await;
+        }
         let _ = process::execute(
             &self.repo,
             argv!["update-ref", "-d", Self::branch_ref(branch)],
@@ -635,6 +636,7 @@ impl Git {
                 reason: "the path or branch does not match the task id".to_owned(),
             });
         }
+        ensure_worktree_path_is_not_symlink(worktree.task_id, &worktree.path)?;
         if !worktree.path.is_dir() {
             return Err(Error::NotFound(worktree.task_id));
         }
@@ -714,6 +716,7 @@ impl Git {
                 reason: "the path or branch does not match the task id".to_owned(),
             });
         }
+        ensure_worktree_path_is_not_symlink(worktree.task_id, &worktree.path)?;
         if std::fs::symlink_metadata(&worktree.path).is_ok() && !worktree.path.is_dir() {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
@@ -1062,6 +1065,23 @@ impl Git {
         Err(output.failure())
     }
 
+    async fn base_move_since(&self, base: &str, base_ref: &str, expected: &str) -> Option<Error> {
+        match self.commit_of(base_ref).await {
+            Ok(Some(actual)) if actual == expected => None,
+            Ok(Some(actual)) => Some(Error::BaseMoved {
+                base: base.to_owned(),
+                expected: expected.to_owned(),
+                actual,
+            }),
+            Ok(None) => Some(Error::BaseMoved {
+                base: base.to_owned(),
+                expected: expected.to_owned(),
+                actual: "<missing>".to_owned(),
+            }),
+            Err(_) => None,
+        }
+    }
+
     async fn ensure_base_at(&self, base: &str, base_ref: &str, expected: &str) -> Result<()> {
         let actual = self.rev_parse(&self.repo, base_ref).await?;
         if actual == expected {
@@ -1267,6 +1287,31 @@ fn resolve_git_path(root: &Path, path: &str) -> PathBuf {
     } else {
         root.join(path)
     }
+}
+
+fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::NotOwned {
+            task_id,
+            reason: "the worktree path is a symbolic link".to_owned(),
+        }),
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_base_checkout_refusal(stderr: &str) -> bool {
+    stderr.contains("would be overwritten by merge")
+        || stderr.contains("would be removed by merge")
+        || stderr.contains("would lose untracked files")
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

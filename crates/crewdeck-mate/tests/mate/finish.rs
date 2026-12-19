@@ -868,6 +868,87 @@ async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearl
 }
 
 #[tokio::test]
+async fn a_locked_target_checkout_during_land_is_retried_without_a_false_refusal() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"sleepMs","ms":3000},
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"finish the answered land"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    let lock = repo.join(".git").join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    answer(fixture, &started.card, "land").await;
+    let marker = format!("({})", started.task.id);
+    fixture
+        .wait_for_mate_log(move |lines| {
+            received_prompts(lines).iter().any(|prompt| {
+                prompt.contains("crewdeck could not finish it") && prompt.contains(&marker)
+            })
+        })
+        .await;
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .all(|event| { !matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }) })
+    );
+    assert!(
+        cards(fixture, started.task.id)
+            .iter()
+            .all(|card| { card.title != format!("Could not merge {}", started.task.title) })
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    std::fs::remove_file(&lock).unwrap();
+
+    wait_until(
+        || task(fixture, started.task.id).state == TaskState::Done,
+        "the retried land to finish",
+    )
+    .await;
+
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.head
+    );
+    assert!(!worktree.exists());
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .all(|event| { !matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }) })
+    );
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .any(|event| { matches!(event.kind, TaskEventKind::LocalMerged { .. }) })
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn land_is_refused_as_unsupported_when_an_embedded_repository_appears_after_the_card() {
     let started = start_merge_card().await;
     let fixture = &started.fixture;

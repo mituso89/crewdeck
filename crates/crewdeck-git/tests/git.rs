@@ -1044,6 +1044,63 @@ async fn a_missing_or_changed_marker_is_not_accepted_as_crewdeck_owned() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_worktree_path_is_not_accepted_as_crewdeck_owned() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let relocated = fixture
+        .worktrees
+        .parent()
+        .unwrap()
+        .join("relocated worktree");
+    fs::rename(&worktree.path, &relocated).unwrap();
+    std::os::unix::fs::symlink(&relocated, &worktree.path).unwrap();
+
+    let assert_not_owned = |error: Error| {
+        assert!(
+            matches!(
+                error,
+                Error::NotOwned { task_id, ref reason }
+                    if task_id == task && reason.contains("symbolic link")
+            ),
+            "{error}"
+        );
+    };
+    assert_not_owned(fixture.git.open_worktree(task).await.unwrap_err());
+    assert_not_owned(fixture.git.inspect(&worktree).await.unwrap_err());
+    assert_not_owned(fixture.git.land(&worktree).await.unwrap_err());
+    assert_not_owned(fixture.git.validate_discard(task, &head).await.unwrap_err());
+    assert_not_owned(
+        fixture
+            .git
+            .discard(&worktree, DiscardUncommitted::Yes)
+            .await
+            .unwrap_err(),
+    );
+    assert_not_owned(
+        fixture
+            .git
+            .discard_task(task, &head, DiscardUncommitted::Yes)
+            .await
+            .unwrap_err(),
+    );
+
+    assert!(
+        fs::symlink_metadata(&worktree.path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(relocated.join("task.txt")).unwrap(),
+        "task\n"
+    );
+    assert!(fixture.branch_exists(&worktree.branch));
+}
+
 #[tokio::test]
 async fn invalid_or_missing_bases_are_refused_before_any_worktree_is_created() {
     let fixture = Fixture::new();
@@ -1659,6 +1716,38 @@ async fn land_reports_git_refusing_to_overwrite_an_untracked_target_file() {
     );
     assert!(worktree.path.is_dir());
     assert!(fixture.branch_exists(&worktree.branch));
+}
+
+#[tokio::test]
+async fn land_reports_a_locked_target_checkout_as_a_git_failure_and_can_retry() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    let base_before = fixture.head();
+    let lock = fixture.repo.join(".git").join("index.lock");
+    fs::write(&lock, "").unwrap();
+
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::Git { ref stderr, .. } if stderr.contains("index.lock")
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.head(), base_before);
+    assert!(!fixture.repo.join("task.txt").exists());
+
+    fs::remove_file(&lock).unwrap();
+    let report = fixture.git.land(&worktree).await.unwrap();
+    assert_eq!(report.base_after, head);
+    assert_eq!(fixture.head(), head);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("task.txt")).unwrap(),
+        "task\n"
+    );
 }
 
 #[tokio::test]

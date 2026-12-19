@@ -67,6 +67,7 @@ pub(crate) async fn execute_with_env(
     git.current_dir(dir)
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
