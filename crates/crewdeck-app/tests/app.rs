@@ -297,15 +297,23 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
         .unwrap();
     assert_eq!(task.title, "fix the login page");
     assert_eq!(task.state, TaskState::Cancelled);
-    assert!(
-        state
-            .store
-            .reader()
-            .unwrap()
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .unwrap()
-            .is_empty()
-    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if state
+                .store
+                .reader()
+                .unwrap()
+                .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+                .unwrap()
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     seat.shutdown().await;
     state.store.close().await;
 }

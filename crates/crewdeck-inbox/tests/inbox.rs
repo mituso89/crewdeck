@@ -142,6 +142,9 @@ async fn messages_are_delivered_per_recipient_in_fifo_order_with_explicit_ack() 
     assert_eq!(user_text(&second), "two");
     assert!(second.seq > first.seq);
 
+    let opening = inbox.oldest_unacknowledged(&crew).await.unwrap().unwrap();
+    assert_eq!(user_text(&opening), "opening prompt");
+    inbox.acknowledge(opening.id).await.unwrap();
     let crew_message = inbox.oldest_unacknowledged(&crew).await.unwrap().unwrap();
     assert_eq!(user_text(&crew_message), "crew");
 }
