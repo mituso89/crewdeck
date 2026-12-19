@@ -1000,6 +1000,7 @@ async fn gather_context(
             earlier_actions.push(TurnAction {
                 task_id: action.task_id,
                 kind,
+                confirmed: action.confirmed,
             });
         }
         Ok(RenderContext {

@@ -15,6 +15,7 @@ use crate::queries::CardOrigin;
 use crate::{Error, FirstMateAction, Result, queries};
 
 const QUEUE_DEPTH: usize = 256;
+const SESSION_PERMISSION_ENDED: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -1016,41 +1017,7 @@ impl Writer {
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
-            move |tx, now| {
-                queries::require_agent_session(tx, session_id)?;
-                let card_ids = {
-                    let mut statement = tx.prepare(
-                        "SELECT DISTINCT cards.id FROM cards
-                         JOIN inbox_messages
-                           ON json_extract(inbox_messages.body, '$.cardId') = cards.id
-                         WHERE inbox_messages.recipient_kind = 'first_mate'
-                           AND json_extract(inbox_messages.body, '$.type') = 'permissionRequested'
-                           AND json_extract(inbox_messages.body, '$.sessionId') = ?1
-                           AND cards.kind = 'decision'
-                           AND cards.answer IS NULL
-                           AND cards.expired_at_ms IS NULL
-                         ORDER BY cards.created_at_ms, cards.id",
-                    )?;
-                    let rows = statement
-                        .query_map([session_id.to_string()], |row| row.get::<_, String>(0))?;
-                    let mut ids = Vec::new();
-                    for row in rows {
-                        let id = row?;
-                        ids.push(id.parse::<CardId>().map_err(|error| {
-                            Error::Corrupt(format!("permission card id {id}: {error}"))
-                        })?);
-                    }
-                    ids
-                };
-                let mut expired = Vec::with_capacity(card_ids.len());
-                for card_id in card_ids {
-                    let (card, changed) = expire_decision_in_tx(tx, card_id, &reason, now)?;
-                    if changed {
-                        expired.push(card);
-                    }
-                }
-                Ok(expired)
-            },
+            move |tx, now| expire_session_permission_cards_in_tx(tx, session_id, &reason, now),
             move |expired| {
                 if !expired.is_empty() {
                     cards_version.send_modify(|version| *version += 1);
@@ -1203,6 +1170,68 @@ impl Writer {
         .await
     }
 
+    pub async fn report_unhandled_first_mate_message(
+        &self,
+        message_id: InboxMessageId,
+        card_title: impl Into<String>,
+        card_body_html: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Result<Vec<Card>> {
+        let card_title = required("card title", card_title.into())?;
+        let card_body_html = card_body_html.into();
+        let reason = required("failure reason", reason.into())?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let message = queries::require_inbox_message(tx, message_id)?;
+                if message.acknowledged_at_ms.is_some() {
+                    return Ok(Vec::new());
+                }
+                let tasks = unhandled_failure_tasks_in_tx(tx, &message, &reason, now)?;
+                let cards =
+                    insert_failure_notes_in_tx(tx, &tasks, card_title, card_body_html, now)?;
+                acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                Ok(cards)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn report_interrupted_first_mate_message(
+        &self,
+        message_id: InboxMessageId,
+        tasks: Vec<TaskId>,
+        card_title: impl Into<String>,
+        card_body_html: impl Into<String>,
+    ) -> Result<Vec<Card>> {
+        let card_title = required("card title", card_title.into())?;
+        let card_body_html = card_body_html.into();
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let message = queries::require_inbox_message(tx, message_id)?;
+                if message.acknowledged_at_ms.is_some() {
+                    return Ok(Vec::new());
+                }
+                let cards =
+                    insert_failure_notes_in_tx(tx, &tasks, card_title, card_body_html, now)?;
+                acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                Ok(cards)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
     pub async fn record_first_mate_action(&self, action: FirstMateAction) -> Result<()> {
         self.write(move |tx, now| insert_mate_action_in_tx(tx, Some(&action), action.task_id, now))
             .await
@@ -1221,27 +1250,7 @@ impl Writer {
                  ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3",
                 params![agent.as_str(), acp_session_id, now],
             )?;
-            let open_task = tx
-                .query_row(
-                    "SELECT tasks.id FROM tasks
-                     JOIN projects ON projects.id = tasks.project_id
-                     WHERE projects.removed_at_ms IS NULL
-                       AND tasks.state IN ('queued', 'running', 'waiting')
-                     ORDER BY tasks.created_at_ms, tasks.id LIMIT 1",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            if let Some(task_id) = open_task {
-                queries::append_event(
-                    tx,
-                    task_id.parse().map_err(|error| {
-                        Error::Corrupt(format!("first mate activity task id: {error}"))
-                    })?,
-                    now,
-                    TaskEventKind::FirstMateSessionStartedFresh,
-                )?;
-            }
+            queries::append_global_event(tx, now, TaskEventKind::FirstMateSessionStartedFresh)?;
             Ok(())
         })
         .await
@@ -1290,50 +1299,75 @@ impl Writer {
         to: SessionState,
         reason: Option<String>,
     ) -> Result<AgentSession> {
+        self.set_session_state_with_permission_expiry(session_id, to, reason, None)
+            .await
+    }
+
+    pub async fn set_session_state_with_permission_expiry(
+        &self,
+        session_id: AgentSessionId,
+        to: SessionState,
+        reason: Option<String>,
+        permission_reason: Option<String>,
+    ) -> Result<AgentSession> {
+        let stopping = matches!(to, SessionState::Closed | SessionState::Dead);
+        let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
                 let mut session = queries::require_agent_session(tx, session_id)?;
                 let from = session.state;
-                if from == to {
-                    return Ok(session);
-                }
-                if !from.can_transition_to(to) {
-                    return Err(Error::Invalid(format!(
-                        "session {session_id}: transition {from} -> {to} is not allowed"
-                    )));
-                }
-                tx.execute(
-                    "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
-                    params![to.as_str(), session_id.to_string()],
-                )?;
-                queries::append_event(
-                    tx,
-                    session.task_id,
-                    now,
-                    TaskEventKind::SessionStateChanged {
-                        session_id,
-                        from,
-                        to,
-                        reason: reason.clone(),
-                    },
-                )?;
-                session.state = to;
-                if to == SessionState::Dead {
-                    queries::insert_inbox_message(
+                if from != to {
+                    if !from.can_transition_to(to) {
+                        return Err(Error::Invalid(format!(
+                            "session {session_id}: transition {from} -> {to} is not allowed"
+                        )));
+                    }
+                    tx.execute(
+                        "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
+                        params![to.as_str(), session_id.to_string()],
+                    )?;
+                    queries::append_event(
                         tx,
-                        &InboxRecipient::FirstMate,
-                        InboxMessageBody::SessionDied {
+                        session.task_id,
+                        now,
+                        TaskEventKind::SessionStateChanged {
                             session_id,
-                            reason: reason.unwrap_or_else(|| "the agent stopped".to_owned()),
+                            from,
+                            to,
+                            reason: reason.clone(),
                         },
+                    )?;
+                    session.state = to;
+                    if to == SessionState::Dead {
+                        queries::insert_inbox_message(
+                            tx,
+                            &InboxRecipient::FirstMate,
+                            InboxMessageBody::SessionDied {
+                                session_id,
+                                reason: reason
+                                    .clone()
+                                    .unwrap_or_else(|| "the agent stopped".to_owned()),
+                            },
+                            now,
+                        )?;
+                    }
+                }
+                if stopping {
+                    expire_session_permission_cards_in_tx(
+                        tx,
+                        session_id,
+                        permission_reason
+                            .as_deref()
+                            .unwrap_or(SESSION_PERMISSION_ENDED),
                         now,
                     )?;
                 }
                 Ok(session)
             },
-            move |session| {
-                if session.state == SessionState::Dead {
+            move |_| {
+                if stopping {
+                    cards_version.send_modify(|version| *version += 1);
                     inbox_version.send_modify(|version| *version += 1);
                 }
             },
@@ -1791,6 +1825,47 @@ fn escape_html_text(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn expire_session_permission_cards_in_tx(
+    tx: &Transaction<'_>,
+    session_id: AgentSessionId,
+    reason: &str,
+    now: i64,
+) -> Result<Vec<Card>> {
+    queries::require_agent_session(tx, session_id)?;
+    let card_ids = {
+        let mut statement = tx.prepare(
+            "SELECT DISTINCT cards.id FROM cards
+             JOIN inbox_messages
+               ON json_extract(inbox_messages.body, '$.cardId') = cards.id
+             WHERE inbox_messages.recipient_kind = 'first_mate'
+               AND json_extract(inbox_messages.body, '$.type') = 'permissionRequested'
+               AND json_extract(inbox_messages.body, '$.sessionId') = ?1
+               AND cards.kind = 'decision'
+               AND cards.answer IS NULL
+               AND cards.expired_at_ms IS NULL
+             ORDER BY cards.created_at_ms, cards.id",
+        )?;
+        let rows = statement.query_map([session_id.to_string()], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let id = row?;
+            ids.push(
+                id.parse::<CardId>()
+                    .map_err(|error| Error::Corrupt(format!("permission card id {id}: {error}")))?,
+            );
+        }
+        ids
+    };
+    let mut expired = Vec::with_capacity(card_ids.len());
+    for card_id in card_ids {
+        let (card, changed) = expire_decision_in_tx(tx, card_id, reason, now)?;
+        if changed {
+            expired.push(card);
+        }
+    }
+    Ok(expired)
+}
+
 fn expire_decision_in_tx(
     tx: &Transaction<'_>,
     card_id: CardId,
@@ -1865,6 +1940,12 @@ fn insert_session_card_in_tx(
     message_body: impl FnOnce(CardId) -> InboxMessageBody,
 ) -> Result<(Card, InboxMessage)> {
     let session = require_live_session(tx, session_id)?;
+    if draft.posted_by == CardOrigin::Permission && session.state != SessionState::Active {
+        return Err(Error::Invalid(format!(
+            "session {session_id} is {}; it cannot wait on a permission answer",
+            session.state
+        )));
+    }
     let card = insert_card(
         tx,
         CardDraft {
@@ -2003,6 +2084,94 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         }
     }
     Ok(card)
+}
+
+fn unhandled_failure_tasks_in_tx(
+    tx: &Transaction<'_>,
+    message: &InboxMessage,
+    reason: &str,
+    now: i64,
+) -> Result<Vec<TaskId>> {
+    match &message.body {
+        InboxMessageBody::UserMessage { project_id, text } => {
+            let existing = queries::tasks_from_message(tx, message.id)?;
+            if !existing.is_empty() {
+                return Ok(existing.into_iter().map(|task| task.id).collect());
+            }
+            let task = insert_task_in_tx(
+                tx,
+                *project_id,
+                failure_task_title(text),
+                text.clone(),
+                Some(message.id),
+                now,
+            )?;
+            if task.state == TaskState::Queued {
+                transition_task_in_tx(
+                    tx,
+                    task.id,
+                    TaskState::Cancelled,
+                    Some(reason.to_owned()),
+                    now,
+                )?;
+            }
+            Ok(vec![task.id])
+        }
+        InboxMessageBody::DecisionAnswered { task_id, .. } => Ok(vec![*task_id]),
+        InboxMessageBody::CrewReport { session_id, .. }
+        | InboxMessageBody::CardPosted { session_id, .. }
+        | InboxMessageBody::StatusReported { session_id, .. }
+        | InboxMessageBody::PermissionRequested { session_id, .. }
+        | InboxMessageBody::SessionDied { session_id, .. } => {
+            Ok(queries::session(tx, *session_id)?
+                .map(|session| session.task_id)
+                .into_iter()
+                .collect())
+        }
+        InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => Ok(Vec::new()),
+    }
+}
+
+fn insert_failure_notes_in_tx(
+    tx: &Transaction<'_>,
+    tasks: &[TaskId],
+    title: String,
+    body_html: String,
+    now: i64,
+) -> Result<Vec<Card>> {
+    let mut cards = Vec::with_capacity(tasks.len());
+    for task_id in tasks {
+        cards.push(insert_card(
+            tx,
+            CardDraft {
+                id: CardId::new(),
+                task_id: *task_id,
+                title: title.clone(),
+                body_html: body_html.clone(),
+                shape: CardShape::Note,
+                kind: "note",
+                options: None,
+                posted_by: CardOrigin::App,
+                purpose: CardPurpose::Note,
+                resume_on_resolve: true,
+            },
+            now,
+        )?);
+    }
+    Ok(cards)
+}
+
+fn failure_task_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("A request");
+    let mut title: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        title.push_str("...");
+    }
+    title
 }
 
 fn insert_mate_action_in_tx(

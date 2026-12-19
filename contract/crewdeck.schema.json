@@ -905,7 +905,14 @@
           "format": "int64"
         },
         "taskId": {
-          "$ref": "#/$defs/TaskId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "atMs": {
           "type": "integer",
@@ -917,7 +924,6 @@
       },
       "required": [
         "seq",
-        "taskId",
         "atMs",
         "kind"
       ]

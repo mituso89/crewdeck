@@ -178,7 +178,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
+The named points are `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `mate.interrupt.before-confirm`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
 Release builds do not contain the hook.
 
 ## Restart recovery
@@ -189,6 +189,7 @@ Session loading is retried a few times for transient failures; a crewmate that s
 It is never silently restarted as a fresh session.
 The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
 Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
+A first mate interrupt or recovery request is recorded before it runs, so the redelivered prompt says that it may have happened when the stop came before its confirmation.
 For the first mate, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped and the first mate is told instead of looping.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.

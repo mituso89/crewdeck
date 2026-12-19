@@ -33,6 +33,7 @@ pub struct FirstMateAction {
     pub message_id: InboxMessageId,
     pub task_id: TaskId,
     pub action: serde_json::Value,
+    pub confirmed: bool,
 }
 
 #[derive(Debug)]

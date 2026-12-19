@@ -1031,14 +1031,16 @@ async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
     assert!(
         snap.activity
             .iter()
-            .any(|event| event.task_id == task.id
+            .any(|event| event.task_id == Some(task.id)
                 && matches!(event.kind, TaskEventKind::Created { .. })),
         "{:?}",
         snap.activity
     );
     assert!(
-        snap.activity.iter().any(|event| event.task_id == task.id
-            && matches!(event.kind, TaskEventKind::CardEmitted { .. })),
+        snap.activity
+            .iter()
+            .any(|event| event.task_id == Some(task.id)
+                && matches!(event.kind, TaskEventKind::CardEmitted { .. })),
         "{:?}",
         snap.activity
     );

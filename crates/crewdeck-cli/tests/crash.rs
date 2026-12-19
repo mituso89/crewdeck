@@ -566,6 +566,78 @@ fn a_first_mate_crash_before_ack_redelivers_with_the_completed_steer_listed() {
 }
 
 #[test]
+fn a_first_mate_crash_before_interrupt_confirmation_reports_it_as_uncertain() {
+    let fixture = CrashFixture::new();
+    let interrupt_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Fix the login page",
+                "brief":"make login work"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"fix the login page"
+            }},
+            {"type":"mcpCall","tool":"interrupt_crewmate","arguments":{
+                "taskId":"{{created.task.id}}"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let waiting_crew_turn = json!({
+        "steps":[{"type":"waitForCancel"}],
+        "response":{"stopReason":"cancelled","usage":null}
+    });
+    let mate_turns = json!([interrupt_turn, immediate_turn()]);
+    let crew_turns = json!([waiting_crew_turn, immediate_turn()]);
+    let mut core =
+        fixture.start_crashing("mate.interrupt.before-confirm", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "fix the login page please");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages
+                     WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count acknowledged first mate messages")
+                >= 1
+        },
+        "the redelivered first mate prompt to be acknowledged",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let prompts = post_restart_prompts(&lines);
+    assert!(!prompts.is_empty(), "the original message is redelivered");
+    assert!(
+        prompts[0].contains("interrupt requested"),
+        "the redelivery lists the write-ahead request: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("may have happened"),
+        "the unconfirmed interrupt is described as uncertain: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("interrupted the crewmate on task"),
+        "the unconfirmed interrupt is not reported as completed: {}",
+        prompts[0]
+    );
+    drop(core);
+}
+
+#[test]
 fn a_crew_prompt_crash_before_ack_is_redelivered_with_context_once() {
     let fixture = CrashFixture::new();
     let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
@@ -1276,12 +1348,12 @@ fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
         .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
         .count();
     assert_eq!(loads, 3, "transient load failure retries: {lines:?}");
-    let id = task_id(&fixture.data);
-    let events = events_json(&fixture.data, &id);
+    let activity = reader(&fixture.data).snapshot().expect("snapshot").activity;
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)),
+        activity.iter().any(|event| {
+            event.task_id.is_none()
+                && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
+        }),
         "the fresh first mate session is durable activity"
     );
     drop(core);

@@ -29,6 +29,23 @@ where
     })
 }
 
+fn parse_optional<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let text: Option<String> = row.get(index)?;
+    text.map(|text| {
+        text.parse().map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(e),
+            )
+        })
+    })
+    .transpose()
+}
+
 fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
     serde_json::from_str(&text).map_err(|e| {
@@ -99,7 +116,7 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
 fn event_row(row: &Row<'_>) -> rusqlite::Result<TaskEvent> {
     Ok(TaskEvent {
         seq: row.get(0)?,
-        task_id: parse(row, 1)?,
+        task_id: parse_optional(row, 1)?,
         at_ms: row.get(2)?,
         kind: json(row, 3)?,
     })
@@ -404,12 +421,14 @@ pub fn insert_first_mate_action(
     require_task(conn, action.task_id)?;
     let body = serde_json::to_string(&action.action).map_err(|e| Error::Corrupt(e.to_string()))?;
     conn.execute(
-        "INSERT OR IGNORE INTO first_mate_actions (message_id, task_id, action, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO first_mate_actions (message_id, task_id, action, confirmed, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (message_id, task_id, action) DO UPDATE SET confirmed = excluded.confirmed",
         params![
             action.message_id.to_string(),
             action.task_id.to_string(),
             body,
+            action.confirmed,
             at_ms
         ],
     )?;
@@ -421,14 +440,18 @@ pub fn first_mate_actions(
     message_id: InboxMessageId,
 ) -> Result<Vec<FirstMateAction>> {
     let mut statement = conn.prepare(
-        "SELECT task_id, action FROM first_mate_actions WHERE message_id = ?1 ORDER BY seq",
+        "SELECT task_id, action, confirmed FROM first_mate_actions WHERE message_id = ?1 ORDER BY seq",
     )?;
     let rows = statement.query_map([message_id.to_string()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
     })?;
     let mut actions = Vec::new();
     for row in rows {
-        let (task_id, action) = row?;
+        let (task_id, action, confirmed) = row?;
         actions.push(FirstMateAction {
             message_id,
             task_id: task_id
@@ -436,6 +459,7 @@ pub fn first_mate_actions(
                 .map_err(|e| Error::Corrupt(format!("first mate action task id: {e}")))?,
             action: serde_json::from_str(&action)
                 .map_err(|e| Error::Corrupt(format!("first mate action body: {e}")))?,
+            confirmed,
         });
     }
     Ok(actions)
@@ -508,7 +532,7 @@ pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
 }
 
 pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
-    let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events JOIN tasks ON tasks.id = task_events.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
+    let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events LEFT JOIN tasks ON tasks.id = task_events.task_id LEFT JOIN projects ON projects.id = tasks.project_id WHERE task_events.task_id IS NULL OR projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
     let mut events = collect(conn, sql, [limit], event_row)?;
     events.reverse();
     Ok(events)
@@ -565,7 +589,25 @@ pub fn append_event(
     )?;
     Ok(TaskEvent {
         seq: conn.last_insert_rowid(),
-        task_id,
+        task_id: Some(task_id),
+        at_ms,
+        kind,
+    })
+}
+
+pub fn append_global_event(
+    conn: &Connection,
+    at_ms: i64,
+    kind: TaskEventKind,
+) -> Result<TaskEvent> {
+    let body = serde_json::to_string(&kind).map_err(|e| Error::Corrupt(e.to_string()))?;
+    conn.execute(
+        "INSERT INTO task_events (task_id, at_ms, body) VALUES (NULL, ?1, ?2)",
+        params![at_ms, body],
+    )?;
+    Ok(TaskEvent {
+        seq: conn.last_insert_rowid(),
+        task_id: None,
         at_ms,
         kind,
     })

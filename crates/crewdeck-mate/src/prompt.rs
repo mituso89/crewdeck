@@ -252,7 +252,13 @@ fn describe_action(action: &TurnAction) -> String {
         ActionKind::SteeredCrewmate { text } => {
             format!("steered the crewmate on task {task} with: {text}")
         }
+        ActionKind::InterruptedCrewmate if !action.confirmed => {
+            format!("interrupt requested on task {task}; the interrupt may have happened")
+        }
         ActionKind::InterruptedCrewmate => format!("interrupted the crewmate on task {task}"),
+        ActionKind::RecoveredCrewmate if !action.confirmed => {
+            format!("recover requested on task {task}; the recover may have happened")
+        }
         ActionKind::RecoveredCrewmate => format!("recovered the crewmate on task {task}"),
         ActionKind::PostedCard { title } => format!("posted the card \"{title}\" on task {task}"),
         ActionKind::SettledTask { state } => format!("settled task {task} as {state}"),

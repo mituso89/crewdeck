@@ -3823,6 +3823,160 @@ async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
 }
 
 #[tokio::test]
+async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "build the impossible".to_owned())
+        .await
+        .unwrap();
+    let cards = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cards.len(), 1);
+    let reader = fixture.store.reader().unwrap();
+    let tasks = reader.tasks_from_message(message.id).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, TaskState::Cancelled);
+    assert_eq!(tasks[0].title, "build the impossible");
+    let acknowledged: Option<i64> = fixture
+        .raw()
+        .query_row(
+            "SELECT acknowledged_at_ms FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(acknowledged.is_some());
+
+    let again = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(reader.cards(tasks[0].id).unwrap().len(), 1);
+
+    let interrupted_message = writer
+        .post_user_message(project, "try again".to_owned())
+        .await
+        .unwrap();
+    let other = fixture.task_in(TaskState::Running).await;
+    let first = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            vec![other.id],
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let second = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            vec![other.id],
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+    assert!(second.is_empty());
+    assert_eq!(
+        reader
+            .cards(other.id)
+            .unwrap()
+            .iter()
+            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_session_stop_expires_its_permission_cards_in_the_same_write() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let session = recorded_session(&fixture, &task).await;
+    let writer = fixture.store.writer();
+    let (card, permission_message) = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Allow the command?",
+            "<p>?</p>",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+    writer
+        .set_session_state(session.id, SessionState::Dead, Some("stopped".to_owned()))
+        .await
+        .unwrap();
+
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .card(card.id)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        stored.shape,
+        CardShape::Decision {
+            expired_at_ms: Some(_),
+            ..
+        }
+    ));
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::DecisionExpired { card_id, reason }
+            if *card_id == card.id && reason.contains("crewmate stopped")
+    )));
+    let acknowledged: Option<i64> = fixture
+        .raw()
+        .query_row(
+            "SELECT acknowledged_at_ms FROM inbox_messages WHERE id = ?1",
+            [permission_message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(acknowledged.is_some());
+    let error = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Allow another command?",
+            "<p>?</p>",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .expect_err("a dead session cannot open a permission wait");
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+}
+
+#[tokio::test]
 async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -3838,6 +3992,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
             "type": "postedCard",
             "title": "Pick a color"
         }),
+        confirmed: true,
     };
     let card = writer
         .post_first_mate_card_with_action(
@@ -3856,7 +4011,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
         .unwrap()
         .first_mate_actions(message.id)
         .unwrap();
-    assert_eq!(actions, vec![action]);
+    assert_eq!(actions, vec![action.clone()]);
     assert!(
         fixture
             .store
@@ -3875,6 +4030,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
             "type": "postedCard",
             "title": "Must not appear"
         }),
+        confirmed: true,
     };
     let error = writer
         .post_first_mate_card_with_action(
@@ -3898,6 +4054,29 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
             .all(|card| card.title != "Must not appear"),
         "the card write rolled back with the action journal"
     );
+
+    let mut uncertain = action.clone();
+    uncertain.confirmed = false;
+    writer.record_first_mate_action(uncertain).await.unwrap();
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions.len(), 1);
+    assert!(!actions[0].confirmed);
+    writer
+        .record_first_mate_action(action.clone())
+        .await
+        .unwrap();
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions, vec![action]);
 }
 
 #[tokio::test]
@@ -3925,6 +4104,10 @@ async fn first_mate_session_roundtrips_and_updates() {
         .unwrap()
         .unwrap();
     assert_eq!(stored, (AgentKind::Devin, "acp-mate-1".to_owned()));
+    let activity = fixture.store.reader().unwrap().snapshot().unwrap().activity;
+    assert!(activity.iter().any(|event| {
+        event.task_id.is_none() && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
+    }));
     writer
         .record_first_mate_session(AgentKind::Devin, "acp-mate-2".to_owned())
         .await

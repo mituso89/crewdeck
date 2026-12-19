@@ -337,6 +337,13 @@ where
         let mut results = Vec::new();
         for row in rows {
             if row.state != SessionState::Active {
+                if row.state == SessionState::Dead
+                    && let Err(error) = self
+                        .expire_permission_cards(row.id, PERMISSION_ENDED_AT_STOP)
+                        .await
+                {
+                    tracing::warn!(%error, session_id = %row.id, "dead session permission sweep failed");
+                }
                 continue;
             }
             if driver::lock(&self.inner.live)
@@ -347,7 +354,8 @@ where
             }
             if row.agent != self.inner.runtime.profile().agent {
                 let reason = format!("crewdeck restarted without a {} crew runtime", row.agent);
-                self.mark_dead(row.id, reason.clone()).await;
+                self.mark_dead(row.id, reason.clone(), PERMISSION_ENDED_AT_STOP)
+                    .await;
                 results.push((
                     row.id,
                     row.task_id,
@@ -399,11 +407,20 @@ where
                 agent: row.agent,
             });
         }
+        let permission_reason = if restart {
+            PERMISSION_ENDED_AT_STOP
+        } else {
+            PERMISSION_ENDED_WITH_CREWMATE
+        };
         let (task, project) = match self.task_and_project(row.task_id).await {
             Ok(pair) => pair,
             Err(error) => {
-                self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                    .await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -421,8 +438,12 @@ where
                     task_id: row.task_id,
                     source,
                 };
-                self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                    .await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -433,21 +454,24 @@ where
                 stored: row.worktree_path.clone().unwrap_or_default(),
                 found,
             };
-            self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                .await;
+            self.mark_dead(
+                session_id,
+                death_reason(restart, error.to_string()),
+                permission_reason,
+            )
+            .await;
             return Err(error);
         }
-        let permission_reason = if restart {
-            PERMISSION_ENDED_AT_STOP
-        } else {
-            PERMISSION_ENDED_WITH_CREWMATE
-        };
         if let Err(error) = self
             .expire_permission_cards(session_id, permission_reason)
             .await
         {
-            self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                .await;
+            self.mark_dead(
+                session_id,
+                death_reason(restart, error.to_string()),
+                permission_reason,
+            )
+            .await;
             return Err(error);
         }
         let recipient = InboxRecipient::CrewSession { session_id };
@@ -457,7 +481,8 @@ where
             .find(|message| message.delivery_attempts >= MAX_DELIVERY_ATTEMPTS)
         {
             let reason = delivery_limit_reason(message);
-            self.mark_dead(session_id, reason.clone()).await;
+            self.mark_dead(session_id, reason.clone(), permission_reason)
+                .await;
             return Err(Error::DeliveryExhausted(reason));
         }
         let grant = match self
@@ -469,8 +494,12 @@ where
             Ok(grant) => grant,
             Err(error) => {
                 let error = Error::from(error);
-                self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                    .await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -494,7 +523,7 @@ where
                     Error::Agent { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
-                self.mark_dead(session_id, death_reason(restart, cause))
+                self.mark_dead(session_id, death_reason(restart, cause), permission_reason)
                     .await;
                 return Err(error);
             }
@@ -519,8 +548,12 @@ where
                 if let Err(detach_error) = started.session.detach().await {
                     tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after resume failure failed");
                 }
-                self.mark_dead(session_id, death_reason(restart, error.to_string()))
-                    .await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error.into());
             }
             result.state = SessionState::Active;
@@ -548,14 +581,7 @@ where
             Claim::Starting => return Err(Error::SessionStarting(session_id)),
             Claim::ShuttingDown => return Err(Error::ShuttingDown),
         };
-        let had_live = live.is_some();
         if let Some(live) = live {
-            let expire_result = self
-                .expire_permission_cards(
-                    session_id,
-                    "This request ended when the crewmate was closed",
-                )
-                .await;
             live.stop.store(true, Ordering::SeqCst);
             if live.control.send(()).is_err() {
                 tracing::warn!(session_id = %session_id, "session driver was already stopped");
@@ -564,10 +590,11 @@ where
                 .inner
                 .store
                 .writer()
-                .set_session_state(
+                .set_session_state_with_permission_expiry(
                     session_id,
                     SessionState::Closed,
                     Some("closed by the first mate".to_owned()),
+                    Some("This request ended when the crewmate was closed".to_owned()),
                 )
                 .await
                 .map_err(Error::from);
@@ -578,27 +605,27 @@ where
                 .map_err(|source| Error::Agent { session_id, source });
             self.inner.mcp.revoke(live.grant);
             let join_result = live.driver.await;
-            expire_result?;
+            let sweep_result = self
+                .expire_permission_cards(
+                    session_id,
+                    "This request ended when the crewmate was closed",
+                )
+                .await;
             state_result?;
             close_result?;
             join_result?;
+            sweep_result?;
         } else {
             self.inner
                 .store
                 .writer()
-                .set_session_state(
+                .set_session_state_with_permission_expiry(
                     session_id,
                     SessionState::Closed,
                     Some("closed by the first mate".to_owned()),
+                    Some("This request ended when the crewmate was closed".to_owned()),
                 )
                 .await?;
-        }
-        if !had_live {
-            self.expire_permission_cards(
-                session_id,
-                "This request ended when the crewmate was closed",
-            )
-            .await?;
         }
         Ok(())
     }
@@ -674,23 +701,15 @@ where
             .inner
             .store
             .writer()
-            .set_session_state(
+            .set_session_state_with_permission_expiry(
                 session_id,
                 SessionState::Closed,
                 Some(format!("the task is already {}", task.state)),
+                Some("This request ended because the task was already finished".to_owned()),
             )
             .await
         {
             return error.into();
-        }
-        if let Err(error) = self
-            .expire_permission_cards(
-                session_id,
-                "This request ended because the task was already finished",
-            )
-            .await
-        {
-            return error;
         }
         Error::TaskFinished {
             task_id: task.id,
@@ -711,12 +730,17 @@ where
         Ok(())
     }
 
-    async fn mark_dead(&self, session_id: AgentSessionId, reason: String) {
+    async fn mark_dead(&self, session_id: AgentSessionId, reason: String, permission_reason: &str) {
         if let Err(error) = self
             .inner
             .store
             .writer()
-            .set_session_state(session_id, SessionState::Dead, Some(reason))
+            .set_session_state_with_permission_expiry(
+                session_id,
+                SessionState::Dead,
+                Some(reason),
+                Some(permission_reason.to_owned()),
+            )
             .await
         {
             tracing::warn!(%error, session_id = %session_id, "session death marker failed");
@@ -804,7 +828,8 @@ where
             refused.session.stop.store(true, Ordering::SeqCst);
             self.detach_live(session_id, refused.session).await;
             if let Refusal::MarkDead(reason) = refusal {
-                self.mark_dead(session_id, reason).await;
+                self.mark_dead(session_id, reason, PERMISSION_ENDED_AT_STOP)
+                    .await;
             }
             drop(refused.reservation);
             return Err(Error::ShuttingDown);

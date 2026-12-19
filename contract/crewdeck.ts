@@ -180,7 +180,7 @@ export interface Task {
 
 export interface TaskEvent {
   seq: number;
-  taskId: TaskId;
+  taskId?: TaskId | null;
   atMs: number;
   kind: TaskEventKind;
 }

@@ -94,6 +94,8 @@ interface ActivityDockProps {
 export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: ActivityDockProps) {
   const newest = foldedEvent(activity);
   const rows = [...activity].reverse();
+  const keyOfEvent = (event: TaskEvent): string =>
+    event.taskId ? keyOfTask(event.taskId) : "APP";
   return (
     <>
       {expanded && (
@@ -101,7 +103,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
           {rows.map((event) => (
             <div className="dock-row" key={event.seq} role="listitem">
               <span className="dot" style={{ background: `var(--${eventDot(event)})` }} />
-              <span className="key">{keyOfTask(event.taskId)}</span>
+              <span className="key">{keyOfEvent(event)}</span>
               <span className="title">{eventWords(event)}</span>
               <span className="age">{formatAge(now - event.atMs)}</span>
             </div>
@@ -124,7 +126,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
           {newest ? (
             <>
               <span className="dot" style={{ background: `var(--${eventDot(newest)})` }} />
-              <span className="mono">{keyOfTask(newest.taskId)}</span>
+              <span className="mono">{keyOfEvent(newest)}</span>
               <span className="title">{eventWords(newest)}</span>
               <span className="mono">{formatAge(now - newest.atMs)}</span>
             </>

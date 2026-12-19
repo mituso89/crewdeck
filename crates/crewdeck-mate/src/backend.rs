@@ -29,6 +29,7 @@ pub(crate) struct CurrentTurn {
 pub(crate) struct TurnAction {
     pub(crate) task_id: TaskId,
     pub(crate) kind: ActionKind,
+    pub(crate) confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +169,11 @@ where
                 kind => Some(kind),
             };
             if let Some(kind) = kind {
-                self.record(TurnAction { task_id, kind });
+                self.record(TurnAction {
+                    task_id,
+                    kind,
+                    confirmed: true,
+                });
             }
         }
         result
@@ -183,6 +188,15 @@ where
     }
 
     fn journal_action(&self, task_id: TaskId, kind: &ActionKind) -> Option<FirstMateAction> {
+        self.journal_action_with_confirmation(task_id, kind, true)
+    }
+
+    fn journal_action_with_confirmation(
+        &self,
+        task_id: TaskId,
+        kind: &ActionKind,
+        confirmed: bool,
+    ) -> Option<FirstMateAction> {
         let turn = lock(&self.current_turn);
         let message_id = turn.as_ref()?.message_id;
         serde_json::to_value(kind)
@@ -191,6 +205,7 @@ where
                 message_id,
                 task_id,
                 action,
+                confirmed,
             })
     }
 
@@ -199,7 +214,17 @@ where
         task_id: TaskId,
         kind: &ActionKind,
     ) -> Result<(), MateToolError> {
-        if let Some(action) = self.journal_action(task_id, kind) {
+        self.journal_standalone_with_confirmation(task_id, kind, true)
+            .await
+    }
+
+    async fn journal_standalone_with_confirmation(
+        &self,
+        task_id: TaskId,
+        kind: &ActionKind,
+        confirmed: bool,
+    ) -> Result<(), MateToolError> {
+        if let Some(action) = self.journal_action_with_confirmation(task_id, kind, confirmed) {
             self.store
                 .writer()
                 .record_first_mate_action(action)
@@ -274,6 +299,7 @@ where
             kind: ActionKind::CreatedTask {
                 title: task.title.clone(),
             },
+            confirmed: true,
         });
         Ok(json!({"task": task, "created": created}))
     }
@@ -338,10 +364,13 @@ where
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
         let session = self.required_open_session(task_id).await?;
+        self.journal_standalone_with_confirmation(task_id, &ActionKind::InterruptedCrewmate, false)
+            .await?;
         self.crew
             .interrupt(session.id)
             .await
             .map_err(map_crew_error)?;
+        crewdeck_types::crash_point("mate.interrupt.before-confirm");
         self.journal_standalone(task_id, &ActionKind::InterruptedCrewmate)
             .await?;
         Ok(json!({"interrupted": true}))
@@ -349,6 +378,8 @@ where
 
     async fn recover_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
         let session = self.required_open_session(task_id).await?;
+        self.journal_standalone_with_confirmation(task_id, &ActionKind::RecoveredCrewmate, false)
+            .await?;
         let recovered = self
             .crew
             .recover(session.id)

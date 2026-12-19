@@ -981,17 +981,21 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
     );
     assert!(prompts[1].contains("open task title"), "{}", prompts[1]);
     assert!(prompts[1].contains("open card title"), "{}", prompts[1]);
-    let events = fixture
+    let activity = fixture
         .store
         .reader()
         .expect("reader")
-        .events(task.id)
-        .expect("events");
+        .snapshot()
+        .expect("snapshot")
+        .activity;
     assert!(
-        events.iter().any(|event| matches!(
-            event.kind,
-            crewdeck_types::TaskEventKind::FirstMateSessionStartedFresh
-        )),
+        activity.iter().any(|event| {
+            event.task_id.is_none()
+                && matches!(
+                    event.kind,
+                    crewdeck_types::TaskEventKind::FirstMateSessionStartedFresh
+                )
+        }),
         "the fresh start is recorded as durable activity"
     );
     fixture.stop(mate, crew).await;
