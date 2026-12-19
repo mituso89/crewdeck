@@ -795,6 +795,7 @@ impl Git {
             Error::MalformedOutput(format!("invalid ahead count `{ahead_text}`: {e}"))
         })?;
         let landed = self.is_ancestor(&worktree.path, &head, &base_head).await?;
+        let can_fast_forward = self.is_ancestor(&worktree.path, &base_head, &head).await?;
         Ok(Inspection {
             task_id: worktree.task_id,
             path: worktree.path.clone(),
@@ -805,6 +806,7 @@ impl Git {
             dirty_files,
             ahead_of_base,
             landed,
+            can_fast_forward,
         })
     }
 
@@ -1287,6 +1289,7 @@ pub struct Inspection {
     pub dirty_files: Vec<DirtyFile>,
     pub ahead_of_base: usize,
     pub landed: bool,
+    pub can_fast_forward: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

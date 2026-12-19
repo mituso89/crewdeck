@@ -223,6 +223,12 @@ where
             });
         }
 
+        if !inspection.can_fast_forward {
+            return Err(MateToolError::Refused(format!(
+                "cannot land `{}` into `{}`: it is not a fast-forward; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again",
+                inspection.branch, inspection.base
+            )));
+        }
         let summary = git
             .change_summary(&worktree, &inspection.base_head, &inspection.head)
             .await

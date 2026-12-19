@@ -1333,7 +1333,7 @@ async fn settling_after_a_rebase_replaces_the_open_local_merge_card() {
 }
 
 #[tokio::test]
-async fn settling_after_the_target_moves_replaces_the_open_local_merge_card() {
+async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
     let retry_settle_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"settle_task","arguments":{
@@ -1344,37 +1344,42 @@ async fn settling_after_the_target_moves_replaces_the_open_local_merge_card() {
         ],
         "response":{"stopReason":"end_turn","usage":null}
     });
+    let rebased_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the rebased work is ready"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
     let started = start_merge_card_with(&json!([
         create_spawn_turn(),
         settle_turn(),
         retry_settle_turn,
+        rebased_settle_turn,
         immediate_turn(),
         immediate_turn()
     ]))
     .await;
     let fixture = &started.fixture;
     let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
     std::fs::write(repo.join("base.txt"), "target moved\n").unwrap();
     git_output(&repo, &["add", "base.txt"]);
     git_output(&repo, &["commit", "-m", "move target"]);
     let moved_base = git_output(&repo, &["rev-parse", "refs/heads/main"]);
 
     fixture.post_user("the target branch moved").await;
-    wait_until(
-        || {
-            events(fixture, started.task.id).iter().any(|event| {
-                matches!(
-                    &event.kind,
-                    TaskEventKind::LocalMergeCardPosted {
-                        base_head: Some(base_head),
-                        ..
-                    } if *base_head == moved_base
-                )
-            })
-        },
-        "the moved-target merge card",
-    )
-    .await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let refused = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert_eq!(refused["isError"], true, "{refused}");
+    let text = refused.to_string();
+    assert!(text.contains("not a fast-forward"), "{text}");
+    assert!(text.contains("rebase"), "{text}");
 
     let merge_cards = events(fixture, started.task.id)
         .iter()
@@ -1385,9 +1390,7 @@ async fn settling_after_the_target_moves_replaces_the_open_local_merge_card() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
-    assert_eq!(merge_cards[0].1, Some(started.base_head.clone()));
-    assert_eq!(merge_cards[1].1, Some(moved_base));
+    assert_eq!(merge_cards.len(), 1, "{merge_cards:?}");
     let old = cards(fixture, started.task.id)
         .into_iter()
         .find(|card| card.id == started.card.id)
@@ -1403,6 +1406,45 @@ async fn settling_after_the_target_moves_replaces_the_open_local_merge_card() {
         ),
         "{old:?}"
     );
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        moved_base
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &started.branch]),
+        started.head
+    );
+
+    git_output(&worktree, &["rebase", "main"]);
+    let rebased_head = git_output(&repo, &["rev-parse", &started.branch]);
+    assert_ne!(rebased_head, started.head);
+
+    fixture.post_user("the task was rebased").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id).iter().any(|event| {
+                matches!(
+                    &event.kind,
+                    TaskEventKind::LocalMergeCardPosted { head, .. } if *head == rebased_head
+                )
+            })
+        },
+        "the rebased merge card",
+    )
+    .await;
+
+    let merge_cards = events(fixture, started.task.id)
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::LocalMergeCardPosted {
+                card_id, base_head, ..
+            } => Some((*card_id, base_head.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
+    assert_eq!(merge_cards[1].1, Some(moved_base));
 
     stop_started(started).await;
 }
