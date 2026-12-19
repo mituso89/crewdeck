@@ -11,6 +11,8 @@ use crewdeck_types::{
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
 
+const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_creates_the_worktree_and_records_an_active_session() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
@@ -1288,7 +1290,7 @@ async fn spawn_reviewer_refuses_an_agent_that_does_not_report_a_session_model() 
 async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = base_script(&json!([immediate_turn()]));
-    script["sessionNew"]["sleepMs"] = json!(10_000);
+    script["sessionNew"]["hang"] = json!(true);
     fixture.rewrite_script(&script);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", "HEAD"]);
@@ -1299,7 +1301,10 @@ async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material
         .await
         .expect("run task");
     record_builder(&fixture).await;
-    let supervisor = fixture.supervisor();
+    let runtime = fixture
+        .agent_runtime()
+        .startup_timeout(std::time::Duration::from_secs(1));
+    let supervisor = fixture.supervisor_with_runtime(runtime);
     let spawn = review_spawn(&fixture, head);
     let reviewer_session_id = spawn.session_id;
     let spawning = supervisor.clone();
@@ -1308,12 +1313,12 @@ async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material
         .wait_for_log(|lines| methods(lines).contains(&"session/new".to_owned()))
         .await;
     let pid = last_agent_pid(&lines);
+    let (url, key) = mcp_key(&lines, "session/new");
+    let (checkout, diff, state) = review_artifact_paths(&fixture, reviewer_session_id);
 
-    fixture
-        .clock
-        .advance_to(TEST_START_MS + 30 * 60 * 1_000 + 1);
-    let error = started
+    let error = tokio::time::timeout(std::time::Duration::from_secs(10), started)
         .await
+        .expect("reviewer startup did not time out")
         .expect("startup task")
         .expect_err("startup timeout");
 
@@ -1341,9 +1346,19 @@ async fn reviewer_startup_timeout_cancels_startup_and_cleans_the_review_material
             .iter()
             .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
     );
-    let reviews = fixture.dir.path().join("worktrees").join("reviews");
-    assert!(!reviews.join(reviewer_session_id.to_string()).exists());
-    assert!(!reviews.join(format!("{reviewer_session_id}.diff")).exists());
+    assert!(!checkout.exists(), "the review checkout was removed");
+    assert!(!diff.exists(), "the review diff was removed");
+    assert!(!state.exists(), "the reviewer state was removed");
+    let response = reqwest::Client::new()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", format!("Bearer {key}"))
+        .body(INIT_BODY)
+        .send()
+        .await
+        .expect("revoked key response");
+    assert_eq!(response.status(), 401);
     wait_for_process_exit(pid).await;
     fixture.stop(supervisor).await;
 }

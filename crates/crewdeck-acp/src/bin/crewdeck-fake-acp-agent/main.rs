@@ -225,6 +225,9 @@ async fn main() -> FakeResult<()> {
             }
             "session/new" => {
                 remember_session_request(&shared, &message).await;
+                if script.pointer("/sessionNew/hang").and_then(Value::as_bool) == Some(true) {
+                    std::future::pending::<()>().await;
+                }
                 if let Some(ms) = script
                     .pointer("/sessionNew/sleepMs")
                     .and_then(Value::as_u64)

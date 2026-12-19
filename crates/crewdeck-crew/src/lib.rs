@@ -409,7 +409,6 @@ where
             prompt,
             diff_guard,
         } = spawn;
-        let clock = self.inner.store.clock();
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);
@@ -507,22 +506,16 @@ where
         enum StartWait<T> {
             Finished(T),
             Cancelled,
-            TimedOut,
         }
         let new_session = self.inner.runtime.new_session(start);
         tokio::pin!(new_session);
         let wait = tokio::select! {
             started = &mut new_session => StartWait::Finished(started),
             () = cancellation.cancelled() => StartWait::Cancelled,
-            () = clock.sleep_until(review_deadline) => StartWait::TimedOut,
         };
         let (started, interruption) = match wait {
             StartWait::Finished(started) => (started, None),
             StartWait::Cancelled => (new_session.await, Some(Error::ShuttingDown)),
-            StartWait::TimedOut => (
-                new_session.await,
-                Some(Error::ReviewStartupTimeout { session_id }),
-            ),
         };
         let started = match started {
             Ok(started) => started,
@@ -531,6 +524,9 @@ where
                     .await;
                 if let Some(error) = interruption {
                     return Err(error);
+                }
+                if matches!(&source, crewdeck_acp::Error::StartupTimeout) {
+                    return Err(Error::ReviewStartupTimeout { session_id });
                 }
                 return Err(Error::Agent { session_id, source });
             }
@@ -1360,28 +1356,6 @@ where
             .await
         {
             tracing::warn!(%error, session_id = %session_id, "session death marker failed");
-        }
-    }
-
-    async fn abort_started_session(
-        &self,
-        session_id: AgentSessionId,
-        session: R::Session,
-        grant: GrantId,
-        reason: String,
-    ) {
-        if let Err(error) = session.close().await {
-            tracing::warn!(%error, session_id = %session_id, "agent cleanup after spawn failure failed");
-        }
-        self.inner.mcp.revoke(grant);
-        if let Err(error) = self
-            .inner
-            .store
-            .writer()
-            .set_session_state(session_id, SessionState::Closed, Some(reason))
-            .await
-        {
-            tracing::warn!(%error, session_id = %session_id, "spawn failure state marker failed");
         }
     }
 

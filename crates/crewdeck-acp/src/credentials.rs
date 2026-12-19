@@ -361,6 +361,7 @@ impl Redact for Error {
             Self::UnsupportedCredentials { agent } => Self::UnsupportedCredentials { agent },
             Self::BuiltInToolsUnsupported { agent } => Self::BuiltInToolsUnsupported { agent },
             Self::Spawn(message) => Self::Spawn(message.redact(key)),
+            Self::StartupTimeout => Self::StartupTimeout,
             Self::Closed => Self::Closed,
             Self::CloseTimeout => Self::CloseTimeout,
             Self::Rpc { code, message } => Self::Rpc {

@@ -237,6 +237,7 @@ Open permission requests are expired because the agent process that was waiting 
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
+If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
 
 ## Live Devin smoke run
 

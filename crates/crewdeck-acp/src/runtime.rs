@@ -45,6 +45,7 @@ const META_PERMISSION_RULE: &str = "cognition.ai/permissionRule";
 const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 pub trait AgentRuntime: Send + Sync {
     type Session: AgentSession;
@@ -93,6 +94,7 @@ pub trait AgentSession: Send + Sync {
 pub struct AcpRuntime {
     profile: AgentProfile,
     env: BTreeMap<String, String>,
+    startup_timeout: Duration,
 }
 
 impl AcpRuntime {
@@ -101,6 +103,7 @@ impl AcpRuntime {
         Self {
             profile,
             env: BTreeMap::new(),
+            startup_timeout: STARTUP_TIMEOUT,
         }
     }
 
@@ -122,6 +125,12 @@ impl AcpRuntime {
     #[must_use]
     pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(name.into(), value.into());
+        self
+    }
+
+    #[must_use]
+    pub fn startup_timeout(mut self, timeout: Duration) -> Self {
+        self.startup_timeout = timeout;
         self
     }
 
@@ -176,6 +185,7 @@ impl AcpRuntime {
             api_key,
             req,
             acp_session_id,
+            self.startup_timeout,
         )
         .await
     }
@@ -226,10 +236,17 @@ impl AgentRuntime for AcpRuntime {
                 "acp".to_owned(),
             ]);
         }
-        check_connected(program, args, env, self.profile.clone(), req)
-            .await
-            .map(|report| redact(report, scrub_key.as_ref()))
-            .map_err(|error| redact(error, scrub_key.as_ref()))
+        check_connected(
+            program,
+            args,
+            env,
+            self.profile.clone(),
+            req,
+            self.startup_timeout,
+        )
+        .await
+        .map(|report| redact(report, scrub_key.as_ref()))
+        .map_err(|error| redact(error, scrub_key.as_ref()))
     }
 }
 
@@ -329,6 +346,14 @@ impl CheckConnection {
         }
         let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
     }
+
+    async fn kill(mut self) {
+        if let Some(close) = self.close_tx.take() {
+            let _ = close.send(());
+        }
+        self.task.abort();
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+    }
 }
 
 async fn connect_check(
@@ -387,24 +412,70 @@ fn initialize_request() -> InitializeRequest {
         .client_info(Implementation::new("crewdeck", env!("CARGO_PKG_VERSION")))
 }
 
+async fn startup_response<T>(
+    deadline: tokio::time::Instant,
+    request: impl Future<Output = std::result::Result<T, agent_client_protocol::Error>>,
+    map_error: impl FnOnce(agent_client_protocol::Error) -> Error,
+) -> Result<T> {
+    match tokio::time::timeout_at(deadline, request).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(map_error(error)),
+        Err(_) => Err(Error::StartupTimeout),
+    }
+}
+
+async fn abort_startup_connection(connection_task: &SharedConnectionTask) {
+    let task = mutex_lock(connection_task).take();
+    if let Some(task) = task {
+        task.abort();
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
+    }
+}
+
+async fn session_startup_response<T>(
+    connection_task: &SharedConnectionTask,
+    deadline: tokio::time::Instant,
+    request: impl Future<Output = std::result::Result<T, agent_client_protocol::Error>>,
+    map_error: impl FnOnce(agent_client_protocol::Error) -> Error,
+) -> Result<T> {
+    match startup_response(deadline, request, map_error).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            if matches!(&error, Error::StartupTimeout) {
+                abort_startup_connection(connection_task).await;
+            }
+            Err(error)
+        }
+    }
+}
+
 async fn check_connected(
     program: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
     profile: AgentProfile,
     req: CheckRequest,
+    startup_timeout: Duration,
 ) -> Result<CheckReport> {
     let connection = connect_check(program, args, env).await?;
-    let initialize = match connection
-        .cx
-        .send_request(initialize_request())
-        .block_task()
-        .await
+    let startup_deadline = tokio::time::Instant::now() + startup_timeout;
+    let initialize = match startup_response(
+        startup_deadline,
+        connection
+            .cx
+            .send_request(initialize_request())
+            .block_task(),
+        |error| startup_error("initialize", error, &profile, false, &[]),
+    )
+    .await
     {
         Ok(initialize) => initialize,
         Err(error) => {
-            let error = startup_error("initialize", error, &profile, false, &[]);
-            connection.stop().await;
+            if matches!(&error, Error::StartupTimeout) {
+                connection.kill().await;
+            } else {
+                connection.stop().await;
+            }
             return Err(error);
         }
     };
@@ -416,36 +487,53 @@ async fn check_connected(
     let auth_status_applies = initialize.agent_capabilities.auth.status.is_some()
         && matches!(req.credentials, Credentials::AgentLogin);
     let mut sign_in_confirmed = false;
-    if auth_status_applies
-        && let Ok(status) = connection
-            .cx
-            .send_request(AuthStatusRequest::new())
-            .block_task()
-            .await
-    {
-        match status.state {
-            AuthState::Authenticated | AuthState::NotRequired => sign_in_confirmed = true,
-            AuthState::Unauthenticated => {
-                connection.stop().await;
-                return Err(Error::SignInRequired {
-                    agent: profile.agent,
-                    message: "the agent reports that sign-in is required".to_owned(),
-                    auth_methods,
-                });
+    if auth_status_applies {
+        match startup_response(
+            startup_deadline,
+            connection
+                .cx
+                .send_request(AuthStatusRequest::new())
+                .block_task(),
+            acp_error,
+        )
+        .await
+        {
+            Ok(status) => match status.state {
+                AuthState::Authenticated | AuthState::NotRequired => sign_in_confirmed = true,
+                AuthState::Unauthenticated => {
+                    connection.stop().await;
+                    return Err(Error::SignInRequired {
+                        agent: profile.agent,
+                        message: "the agent reports that sign-in is required".to_owned(),
+                        auth_methods,
+                    });
+                }
+                _ => {}
+            },
+            Err(Error::StartupTimeout) => {
+                connection.kill().await;
+                return Err(Error::StartupTimeout);
             }
-            _ => {}
+            Err(_) => {}
         }
     }
-    let response = match connection
-        .cx
-        .send_request(NewSessionRequest::new(req.cwd))
-        .block_task()
-        .await
+    let response = match startup_response(
+        startup_deadline,
+        connection
+            .cx
+            .send_request(NewSessionRequest::new(req.cwd))
+            .block_task(),
+        |error| startup_error("session/new", error, &profile, true, &auth_methods),
+    )
+    .await
     {
         Ok(response) => response,
         Err(error) => {
-            let error = startup_error("session/new", error, &profile, true, &auth_methods);
-            connection.stop().await;
+            if matches!(&error, Error::StartupTimeout) {
+                connection.kill().await;
+            } else {
+                connection.stop().await;
+            }
             return Err(error);
         }
     };
@@ -1085,16 +1173,26 @@ async fn connect(
     api_key: Option<ApiKey>,
     req: StartRequest,
     load: Option<String>,
+    startup_timeout: Duration,
 ) -> Result<Started<AcpSession>> {
     let scrub_key = api_key.clone();
-    connect_inner(program, args, env, profile, api_key, req, load)
-        .await
-        .map(|mut started| {
-            started.agent = redact(started.agent, scrub_key.as_ref());
-            started.model = redact(started.model, scrub_key.as_ref());
-            started
-        })
-        .map_err(|error| redact(error, scrub_key.as_ref()))
+    connect_inner(
+        program,
+        args,
+        env,
+        profile,
+        api_key,
+        req,
+        load,
+        startup_timeout,
+    )
+    .await
+    .map(|mut started| {
+        started.agent = redact(started.agent, scrub_key.as_ref());
+        started.model = redact(started.model, scrub_key.as_ref());
+        started
+    })
+    .map_err(|error| redact(error, scrub_key.as_ref()))
 }
 
 async fn connect_inner(
@@ -1105,6 +1203,7 @@ async fn connect_inner(
     api_key: Option<ApiKey>,
     req: StartRequest,
     load: Option<String>,
+    startup_timeout: Duration,
 ) -> Result<Started<AcpSession>> {
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
@@ -1182,11 +1281,16 @@ async fn connect_inner(
         monitor_shared.flush_text();
     });
 
-    let initialize = cx
-        .send_request(initialize_request())
-        .block_task()
-        .await
-        .map_err(|error| startup_error("initialize", error, &profile, false, &[]))?;
+    let close_tx = Arc::new(Mutex::new(Some(close_tx)));
+    let connection_task: SharedConnectionTask = Arc::new(Mutex::new(Some(connection_task)));
+    let startup_deadline = tokio::time::Instant::now() + startup_timeout;
+    let initialize = session_startup_response(
+        &connection_task,
+        startup_deadline,
+        cx.send_request(initialize_request()).block_task(),
+        |error| startup_error("initialize", error, &profile, false, &[]),
+    )
+    .await?;
     let auth_methods = initialize
         .auth_methods
         .iter()
@@ -1209,32 +1313,34 @@ async fn connect_inner(
 
     let (session_id, config_options) = match load {
         None => {
-            let response = cx
-                .send_request(
+            let response = session_startup_response(
+                &connection_task,
+                startup_deadline,
+                cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
                 )
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error("session/new", error, &profile, true, &auth_methods)
-                })?;
+                .block_task(),
+                |error| startup_error("session/new", error, &profile, true, &auth_methods),
+            )
+            .await?;
             (
                 response.session_id.to_string(),
                 response.config_options.unwrap_or_default(),
             )
         }
         Some(acp_session_id) => {
-            let response = cx
-                .send_request(
+            let response = session_startup_response(
+                &connection_task,
+                startup_deadline,
+                cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
                 )
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error("session/load", error, &profile, false, &auth_methods)
-                })?;
+                .block_task(),
+                |error| startup_error("session/load", error, &profile, false, &auth_methods),
+            )
+            .await?;
             shared.flush_text();
             (acp_session_id, response.config_options.unwrap_or_default())
         }
@@ -1284,8 +1390,8 @@ async fn connect_inner(
         profile,
         shared,
         close_supported,
-        close_tx: Arc::new(Mutex::new(Some(close_tx))),
-        connection_task: Arc::new(Mutex::new(Some(connection_task))),
+        close_tx,
+        connection_task,
         prompt_calls: Arc::new(AtomicUsize::new(0)),
         auth_methods,
     };

@@ -22,6 +22,8 @@ pub enum Error {
     BuiltInToolsUnsupported { agent: AgentKind },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
+    #[error("the agent startup did not finish in time")]
+    StartupTimeout,
     #[error("the agent session is closed")]
     Closed,
     #[error("the agent did not answer session/close in time")]

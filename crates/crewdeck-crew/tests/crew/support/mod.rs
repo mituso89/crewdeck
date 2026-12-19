@@ -93,10 +93,22 @@ impl Fixture {
         &self,
         worktrees_dir: PathBuf,
     ) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_parts(self.agent_runtime(), worktrees_dir)
+    }
+
+    pub fn supervisor_with_runtime(&self, runtime: AcpRuntime) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_parts(runtime, self.dir.path().join("worktrees"))
+    }
+
+    fn supervisor_with_parts(
+        &self,
+        runtime: AcpRuntime,
+        worktrees_dir: PathBuf,
+    ) -> CrewSupervisor<AcpRuntime> {
         CrewSupervisor::new(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
-            self.agent_runtime(),
+            runtime,
             CrewConfig {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),

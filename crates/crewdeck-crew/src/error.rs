@@ -60,7 +60,7 @@ pub enum Error {
     ReviewerNotResumable(AgentSessionId),
     #[error("session {session_id}: the agent did not report its resolved model")]
     AgentModelUnknown { session_id: AgentSessionId },
-    #[error("review session {session_id} did not start before the review time limit")]
+    #[error("review session {session_id} did not start in time")]
     ReviewStartupTimeout { session_id: AgentSessionId },
     #[error("review session {session_id} close did not finish in time")]
     ReviewerCloseTimeout { session_id: AgentSessionId },
