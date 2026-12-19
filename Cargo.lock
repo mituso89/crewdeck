@@ -908,6 +908,7 @@ dependencies = [
  "clap",
  "crewdeck-acp",
  "crewdeck-core",
+ "crewdeck-crew",
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",

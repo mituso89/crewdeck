@@ -115,6 +115,9 @@ pub enum TaskEventKind {
     SessionRecorded {
         session_id: AgentSessionId,
     },
+    SessionResumed {
+        session_id: AgentSessionId,
+    },
     SessionSettingsChanged {
         session_id: AgentSessionId,
         model: String,

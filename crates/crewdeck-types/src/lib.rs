@@ -24,3 +24,24 @@ pub use settings::{
     RemoveProject, SetAgentModel, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
+
+#[cfg(feature = "crash-points")]
+pub fn crash_point(name: &str) {
+    if std::env::var("CREWDECK_CRASH_POINT").as_deref() != Ok(name) {
+        return;
+    }
+    if let Ok(marker) = std::env::var("CREWDECK_CRASH_MARKER") {
+        let path = std::path::PathBuf::from(&marker);
+        let temporary = path.with_extension("tmp");
+        if std::fs::write(&temporary, format!("{}\n", std::process::id())).is_ok() {
+            let _ = std::fs::rename(&temporary, &path);
+        }
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(not(feature = "crash-points"))]
+#[inline(always)]
+pub fn crash_point(_name: &str) {}

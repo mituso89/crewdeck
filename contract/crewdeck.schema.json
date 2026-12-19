@@ -382,6 +382,11 @@
             "null"
           ],
           "format": "int64"
+        },
+        "deliveryAttempts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
@@ -389,7 +394,8 @@
         "seq",
         "recipient",
         "body",
-        "createdAtMs"
+        "createdAtMs",
+        "deliveryAttempts"
       ]
     },
     "InboxMessageBody": {
@@ -1341,6 +1347,22 @@
             "type": {
               "type": "string",
               "const": "sessionRecorded"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionResumed"
             },
             "sessionId": {
               "$ref": "#/$defs/AgentSessionId"

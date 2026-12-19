@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 crewdeck-acp.workspace = true
 crewdeck-core.workspace = true
+crewdeck-crew.workspace = true
 crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
@@ -21,6 +22,7 @@ clap = { version = "4.5.53", features = ["derive"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+crewdeck-types = { workspace = true, features = ["crash-points"] }
 
 [lints]
 workspace = true
