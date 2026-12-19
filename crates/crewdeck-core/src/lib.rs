@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewdeck_acp::AcpRuntime;
-use crewdeck_crew::{CrewConfig, CrewSupervisor};
+use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 pub use crewdeck_mate::MateEvent;
 use crewdeck_mate::{FirstMate, MateConfig};
 use crewdeck_mcp::McpServer;
@@ -95,6 +95,7 @@ pub struct MateSeat {
     mcp: Option<Arc<McpServer>>,
     dir: Option<PathBuf>,
     down_reason: Option<String>,
+    recovered: Vec<CrewRecovery>,
 }
 
 impl MateSeat {
@@ -111,6 +112,11 @@ impl MateSeat {
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<MateEvent> {
         self.mate.subscribe()
+    }
+
+    #[must_use]
+    pub fn recovered(&self) -> &[CrewRecovery] {
+        &self.recovered
     }
 
     pub async fn retry_if_down(
@@ -141,6 +147,7 @@ impl MateSeat {
             mcp: Some(mcp),
             dir: Some(dir),
             down_reason,
+            recovered: Vec::new(),
         }
     }
 
@@ -173,6 +180,7 @@ pub async fn start_first_mate(
                 mcp: None,
                 dir: Some(dir.to_path_buf()),
                 down_reason: Some(reason),
+                recovered: Vec::new(),
             };
         }
     };
@@ -185,6 +193,13 @@ pub async fn start_first_mate(
             state_dir: dir.join("crew-state"),
         },
     );
+    let recovered = match crew.recover_after_restart().await {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            eprintln!("crewdeck: crew recovery after restart failed: {error}");
+            Vec::new()
+        }
+    };
     let (mate, down_reason) =
         launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), dir).await;
     MateSeat {
@@ -193,6 +208,7 @@ pub async fn start_first_mate(
         mcp: Some(mcp),
         dir: Some(dir.to_path_buf()),
         down_reason,
+        recovered,
     }
 }
 

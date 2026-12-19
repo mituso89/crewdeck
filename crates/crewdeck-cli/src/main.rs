@@ -225,6 +225,24 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     {
         eprintln!("crewdeck-cli: the first mate is down: {reason}");
     }
+    for (session_id, task_id, outcome) in seat.recovered() {
+        match outcome {
+            crewdeck_crew::ResumeOutcome::Resumed(_) => {
+                println!("resumed crewmate {session_id} for task {task_id}");
+            }
+            crewdeck_crew::ResumeOutcome::ClosedTaskFinished { state, .. } => {
+                println!(
+                    "crewmate {session_id} for task {task_id} was stopped: the task is already {state}"
+                );
+            }
+            crewdeck_crew::ResumeOutcome::Failed(error) => {
+                println!(
+                    "crewmate {session_id} for task {task_id} was stopped: {}",
+                    one_line(&error.to_string())
+                );
+            }
+        }
+    }
     let mut events = seat.subscribe();
     let event_printer = tokio::spawn(async move {
         loop {
@@ -248,6 +266,13 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
                 }
                 Ok(MateEvent::Stopped { reason }) => {
                     println!("first mate stopped: {}", one_line(&reason));
+                }
+                Ok(MateEvent::SessionOpened { resumed }) => {
+                    if resumed {
+                        println!("first mate resumed its session");
+                    } else {
+                        println!("first mate started a fresh session");
+                    }
                 }
                 Ok(MateEvent::Session(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
