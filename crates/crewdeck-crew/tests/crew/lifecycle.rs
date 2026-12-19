@@ -4,11 +4,72 @@ use crate::support::{
     wait_for_process_exit, wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ResumeOutcome};
-use crewdeck_types::{InboxMessageBody, SessionState, TaskEventKind, TaskState};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, InboxMessageBody, SessionRole, SessionState, TaskEventKind,
+    TaskState,
+};
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
 
 const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+
+fn aliased_model_script() -> serde_json::Value {
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"swe-2-high",
+        "options":[{"value":"swe-2-high","name":"SWE"}]
+    }]);
+    script["modelAliases"] = json!({"swe-2":"swe-2-high"});
+    script
+}
+
+async fn record_unprompted_builder(
+    fixture: &crate::support::Fixture,
+    model: &str,
+) -> AgentSessionId {
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    let worktree = git
+        .create_worktree(fixture.task.id, "main")
+        .await
+        .expect("worktree");
+    let session_id = AgentSessionId::new();
+    fixture
+        .store
+        .writer()
+        .record_session(
+            crewdeck_store::NewAgentSession {
+                id: session_id,
+                task_id: fixture.task.id,
+                agent: AgentKind::Devin,
+                model: model.to_owned(),
+                mode: Some("ask".to_owned()),
+                acp_session_id: "missing-session".to_owned(),
+                worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
+                role: SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        )
+        .await
+        .expect("builder session");
+    session_id
+}
+
+fn model_identity(fixture: &crate::support::Fixture, session_id: AgentSessionId) -> Option<String> {
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .session_model_identities(fixture.task.id)
+        .expect("model identities")
+        .get(&session_id)
+        .cloned()
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_after_restart_loads_the_session_and_reapplies_the_mode() {
@@ -99,6 +160,92 @@ async fn resume_after_restart_accepts_an_equivalent_worktree_path_spelling() {
     assert_eq!(session_id, session.id);
     assert_eq!(crate::support::resumed(outcome).state, SessionState::Active);
     assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_records_the_model_reported_by_a_loaded_session() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let mut request = fixture.spawn_request("open");
+    request.model = "swe-2".to_owned();
+    let session = supervisor.spawn(request).await.expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+    assert_eq!(session.model, "swe-2-high");
+    fixture
+        .store
+        .writer()
+        .update_session_settings(session.id, "swe-2", session.mode.clone())
+        .await
+        .expect("legacy launch model");
+    fixture
+        .store
+        .writer()
+        .replace_acp_session(session.id, session.acp_session_id.clone(), None)
+        .await
+        .expect("legacy unresolved model");
+    assert_eq!(fixture.session_row(session.id).model, "swe-2");
+    assert_eq!(model_identity(&fixture, session.id), None);
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let results = supervisor.resume_all().await.expect("resume all");
+
+    assert_eq!(results.len(), 1);
+    let (resumed_id, result) = results.into_iter().next().expect("resume result");
+    assert_eq!(resumed_id, session.id);
+    crate::support::resumed(result);
+    assert_eq!(
+        model_identity(&fixture, session.id).as_deref(),
+        Some("swe-2-high")
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_recovery_session_records_the_reported_model() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    fixture
+        .store
+        .writer()
+        .replace_acp_session(session_id, "missing-session", None)
+        .await
+        .expect("legacy unresolved model");
+    assert_eq!(model_identity(&fixture, session_id), None);
+    let supervisor = fixture.supervisor();
+
+    let row = supervisor.recover(session_id).await.expect("recover");
+
+    assert_eq!(row.acp_session_id, "fake-session");
+    assert_eq!(
+        model_identity(&fixture, session_id).as_deref(),
+        Some("swe-2-high")
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_recovery_without_a_reported_model_clears_the_stored_identity() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script
+        .as_object_mut()
+        .expect("script object")
+        .remove("configOptions");
+    fixture.rewrite_script(&script);
+    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    assert_eq!(
+        model_identity(&fixture, session_id).as_deref(),
+        Some("swe-2")
+    );
+    let supervisor = fixture.supervisor();
+
+    supervisor.recover(session_id).await.expect("recover");
+
+    assert_eq!(model_identity(&fixture, session_id), None);
     fixture.stop(supervisor).await;
 }
 
@@ -525,7 +672,7 @@ async fn dead_session_with_slow_initialize(
 ) -> (
     crate::support::Fixture,
     crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>,
-    crewdeck_types::AgentSessionId,
+    AgentSessionId,
     usize,
 ) {
     let fixture = crate::support::Fixture::new(&json!([
@@ -787,14 +934,14 @@ async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
         .writer()
         .record_session(
             crewdeck_store::NewAgentSession {
-                id: crewdeck_types::AgentSessionId::new(),
+                id: AgentSessionId::new(),
                 task_id: other.id,
-                agent: crewdeck_types::AgentKind::Claude,
+                agent: AgentKind::Claude,
                 model: "opus".to_owned(),
                 mode: None,
                 acp_session_id: "claude-acp".to_owned(),
                 worktree_path: None,
-                role: crewdeck_types::SessionRole::Builder,
+                role: SessionRole::Builder,
             },
             "opening".to_owned(),
         )

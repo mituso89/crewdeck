@@ -122,6 +122,10 @@ impl Reader {
         queries::unacknowledged_inbox_messages(&self.conn, recipient)
     }
 
+    pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
+        queries::has_acknowledged_inbox_message(&self.conn, recipient)
+    }
+
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {
         queries::next_timer_wake_at_ms(&self.conn)
     }

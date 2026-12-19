@@ -857,7 +857,7 @@ where
         };
         let start = self.start_request(
             session_id,
-            worktree_path,
+            worktree_path.clone(),
             row.model.clone(),
             row.mode.clone(),
             &grant,
@@ -865,8 +865,21 @@ where
         let loaded = self
             .load_session_with_retries(start, row.acp_session_id.clone())
             .await;
-        let loaded_ok = loaded.is_ok();
-        let started = loaded.map_err(|source| Error::Agent { session_id, source });
+        let mut fresh = false;
+        let started = match loaded {
+            Err(source @ crewdeck_acp::Error::Rpc { .. }) => {
+                match self.finished_a_turn(session_id).await {
+                    Ok(false) => {
+                        fresh = true;
+                        self.start_fresh(session_id, &row, worktree_path, &grant)
+                            .await
+                    }
+                    Ok(true) => Err(Error::Agent { session_id, source }),
+                    Err(error) => Err(error),
+                }
+            }
+            other => other.map_err(|source| Error::Agent { session_id, source }),
+        };
         let mut started = match started {
             Ok(started) => started,
             Err(error) => {
@@ -880,8 +893,29 @@ where
                 return Err(error);
             }
         };
-        if loaded_ok {
+        if !fresh {
             while started.events.try_recv().is_ok() {}
+            if let Some(model) = started.model.clone() {
+                if let Err(error) = self
+                    .inner
+                    .store
+                    .writer()
+                    .record_session_model_identity(session_id, model)
+                    .await
+                {
+                    self.inner.mcp.revoke(grant.id);
+                    if let Err(detach_error) = started.session.detach().await {
+                        tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after model identity record failure failed");
+                    }
+                    self.mark_dead(
+                        session_id,
+                        death_reason(restart, error.to_string()),
+                        permission_reason,
+                    )
+                    .await;
+                    return Err(error.into());
+                }
+            }
         }
         let mut result = row.clone();
         started
@@ -1060,6 +1094,48 @@ where
                 result => return result,
             }
         }
+    }
+
+    async fn finished_a_turn(&self, session_id: AgentSessionId) -> Result<bool> {
+        let store = Arc::clone(&self.inner.store);
+        let recipient = InboxRecipient::CrewSession { session_id };
+        Ok(tokio::task::spawn_blocking(move || {
+            store.reader()?.has_acknowledged_inbox_message(&recipient)
+        })
+        .await??)
+    }
+
+    async fn start_fresh(
+        &self,
+        session_id: AgentSessionId,
+        row: &crewdeck_types::AgentSession,
+        cwd: PathBuf,
+        grant: &SessionGrant,
+    ) -> Result<crewdeck_acp::Started<R::Session>> {
+        let start = self.start_request(session_id, cwd, row.model.clone(), row.mode.clone(), grant);
+        let started = self
+            .inner
+            .runtime
+            .new_session(start)
+            .await
+            .map_err(|source| Error::Agent { session_id, source })?;
+        if let Err(error) = self
+            .inner
+            .store
+            .writer()
+            .replace_acp_session(
+                session_id,
+                started.session.acp_session_id(),
+                started.model.clone(),
+            )
+            .await
+        {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after session id update failure failed");
+            }
+            return Err(error.into());
+        }
+        Ok(started)
     }
 
     async fn close_for_finished_task(&self, task: &Task, session_id: AgentSessionId) -> Error {

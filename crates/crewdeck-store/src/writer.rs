@@ -1528,6 +1528,57 @@ impl Writer {
         .await
     }
 
+    pub async fn replace_acp_session(
+        &self,
+        session_id: AgentSessionId,
+        acp_session_id: impl Into<String>,
+        resolved_model: Option<String>,
+    ) -> Result<AgentSession> {
+        let acp_session_id = required("ACP session id", acp_session_id.into())?;
+        let resolved_model = resolved_model
+            .map(|model| required("resolved model", model))
+            .transpose()?;
+        self.write(move |tx, now| {
+            let mut session = queries::require_agent_session(tx, session_id)?;
+            if session.state == SessionState::Closed {
+                return Err(Error::Invalid(format!("session {session_id} is closed")));
+            }
+            tx.execute(
+                "UPDATE agent_sessions SET acp_session_id = ?1, resolved_model = ?2 WHERE id = ?3",
+                params![acp_session_id, resolved_model, session_id.to_string()],
+            )?;
+            session.acp_session_id = acp_session_id;
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::SessionRecorded { session_id },
+            )?;
+            Ok(session)
+        })
+        .await
+    }
+
+    pub async fn record_session_model_identity(
+        &self,
+        session_id: AgentSessionId,
+        model: impl Into<String>,
+    ) -> Result<()> {
+        let model = required("resolved model", model.into())?;
+        self.write(move |tx, _now| {
+            let session = queries::require_agent_session(tx, session_id)?;
+            if session.state == SessionState::Closed {
+                return Err(Error::Invalid(format!("session {session_id} is closed")));
+            }
+            tx.execute(
+                "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
+                params![model, session_id.to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_session_state(
         &self,
         session_id: AgentSessionId,
