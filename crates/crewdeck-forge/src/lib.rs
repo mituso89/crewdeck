@@ -525,7 +525,7 @@ impl Forge {
             .writer()
             .emit_pull_request_merge_card(
                 task_id,
-                format!("Merge {}?", status.title),
+                format!("Merge \"{}\"?", status.title),
                 merge_card_body(status),
                 shape,
                 status.url.clone(),
