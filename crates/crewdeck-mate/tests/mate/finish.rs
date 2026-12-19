@@ -368,6 +368,67 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
 }
 
 #[tokio::test]
+async fn a_rewritten_target_after_the_merge_is_not_an_unchanged_refusal() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let hooks = repo.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-merge");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nbase=$(git rev-parse ORIG_HEAD)\nhead=$(git rev-parse HEAD)\ngit update-ref \"$(git symbolic-ref HEAD)\" \"$base\" \"$head\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    answer(fixture, &started.card, "land").await;
+    let marker = format!("({})", started.task.id);
+    let lines = fixture
+        .wait_for_mate_log(move |lines| {
+            received_prompts(lines).iter().any(|prompt| {
+                prompt.contains("crewdeck could not finish it") && prompt.contains(&marker)
+            })
+        })
+        .await;
+    let prompt = received_prompts(&lines)
+        .into_iter()
+        .find(|prompt| prompt.contains("crewdeck could not finish it"))
+        .expect("post-merge verification failure prompt");
+
+    assert!(prompt.contains("Chosen option: Land (land)"), "{prompt}");
+    assert!(
+        prompt.contains("does not contain the reviewed commit"),
+        "{prompt}"
+    );
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .all(|event| { !matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }) }),
+        "{:?}",
+        events(fixture, started.task.id)
+    );
+    assert!(
+        cards(fixture, started.task.id)
+            .iter()
+            .all(|card| !card.title.starts_with("Could not merge ")),
+        "{:?}",
+        cards(fixture, started.task.id)
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert!(ref_exists(&repo, &format!("refs/heads/{}", started.branch)));
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn a_landed_task_keeps_its_ref_and_the_first_mate_can_finish_after_cleanup_fails() {
     let started = start_merge_card_with(&json!([
         create_spawn_turn(),

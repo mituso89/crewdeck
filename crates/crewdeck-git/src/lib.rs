@@ -232,13 +232,41 @@ impl Git {
             )
             .await?;
         }
-        let base_after = self.rev_parse(&self.repo, &base_ref).await?;
-        if base_after != head {
-            return Err(Error::MalformedOutput(
-                "the fast-forward completed but the base does not point at the task head"
-                    .to_owned(),
-            ));
+        let verification = async {
+            let base_after = self.commit_of(&base_ref).await?;
+            let contained = match base_after.as_deref() {
+                Some(base_after) => self.is_ancestor(&self.repo, head, base_after).await?,
+                None => false,
+            };
+            Ok::<(Option<String>, bool), Error>((base_after, contained))
         }
+        .await;
+        let base_after = match verification {
+            Ok((Some(base_after), true)) => base_after,
+            Ok((Some(actual), false)) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: format!(
+                        "the target branch now points at {actual}, which does not contain the reviewed commit"
+                    ),
+                });
+            }
+            Ok((None, _)) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: "the target branch is missing now".to_owned(),
+                });
+            }
+            Err(error) => {
+                return Err(Error::LandVerificationFailed {
+                    base: worktree.base.clone(),
+                    head: head.to_owned(),
+                    detail: format!("checking the target branch failed: {error}"),
+                });
+            }
+        };
         Ok(LandReport {
             base: worktree.base.clone(),
             branch: worktree.branch.clone(),
@@ -736,6 +764,8 @@ impl Git {
             .stdout
             .split(|byte| *byte == 0)
             .any(|entry| entry.starts_with(b"160000 "))
+            || self.gitmodules_declares_submodule(&worktree.path).await?
+            || self.initialized_submodule(&worktree.path).await?
         {
             return Err(Error::SubmodulesUnsupported {
                 task_id: worktree.task_id,
@@ -748,6 +778,38 @@ impl Git {
             });
         }
         Ok(())
+    }
+
+    async fn gitmodules_declares_submodule(&self, root: &Path) -> Result<bool> {
+        let output = process::execute(
+            root,
+            argv![
+                "config",
+                "--file",
+                ".gitmodules",
+                "--get-regexp",
+                "^submodule[.]"
+            ],
+        )
+        .await?;
+        if output.status.success() {
+            Ok(true)
+        } else if output.status.code() == Some(1) {
+            Ok(false)
+        } else {
+            Err(output.failure())
+        }
+    }
+
+    async fn initialized_submodule(&self, root: &Path) -> Result<bool> {
+        let modules =
+            stdout_line(process::run(root, argv!["rev-parse", "--git-path", "modules"]).await?)?;
+        let modules = resolve_git_path(root, &modules);
+        match std::fs::symlink_metadata(modules) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn embedded_repository(&self, root: &Path) -> Result<Option<String>> {
@@ -800,12 +862,7 @@ impl Git {
     async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
         let index =
             stdout_line(process::run(path, argv!["rev-parse", "--git-path", "index"]).await?)?;
-        let index = PathBuf::from(index);
-        let index = if index.is_absolute() {
-            index
-        } else {
-            path.join(index)
-        };
+        let index = resolve_git_path(path, &index);
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
@@ -1129,6 +1186,15 @@ async fn commit_tree(dir: &Path, tree: String, parents: &[&str], message: &str) 
     args.push(message.into());
     args.push(tree.into());
     stdout_line(process::run(dir, args).await?)
+}
+
+fn resolve_git_path(root: &Path, path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

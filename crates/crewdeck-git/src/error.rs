@@ -61,7 +61,15 @@ pub enum Error {
         path: PathBuf,
         reason: String,
     },
-    #[error("task branch head moved before landing: expected {expected}, found {actual}")]
+    #[error(
+        "the fast-forward of {head} into `{base}` completed, but {detail}; inspect `{base}` before retrying"
+    )]
+    LandVerificationFailed {
+        base: String,
+        head: String,
+        detail: String,
+    },
+    #[error("task branch head moved after it was reviewed: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
     #[error(
         "the task worktree was already removed; the task branch now points at {actual} instead of the reviewed commit {expected} and was left untouched; the reviewed head is recoverable from `{kept}`"

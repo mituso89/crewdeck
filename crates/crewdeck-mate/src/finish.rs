@@ -350,6 +350,9 @@ where
                 };
                 if let Err(error) = git.land_at(&worktree, &record.head).await {
                     let reason = error_chain(&error);
+                    if matches!(error, crewdeck_git::Error::LandVerificationFailed { .. }) {
+                        return Err(MateToolError::Internal(reason));
+                    }
                     let actual_head = moved_actual_head(&error)
                         .map(str::to_owned)
                         .unwrap_or(inspection.head);
@@ -919,6 +922,7 @@ fn map_git_error(error: &crewdeck_git::Error) -> MateToolError {
     match error {
         crewdeck_git::Error::Process { .. }
         | crewdeck_git::Error::Io(_)
+        | crewdeck_git::Error::LandVerificationFailed { .. }
         | crewdeck_git::Error::CleanupIncomplete { .. } => {
             MateToolError::Internal(error_chain(error))
         }

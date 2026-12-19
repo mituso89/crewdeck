@@ -321,6 +321,40 @@ async fn land_fast_forwards_the_checked_out_base() {
 }
 
 #[tokio::test]
+async fn land_accepts_a_descendant_target_head_created_by_the_post_merge_hook() {
+    let fixture = Fixture::new();
+    fixture.install_hook(
+        "post-merge",
+        "head=$(git rev-parse HEAD)\nextra=$(git commit-tree \"$head^{tree}\" -p \"$head\" -m post-merge)\ngit update-ref \"$(git symbolic-ref HEAD)\" \"$extra\" \"$head\"\n",
+    );
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "feature.txt", "feature\n", "feature");
+
+    let report = fixture.git.land(&worktree).await.unwrap();
+
+    assert!(!report.already_landed);
+    assert_ne!(report.base_after, head);
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["rev-parse", format!("{}^", report.base_after)],
+        ),
+        head
+    );
+    assert_eq!(fixture.ref_value("refs/heads/main"), report.base_after);
+    assert!(git_status(
+        &fixture.repo,
+        &argv![
+            "merge-base",
+            "--is-ancestor",
+            head,
+            "refs/heads/main".to_owned(),
+        ],
+    ));
+}
+
+#[tokio::test]
 async fn land_and_discard_refuse_registered_submodules_before_changing_anything() {
     let fixture = Fixture::new();
     let submodule_temp = tempfile::tempdir().unwrap();
@@ -400,6 +434,99 @@ async fn land_and_discard_refuse_registered_submodules_before_changing_anything(
             format!("refs/crewdeck/kept/{task}"),
         ],
     ));
+}
+
+#[tokio::test]
+async fn land_and_discard_refuse_a_cached_submodule_declared_in_gitmodules() {
+    let fixture = Fixture::new();
+    let submodule_temp = tempfile::tempdir().unwrap();
+    let submodule_repo = create_submodule_repo(submodule_temp.path());
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    add_submodule(&worktree.path, &submodule_repo);
+    fixture.commit_all(&worktree.path, "add dependency");
+    git(&worktree.path, &argv!["rm", "-q", "--cached", "dep"]);
+    write_file(&worktree.path, ".gitignore", "dep/\n");
+    git(&worktree.path, &argv!["add", ".gitignore"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "-m", "stop tracking the dependency"],
+    );
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+
+    let error = fixture.git.inspect(&worktree).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture.git.validate_discard(task, &head).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    assert!(worktree.path.join("dep").join(".git").is_file());
+    assert!(worktree.path.is_dir());
+}
+
+#[tokio::test]
+async fn land_and_discard_refuse_an_initialized_submodule_without_gitmodules() {
+    let fixture = Fixture::new();
+    let submodule_temp = tempfile::tempdir().unwrap();
+    let submodule_repo = create_submodule_repo(submodule_temp.path());
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    add_submodule(&worktree.path, &submodule_repo);
+    fixture.commit_all(&worktree.path, "add dependency");
+    git(&worktree.path, &argv!["rm", "-q", "--cached", "dep"]);
+    git(&worktree.path, &argv!["rm", "-q", ".gitmodules"]);
+    write_file(&worktree.path, ".gitignore", "dep/\n");
+    git(&worktree.path, &argv!["add", ".gitignore"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "-m", "remove the dependency declaration"],
+    );
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+
+    let error = fixture.git.inspect(&worktree).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture.git.land(&worktree).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture.git.validate_discard(task, &head).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    let error = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::SubmodulesUnsupported { task_id } if task_id == task),
+        "{error}"
+    );
+    assert!(worktree.path.join("dep").join(".git").is_file());
+    assert!(worktree.path.is_dir());
 }
 
 #[tokio::test]
@@ -1636,6 +1763,12 @@ async fn discard_task_refuses_when_the_branch_head_moved() {
             error,
             Error::HeadMoved { ref expected, .. } if expected == &reviewed
         ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("task branch head moved after it was reviewed:"),
         "{error}"
     );
     assert!(worktree.path.is_dir());
