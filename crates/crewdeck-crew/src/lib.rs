@@ -1036,7 +1036,7 @@ where
             Claim::Starting => return Err(Error::SessionStarting(session_id)),
             Claim::ShuttingDown => return Err(Error::ShuttingDown),
         };
-        if let Some(live) = live {
+        let close_outcome = if let Some(live) = live {
             live.stop.store(true, Ordering::SeqCst);
             if live.control.send(()).is_err() {
                 tracing::warn!(session_id = %session_id, "session driver was already stopped");
@@ -1059,17 +1059,8 @@ where
                 .await
                 .map_err(|source| Error::Agent { session_id, source });
             self.inner.mcp.revoke(live.grant);
-            let join_result = live.driver.await;
-            let sweep_result = self
-                .expire_permission_cards(
-                    session_id,
-                    "This request ended when the crewmate was closed",
-                )
-                .await;
-            state_result?;
-            close_result?;
-            join_result?;
-            sweep_result?;
+            let join_result = live.driver.await.map_err(Error::from);
+            state_result.and(close_result).and(join_result)
         } else {
             self.close_stored_reviewer_session(&row).await;
             self.inner
@@ -1081,10 +1072,18 @@ where
                     Some("closed by the first mate".to_owned()),
                     Some("This request ended when the crewmate was closed".to_owned()),
                 )
-                .await?;
-        }
+                .await
+                .map(|_| ())
+                .map_err(Error::from)
+        };
+        let expiry_result = self
+            .expire_permission_cards(
+                session_id,
+                "This request ended when the crewmate was closed",
+            )
+            .await;
         self.remove_stored_review_checkout(&row).await;
-        Ok(())
+        close_outcome.and(expiry_result)
     }
 
     pub async fn shutdown(&self) {

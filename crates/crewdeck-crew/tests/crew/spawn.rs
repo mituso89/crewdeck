@@ -867,6 +867,47 @@ async fn spawn_reviewer_uses_a_detached_checkout_the_reviewer_model_and_removes_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_cleans_review_artifacts_when_recording_the_close_fails() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let (checkout, diff, state) = review_artifact_paths(&fixture, session.id);
+    assert!(checkout.is_dir());
+    assert!(diff.is_file());
+    assert!(state.is_dir());
+    let conn = rusqlite::Connection::open(fixture.dir.path().join("crewdeck.db")).expect("open db");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_session_close BEFORE UPDATE ON agent_sessions BEGIN SELECT RAISE(FAIL, 'injected session close failure'); END;",
+    )
+    .expect("install close failure");
+
+    let error = supervisor
+        .close(session.id)
+        .await
+        .expect_err("recording the close fails");
+
+    assert!(matches!(error, crewdeck_crew::Error::Store(_)), "{error}");
+    assert!(!checkout.exists(), "the review checkout was removed");
+    assert!(!diff.exists(), "the review diff was removed");
+    assert!(!state.exists(), "the reviewer state was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_reviewer_startup_cleans_the_review_material() {
     let (fixture, supervisor, spawn) = hung_reviewer_startup().await;
     let reviewer_session_id = spawn.session_id;
