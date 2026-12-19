@@ -140,9 +140,16 @@ fn kill_core(core: &mut support::CoreRun, dir: &Path) {
         }
         if std::time::Instant::now() >= deadline {
             for pid in &running {
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .status();
+                let pid_text = pid.to_string();
+                if cfg!(windows) {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/PID", &pid_text])
+                        .status();
+                } else {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid_text])
+                        .status();
+                }
             }
             panic!("fake agent processes still running after the core died: {running:?}");
         }
@@ -778,15 +785,22 @@ fn an_unloadable_crewmate_is_reported_stopped_after_restart() {
         },
         "the crewmate to finish its first turn",
     );
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    core.child.kill().expect("kill the core");
-    core.child.wait().expect("wait for the core");
-    for pid in agent_pids(fixture.dir.path()) {
-        let deadline = std::time::Instant::now() + support::DEADLINE;
-        while process_running(pid) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            let acked: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'crew_session' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count acknowledged crew messages");
+            acked >= 1
+        },
+        "the crewmate opening prompt to be acknowledged",
+    );
+    kill_core(&mut core, fixture.dir.path());
     drop(core);
 
     let mut crew_script = fixture.crew_script(&json!([immediate_turn(), immediate_turn()]));
@@ -853,8 +867,7 @@ fn the_first_mate_resumes_its_session_after_a_crash() {
         || !tasks_json(&fixture.data).is_empty(),
         "the task to be created",
     );
-    core.child.kill().expect("kill the core");
-    core.child.wait().expect("wait for the core");
+    kill_core(&mut core, fixture.dir.path());
     drop(core);
 
     let core = fixture.restart(
@@ -937,8 +950,7 @@ fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
         || !cards_json(&fixture.data).is_empty(),
         "the decision card",
     );
-    core.child.kill().expect("kill the core");
-    core.child.wait().expect("wait for the core");
+    kill_core(&mut core, fixture.dir.path());
     drop(core);
 
     let mut mate_script = fixture.mate_script(&json!([immediate_turn(), immediate_turn()]));
@@ -1008,8 +1020,7 @@ fn an_open_decision_card_survives_a_crash_and_stays_answerable() {
         || !cards_json(&fixture.data).is_empty(),
         "the decision card",
     );
-    core.child.kill().expect("kill the core");
-    core.child.wait().expect("wait for the core");
+    kill_core(&mut core, fixture.dir.path());
     drop(core);
 
     let core = fixture.restart(
@@ -1084,5 +1095,30 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].state, SessionState::Active);
     drop(store_reader);
+    let events = events_json(&fixture.data, &id);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "a SessionResumed event exists"
+    );
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let restart = crew_lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted crew agent");
+    let methods: Vec<_> = crew_lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .filter_map(|line| line["message"]["method"].as_str())
+        .collect();
+    assert!(
+        methods.contains(&"session/load"),
+        "the restarted crew agent loads its session: {methods:?}"
+    );
+    assert!(
+        !methods.contains(&"session/new"),
+        "no fresh crew session: {methods:?}"
+    );
     drop(core);
 }
