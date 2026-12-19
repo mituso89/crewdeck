@@ -936,12 +936,7 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
         .await
         .expect("task");
     writer
-        .emit_card(
-            task.id,
-            "open card title",
-            "<p>body</p>",
-            CardShape::Note,
-        )
+        .emit_card(task.id, "open card title", "<p>body</p>", CardShape::Note)
         .await
         .expect("card");
     let mut script = base_script("mate-session", &json!([immediate_turn()]));
@@ -1035,7 +1030,9 @@ async fn a_message_that_never_finishes_is_reported_instead_of_looped() {
         "cards: {notes:?}"
     );
     assert!(
-        notes.iter().any(|card| card.body_html.contains("never finished")),
+        notes
+            .iter()
+            .any(|card| card.body_html.contains("never finished")),
         "cards: {notes:?}"
     );
     fixture.stop(mate, crew).await;

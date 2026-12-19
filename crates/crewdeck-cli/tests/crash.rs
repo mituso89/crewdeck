@@ -16,7 +16,6 @@ use support::{
     wait_for,
 };
 
-
 fn script_json(session_id: &str, turns: &Value) -> Value {
     json!({
         "initialize": {
@@ -39,11 +38,7 @@ fn write_script_value(path: &Path, script: &Value) {
     .expect("write script");
 }
 
-fn start_core_with(
-    dir: &Path,
-    data_dir: &Path,
-    extra_env: &[(&str, &str)],
-) -> support::CoreRun {
+fn start_core_with(dir: &Path, data_dir: &Path, extra_env: &[(&str, &str)]) -> support::CoreRun {
     let mate_script = dir.join("mate-script.json");
     let crew_script = dir.join("crew-script.json");
     let mate_log = dir.join("mate.jsonl");
@@ -328,7 +323,10 @@ impl CrashFixture {
             &self.data,
             &[
                 ("CREWDECK_CRASH_POINT", point),
-                ("CREWDECK_CRASH_MARKER", self.marker.to_str().expect("marker path")),
+                (
+                    "CREWDECK_CRASH_MARKER",
+                    self.marker.to_str().expect("marker path"),
+                ),
             ],
         )
     }
@@ -377,19 +375,25 @@ fn local_merged_events(data: &Path, task: &str) -> usize {
 #[test]
 fn crash_mid_spawn_before_record_recovers_exactly_once() {
     let fixture = CrashFixture::new();
-    let mate_turns = json!([create_spawn_turn(), settle_done_turn(), immediate_turn(), immediate_turn()]);
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
-    let mut core = fixture.start_crashing(
-        "crew.spawn.before-record",
-        &mate_turns,
-        &crew_turns,
-    );
+    let mut core = fixture.start_crashing("crew.spawn.before-record", &mate_turns, &crew_turns);
     let message_id = say(&fixture.data, &fixture.repo, "add hello.txt");
     fixture.wait_crash_and_kill(&mut core);
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([create_spawn_turn(), settle_done_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([crew_commit_turn(), immediate_turn()])),
     );
     let card = wait_for_merge_card(&fixture.data);
@@ -409,17 +413,28 @@ fn crash_mid_spawn_before_record_recovers_exactly_once() {
     assert_eq!(worktrees, 1, "exactly one worktree");
     let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
     let prompts = received_prompts(&crew_lines);
-    assert_eq!(prompts.len(), 1, "the opening prompt exactly once: {prompts:?}");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the opening prompt exactly once: {prompts:?}"
+    );
     assert!(prompts[0].contains("create hello.txt"), "{}", prompts[0]);
     let mate_lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
     let creations = support::mcp_results(&mate_lines, "create_task");
-    assert_eq!(creations.len(), 2, "create_task ran once per process: {creations:?}");
+    assert_eq!(
+        creations.len(),
+        2,
+        "create_task ran once per process: {creations:?}"
+    );
     assert_eq!(creations[0]["result"]["structuredContent"]["created"], true);
-    assert_eq!(creations[1]["result"]["structuredContent"]["created"], false);
+    assert_eq!(
+        creations[1]["result"]["structuredContent"]["created"],
+        false
+    );
 
     drop(store_reader);
-    let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
-        .expect("open db");
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
     let (ack, attempts, reply): (Option<i64>, i64, Option<String>) = connection
         .query_row(
             "SELECT acknowledged_at_ms, delivery_attempts, reply FROM inbox_messages WHERE id = ?1",
@@ -428,7 +443,10 @@ fn crash_mid_spawn_before_record_recovers_exactly_once() {
         )
         .expect("user message row");
     assert!(ack.is_some(), "the user message is acknowledged once");
-    assert_eq!(attempts, 2, "delivered once before and once after the crash");
+    assert_eq!(
+        attempts, 2,
+        "delivered once before and once after the crash"
+    );
     assert!(reply.is_some(), "the acknowledgement carries a reply");
     drop(connection);
     drop(core);
@@ -437,19 +455,25 @@ fn crash_mid_spawn_before_record_recovers_exactly_once() {
 #[test]
 fn crash_mid_spawn_after_record_resumes_the_session() {
     let fixture = CrashFixture::new();
-    let mate_turns = json!([create_spawn_turn(), settle_done_turn(), immediate_turn(), immediate_turn()]);
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
-    let mut core = fixture.start_crashing(
-        "crew.spawn.after-record",
-        &mate_turns,
-        &crew_turns,
-    );
+    let mut core = fixture.start_crashing("crew.spawn.after-record", &mate_turns, &crew_turns);
     say(&fixture.data, &fixture.repo, "add hello.txt");
     fixture.wait_crash_and_kill(&mut core);
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([create_spawn_turn(), settle_done_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([crew_commit_turn(), immediate_turn()])),
     );
     wait_for(
@@ -474,13 +498,22 @@ fn crash_mid_spawn_after_record_resumes_the_session() {
     );
     let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
     let prompts = received_prompts(&crew_lines);
-    assert_eq!(prompts.len(), 1, "the opening prompt exactly once: {prompts:?}");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the opening prompt exactly once: {prompts:?}"
+    );
     drop(store_reader);
     drop(core);
 }
 
 fn drive_to_merge_card(fixture: &CrashFixture, crash_point: Option<&str>) -> support::CoreRun {
-    let mate_turns = json!([create_spawn_turn(), settle_done_turn(), immediate_turn(), immediate_turn()]);
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
     let core = match crash_point {
         Some(point) => fixture.start_crashing(point, &mate_turns, &crew_turns),
@@ -499,7 +532,11 @@ fn crash_mid_settle_leaves_one_answerable_merge_card() {
 
     let id = task_id(&fixture.data);
     let core = fixture.restart(
-        &fixture.mate_script(json!([settle_done_turn_for(&id), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            settle_done_turn_for(&id),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
     );
     let card = wait_for_merge_card(&fixture.data);
@@ -534,7 +571,11 @@ fn crash_mid_land_finishes_exactly_once_after_restart() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([immediate_turn()])),
     );
     let id = task_id(&fixture.data);
@@ -551,11 +592,20 @@ fn crash_mid_land_finishes_exactly_once_after_restart() {
         1,
         "main contains the task commit exactly once"
     );
-    assert_eq!(local_merged_events(&fixture.data, &id), 1, "one LocalMerged event");
+    assert_eq!(
+        local_merged_events(&fixture.data, &id),
+        1,
+        "one LocalMerged event"
+    );
     let branch = format!("crewdeck/task/{id}");
     let branch_ref = std::process::Command::new("git")
         .current_dir(&fixture.repo)
-        .args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
         .status()
         .expect("show-ref");
     assert!(!branch_ref.success(), "the task branch is gone");
@@ -566,7 +616,10 @@ fn crash_mid_land_finishes_exactly_once_after_restart() {
                 .unwrap_or(true),
         "the worktree is gone"
     );
-    let kept = git_output(&fixture.repo, &["rev-parse", &format!("refs/crewdeck/kept/{id}")]);
+    let kept = git_output(
+        &fixture.repo,
+        &["rev-parse", &format!("refs/crewdeck/kept/{id}")],
+    );
     assert!(!kept.is_empty(), "the kept ref is present");
     drop(core);
 }
@@ -582,7 +635,11 @@ fn crash_mid_card_answer_acts_on_the_stored_answer_exactly_once() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([immediate_turn()])),
     );
     let id = task_id(&fixture.data);
@@ -594,7 +651,11 @@ fn crash_mid_card_answer_acts_on_the_stored_answer_exactly_once() {
         },
         "the task to finish after the restart",
     );
-    assert_eq!(local_merged_events(&fixture.data, &id), 1, "one LocalMerged event");
+    assert_eq!(
+        local_merged_events(&fixture.data, &id),
+        1,
+        "one LocalMerged event"
+    );
     assert_eq!(task_commit_count(&fixture.repo), 1);
     drop(core);
 }
@@ -612,7 +673,11 @@ fn crash_mid_inbox_delivery_redelivers_once_in_order() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([create_spawn_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
@@ -625,9 +690,8 @@ fn crash_mid_inbox_delivery_redelivers_once_in_order() {
     );
     wait_for(
         || {
-            let connection =
-                rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
-                    .expect("open db");
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
             let unacked: i64 = connection
                 .query_row(
                     "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NULL AND json_extract(body, '$.type') = 'userMessage'",
@@ -645,7 +709,11 @@ fn crash_mid_inbox_delivery_redelivers_once_in_order() {
         .into_iter()
         .filter(|prompt| prompt.contains("The user sent this message"))
         .collect();
-    assert_eq!(prompts.len(), 2, "one post-restart prompt per user message: {prompts:?}");
+    assert_eq!(
+        prompts.len(),
+        2,
+        "one post-restart prompt per user message: {prompts:?}"
+    );
     assert!(
         prompts[0].contains("add hello.txt"),
         "the first message is handled first: {}",
@@ -724,7 +792,11 @@ fn an_unloadable_crewmate_is_reported_stopped_after_restart() {
     let mut crew_script = fixture.crew_script(json!([immediate_turn(), immediate_turn()]));
     crew_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &crew_script,
     );
     wait_for(
@@ -739,10 +811,13 @@ fn an_unloadable_crewmate_is_reported_stopped_after_restart() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].state, SessionState::Dead);
     let tasks = tasks_json(&fixture.data);
-    assert_eq!(tasks[0]["state"], "running", "task state unchanged: {tasks:?}");
+    assert_eq!(
+        tasks[0]["state"], "running",
+        "task state unchanged: {tasks:?}"
+    );
     drop(store_reader);
-    let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
-        .expect("open db");
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
     let mut statement = connection
         .prepare(
             "SELECT body FROM inbox_messages WHERE recipient_kind = 'first_mate' AND json_extract(body, '$.type') = 'sessionDied'",
@@ -792,7 +867,10 @@ fn the_first_mate_resumes_its_session_after_a_crash() {
     );
     say(&fixture.data, &fixture.repo, "one more thing");
     wait_for(
-        || !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl"))).is_empty(),
+        || {
+            !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl")))
+                .is_empty()
+        },
         "the post-restart prompt",
     );
     let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
@@ -855,21 +933,30 @@ fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
     let crew_turns = json!([immediate_turn()]);
     let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
     say(&fixture.data, &fixture.repo, "add hello.txt");
-    wait_for(|| !cards_json(&fixture.data).is_empty(), "the decision card");
+    wait_for(
+        || !cards_json(&fixture.data).is_empty(),
+        "the decision card",
+    );
     core.child.kill().expect("kill the core");
     core.child.wait().expect("wait for the core");
     drop(core);
 
     let mut mate_script = fixture.mate_script(json!([immediate_turn(), immediate_turn()]));
     mate_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
-    let core = fixture.restart(&mate_script, &fixture.crew_script(json!([immediate_turn()])));
+    let core = fixture.restart(
+        &mate_script,
+        &fixture.crew_script(json!([immediate_turn()])),
+    );
     wait_for(
         || core.stdout().contains("first mate started a fresh session"),
         "the fresh session line",
     );
     say(&fixture.data, &fixture.repo, "where were we");
     wait_for(
-        || !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl"))).is_empty(),
+        || {
+            !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl")))
+                .is_empty()
+        },
         "the post-restart prompt",
     );
     let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
@@ -879,8 +966,16 @@ fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
         "the fresh session gets the preamble: {}",
         prompts[0]
     );
-    assert!(prompts[0].contains("Add hello.txt"), "open task in summary: {}", prompts[0]);
-    assert!(prompts[0].contains("Pick a color"), "open card in summary: {}", prompts[0]);
+    assert!(
+        prompts[0].contains("Add hello.txt"),
+        "open task in summary: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Pick a color"),
+        "open card in summary: {}",
+        prompts[0]
+    );
     drop(core);
 }
 
@@ -909,7 +1004,10 @@ fn an_open_decision_card_survives_a_crash_and_stays_answerable() {
     let crew_turns = json!([immediate_turn()]);
     let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
     say(&fixture.data, &fixture.repo, "add hello.txt");
-    wait_for(|| !cards_json(&fixture.data).is_empty(), "the decision card");
+    wait_for(
+        || !cards_json(&fixture.data).is_empty(),
+        "the decision card",
+    );
     core.child.kill().expect("kill the core");
     core.child.wait().expect("wait for the core");
     drop(core);
@@ -967,7 +1065,11 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
     drop(core);
 
     let core = fixture.restart(
-        &fixture.mate_script(json!([immediate_turn(), immediate_turn(), immediate_turn()])),
+        &fixture.mate_script(json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
         &fixture.crew_script(json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(

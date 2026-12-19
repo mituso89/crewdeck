@@ -383,10 +383,7 @@ fn a_damaged_database_is_a_one_line_error_and_the_file_is_left_alone() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let writer = store.writer();
-            let project = writer
-                .create_project("demo", "/repos/demo")
-                .await
-                .unwrap();
+            let project = writer.create_project("demo", "/repos/demo").await.unwrap();
             for index in 0..5 {
                 writer
                     .create_task(project.id, format!("task {index}"), "brief")

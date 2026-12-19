@@ -817,7 +817,10 @@ async fn recover_after_restart_reports_unloadable_sessions_as_stopped_with_the_r
             _ => None,
         })
         .expect("session died message");
-    assert!(died.contains("could not be resumed after crewdeck restarted"), "{died}");
+    assert!(
+        died.contains("could not be resumed after crewdeck restarted"),
+        "{died}"
+    );
     assert!(died.contains("load failed"), "{died}");
     let state = task_state(&fixture.store, fixture.task.id);
     assert_eq!(state, TaskState::Running, "task state must not change");
@@ -858,7 +861,9 @@ async fn recover_after_restart_drops_replayed_history_from_the_reply() {
         })
         .collect();
     assert!(
-        reports.iter().all(|report| !report.contains("old history chunk")),
+        reports
+            .iter()
+            .all(|report| !report.contains("old history chunk")),
         "reports: {reports:?}"
     );
     fixture.stop(supervisor).await;

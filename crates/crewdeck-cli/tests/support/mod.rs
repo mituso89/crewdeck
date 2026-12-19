@@ -350,4 +350,3 @@ pub fn fake_agent_path() -> PathBuf {
     })
     .clone()
 }
-
