@@ -3905,6 +3905,78 @@ async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once(
 }
 
 #[tokio::test]
+async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(task.project_id, "steer the existing work".to_owned())
+        .await
+        .unwrap();
+    let action = FirstMateAction {
+        message_id: message.id,
+        task_id: task.id,
+        action: serde_json::json!({
+            "type": "steeredCrewmate"
+        }),
+        confirmed: true,
+    };
+    writer
+        .record_first_mate_action(action.clone())
+        .await
+        .unwrap();
+
+    let cards = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].task_id, task.id);
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.tasks_from_message(message.id).unwrap().is_empty());
+    assert_eq!(reader.tasks(task.project_id).unwrap().len(), 1);
+
+    let interrupted_message = writer
+        .post_user_message(task.project_id, "continue the existing work".to_owned())
+        .await
+        .unwrap();
+    let mut interrupted_action = action.clone();
+    interrupted_action.message_id = interrupted_message.id;
+    writer
+        .record_first_mate_action(interrupted_action)
+        .await
+        .unwrap();
+
+    let cards = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            Vec::new(),
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].task_id, task.id);
+    assert_eq!(
+        reader
+            .cards(task.id)
+            .unwrap()
+            .iter()
+            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_session_stop_expires_its_permission_cards_in_the_same_write() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -4103,11 +4175,22 @@ async fn first_mate_session_roundtrips_and_updates() {
         .first_mate_session()
         .unwrap()
         .unwrap();
-    assert_eq!(stored, (AgentKind::Devin, "acp-mate-1".to_owned()));
+    assert_eq!(stored.agent, AgentKind::Devin);
+    assert_eq!(stored.acp_session_id, "acp-mate-1");
+    assert!(!stored.first_prompt_done);
     let activity = fixture.store.reader().unwrap().snapshot().unwrap().activity;
     assert!(activity.iter().any(|event| {
         event.task_id.is_none() && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
     }));
+    writer.record_first_mate_prompt_done().await.unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert!(stored.first_prompt_done);
     writer
         .record_first_mate_session(AgentKind::Devin, "acp-mate-2".to_owned())
         .await
@@ -4119,7 +4202,9 @@ async fn first_mate_session_roundtrips_and_updates() {
         .first_mate_session()
         .unwrap()
         .unwrap();
-    assert_eq!(stored, (AgentKind::Devin, "acp-mate-2".to_owned()));
+    assert_eq!(stored.agent, AgentKind::Devin);
+    assert_eq!(stored.acp_session_id, "acp-mate-2");
+    assert!(!stored.first_prompt_done);
 }
 
 #[tokio::test]

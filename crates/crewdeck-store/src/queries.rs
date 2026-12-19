@@ -7,7 +7,7 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Error, FirstMateAction, Result, StoredSettings};
+use crate::{Error, FirstMateAction, Result, StoredFirstMateSession, StoredSettings};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
 const TASK_COLUMNS: &str =
@@ -491,12 +491,18 @@ pub fn insert_inbox_message(
     })
 }
 
-pub fn first_mate_session(conn: &Connection) -> Result<Option<(AgentKind, String)>> {
+pub fn first_mate_session(conn: &Connection) -> Result<Option<StoredFirstMateSession>> {
     Ok(conn
         .query_row(
-            "SELECT agent, acp_session_id FROM first_mate_session WHERE id = 1",
+            "SELECT agent, acp_session_id, first_prompt_done FROM first_mate_session WHERE id = 1",
             [],
-            |row| Ok((parse::<AgentKind>(row, 0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok(StoredFirstMateSession {
+                    agent: parse::<AgentKind>(row, 0)?,
+                    acp_session_id: row.get::<_, String>(1)?,
+                    first_prompt_done: row.get::<_, bool>(2)?,
+                })
+            },
         )
         .optional()?)
 }

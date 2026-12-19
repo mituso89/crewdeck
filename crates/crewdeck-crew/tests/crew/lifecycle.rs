@@ -80,6 +80,29 @@ async fn resume_after_restart_loads_the_session_and_reapplies_the_mode() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_restart_accepts_an_equivalent_worktree_path_spelling() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    supervisor.shutdown().await;
+    drop(supervisor);
+    let supervisor =
+        fixture.supervisor_with_worktrees_dir(fixture.dir.path().join(".").join("worktrees"));
+    fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+
+    let results = supervisor.resume_all().await.expect("resume all");
+
+    assert_eq!(results.len(), 1);
+    let (session_id, outcome) = results.into_iter().next().expect("resume result");
+    assert_eq!(session_id, session.id);
+    assert_eq!(crate::support::resumed(outcome).state, SessionState::Active);
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_marks_the_session_dead_when_session_load_fails() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();

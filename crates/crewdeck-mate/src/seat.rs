@@ -174,10 +174,13 @@ where
         }
     };
     let mut resumed = false;
+    let mut first_prompt_done = false;
     let mut started = None;
-    if let Some((stored_agent, stored_id)) = stored
-        && stored_agent == agent
+    if let Some(stored_session) = stored
+        && stored_session.agent == agent
     {
+        first_prompt_done = stored_session.first_prompt_done;
+        let stored_id = stored_session.acp_session_id;
         let mut delay = SESSION_LOAD_RETRY_DELAY;
         let mut attempt = 0;
         while started.is_none() {
@@ -229,17 +232,18 @@ where
     if resumed {
         while started.events.try_recv().is_ok() {}
     }
+    let used = resumed && first_prompt_done;
     let death = death_watch(&started.session);
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
-    let _ = events.send(MateEvent::SessionOpened { resumed });
+    let _ = events.send(MateEvent::SessionOpened { resumed: used });
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
         death,
         events: forward,
         turn_text,
-        used: resumed,
+        used,
     })
 }
 
@@ -665,6 +669,11 @@ where
             }
             TurnRace::Death => "the agent stopped during the turn".to_owned(),
             TurnRace::Finished(Ok(outcome)) => {
+                if !running.used
+                    && let Err(error) = store.writer().record_first_mate_prompt_done().await
+                {
+                    tracing::warn!(%error, "the first mate prompt completion could not be stored");
+                }
                 running.used = true;
                 pending = None;
                 let actions = take_actions(&current_turn);

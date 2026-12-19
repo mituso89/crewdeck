@@ -919,6 +919,47 @@ async fn the_first_mate_loads_its_stored_session_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_loaded_first_mate_session_gets_the_preamble() {
+    let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
+    let mut script = base_script("mate-session", &json!([immediate_turn()]));
+    script["sessionLoad"]["requirePrompt"] = json!(false);
+    fixture.replace_mate_script(&script);
+    let (mate, crew) = fixture.start().await;
+    mate.shutdown().await.expect("first mate shutdown");
+
+    let mate = FirstMate::start(
+        Arc::clone(&fixture.store),
+        Arc::clone(&fixture.mcp),
+        fixture.mate_runtime(),
+        crew.clone(),
+        fixture.mate_config(),
+    )
+    .await
+    .expect("restart first mate");
+    assert_eq!(mate.initial_session_resumed(), Some(false));
+    fixture.post_user("hello after restart").await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let prompts = received_prompts(&read_log_lines(&fixture.mate_log));
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].starts_with("You are the first mate in crewdeck"),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("hello after restart"), "{}", prompts[0]);
+    let stored = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .first_mate_session()
+        .expect("first mate session read")
+        .expect("stored first mate session");
+    assert!(stored.first_prompt_done);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
     let fixture = Fixture::new(
         &json!([immediate_turn(), immediate_turn()]),
@@ -1073,9 +1114,13 @@ async fn an_open_session_is_remembered_and_updated() {
         .first_mate_session()
         .expect("first mate session read");
     assert_eq!(
-        stored.map(|(_, id)| id),
-        Some("mate-session".to_owned()),
+        stored.as_ref().map(|stored| stored.acp_session_id.as_str()),
+        Some("mate-session"),
         "the first mate acp session id is stored"
+    );
+    assert!(
+        stored.is_some_and(|stored| stored.first_prompt_done),
+        "the completed first turn is durable"
     );
     fixture.stop(mate, crew).await;
 }

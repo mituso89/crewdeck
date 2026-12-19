@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{AgentModel, ClaudeSignIn, Clock, InboxMessageId, SystemClock, TaskId};
+use crewdeck_types::{
+    AgentKind, AgentModel, ClaudeSignIn, Clock, InboxMessageId, SystemClock, TaskId,
+};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -34,6 +36,13 @@ pub struct FirstMateAction {
     pub task_id: TaskId,
     pub action: serde_json::Value,
     pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFirstMateSession {
+    pub agent: AgentKind,
+    pub acp_session_id: String,
+    pub first_prompt_done: bool,
 }
 
 #[derive(Debug)]

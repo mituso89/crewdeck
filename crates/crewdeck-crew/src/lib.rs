@@ -2,7 +2,7 @@ mod driver;
 mod error;
 mod permissions;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -130,7 +130,7 @@ where
     }
 
     #[must_use]
-    pub fn worktrees_dir(&self) -> &std::path::Path {
+    pub fn worktrees_dir(&self) -> &Path {
         &self.inner.config.worktrees_dir
     }
 
@@ -180,6 +180,7 @@ where
             }
             Err(source) => return Err(Error::Worktree { task_id, source }),
         };
+        let worktree_path = canonical_worktree_path(&worktree.path);
         let session_id = AgentSessionId::new();
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -191,7 +192,7 @@ where
         let mode = request.mode.clone();
         let start = self.start_request(
             session_id,
-            worktree.path.clone(),
+            worktree_path.clone(),
             request.model,
             request.mode,
             &grant,
@@ -216,7 +217,7 @@ where
                     model,
                     mode,
                     acp_session_id: started.session.acp_session_id().to_owned(),
-                    worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
+                    worktree_path: Some(worktree_path.to_string_lossy().into_owned()),
                 },
                 request.prompt,
                 mate_action,
@@ -447,8 +448,14 @@ where
                 return Err(error);
             }
         };
-        let found = worktree.path.to_string_lossy().into_owned();
-        if row.worktree_path.as_deref() != Some(found.as_str()) {
+        let worktree_path = canonical_worktree_path(&worktree.path);
+        let found = worktree_path.to_string_lossy().into_owned();
+        let stored = row.worktree_path.as_deref().map(|path| {
+            canonical_worktree_path(Path::new(path))
+                .to_string_lossy()
+                .into_owned()
+        });
+        if stored.as_deref() != Some(found.as_str()) {
             let error = Error::WorktreeMismatch {
                 session_id,
                 stored: row.worktree_path.clone().unwrap_or_default(),
@@ -505,7 +512,7 @@ where
         };
         let start = self.start_request(
             session_id,
-            worktree.path.clone(),
+            worktree_path,
             row.model.clone(),
             row.mode.clone(),
             &grant,
@@ -891,6 +898,10 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+fn canonical_worktree_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub(crate) fn delivery_limit_reason(message: &InboxMessage) -> String {

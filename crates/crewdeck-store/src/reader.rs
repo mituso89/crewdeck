@@ -7,7 +7,9 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::{Error, FirstMateAction, Result, SCHEMA_VERSION, StoredSettings, queries};
+use crate::{
+    Error, FirstMateAction, Result, SCHEMA_VERSION, StoredFirstMateSession, StoredSettings, queries,
+};
 
 #[derive(Debug)]
 pub struct Reader {
@@ -95,7 +97,7 @@ impl Reader {
         queries::open_sessions(&self.conn)
     }
 
-    pub fn first_mate_session(&self) -> Result<Option<(crewdeck_types::AgentKind, String)>> {
+    pub fn first_mate_session(&self) -> Result<Option<StoredFirstMateSession>> {
         queries::first_mate_session(&self.conn)
     }
 

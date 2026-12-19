@@ -1219,6 +1219,7 @@ impl Writer {
                 if message.acknowledged_at_ms.is_some() {
                     return Ok(Vec::new());
                 }
+                let tasks = with_mate_action_tasks_in_tx(tx, &message, tasks)?;
                 let cards =
                     insert_failure_notes_in_tx(tx, &tasks, card_title, card_body_html, now)?;
                 acknowledge_inbox_message_in_tx(tx, message_id, now)?;
@@ -1245,12 +1246,23 @@ impl Writer {
         let acp_session_id = required("ACP session id", acp_session_id)?;
         self.write(move |tx, now| {
             tx.execute(
-                "INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms)
-                 VALUES (1, ?1, ?2, ?3)
-                 ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3",
+                "INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms, first_prompt_done)
+                 VALUES (1, ?1, ?2, ?3, 0)
+                 ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3, first_prompt_done = 0",
                 params![agent.as_str(), acp_session_id, now],
             )?;
             queries::append_global_event(tx, now, TaskEventKind::FirstMateSessionStartedFresh)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn record_first_mate_prompt_done(&self) -> Result<()> {
+        self.write(|tx, now| {
+            tx.execute(
+                "UPDATE first_mate_session SET first_prompt_done = 1, updated_at_ms = ?1 WHERE id = 1",
+                params![now],
+            )?;
             Ok(())
         })
         .await
@@ -2086,6 +2098,19 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
     Ok(card)
 }
 
+fn with_mate_action_tasks_in_tx(
+    tx: &Transaction<'_>,
+    message: &InboxMessage,
+    mut tasks: Vec<TaskId>,
+) -> Result<Vec<TaskId>> {
+    for action in queries::first_mate_actions(tx, message.id)? {
+        if !tasks.contains(&action.task_id) {
+            tasks.push(action.task_id);
+        }
+    }
+    Ok(tasks)
+}
+
 fn unhandled_failure_tasks_in_tx(
     tx: &Transaction<'_>,
     message: &InboxMessage,
@@ -2094,9 +2119,13 @@ fn unhandled_failure_tasks_in_tx(
 ) -> Result<Vec<TaskId>> {
     match &message.body {
         InboxMessageBody::UserMessage { project_id, text } => {
-            let existing = queries::tasks_from_message(tx, message.id)?;
+            let existing = queries::tasks_from_message(tx, message.id)?
+                .into_iter()
+                .map(|task| task.id)
+                .collect();
+            let existing = with_mate_action_tasks_in_tx(tx, message, existing)?;
             if !existing.is_empty() {
-                return Ok(existing.into_iter().map(|task| task.id).collect());
+                return Ok(existing);
             }
             let task = insert_task_in_tx(
                 tx,
@@ -2117,18 +2146,23 @@ fn unhandled_failure_tasks_in_tx(
             }
             Ok(vec![task.id])
         }
-        InboxMessageBody::DecisionAnswered { task_id, .. } => Ok(vec![*task_id]),
+        InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            with_mate_action_tasks_in_tx(tx, message, vec![*task_id])
+        }
         InboxMessageBody::CrewReport { session_id, .. }
         | InboxMessageBody::CardPosted { session_id, .. }
         | InboxMessageBody::StatusReported { session_id, .. }
         | InboxMessageBody::PermissionRequested { session_id, .. }
         | InboxMessageBody::SessionDied { session_id, .. } => {
-            Ok(queries::session(tx, *session_id)?
+            let tasks = queries::session(tx, *session_id)?
                 .map(|session| session.task_id)
                 .into_iter()
-                .collect())
+                .collect();
+            with_mate_action_tasks_in_tx(tx, message, tasks)
         }
-        InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => Ok(Vec::new()),
+        InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {
+            with_mate_action_tasks_in_tx(tx, message, Vec::new())
+        }
     }
 }
 
