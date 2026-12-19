@@ -383,13 +383,24 @@ where
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
             match finish.prepare_done(task_id).await? {
                 PrepareLocalMerge::Ready => {}
-                PrepareLocalMerge::Waiting { task, card, posted } => {
-                    return Ok(json!({
+                PrepareLocalMerge::Waiting {
+                    task,
+                    card,
+                    posted,
+                    rebase_needed,
+                } => {
+                    let mut result = json!({
                         "task": task,
                         "localMergeCard": card,
                         "waitingFor": "localMerge",
                         "posted": posted,
-                    }));
+                    });
+                    if rebase_needed {
+                        result["rebaseNeeded"] = json!(
+                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again"
+                        );
+                    }
+                    return Ok(result);
                 }
                 PrepareLocalMerge::Finished { task } => {
                     return Ok(json!({"task": task, "finishedByLocalMerge": true}));

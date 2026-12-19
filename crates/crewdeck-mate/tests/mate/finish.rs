@@ -1333,7 +1333,7 @@ async fn settling_after_a_rebase_replaces_the_open_local_merge_card() {
 }
 
 #[tokio::test]
-async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
+async fn settling_after_the_target_moves_offers_discard_until_the_branch_is_rebased() {
     let retry_settle_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"settle_task","arguments":{
@@ -1375,12 +1375,33 @@ async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
     let lines = fixture
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
-    let refused = &mcp_results(&lines, "settle_task")[1]["result"];
-    assert_eq!(refused["isError"], true, "{refused}");
-    let text = refused.to_string();
-    assert!(text.contains("not a fast-forward"), "{text}");
-    assert!(text.contains("rebase"), "{text}");
+    let retried = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert_ne!(retried["isError"], true, "{retried}");
+    assert_eq!(
+        retried["structuredContent"]["waitingFor"],
+        json!("localMerge"),
+        "{retried}"
+    );
+    let rebase_needed = retried["structuredContent"]["rebaseNeeded"]
+        .as_str()
+        .expect("rebaseNeeded message");
+    assert!(
+        rebase_needed.contains("not a fast-forward"),
+        "{rebase_needed}"
+    );
+    assert!(rebase_needed.contains("rebase"), "{rebase_needed}");
 
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .filter(|event| matches!(event.kind, TaskEventKind::LocalMergeCardPosted { .. }))
+                .count()
+                == 2
+        },
+        "the discard-only merge card",
+    )
+    .await;
     let merge_cards = events(fixture, started.task.id)
         .iter()
         .filter_map(|event| match &event.kind {
@@ -1390,7 +1411,8 @@ async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(merge_cards.len(), 1, "{merge_cards:?}");
+    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
+    assert_eq!(merge_cards[1].1, Some(moved_base.clone()));
     let old = cards(fixture, started.task.id)
         .into_iter()
         .find(|card| card.id == started.card.id)
@@ -1405,6 +1427,30 @@ async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
             }
         ),
         "{old:?}"
+    );
+    let discard_only = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.id == merge_cards[1].0)
+        .expect("discard-only merge card");
+    let CardShape::Decision {
+        options,
+        answer: None,
+        expired_at_ms: None,
+    } = &discard_only.shape
+    else {
+        panic!("discard-only card is not an open decision: {discard_only:?}");
+    };
+    let option_ids = options
+        .iter()
+        .map(|option| option.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(option_ids, vec!["discard"], "{options:?}");
+    assert!(
+        discard_only
+            .body_html
+            .contains("Rebase onto main to land this; Discard is still available"),
+        "{}",
+        discard_only.body_html
     );
     assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
     assert_eq!(
@@ -1443,8 +1489,20 @@ async fn settling_after_the_target_moves_refuses_until_the_branch_is_rebased() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(merge_cards.len(), 2, "{merge_cards:?}");
-    assert_eq!(merge_cards[1].1, Some(moved_base));
+    assert_eq!(merge_cards.len(), 3, "{merge_cards:?}");
+    assert_eq!(merge_cards[2].1, Some(moved_base));
+    let rebased = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.id == merge_cards[2].0)
+        .expect("rebased merge card");
+    let CardShape::Decision { options, .. } = &rebased.shape else {
+        panic!("rebased card is not a decision: {rebased:?}");
+    };
+    let option_ids = options
+        .iter()
+        .map(|option| option.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(option_ids, vec!["land", "discard"], "{options:?}");
 
     stop_started(started).await;
 }
@@ -1509,6 +1567,70 @@ async fn settling_an_externally_landed_task_expires_the_open_merge_card() {
         git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
         started.head
     );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn resetting_the_branch_to_the_target_keeps_the_pinned_head_when_the_card_expires() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the branch was reset onto the target"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    git_output(&worktree, &["reset", "-q", "--hard", "main"]);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &started.branch]),
+        started.base_head
+    );
+
+    fixture.post_user("the branch was reset").await;
+    wait_until(
+        || task(fixture, started.task.id).state == TaskState::Done,
+        "the reset task to settle",
+    )
+    .await;
+
+    let old = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.id == started.card.id)
+        .expect("original merge card");
+    assert!(
+        matches!(
+            &old.shape,
+            CardShape::Decision {
+                answer: None,
+                expired_at_ms: Some(_),
+                ..
+            }
+        ),
+        "{old:?}"
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+    assert!(!worktree.exists());
+    assert!(!ref_exists(
+        &repo,
+        &format!("refs/heads/{}", started.branch)
+    ));
 
     stop_started(started).await;
 }

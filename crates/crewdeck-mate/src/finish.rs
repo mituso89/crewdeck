@@ -26,6 +26,7 @@ pub(crate) enum PrepareLocalMerge {
         task: Task,
         card: Box<Card>,
         posted: bool,
+        rebase_needed: bool,
     },
     DirtyWorktree {
         files: Vec<DirtyFile>,
@@ -198,6 +199,9 @@ where
             if Some(card.id) == current {
                 waiting_card = Some(Box::new(card));
             } else {
+                git.keep(task_id, &record.head)
+                    .await
+                    .map_err(|error| map_git_error(&error))?;
                 let reason = if record.head != inspection.head {
                     "the task branch moved after this card was posted"
                 } else if record.base != inspection.base {
@@ -220,15 +224,11 @@ where
                 task,
                 card,
                 posted: false,
+                rebase_needed: !inspection.can_fast_forward,
             });
         }
 
-        if !inspection.can_fast_forward {
-            return Err(MateToolError::Refused(format!(
-                "cannot land `{}` into `{}`: it is not a fast-forward; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again",
-                inspection.branch, inspection.base
-            )));
-        }
+        let rebase_needed = !inspection.can_fast_forward;
         let summary = git
             .change_summary(&worktree, &inspection.base_head, &inspection.head)
             .await
@@ -244,8 +244,9 @@ where
                     &inspection.branch,
                     &inspection.head,
                     &summary,
+                    rebase_needed,
                 ),
-                merge_card_shape(),
+                merge_card_shape(rebase_needed),
                 LocalMergeCardDetails {
                     branch: inspection.branch.clone(),
                     base: inspection.base.clone(),
@@ -260,6 +261,7 @@ where
             task,
             card: Box::new(card),
             posted: true,
+            rebase_needed,
         })
     }
 
@@ -267,10 +269,14 @@ where
         &self,
         state: &LocalState,
     ) -> Result<PrepareLocalMerge, MateToolError> {
+        let git = self.git(&state.project);
         for record in local_merge_cards(&state.events) {
             if let Some(card) = state.cards.iter().find(|card| card.id == record.card_id)
                 && is_open_decision(card)
             {
+                git.keep(state.task.id, &record.head)
+                    .await
+                    .map_err(|error| map_git_error(&error))?;
                 self.store
                     .writer()
                     .expire_decision(
@@ -957,20 +963,22 @@ fn decision_answer(card: &Card) -> Option<&str> {
     }
 }
 
-fn merge_card_shape() -> CardShape {
+fn merge_card_shape(rebase_needed: bool) -> CardShape {
+    let mut options = Vec::new();
+    if !rebase_needed {
+        options.push(DecisionOption {
+            id: LAND_OPTION.to_owned(),
+            label: "Land".to_owned(),
+            recommended: true,
+        });
+    }
+    options.push(DecisionOption {
+        id: DISCARD_OPTION.to_owned(),
+        label: "Discard".to_owned(),
+        recommended: false,
+    });
     CardShape::Decision {
-        options: vec![
-            DecisionOption {
-                id: LAND_OPTION.to_owned(),
-                label: "Land".to_owned(),
-                recommended: true,
-            },
-            DecisionOption {
-                id: DISCARD_OPTION.to_owned(),
-                label: "Discard".to_owned(),
-                recommended: false,
-            },
-        ],
+        options,
         answer: None,
         expired_at_ms: None,
     }
@@ -981,6 +989,7 @@ fn merge_card_body(
     branch: &str,
     head: &str,
     summary: &crewdeck_git::ChangeSummary,
+    rebase_needed: bool,
 ) -> String {
     let commit_count = summary.subjects.len();
     let file_count = summary.files.len();
@@ -998,9 +1007,20 @@ fn merge_card_body(
         ));
     }
     let short_head = head.chars().take(SHORT_HEAD_CHARS).collect::<String>();
+    let choices = if rebase_needed {
+        format!(
+            "The crewmate finished this work on its own branch, but landing it would not be a fast-forward onto <code>{}</code>. Rebase onto {} to land this; Discard is still available. Discarding removes the task branch and worktree without merging. The committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree.",
+            escape_html(base),
+            escape_html(base),
+        )
+    } else {
+        format!(
+            "The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine and removes the task branch and worktree. Discarding removes them without merging. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree on either choice.",
+            escape_html(base),
+        )
+    };
     format!(
-        "<p>The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine and removes the task branch and worktree. Discarding removes them without merging. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree on either choice.</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
-        escape_html(base),
+        "<p>{choices}</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
         commit_count,
         plural(commit_count, "commit", "commits"),
         file_count,

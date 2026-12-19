@@ -117,6 +117,7 @@ Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
 Local land does not support task worktrees that use git submodules or contain a non-ignored embedded git repository yet; `land` and `discard` refuse before changing anything, so finish those tasks with git by hand.
 `land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when landing would overwrite or remove an untracked or ignored file there.
+When landing would not be a fast-forward because the target branch moved, the merge card offers only `discard` until the crewmate rebases the task branch onto the current target and the first mate posts a fresh card.
 When `land` or `discard` is refused, the task stays waiting and the first mate is told why, so it can have the crewmate rebase and post a fresh merge card.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the first mate tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the first mate is told the error so it can fix the cause and finish the task.
