@@ -871,6 +871,70 @@ async fn settling_after_a_rebase_replaces_the_open_local_merge_card() {
 }
 
 #[tokio::test]
+async fn settling_an_externally_landed_task_expires_the_open_merge_card() {
+    let retry_settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"the work is already in the target branch"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        retry_settle_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    git_output(&repo, &["merge", "--ff-only", &started.head]);
+
+    fixture.post_user("the work was landed externally").await;
+    wait_until(
+        || task(fixture, started.task.id).state == TaskState::Done,
+        "the externally landed task to settle",
+    )
+    .await;
+
+    let old = cards(fixture, started.task.id)
+        .into_iter()
+        .find(|card| card.id == started.card.id)
+        .expect("original merge card");
+    assert!(
+        matches!(
+            &old.shape,
+            CardShape::Decision {
+                answer: None,
+                expired_at_ms: Some(_),
+                ..
+            }
+        ),
+        "{old:?}"
+    );
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.head
+    );
+    assert!(!worktree.exists());
+    assert!(!ref_exists(
+        &repo,
+        &format!("refs/heads/{}", started.branch)
+    ));
+    assert_eq!(
+        git_output(&repo, &["rev-parse", &kept_ref(started.task.id)]),
+        started.head
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes() {
     let fixture = Fixture::new(
         &json!([

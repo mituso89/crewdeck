@@ -102,14 +102,14 @@ where
                         "the task worktree is missing but its branch still exists for task {task_id}; restore the worktree or remove the branch before settling"
                     )));
                 }
-                return Ok(PrepareLocalMerge::Ready);
+                return self.ready_without_merge_decision(&state).await;
             }
             Err(error) => return Err(map_git_error(&error)),
         };
         let inspection = match git.inspect(&worktree).await {
             Ok(inspection) => inspection,
             Err(crewdeck_git::Error::BaseNotFound(_)) if has_local_merge => {
-                return Ok(PrepareLocalMerge::Ready);
+                return self.ready_without_merge_decision(&state).await;
             }
             Err(error) => return Err(map_git_error(&error)),
         };
@@ -119,10 +119,10 @@ where
             });
         }
         if inspection.landed {
-            return Ok(PrepareLocalMerge::Ready);
+            return self.ready_without_merge_decision(&state).await;
         }
         if inspection.ahead_of_base == 0 {
-            return Ok(PrepareLocalMerge::Ready);
+            return self.ready_without_merge_decision(&state).await;
         }
 
         let records = local_merge_cards(&state.events);
@@ -196,6 +196,27 @@ where
             card: Box::new(card),
             posted: true,
         })
+    }
+
+    async fn ready_without_merge_decision(
+        &self,
+        state: &LocalState,
+    ) -> Result<PrepareLocalMerge, MateToolError> {
+        for record in local_merge_cards(&state.events) {
+            if let Some(card) = state.cards.iter().find(|card| card.id == record.card_id)
+                && is_open_decision(card)
+            {
+                self.store
+                    .writer()
+                    .expire_decision(
+                        card.id,
+                        "the local merge decision is no longer needed".to_owned(),
+                    )
+                    .await
+                    .map_err(map_store_error)?;
+            }
+        }
+        Ok(PrepareLocalMerge::Ready)
     }
 
     async fn finish_answered(
