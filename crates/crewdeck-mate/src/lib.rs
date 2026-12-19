@@ -104,6 +104,9 @@ impl FirstMate {
 #[derive(Debug, Clone)]
 pub enum MateEvent {
     Session(crewdeck_acp::SessionEvent),
+    SessionOpened {
+        resumed: bool,
+    },
     TurnStarted {
         message_id: InboxMessageId,
     },

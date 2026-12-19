@@ -70,7 +70,7 @@ where
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
     ));
-    let first = match open_session(&runtime, &config, &mcp, &backend, &events).await {
+    let first = match open_session(&store, &runtime, &config, &mcp, &backend, &events).await {
         Ok(running) => Ok(running),
         Err(error) if is_lasting(&error) => return Err(error),
         Err(error) => {
@@ -118,6 +118,7 @@ where
 }
 
 async fn open_session<M, C>(
+    store: &Arc<Store>,
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
@@ -149,23 +150,70 @@ where
         }],
         built_in_tools: BuiltInTools::Disabled,
     };
-    let started = match runtime.new_session(request).await {
-        Ok(started) => started,
-        Err(error) => {
-            mcp.revoke(grant.id);
-            return Err(error.into());
-        }
+    let agent = runtime.profile().agent;
+    let stored = {
+        let store = Arc::clone(store);
+        tokio::task::spawn_blocking(move || {
+            store
+                .reader()
+                .and_then(|reader| reader.first_mate_session())
+        })
+        .await
+        .map_err(Error::Join)?
+        .unwrap_or(None)
     };
+    let mut resumed = false;
+    let mut started = None;
+    if let Some((stored_agent, stored_id)) = stored
+        && stored_agent == agent
+    {
+        match runtime.load_session(request.clone(), stored_id).await {
+            Ok(loaded) => {
+                resumed = true;
+                started = Some(loaded);
+            }
+            Err(error) => {
+                let error = Error::from(error);
+                if is_lasting(&error) {
+                    mcp.revoke(grant.id);
+                    return Err(error);
+                }
+                tracing::warn!(%error, "the first mate session could not be loaded; starting fresh");
+            }
+        }
+    }
+    let mut started = match started {
+        Some(started) => started,
+        None => match runtime.new_session(request).await {
+            Ok(started) => started,
+            Err(error) => {
+                mcp.revoke(grant.id);
+                return Err(error.into());
+            }
+        },
+    };
+    if !resumed
+        && let Err(error) = store
+            .writer()
+            .record_first_mate_session(agent, started.session.acp_session_id().to_owned())
+            .await
+    {
+        tracing::warn!(%error, "the first mate session id could not be stored");
+    }
+    if resumed {
+        while started.events.try_recv().is_ok() {}
+    }
     let death = death_watch(&started.session);
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
+    let _ = events.send(MateEvent::SessionOpened { resumed });
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
         death,
         events: forward,
         turn_text,
-        used: false,
+        used: resumed,
     })
 }
 
@@ -401,6 +449,7 @@ where
     let mut running = match first {
         Ok(running) => running,
         Err(reason) => match reopen_session(
+            &store,
             &runtime,
             &config,
             &mcp,
@@ -436,6 +485,7 @@ where
             WaitOutcome::Death => {
                 match restart_after_death(
                     running,
+                    &store,
                     &runtime,
                     &config,
                     &mcp,
@@ -464,6 +514,21 @@ where
             WaitOutcome::Message(Ok(message)) => message,
         };
 
+        if message.delivery_attempts >= MAX_TURN_ATTEMPTS {
+            let reason = format!(
+                "crewdeck tried to deliver this message {} times and never finished it; it was not tried again",
+                message.delivery_attempts
+            );
+            if let Err(error) = report_failed(&store, &message, &[], &reason).await {
+                return Some(fatal_stop(running, &mcp, &events, error).await);
+            }
+            continue;
+        }
+        let redelivered = message.delivery_attempts > 0;
+        if let Err(error) = store.writer().start_inbox_delivery(message.id).await {
+            return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+        }
+
         let mut local_merge_failure = None;
         let mut local_merge_outcome = None;
         if let InboxMessageBody::DecisionAnswered {
@@ -474,6 +539,7 @@ where
         } = &message.body
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
+            crewdeck_types::crash_point("mate.answer.before-act");
             match backend.answer_local_merge(*card_id).await {
                 Ok(answer) => {
                     let outcome = match answer {
@@ -514,12 +580,13 @@ where
             project_id,
             actions: Vec::new(),
         });
-        let mut context = match gather_context(&store, &message).await {
+        let mut context = match gather_context(&store, &message, !running.used).await {
             Ok(context) => context,
             Err(error) => {
                 return Some(fatal_stop(running, &mcp, &events, error).await);
             }
         };
+        context.redelivered = redelivered;
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
         if let Some(entry) = pending
@@ -577,6 +644,7 @@ where
                 } else {
                     text
                 };
+                crewdeck_types::crash_point("mate.turn.before-ack");
                 if let Err(error) = inbox.acknowledge_with_reply(message.id, Some(text)).await {
                     return Some(fatal_stop(running, &mcp, &events, error.into()).await);
                 }
@@ -649,6 +717,7 @@ where
         }
         match restart_after_death(
             running,
+            &store,
             &runtime,
             &config,
             &mcp,
@@ -676,6 +745,7 @@ where
 )]
 async fn restart_after_death<M, C>(
     old: RunningSession<M::Session>,
+    store: &Arc<Store>,
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
@@ -695,7 +765,7 @@ where
     mcp.revoke(old.grant);
     drop(old.session);
     reopen_session(
-        runtime, config, mcp, backend, events, shutdown, backoff, reason,
+        store, runtime, config, mcp, backend, events, shutdown, backoff, reason,
     )
     .await
 }
@@ -705,6 +775,7 @@ where
     reason = "reopening needs the seat dependencies and the backoff state together"
 )]
 async fn reopen_session<M, C>(
+    store: &Arc<Store>,
     runtime: &M,
     config: &MateConfig,
     mcp: &Arc<McpServer>,
@@ -734,7 +805,7 @@ where
             }
         }
         *backoff = next_backoff(delay);
-        match open_session(runtime, config, mcp, backend, events).await {
+        match open_session(store, runtime, config, mcp, backend, events).await {
             Ok(running) => return Restart::Running(running),
             Err(error) if is_lasting(&error) => return Restart::Failed(error),
             Err(error) => reason = error.to_string(),
@@ -793,11 +864,46 @@ where
     stopped(events, error)
 }
 
-async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<RenderContext> {
+async fn gather_context(
+    store: &Arc<Store>,
+    message: &InboxMessage,
+    fresh: bool,
+) -> Result<RenderContext> {
     let store = Arc::clone(store);
     let message = message.clone();
     tokio::task::spawn_blocking(move || {
         let reader = store.reader()?;
+        let mut open_tasks = Vec::new();
+        let mut open_cards = Vec::new();
+        if fresh {
+            for project in reader.projects()? {
+                for task in reader.tasks(project.id)? {
+                    if matches!(
+                        task.state,
+                        crewdeck_types::TaskState::Done
+                            | crewdeck_types::TaskState::Failed
+                            | crewdeck_types::TaskState::Cancelled
+                    ) {
+                        continue;
+                    }
+                    let session = reader.sessions(task.id)?.into_iter().find(|session| {
+                        matches!(
+                            session.state,
+                            crewdeck_types::SessionState::Active
+                                | crewdeck_types::SessionState::Dead
+                        )
+                    });
+                    open_tasks.push((task, session));
+                }
+            }
+            for card in reader.open_cards()? {
+                let title = reader
+                    .task(card.task_id)?
+                    .map(|task| task.title)
+                    .unwrap_or_default();
+                open_cards.push((card, title));
+            }
+        }
         let mut project = None;
         let mut task = None;
         let mut card = None;
@@ -854,6 +960,9 @@ async fn gather_context(store: &Arc<Store>, message: &InboxMessage) -> Result<Re
             local_merge_outcome: None,
             prior_tasks,
             earlier_actions: Vec::new(),
+            redelivered: false,
+            open_tasks,
+            open_cards,
         })
     })
     .await?

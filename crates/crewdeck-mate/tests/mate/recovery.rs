@@ -559,6 +559,7 @@ async fn an_agent_that_dies_and_then_needs_sign_in_turns_the_message_into_a_note
     let (mate, crew) = fixture.start().await;
     let mut signed_out = base_script("mate-session", &json!([]));
     signed_out["sessionNew"]["error"] = json!({"code":-32000,"message":"sign in to devin first"});
+    signed_out["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
     fixture.replace_mate_script(&signed_out);
     fixture.post_user("fix the login page").await;
     fixture.wait_for_first_mate_empty().await;
@@ -728,6 +729,7 @@ async fn a_steer_then_a_death_then_sign_in_leaves_one_note_on_the_steered_task()
 
     let mut signed_out = base_script("mate-session", &json!([]));
     signed_out["sessionNew"]["error"] = json!({"code":-32000,"message":"sign in to devin first"});
+    signed_out["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
     fixture.replace_mate_script(&signed_out);
     fixture.post_user("use the new login API").await;
     fixture
@@ -859,5 +861,202 @@ async fn an_empty_response_before_any_action_is_still_a_failed_turn_that_is_retr
         2
     );
     assert!(fixture.tasks().is_empty());
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_mate_loads_its_stored_session_after_a_restart() {
+    let fixture = Fixture::new(
+        &json!([immediate_turn(), immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("first message").await;
+    fixture.wait_for_first_mate_empty().await;
+    mate.shutdown().await.expect("first mate shutdown");
+
+    let mate = FirstMate::start(
+        Arc::clone(&fixture.store),
+        Arc::clone(&fixture.mcp),
+        fixture.mate_runtime(),
+        crew.clone(),
+        fixture.mate_config(),
+    )
+    .await
+    .expect("restart first mate");
+    fixture.post_user("second message").await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let lines = read_log_lines(&fixture.mate_log);
+    let news = lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .count();
+    assert_eq!(news, 1, "no fresh session after the restart");
+    let loads: Vec<_> = lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+        .collect();
+    assert_eq!(loads.len(), 1, "the stored session was loaded once");
+    assert_eq!(
+        loads[0]["message"]["params"]["sessionId"],
+        json!("mate-session")
+    );
+    let prompts = received_prompts(&lines);
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[0].starts_with("You are the first mate in crewdeck"),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[1].starts_with("You are the first mate in crewdeck"),
+        "the resumed session must not get the preamble again: {}",
+        prompts[1]
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
+    let fixture = Fixture::new(
+        &json!([immediate_turn(), immediate_turn()]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("first message").await;
+    fixture.wait_for_first_mate_empty().await;
+    mate.shutdown().await.expect("first mate shutdown");
+
+    let writer = fixture.store.writer();
+    let task = writer
+        .create_task(fixture.project.id, "open task title", "brief")
+        .await
+        .expect("task");
+    writer
+        .emit_card(
+            task.id,
+            "open card title",
+            "<p>body</p>",
+            CardShape::Note,
+        )
+        .await
+        .expect("card");
+    let mut script = base_script("mate-session", &json!([immediate_turn()]));
+    script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
+    fixture.replace_mate_script(&script);
+
+    let mate = FirstMate::start(
+        Arc::clone(&fixture.store),
+        Arc::clone(&fixture.mcp),
+        fixture.mate_runtime(),
+        crew.clone(),
+        fixture.mate_config(),
+    )
+    .await
+    .expect("restart first mate");
+    fixture.post_user("second message").await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| received_prompts(lines).len() == 2)
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+
+    let news = lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .count();
+    assert_eq!(news, 2, "a fresh session replaced the lost one");
+    let prompts = received_prompts(&lines);
+    assert!(
+        prompts[1].starts_with("You are the first mate in crewdeck"),
+        "the fresh session gets the preamble: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[1].contains("Where things stand right now"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("open task title"), "{}", prompts[1]);
+    assert!(prompts[1].contains("open card title"), "{}", prompts[1]);
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_message_is_marked_in_the_prompt() {
+    let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
+    let message = fixture.post_user("build it").await;
+    fixture
+        .store
+        .writer()
+        .start_inbox_delivery(message.id)
+        .await
+        .expect("first delivery attempt");
+    let (mate, crew) = fixture.start().await;
+    let lines = fixture
+        .wait_for_mate_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+    fixture.wait_for_first_mate_empty().await;
+    let prompts = received_prompts(&lines);
+    assert!(
+        prompts[0].contains("An earlier attempt to handle this message did not finish"),
+        "{}",
+        prompts[0]
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_never_finishes_is_reported_instead_of_looped() {
+    let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
+    let message = fixture.post_user("build it").await;
+    for _ in 0..MAX_TURN_ATTEMPTS {
+        fixture
+            .store
+            .writer()
+            .start_inbox_delivery(message.id)
+            .await
+            .expect("delivery attempt");
+    }
+    let (mate, crew) = fixture.start().await;
+    fixture.wait_for_first_mate_empty().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        received_prompts(&read_log_lines(&fixture.mate_log)).is_empty(),
+        "the poisoned message must never be prompted"
+    );
+    let tasks = fixture.tasks();
+    assert_eq!(tasks.len(), 1);
+    let notes = cards(&fixture, &tasks[0]);
+    assert!(
+        notes.iter().any(|card| card.title == UNHANDLED_CARD_TITLE),
+        "cards: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|card| card.body_html.contains("never finished")),
+        "cards: {notes:?}"
+    );
+    fixture.stop(mate, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_session_is_remembered_and_updated() {
+    let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
+    let (mate, crew) = fixture.start().await;
+    fixture.post_user("hello").await;
+    fixture.wait_for_first_mate_empty().await;
+    let stored = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .first_mate_session()
+        .expect("first mate session read");
+    assert_eq!(
+        stored.map(|(_, id)| id),
+        Some("mate-session".to_owned()),
+        "the first mate acp session id is stored"
+    );
     fixture.stop(mate, crew).await;
 }

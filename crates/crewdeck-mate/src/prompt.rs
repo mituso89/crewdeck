@@ -17,7 +17,12 @@ pub(crate) struct RenderContext {
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
     pub(crate) prior_tasks: Vec<Task>,
     pub(crate) earlier_actions: Vec<TurnAction>,
+    pub(crate) redelivered: bool,
+    pub(crate) open_tasks: Vec<(Task, Option<crewdeck_types::AgentSession>)>,
+    pub(crate) open_cards: Vec<(Card, String)>,
 }
+
+const MAX_LISTED_OPEN_ITEMS: usize = 20;
 
 pub(crate) fn system_preamble() -> &'static str {
     "You are the first mate in crewdeck, the user's trusted deputy for software work.\n\
@@ -159,6 +164,11 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             text
         }
     };
+    if context.redelivered {
+        text.push_str(
+            "\n\nAn earlier attempt to handle this message did not finish; crewdeck may have stopped in the middle of it. Check what was already done before repeating anything; tasks and actions already taken for this message are listed below.",
+        );
+    }
     if !context.prior_tasks.is_empty() {
         text.push_str(
             "\n\nThis message was already being handled when the first mate was interrupted. These tasks were created from it:\n",
@@ -179,6 +189,53 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             text.push_str(&format!("- {}\n", describe_action(action)));
         }
         text.push_str("Do not repeat these actions.");
+    }
+    text.push_str(&where_things_stand(context));
+    text
+}
+
+fn where_things_stand(context: &RenderContext) -> String {
+    if context.open_tasks.is_empty() && context.open_cards.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("\n\nWhere things stand right now:\n");
+    if !context.open_tasks.is_empty() {
+        text.push_str("Open tasks:\n");
+        for (task, session) in context.open_tasks.iter().take(MAX_LISTED_OPEN_ITEMS) {
+            let session_text = session
+                .as_ref()
+                .map(|session| format!(", crewmate session {}", session.state))
+                .unwrap_or_default();
+            text.push_str(&format!(
+                "- #{} \"{}\" ({}), {}{}\n",
+                task.number, task.title, task.id, task.state, session_text
+            ));
+        }
+        if context.open_tasks.len() > MAX_LISTED_OPEN_ITEMS {
+            text.push_str(&format!(
+                "- and {} more\n",
+                context.open_tasks.len() - MAX_LISTED_OPEN_ITEMS
+            ));
+        }
+    }
+    if !context.open_cards.is_empty() {
+        text.push_str("Open cards:\n");
+        for (card, task_title) in context.open_cards.iter().take(MAX_LISTED_OPEN_ITEMS) {
+            let kind = match &card.shape {
+                CardShape::Note => "note",
+                CardShape::Decision { .. } => "decision",
+            };
+            text.push_str(&format!(
+                "- \"{}\" ({}) on task \"{}\", {}\n",
+                card.title, card.id, task_title, kind
+            ));
+        }
+        if context.open_cards.len() > MAX_LISTED_OPEN_ITEMS {
+            text.push_str(&format!(
+                "- and {} more\n",
+                context.open_cards.len() - MAX_LISTED_OPEN_ITEMS
+            ));
+        }
     }
     text
 }
@@ -272,6 +329,7 @@ mod tests {
             body,
             created_at_ms: 1,
             acknowledged_at_ms: None,
+            delivery_attempts: 0,
         }
     }
 
@@ -286,6 +344,9 @@ mod tests {
             local_merge_outcome: None,
             prior_tasks: Vec::new(),
             earlier_actions: Vec::new(),
+            redelivered: false,
+            open_tasks: Vec::new(),
+            open_cards: Vec::new(),
         }
     }
 

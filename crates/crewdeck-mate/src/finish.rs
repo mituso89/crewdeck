@@ -256,6 +256,7 @@ where
             )
             .await
             .map_err(map_store_error)?;
+        crewdeck_types::crash_point("mate.settle.after-card");
         let task = self.ensure_waiting(state.task.id).await?;
         Ok(PrepareLocalMerge::Waiting {
             task,
@@ -457,6 +458,7 @@ where
                         .await;
                 }
             }
+            crewdeck_types::crash_point("mate.land.after-merge");
             git.keep(state.task.id, &record.head)
                 .await
                 .map_err(|error| {
