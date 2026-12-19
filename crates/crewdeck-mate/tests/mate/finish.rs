@@ -1048,6 +1048,66 @@ async fn a_redelivered_land_answer_after_the_merge_was_recorded_still_cleans_up(
 }
 
 #[tokio::test]
+async fn land_is_refused_when_default_care_arrives_after_an_unreviewed_card() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+
+    answer(fixture, &started.card, "land").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        },
+        "the missing-review refusal",
+    )
+    .await;
+
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert!(!repo.join("hello.txt").exists());
+    assert!(worktree.is_dir());
+    assert!(ref_exists(&repo, &format!("refs/heads/{}", started.branch)));
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        fixture.sessions(started.task.id)[0].state,
+        SessionState::Active
+    );
+    let refusal = events(fixture, started.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused { reason, action, .. } => Some((reason, action)),
+            _ => None,
+        })
+        .expect("refusal event");
+    assert!(
+        refusal.0.contains("has no matching review")
+            && refusal.0.contains("a new review is needed")
+            && refusal.0.contains("settle_task with outcome done"),
+        "{}",
+        refusal.0
+    );
+    assert_eq!(refusal.1, LocalMergeAction::Land);
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn land_is_refused_when_the_target_checkout_is_dirty() {
     let started = start_merge_card().await;
     let fixture = &started.fixture;

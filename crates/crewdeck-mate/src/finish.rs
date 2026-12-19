@@ -456,6 +456,29 @@ where
                     }
                 };
                 if !inspection.landed
+                    && state.project.care == CareLevel::Default
+                    && review_html_at(&state, &record.head).is_none()
+                {
+                    let short_head = record
+                        .head
+                        .chars()
+                        .take(SHORT_HEAD_CHARS)
+                        .collect::<String>();
+                    return self
+                        .refuse(Refusal {
+                            state: &state,
+                            card,
+                            record,
+                            actual_head: Some(record.head.clone()),
+                            reason: format!(
+                                "head {short_head} has no matching review; a new review is needed before it can be landed; call settle_task with outcome done again so the review can run"
+                            ),
+                            action: LocalMergeAction::Land,
+                            aftermath: RefusalAftermath::Unchanged,
+                        })
+                        .await;
+                }
+                if !inspection.landed
                     && let Err(error) = git
                         .land_at(&worktree, &record.head, &inspection.base_head)
                         .await
