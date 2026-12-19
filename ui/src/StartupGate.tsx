@@ -4,6 +4,7 @@ import type { StartupView } from "@contract";
 
 import { App } from "./App";
 import { retryStartup, startup } from "./ipc";
+import { errorMessage } from "./useSettingsActions";
 
 export function StartupGate() {
   const [view, setView] = useState<StartupView | null>(null);
@@ -64,14 +65,4 @@ export function StartupGate() {
   }
 
   return <main className="win" />;
-}
-
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) {
-    return cause.message;
-  }
-  if (typeof cause === "object" && cause !== null && "message" in cause) {
-    return String(cause.message);
-  }
-  return String(cause);
 }
