@@ -30,6 +30,7 @@ const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
 
 pub(crate) struct SeatParts {
+    pub(crate) initial_resumed: Option<bool>,
     pub(crate) events: broadcast::Sender<MateEvent>,
     pub(crate) stop: watch::Sender<bool>,
     pub(crate) task: JoinHandle<()>,
@@ -78,6 +79,7 @@ where
             Err(error.to_string())
         }
     };
+    let initial_resumed = first.as_ref().ok().map(|running| running.used);
     let terminal = Arc::new(Mutex::new(None));
     let down = Arc::new(AtomicBool::new(false));
     let fallback_down = Arc::clone(&down);
@@ -109,6 +111,7 @@ where
             .await;
     });
     Ok(SeatParts {
+        initial_resumed,
         events,
         stop,
         task,

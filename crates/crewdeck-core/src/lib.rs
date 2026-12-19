@@ -119,6 +119,11 @@ impl MateSeat {
         &self.recovered
     }
 
+    #[must_use]
+    pub fn first_session_resumed(&self) -> Option<bool> {
+        self.mate.initial_session_resumed()
+    }
+
     pub async fn retry_if_down(
         self,
         store: Arc<Store>,
