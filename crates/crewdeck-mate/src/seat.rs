@@ -156,14 +156,20 @@ where
     let agent = runtime.profile().agent;
     let stored = {
         let store = Arc::clone(store);
-        tokio::task::spawn_blocking(move || {
+        let read = tokio::task::spawn_blocking(move || {
             store
                 .reader()
                 .and_then(|reader| reader.first_mate_session())
         })
         .await
-        .map_err(Error::Join)?
-        .unwrap_or(None)
+        .map_err(Error::Join)?;
+        match read {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(%error, "the stored first mate session could not be read; starting fresh");
+                None
+            }
+        }
     };
     let mut resumed = false;
     let mut started = None;
