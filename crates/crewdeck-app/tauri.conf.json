@@ -1,13 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "crewdeck",
-  "version": "0.1.0",
-  "identifier": "dev.crewdeck.app",
+  "identifier": "io.github.mituso89.crewdeck",
   "build": {
     "frontendDist": "../../ui/dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": "npm --prefix ../ui run dev",
-    "beforeBuildCommand": "npm --prefix ../ui run build"
+    "beforeDevCommand": {
+      "script": "npm --prefix ui run dev",
+      "cwd": "../.."
+    },
+    "beforeBuildCommand": {
+      "script": "npm --prefix ui run build",
+      "cwd": "../.."
+    }
   },
   "app": {
     "windows": [
@@ -32,7 +37,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [],
+    "publisher": "crewdeck",
+    "category": "DeveloperTool",
+    "license": "MIT",
+    "shortDescription": "Desktop AI studio",
+    "longDescription": "crewdeck is a desktop AI studio with one first mate coordinating a crew of coding agents.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

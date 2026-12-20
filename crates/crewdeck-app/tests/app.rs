@@ -1093,7 +1093,7 @@ async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
 }
 
 #[test]
-fn the_tauri_identifier_matches_the_core_data_folder_identifier() {
+fn the_release_identifier_is_shared_by_tauri_and_the_core_data_folder() {
     let text = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"),
     )
@@ -1101,8 +1101,9 @@ fn the_tauri_identifier_matches_the_core_data_folder_identifier() {
     let config: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         config["identifier"].as_str().unwrap(),
-        crewdeck_core::APP_IDENTIFIER
+        "io.github.mituso89.crewdeck"
     );
+    assert_eq!(crewdeck_core::APP_IDENTIFIER, "io.github.mituso89.crewdeck");
 }
 
 #[test]

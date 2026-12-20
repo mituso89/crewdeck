@@ -10,6 +10,11 @@ What you type goes to a Devin first mate, which hands tasks to Devin crewmates; 
 If the first mate cannot start, for example because `devin` is missing or signed out, each message you type comes back as a note card that says why; Check again in the Agents section of Settings, or a restart of crewdeck, tries again.
 Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and model, and picks how Claude signs in: your Claude Code login or an Anthropic API key, which is kept in the OS credential store.
 
+## Install
+
+Linux, macOS, and Windows packages are built by the bundle workflow.
+They are not signed with a developer certificate for now; see [docs/install.md](docs/install.md) for each platform's install steps and warning prompts.
+
 ## Layout
 
 | Path | What it is |
@@ -59,7 +64,7 @@ The UI needs Node 24.
 On Linux the Tauri app needs the WebKitGTK development packages:
 
 ```sh
-sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config file
 ```
 
 Build the UI once before touching the app crate; `generate_context!` needs `ui/dist` to exist:

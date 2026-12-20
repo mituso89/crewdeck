@@ -19,14 +19,14 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self) -> Result<(), SecretError>;
 }
 
-const SERVICE: &str = "dev.crewdeck.app";
 const USER: &str = "anthropic-api-key";
 
 pub struct OsSecretStore;
 
 impl OsSecretStore {
     fn entry() -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(SERVICE, USER).map_err(|error| SecretError::Store(error.to_string()))
+        keyring::Entry::new(crewdeck_core::APP_IDENTIFIER, USER)
+            .map_err(|error| SecretError::Store(error.to_string()))
     }
 }
 
