@@ -36,6 +36,7 @@ pub(crate) struct ReadScope {
     pub(crate) worktree: PathBuf,
     home: Option<PathBuf>,
     user: Option<String>,
+    data_dir: Vec<PathBuf>,
     secrets: Vec<PathBuf>,
     credential_files: Vec<PathBuf>,
 }
@@ -50,6 +51,7 @@ impl ReadScope {
         let worktree = worktree
             .canonicalize()
             .unwrap_or_else(|_| worktree.to_path_buf());
+        let mut data_paths = Vec::new();
         let mut secrets = Vec::new();
         let mut configured_stores = Vec::new();
         let mut credential_files = Vec::new();
@@ -70,7 +72,7 @@ impl ReadScope {
                 push_secret(&mut secrets, home.join(relative));
             }
         }
-        push_secret(&mut secrets, data_dir.to_path_buf());
+        push_secret(&mut data_paths, data_dir.to_path_buf());
         let env_path = |key: &str| {
             env(key).map(PathBuf::from).map(|path| {
                 if path.is_absolute() {
@@ -116,6 +118,7 @@ impl ReadScope {
             worktree,
             home,
             user,
+            data_dir: data_paths,
             secrets,
             credential_files,
         }
@@ -168,11 +171,15 @@ impl ReadScope {
         let Some(resolved) = resolved else {
             return (Access::Outside, shown);
         };
-        if self
+        let configured_secret = self
             .secrets
             .iter()
-            .any(|secret| self.secret_applies(&resolved, secret))
-        {
+            .any(|secret| within_secret(&resolved, secret));
+        let data_secret = self
+            .data_dir
+            .iter()
+            .any(|secret| self.data_secret_applies(&resolved, secret));
+        if configured_secret || data_secret {
             return (Access::Secret, shown);
         }
         if resolved.starts_with(&self.worktree) {
@@ -187,7 +194,7 @@ impl ReadScope {
         (Access::Outside, shown)
     }
 
-    fn secret_applies(&self, resolved: &Path, secret: &Path) -> bool {
+    fn data_secret_applies(&self, resolved: &Path, secret: &Path) -> bool {
         within_secret(resolved, secret)
             && !(resolved.starts_with(&self.worktree) && within_secret(&self.worktree, secret))
     }
@@ -211,7 +218,6 @@ impl ReadScope {
     pub(crate) fn secret_store_within(&self, dir: &Path) -> Option<PathBuf> {
         self.secrets
             .iter()
-            .filter(|secret| !within_secret(&self.worktree, secret))
             .find(|secret| configured_file_within(secret, dir))
             .cloned()
     }
@@ -703,6 +709,7 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
     is_unc_path(&path) || is_automount_path(&path)
 }
 
+#[cfg(target_os = "windows")]
 fn is_unc_path(path: &str) -> bool {
     let mut chars = path.chars();
     if !chars.next().is_some_and(is_network_separator)
@@ -729,6 +736,12 @@ fn is_unc_path(path: &str) -> bool {
     parts.next().is_some_and(|host| !host.is_empty())
 }
 
+#[cfg(not(target_os = "windows"))]
+fn is_unc_path(_path: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
 fn is_network_separator(ch: char) -> bool {
     matches!(ch, '/' | '\\')
 }
@@ -964,17 +977,23 @@ mod tests {
     #[test]
     fn network_paths_are_recognized_lexically() {
         for path in [
-            "\\\\evil\\share\\file",
-            "//evil/share/file",
-            "\\\\?\\UNC\\evil\\share\\file",
-            "//?/UNC/evil/share/file",
-            "\\/evil/share/file",
             "/net/fileserver/notes.txt",
             "/Net/fileserver/notes.txt",
             "/tmp/../net/fileserver/notes.txt",
             "/net/../net/fileserver/notes.txt",
             "/net/fileserver/..",
             "/tmp/../net/fileserver/..",
+        ] {
+            assert!(is_network_path(Path::new(path)), "{path}");
+        }
+
+        #[cfg(target_os = "windows")]
+        for path in [
+            "\\\\evil\\share\\file",
+            "//evil/share/file",
+            "\\\\?\\UNC\\evil\\share\\file",
+            "//?/UNC/evil/share/file",
+            "\\/evil/share/file",
         ] {
             assert!(is_network_path(Path::new(path)), "{path}");
         }
@@ -1000,11 +1019,16 @@ mod tests {
         let fixture = Fixture::new();
         let scope = fixture.scope();
 
+        let raw = "/net/fileserver/notes.txt";
+        assert_eq!(
+            scope.classify(Path::new(raw)),
+            (Access::Outside, PathBuf::from(raw))
+        );
+        #[cfg(target_os = "windows")]
         for raw in [
             "\\\\evil\\share\\file",
             "//evil/share/file",
             "\\\\?\\UNC\\evil\\share\\file",
-            "/net/fileserver/notes.txt",
         ] {
             assert_eq!(
                 scope.classify(Path::new(raw)),
@@ -1012,8 +1036,24 @@ mod tests {
                 "{raw}"
             );
         }
+        #[cfg(target_os = "windows")]
         assert!(matches!(
             scope.classify(Path::new("//evil/share/.env")),
+            (Access::Secret, _)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_posix_double_slash_secret_path_is_secret() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.home.join(".ssh")).expect("ssh");
+        std::fs::write(fixture.home.join(".ssh/id_rsa"), "key\n").expect("key");
+        let path = format!("/{}", fixture.home.join(".ssh/id_rsa").display());
+        let scope = fixture.scope();
+
+        assert!(matches!(
+            scope.classify(Path::new(&path)),
             (Access::Secret, _)
         ));
     }
@@ -1335,6 +1375,40 @@ mod tests {
             scope.secret_store_within(&canonical(&fixture.worktree)),
             None
         );
+    }
+
+    #[test]
+    fn an_environment_secret_store_at_the_worktree_root_is_secret() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.worktree.join("hosts.yml"), "token\n").expect("hosts");
+        let scope = fixture.scope_with_env("GH_CONFIG_DIR", Path::new("."));
+
+        assert!(matches!(
+            scope.classify(Path::new("hosts.yml")),
+            (Access::Secret, _)
+        ));
+        assert!(
+            scope
+                .secret_store_within(&canonical(&fixture.worktree))
+                .is_some()
+        );
+        assert!(
+            scope
+                .secret_path_in_command("cat ./hosts.yml", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_environment_secret_store_containing_the_worktree_is_secret() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.worktree.join("hosts.yml"), "token\n").expect("hosts");
+        let scope = fixture.scope_with_env("GH_CONFIG_DIR", &fixture.root);
+
+        assert!(matches!(
+            scope.classify(Path::new("hosts.yml")),
+            (Access::Secret, _)
+        ));
     }
 
     #[cfg(unix)]

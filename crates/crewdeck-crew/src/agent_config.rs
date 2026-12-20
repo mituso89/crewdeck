@@ -48,7 +48,7 @@ async fn devin_configures_approval(worktree: &Path, budget: &mut ProjectScanBudg
         };
         let Ok(config) = serde_json::from_str::<serde_json::Value>(&strip_json_comments(&text))
         else {
-            continue;
+            return true;
         };
         if config.get("hooks").is_some()
             || config
@@ -682,6 +682,25 @@ mod tests {
         .expect("config");
 
         assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn devin_config_with_trailing_commas_fails_toward_the_warning() {
+        for name in ["config.json", "config.local.json"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let devin = temp.path().join(".devin");
+            std::fs::create_dir_all(&devin).expect("devin");
+            std::fs::write(
+                devin.join(name),
+                r#"{"permissions":{"allow":["Read(**)",],},}"#,
+            )
+            .expect("config");
+
+            assert!(
+                project_configures_agent_approval(temp.path()).await,
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
