@@ -140,11 +140,19 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
     });
   }
   for (const agent of agentKinds) {
+    const status = statusForAgent(statuses, agent);
+    const keywords = ["agent", "model", "sign in", "install"];
+    if (status?.programPath) {
+      keywords.push(status.programPath);
+    }
+    if (status?.installCommand) {
+      keywords.push(status.installCommand);
+    }
     specs.push({
       id: `agent-${agent}`,
       section: "agents",
-      ...agentCopy(agent, statusForAgent(statuses, agent), checking),
-      keywords: ["agent", "model", "sign in", "install"],
+      ...agentCopy(agent, status, checking),
+      keywords,
     });
   }
   if (claudeSignIn === "apiKey") {
@@ -202,6 +210,14 @@ export function statusChip(status: AgentStatus | null, checking: boolean): Statu
     case "unknown":
       return { label: "Unknown", tone: "faint" };
   }
+}
+
+export function agentStatusChip(agent: AgentKind, status: AgentStatus | null, checking: boolean): StatusChipView {
+  const chip = statusChip(status, checking);
+  if (agent === "devin" && status === "needsSignIn" && !checking) {
+    return { ...chip, label: "Not signed in" };
+  }
+  return chip;
 }
 
 export interface ModelChoice {

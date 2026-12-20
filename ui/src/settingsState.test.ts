@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  agentStatusChip,
   clearProjectRemove,
   confirmProjectRemove,
   escapeAction,
@@ -101,6 +102,12 @@ describe("agent status chips", () => {
     expect(statusChip("unknown", false)).toEqual({ label: "Unknown", tone: "faint" });
     expect(statusChip("signedIn", true)).toEqual({ label: "Checking...", tone: "muted" });
     expect(statusChip(null, false)).toEqual({ label: "Checking...", tone: "muted" });
+  });
+
+  it("uses the exact signed-out label only for Devin", () => {
+    expect(agentStatusChip("devin", "needsSignIn", false)).toEqual({ label: "Not signed in", tone: "hot" });
+    expect(agentStatusChip("claude", "needsSignIn", false)).toEqual({ label: "Needs sign-in", tone: "hot" });
+    expect(agentStatusChip("devin", "needsSignIn", true)).toEqual({ label: "Checking...", tone: "muted" });
   });
 });
 

@@ -5,12 +5,12 @@ import type { AgentKind, AgentStatusView, ClaudeSignIn, KeyState } from "@contra
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
 import {
   agentCopy,
+  agentStatusChip,
   agentTitle,
   anthropicKeyCopy,
   claudeSignInCopy,
   modelChoices,
   modelPickerDisabled,
-  statusChip,
   statusForAgent,
 } from "./settingsState";
 
@@ -29,7 +29,7 @@ export function AgentRow({
   onModelChange: (agent: AgentKind, value: string) => void;
   onCopyCommand: (command: string) => void;
 }) {
-  const chip = statusChip(status?.status ?? null, checking);
+  const chip = agentStatusChip(agent, status?.status ?? null, checking);
   const choices = modelChoices(savedModel, status?.models ?? [], !checking && status !== null);
   const disabled = modelPickerDisabled(status, checking, savedModel);
   const copy = agentCopy(agent, status, checking);
@@ -65,11 +65,25 @@ export function AgentRow({
         </>
       }
     >
+      {!checking && status?.programPath && (
+        <div className="agent-path mono" title={status.programPath}>
+          {status.programPath}
+        </div>
+      )}
       {!checking && status?.status === "needsSignIn" && status.signInCommand && (
         <div className="signin-help">
           Run this in a terminal:
           <code className="command-pill">{status.signInCommand}</code>
           <button type="button" className="copy-btn" onClick={() => onCopyCommand(status.signInCommand ?? "")}>
+            Copy
+          </button>
+        </div>
+      )}
+      {!checking && status?.status === "notInstalled" && status.installCommand && (
+        <div className="signin-help">
+          Install with:
+          <code className="command-pill">{status.installCommand}</code>
+          <button type="button" className="copy-btn" onClick={() => onCopyCommand(status.installCommand ?? "")}>
             Copy
           </button>
         </div>

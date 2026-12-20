@@ -1,11 +1,14 @@
 mod credentials;
+mod devin_auth;
 mod error;
 mod permissions;
 mod profile;
+mod programs;
 mod runtime;
 mod types;
 
 pub use credentials::{ApiKey, Credentials};
+pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
 pub use permissions::{
     OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
@@ -14,6 +17,7 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
+pub use programs::{LaunchResolution, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,

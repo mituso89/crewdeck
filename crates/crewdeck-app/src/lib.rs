@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, Error as AcpError,
-    SignInState,
+    AcpRuntime, AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, DevinAuthStatus,
+    Error as AcpError, LaunchResolution, SignInState, devin_auth_status, resolve_launch,
 };
 use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
@@ -25,6 +25,7 @@ const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
 const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
+const DEVIN_NOT_SIGNED_IN_DETAIL: &str = "Devin is not signed in.";
 
 pub struct AppState {
     pub store: Arc<Store>,
@@ -254,6 +255,8 @@ fn status_view(
         detail,
         models,
         sign_in_command,
+        program_path: None,
+        install_command: None,
     }
 }
 
@@ -273,22 +276,89 @@ fn failed_views(detail: &str) -> Vec<AgentStatusView> {
 }
 
 fn not_installed_detail(agent: AgentKind, program: &Path) -> String {
+    if agent == AgentKind::Devin {
+        return "devin was not found".to_owned();
+    }
     let program = program
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| agent.as_str().to_owned());
-    let program = program.strip_suffix(".cmd").unwrap_or(&program).to_owned();
-    if program == "npx" {
-        "npx (Node.js) is not on PATH".to_owned()
+    let lowercase = program.to_ascii_lowercase();
+    let normalized = lowercase
+        .strip_suffix(".cmd")
+        .or_else(|| lowercase.strip_suffix(".exe"))
+        .unwrap_or(&lowercase);
+    if normalized == "npx" || normalized == "node" {
+        "Node.js not found - install it from https://nodejs.org".to_owned()
     } else {
-        format!("{program} is not on PATH")
+        format!("{program} was not found")
     }
+}
+
+fn install_command(agent: AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Devin if cfg!(windows) => {
+            Some("irm https://static.devin.ai/cli/setup.ps1 | iex")
+        }
+        AgentKind::Devin => Some("curl -fsSL https://cli.devin.ai/install.sh | bash"),
+        _ => None,
+    }
+}
+
+fn not_installed_view(agent: AgentKind, program: &Path) -> AgentStatusView {
+    let mut view = status_view(
+        agent,
+        AgentStatus::NotInstalled,
+        Some(not_installed_detail(agent, program)),
+        Vec::new(),
+        None,
+    );
+    view.install_command = install_command(agent).map(|command| command.to_owned());
+    view
+}
+
+fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
+    status_view(
+        agent,
+        AgentStatus::NeedsSignIn,
+        Some(DEVIN_NOT_SIGNED_IN_DETAIL.to_owned()),
+        Vec::new(),
+        Some(sign_in_command(agent)),
+    )
 }
 
 async fn check_one_agent(
     state: &AppState,
     claude_sign_in: ClaudeSignIn,
     agent: AgentKind,
+) -> AgentStatusView {
+    let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
+        return status_view(
+            agent,
+            AgentStatus::CheckFailed,
+            Some(format!("no launch profile is configured for {agent}")),
+            Vec::new(),
+            None,
+        );
+    };
+    let resolution = match resolve_launch(&profile).await {
+        Ok(resolution) => resolution,
+        Err(program) => return not_installed_view(agent, &program),
+    };
+    let program_path = resolution.program.to_string_lossy().into_owned();
+    let mut view = check_resolved_agent(state, claude_sign_in, agent, profile, &resolution).await;
+    if view.status != AgentStatus::NotInstalled {
+        view.program_path = Some(program_path);
+    }
+    view
+}
+
+async fn check_resolved_agent(
+    state: &AppState,
+    claude_sign_in: ClaudeSignIn,
+    agent: AgentKind,
+    profile: AgentProfile,
+    resolution: &LaunchResolution,
 ) -> AgentStatusView {
     let api_key_mode = agent == AgentKind::Claude && claude_sign_in == ClaudeSignIn::ApiKey;
     let credentials = if api_key_mode {
@@ -316,15 +386,6 @@ async fn check_one_agent(
     } else {
         Credentials::AgentLogin
     };
-    let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
-        return status_view(
-            agent,
-            AgentStatus::CheckFailed,
-            Some(format!("no launch profile is configured for {agent}")),
-            Vec::new(),
-            None,
-        );
-    };
     let scratch = state.check_root.join("agent-check").join(agent.as_str());
     let cwd = scratch.join("cwd");
     let state_dir = scratch.join("state");
@@ -345,7 +406,22 @@ async fn check_one_agent(
         state_dir,
         credentials,
     };
-    let checked = tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request)).await;
+    let (checked, devin_cli_signed_in) = if agent == AgentKind::Devin {
+        let (auth, checked) = tokio::join!(
+            devin_auth_status(&resolution.program, &resolution.path_env),
+            tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request))
+        );
+        match auth {
+            DevinAuthStatus::SignedOut => return devin_needs_sign_in_view(agent),
+            DevinAuthStatus::CheckFailed => (checked, false),
+            DevinAuthStatus::SignedIn => (checked, true),
+        }
+    } else {
+        (
+            tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request)).await,
+            false,
+        )
+    };
     match checked {
         Err(_) => status_view(
             agent,
@@ -364,7 +440,11 @@ async fn check_one_agent(
                     description: model.description,
                 })
                 .collect();
-            if report.signed_in == SignInState::Unconfirmed {
+            if agent == AgentKind::Devin
+                && (devin_cli_signed_in || report.signed_in == SignInState::Confirmed)
+            {
+                status_view(agent, AgentStatus::SignedIn, None, models, None)
+            } else if report.signed_in == SignInState::Unconfirmed {
                 status_view(
                     agent,
                     AgentStatus::Unknown,
@@ -385,6 +465,14 @@ async fn check_one_agent(
                     Vec::new(),
                     None,
                 )
+            } else if agent == AgentKind::Devin && devin_cli_signed_in {
+                status_view(
+                    agent,
+                    AgentStatus::CheckFailed,
+                    Some(one_line(&message)),
+                    Vec::new(),
+                    None,
+                )
             } else {
                 status_view(
                     agent,
@@ -395,13 +483,7 @@ async fn check_one_agent(
                 )
             }
         }
-        Ok(Err(AcpError::NotInstalled { program, .. })) => status_view(
-            agent,
-            AgentStatus::NotInstalled,
-            Some(not_installed_detail(agent, &program)),
-            Vec::new(),
-            None,
-        ),
+        Ok(Err(AcpError::NotInstalled { program, .. })) => not_installed_view(agent, &program),
         Ok(Err(error)) => status_view(
             agent,
             AgentStatus::CheckFailed,

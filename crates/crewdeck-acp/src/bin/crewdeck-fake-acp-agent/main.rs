@@ -60,9 +60,38 @@ enum FakeError {
 
 type FakeResult<T> = Result<T, FakeError>;
 
+fn fake_auth_status(argv0: Option<&str>) -> FakeResult<()> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.push(exe.with_extension("auth"));
+    }
+    if let Some(argv0) = argv0 {
+        candidates.push(PathBuf::from(argv0).with_extension("auth"));
+    }
+    let Some(auth_path) = candidates.into_iter().find(|path| path.is_file()) else {
+        eprintln!("fake auth status is not configured");
+        std::process::exit(2);
+    };
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(auth_path)?)?;
+    if let Some(stdout) = status["stdout"].as_str() {
+        std::io::stdout().write_all(stdout.as_bytes())?;
+    }
+    if let Some(stderr) = status["stderr"].as_str() {
+        std::io::stderr().write_all(stderr.as_bytes())?;
+    }
+    std::io::stdout().flush()?;
+    std::io::stderr().flush()?;
+    std::process::exit(status["exitCode"].as_i64().unwrap_or(0) as i32);
+}
+
 #[tokio::main]
 async fn main() -> FakeResult<()> {
     let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|arg| arg == "auth")
+        && argv.get(2).is_some_and(|arg| arg == "status")
+    {
+        fake_auth_status(argv.first().map(|arg| arg.as_str()))?;
+    }
     let argument = |name: &str| {
         argv.windows(2)
             .find(|pair| pair[0] == name)
@@ -128,6 +157,7 @@ async fn main() -> FakeResult<()> {
             "env":{
                 "ANTHROPIC_API_KEY":std::env::var("ANTHROPIC_API_KEY").ok(),
                 "ANTHROPIC_AUTH_TOKEN":std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
+                "PATH":std::env::var("PATH").ok(),
             }
         }),
     )?;

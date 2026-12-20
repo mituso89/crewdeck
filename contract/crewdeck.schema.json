@@ -151,6 +151,18 @@
             "string",
             "null"
           ]
+        },
+        "programPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installCommand": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
