@@ -59,6 +59,29 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
+pub async fn env_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let output = process::run(
+        dir,
+        argv![
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":(glob,icase)**/.env",
+            ":(glob,icase)**/.env.*",
+        ],
+    )
+    .await?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| dir.join(String::from_utf8_lossy(entry).as_ref()))
+        .collect())
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     repo: PathBuf,

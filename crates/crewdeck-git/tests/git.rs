@@ -203,6 +203,65 @@ fn git_status(dir: &Path, args: &[OsString]) -> bool {
 }
 
 #[tokio::test]
+async fn env_files_finds_a_tracked_env_example_at_the_root() {
+    let fixture = Fixture::new();
+    fixture.commit_file(&fixture.repo, ".env.example", "TOKEN=\n", "env example");
+
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert_eq!(files, vec![fixture.repo.join(".env.example")]);
+}
+
+#[tokio::test]
+async fn env_files_finds_a_nested_untracked_env_file() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
+
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert_eq!(files, vec![fixture.repo.join("sub/.env")]);
+}
+
+#[tokio::test]
+async fn env_files_omits_a_gitignored_env_file() {
+    let fixture = Fixture::new();
+    fixture.commit_file(
+        &fixture.repo,
+        ".gitignore",
+        ".env.local\n",
+        "ignore env local",
+    );
+    write_file(&fixture.repo, ".env.local", "TOKEN=secret\n");
+
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert!(files.is_empty());
+}
+
+#[tokio::test]
+async fn env_files_matches_env_names_case_insensitively() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".ENV", "TOKEN=secret\n");
+
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert_eq!(files, vec![fixture.repo.join(".ENV")]);
+}
+
+#[tokio::test]
+async fn env_files_in_a_subdirectory_only_lists_files_below_it() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".env.example", "TOKEN=\n");
+    write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
+
+    let files = crewdeck_git::env_files(&fixture.repo.join("sub"))
+        .await
+        .unwrap();
+
+    assert_eq!(files, vec![fixture.repo.join("sub").join(".env")]);
+}
+
+#[tokio::test]
 async fn creates_a_marked_worktree_on_a_task_branch_from_the_base() {
     let fixture = Fixture::new();
     let base_head = fixture.head();
