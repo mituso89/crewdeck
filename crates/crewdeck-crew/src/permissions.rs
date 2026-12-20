@@ -213,7 +213,12 @@ impl BuilderPermissions {
         }
         let scan = match &targets {
             PermissionTargets::Search(search) if search.content => {
-                let scan = self.scan_content(&classified).await;
+                let inside = classified
+                    .iter()
+                    .filter(|(access, _)| *access == Access::Inside)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let scan = self.scan_content(&inside).await;
                 if !scan.env_files.is_empty() {
                     let paths = scan
                         .env_files
@@ -246,10 +251,33 @@ impl BuilderPermissions {
             .iter()
             .any(|(access, _)| *access == Access::Outside)
         {
-            return self
+            let decision = self
                 .cards
                 .decide_inner_with_note(rewritten, scan_note)
                 .await;
+            if decision == PermissionDecision::AllowOnce
+                && matches!(&targets, PermissionTargets::Search(search) if search.content)
+            {
+                let outside = classified
+                    .iter()
+                    .filter(|(access, _)| *access == Access::Outside)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let scan = self.scan_content(&outside).await;
+                let hits = scan
+                    .env_files
+                    .iter()
+                    .chain(scan.secret_stores.iter())
+                    .chain(scan.credential_files.iter())
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !hits.is_empty() {
+                    tracing::info!(session_id = %self.cards.session_id, paths = %hits, "builder content search rejected over secret files found after consent");
+                    return PermissionDecision::RejectOnce;
+                }
+            }
+            return decision;
         }
         if let PermissionTargets::Search(search) = &targets {
             if search.unproven {
@@ -1131,8 +1159,52 @@ mod builder_credential_tests {
         assert_rejected_without_card(&fixture, content_search_request()).await;
     }
 
+    async fn answer_card_and_finish(
+        fixture: &Fixture,
+        request: PermissionRequest,
+        answer: &str,
+    ) -> PermissionDecision {
+        let deciding = fixture.permissions.decide(request);
+        tokio::pin!(deciding);
+        let mut changes = fixture.store.subscribe_cards();
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let cards = fixture
+                    .store
+                    .reader()
+                    .expect("reader")
+                    .cards(fixture.task_id)
+                    .expect("cards");
+                if let Some(card) = cards
+                    .into_iter()
+                    .find(|card| card.purpose == CardPurpose::Permission)
+                {
+                    return card;
+                }
+                tokio::select! {
+                    changed = changes.changed() => changed.expect("card watch closed"),
+                    outcome = &mut deciding => {
+                        panic!("permission decision finished without a card: {outcome:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for permission card");
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, answer, None)
+            .await
+            .expect("answer");
+        tokio::time::timeout(Duration::from_secs(5), deciding)
+            .await
+            .expect("permission decision timed out")
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_outside_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_card() {
+    async fn an_outside_content_search_over_an_env_folder_asks_first_and_is_rejected_after_consent()
+    {
         let fixture = Fixture::new(None).await;
         let outside_temp = tempfile::tempdir().expect("outside tempdir");
         let outside = outside_temp.path().join("folder");
@@ -1140,16 +1212,48 @@ mod builder_credential_tests {
         std::fs::write(outside.join(".env"), "TOKEN=secret\n").expect("env");
         let outside = outside.canonicalize().expect("canonical outside");
 
-        assert_rejected_without_card(&fixture, content_search_request_at(&outside)).await;
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "allow").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_outside_content_search_over_a_folder_containing_the_data_store_is_rejected_without_a_card()
+    async fn an_outside_content_search_over_a_clean_folder_is_allowed_after_consent() {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join("notes.txt"), "plain\n").expect("notes");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "allow").await;
+        assert_eq!(decision, PermissionDecision::AllowOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_rejected_at_the_card_never_scans_the_folder() {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join(".env"), "TOKEN=secret\n").expect("env");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "reject").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_a_folder_containing_the_data_store_is_rejected_after_consent()
      {
         let fixture = Fixture::new(None).await;
         let container = canonical(&fixture.data_container);
 
-        assert_rejected_without_card(&fixture, content_search_request_at(&container)).await;
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&container), "allow").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
     }
 }
 
