@@ -129,12 +129,28 @@ impl BuilderPermissions {
         let Some(call) = request.tool_call.as_ref() else {
             return self.cards.decide_inner(request).await;
         };
-        let (known_grep, known_glob) = search_title_flags(&call.title);
-        let query_as_path = call.kind == ToolKind::Search && !known_grep;
-        let Some(targets) = permission_targets(call, &self.scope.worktree, query_as_path) else {
+        if call.kind == ToolKind::Execute {
+            let secret = call
+                .locations
+                .iter()
+                .chain(raw_input_path(call, &["cwd"]).iter())
+                .map(|path| self.scope.classify(path))
+                .find(|(access, _)| *access == Access::Secret)
+                .map(|(_, path)| path);
+            let command = raw_input_string(call, "command").or(request.command.as_deref());
+            let secret = secret
+                .or_else(|| command.and_then(|command| self.scope.secret_path_in_command(command)));
+            if let Some(path) = secret {
+                tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder shell secret path rejected");
+                return PermissionDecision::RejectOnce;
+            }
+            return self.cards.decide_inner(request).await;
+        }
+        let Some(targets) = permission_targets(call, &self.scope.worktree) else {
             return self.cards.decide_inner(request).await;
         };
         let classified = targets
+            .paths()
             .iter()
             .map(|target| self.scope.classify(target))
             .collect::<Vec<_>>();
@@ -156,26 +172,30 @@ impl BuilderPermissions {
         {
             return self.cards.decide_inner(rewritten).await;
         }
-        let content_search = call.kind == ToolKind::Search && !known_glob;
-        if content_search {
-            let mut env_files = Vec::new();
-            for (_, path) in &classified {
-                if !path.is_dir() {
-                    continue;
-                }
-                match crewdeck_git::env_files(path).await {
-                    Ok(files) => env_files.extend(files),
-                    Err(_) => return self.cards.decide_inner(rewritten).await,
-                }
+        if let PermissionTargets::Search(search) = &targets {
+            if search.unproven {
+                return self.cards.decide_inner(rewritten).await;
             }
-            if !env_files.is_empty() {
-                let paths = env_files
-                    .iter()
-                    .map(|path| path.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
-                return PermissionDecision::RejectOnce;
+            if search.content {
+                let mut env_files = Vec::new();
+                for (_, path) in &classified {
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    match crewdeck_git::env_files(path).await {
+                        Ok(files) => env_files.extend(files),
+                        Err(_) => return self.cards.decide_inner(rewritten).await,
+                    }
+                }
+                if !env_files.is_empty() {
+                    let paths = env_files
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
+                    return PermissionDecision::RejectOnce;
+                }
             }
         }
         if self.cards.offered_allow(&request) {
@@ -195,22 +215,34 @@ impl PermissionHandler for BuilderPermissions {
     }
 }
 
-fn search_title_flags(title: &str) -> (bool, bool) {
-    (
-        title.starts_with("Search for "),
-        title.starts_with("Find files matching"),
-    )
+enum PermissionTargets {
+    Paths(Vec<PathBuf>),
+    Search(SearchTargets),
+}
+
+impl PermissionTargets {
+    fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Paths(paths) => paths,
+            Self::Search(search) => &search.targets,
+        }
+    }
+}
+
+struct SearchTargets {
+    content: bool,
+    targets: Vec<PathBuf>,
+    unproven: bool,
 }
 
 fn permission_targets(
     call: &crewdeck_acp::ToolCallInfo,
     worktree: &Path,
-    query_as_path: bool,
-) -> Option<Vec<PathBuf>> {
+) -> Option<PermissionTargets> {
     match call.kind {
-        ToolKind::Read => read_targets(call),
-        ToolKind::Search => Some(search_targets(call, worktree, query_as_path)),
-        ToolKind::Fetch => fetch_target(call).map(|path| vec![path]),
+        ToolKind::Read => read_targets(call).map(PermissionTargets::Paths),
+        ToolKind::Search => search_targets(call, worktree).map(PermissionTargets::Search),
+        ToolKind::Fetch => fetch_target(call).map(|path| PermissionTargets::Paths(vec![path])),
         _ => None,
     }
 }
@@ -222,26 +254,54 @@ fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
     raw_input_path(call, &["file_path", "path"]).map(|path| vec![path])
 }
 
-fn search_targets(
-    call: &crewdeck_acp::ToolCallInfo,
-    worktree: &Path,
-    query_as_path: bool,
-) -> Vec<PathBuf> {
+fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<SearchTargets> {
+    let content = search_content(call)?;
     let mut targets = if !call.locations.is_empty() {
         call.locations.clone()
-    } else if let Some(path) = raw_input_path(call, &["path"]) {
+    } else if let Some(path) = raw_input_path(call, &["path", "file_path"]) {
         vec![path]
     } else {
         vec![worktree.to_path_buf()]
     };
-    if query_as_path
-        && let Some(query) = raw_input_string(call, "query")
-        && query_path_like(query)
-        && let Some(target) = query_path_target(query, &targets[0])
-    {
-        targets.push(target);
+    let mut unproven = false;
+    if !content {
+        let query = raw_input_string(call, "query").or_else(|| raw_input_string(call, "pattern"));
+        let Some(query) = query else {
+            return None;
+        };
+        match glob_query_target(query, &targets[0]) {
+            GlobTarget::Confined => {}
+            GlobTarget::Target(target) => targets.push(target),
+            GlobTarget::Unproven => unproven = true,
+        }
     }
-    targets
+    Some(SearchTargets {
+        content,
+        targets,
+        unproven,
+    })
+}
+
+fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
+    let title = call.title.as_str();
+    if raw_input_string(call, "pattern").is_some() {
+        if title == "Find" || title.starts_with("Find ") {
+            return Some(false);
+        }
+        if title == "grep" || title.starts_with("grep ") {
+            return Some(true);
+        }
+        return None;
+    }
+    if raw_input_string(call, "query").is_some() {
+        if title.starts_with("Search for ") {
+            return Some(true);
+        }
+        if title.starts_with("Find files matching") {
+            return Some(false);
+        }
+    }
+    None
 }
 
 fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
@@ -262,44 +322,59 @@ fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Opti
     call.raw_input.as_ref()?.get(key)?.as_str()
 }
 
-fn query_path_like(query: &str) -> bool {
-    query.starts_with('/')
-        || query.starts_with('\\')
-        || query.starts_with('~')
-        || windows_drive_start(query)
-        || query.split(['/', '\\']).any(|part| part == "..")
+enum GlobTarget {
+    Confined,
+    Target(PathBuf),
+    Unproven,
 }
 
-fn windows_drive_start(query: &str) -> bool {
-    let mut chars = query.chars();
-    chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) && chars.next() == Some(':')
-}
-
-fn query_path_target(query: &str, base: &Path) -> Option<PathBuf> {
+fn glob_query_target(query: &str, base: &Path) -> GlobTarget {
+    if query.chars().any(|ch| matches!(ch, '{' | '}'))
+        || Path::new(query)
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return GlobTarget::Unproven;
+    }
     let mut prefix = PathBuf::new();
     for component in Path::new(query).components() {
         if component
             .as_os_str()
             .to_string_lossy()
             .chars()
-            .any(|ch| matches!(ch, '*' | '?' | '[' | '{'))
+            .any(|ch| matches!(ch, '*' | '?' | '['))
         {
             break;
         }
         prefix.push(component.as_os_str());
     }
     if prefix.as_os_str().is_empty() {
-        return None;
+        if explicit_glob_root(query) {
+            return GlobTarget::Unproven;
+        }
+        return GlobTarget::Confined;
     }
     let home_relative = prefix
         .components()
         .next()
         .is_some_and(|component| component == Component::Normal(std::ffi::OsStr::new("~")));
-    if home_relative {
-        Some(prefix)
+    if home_relative || prefix.is_absolute() {
+        GlobTarget::Target(prefix)
     } else {
-        Some(base.join(prefix))
+        GlobTarget::Target(base.join(prefix))
     }
+}
+
+fn explicit_glob_root(query: &str) -> bool {
+    query.starts_with('/')
+        || query.starts_with('\\')
+        || query.starts_with('~')
+        || windows_drive_start(query)
+}
+
+fn windows_drive_start(query: &str) -> bool {
+    let mut chars = query.chars();
+    chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) && chars.next() == Some(':')
 }
 
 fn rewritten_request(request: &PermissionRequest, shown: &[PathBuf]) -> PermissionRequest {

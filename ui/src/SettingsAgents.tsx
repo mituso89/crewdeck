@@ -70,6 +70,7 @@ export function AgentRow({
           {status.programPath}
         </div>
       )}
+      {agent === "codex" && <div className="agent-warning">Shell commands for this agent are not confined.</div>}
       {!checking && status?.status === "needsSignIn" && status.signInCommand && (
         <div className="signin-help">
           Run this in a terminal:

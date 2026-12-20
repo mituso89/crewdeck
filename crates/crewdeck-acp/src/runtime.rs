@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, AuthState, AuthStatusRequest, CancelNotification, ClientCapabilities,
     CloseSessionRequest, ContentBlock, DeleteSessionRequest, FileSystemCapabilities, HttpHeader,
-    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp,
+    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp, Meta,
     NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
@@ -45,6 +45,26 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+    if profile.agent != AgentKind::Claude {
+        return None;
+    }
+    let Value::Object(meta) = serde_json::json!({
+        "claudeCode": {
+            "options": {
+                "settings": {
+                    "permissions": {
+                        "ask": ["Bash", "PowerShell"]
+                    }
+                }
+            }
+        }
+    }) else {
+        return None;
+    };
+    Some(meta)
+}
 
 pub trait AgentRuntime: Send + Sync {
     type Session: AgentSession;
@@ -151,7 +171,8 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let (mut env, api_key) =
+            prepare_environment(&self.env, &self.profile, &req.credentials, &req.cwd)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -225,7 +246,8 @@ impl AgentRuntime for AcpRuntime {
                     agent: self.profile.agent,
                     program,
                 })?;
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let (mut env, api_key) =
+            prepare_environment(&self.env, &self.profile, &req.credentials, &req.cwd)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let scrub_key = api_key.clone();
         let mut args = self.profile.launch.args.clone();
@@ -257,8 +279,12 @@ fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
     credentials: &Credentials,
+    cwd: &Path,
 ) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
     let mut env = base.clone();
+    if profile.agent == AgentKind::Codex {
+        env.insert("CODEX_CONFIG".to_owned(), codex_config(cwd).to_string());
+    }
     let key = match credentials {
         Credentials::AgentLogin => {
             if profile.agent == AgentKind::Claude {
@@ -279,6 +305,26 @@ fn prepare_environment(
         }
     };
     Ok((env, key))
+}
+
+fn codex_config(cwd: &Path) -> Value {
+    let mut projects = serde_json::Map::new();
+    let mut roots = vec![cwd.to_path_buf()];
+    if let Ok(canonical) = cwd.canonicalize()
+        && canonical != cwd
+    {
+        roots.push(canonical);
+    }
+    for root in roots {
+        projects.insert(
+            root.to_string_lossy().into_owned(),
+            serde_json::json!({"trust_level":"untrusted"}),
+        );
+    }
+    serde_json::json!({
+        "sandbox_mode":"read-only",
+        "projects":projects,
+    })
 }
 
 struct CheckConnection {
@@ -1248,7 +1294,8 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 startup_deadline,
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
-                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers))
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1265,7 +1312,8 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 startup_deadline,
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
-                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers))
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),

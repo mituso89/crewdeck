@@ -89,19 +89,49 @@ impl ReadScope {
     pub(crate) fn classify(&self, raw: &Path) -> (Access, PathBuf) {
         let resolved = self.resolve(raw);
         let shown = resolved.clone().unwrap_or_else(|| self.absolutize(raw));
-        if is_env_file_name(raw) || resolved.as_deref().is_some_and(is_env_file_name) {
+        if crewdeck_git::is_env_file_name(raw)
+            || resolved
+                .as_deref()
+                .is_some_and(crewdeck_git::is_env_file_name)
+        {
             return (Access::Secret, shown);
         }
         let Some(resolved) = resolved else {
             return (Access::Outside, shown);
         };
-        if within(&resolved, &self.worktree) {
+        if resolved.starts_with(&self.worktree) {
             return (Access::Inside, shown);
         }
-        if self.secrets.iter().any(|secret| within(&resolved, secret)) {
+        if self
+            .secrets
+            .iter()
+            .any(|secret| within_secret(&resolved, secret))
+        {
             return (Access::Secret, shown);
         }
         (Access::Outside, shown)
+    }
+
+    pub(crate) fn secret_path_in_command(&self, command: &str) -> Option<PathBuf> {
+        let expanded = expand_command_home(command, self.home.as_deref());
+        let mut tokens = shell_words::split(&expanded).unwrap_or_default();
+        for token in expanded.split_whitespace() {
+            if !tokens.iter().any(|seen| seen == token) {
+                tokens.push(token.to_owned());
+            }
+        }
+        for token in &tokens {
+            for fragment in command_path_fragments(token) {
+                if !command_path_like(fragment) {
+                    continue;
+                }
+                let (access, path) = self.classify(Path::new(fragment));
+                if access == Access::Secret {
+                    return Some(path);
+                }
+            }
+        }
+        None
     }
 
     fn absolutize(&self, raw: &Path) -> PathBuf {
@@ -180,6 +210,43 @@ fn add_keychain_secrets(
 ) {
 }
 
+fn expand_command_home(command: &str, home: Option<&Path>) -> String {
+    let Some(home) = home.and_then(|home| home.to_str()) else {
+        return command.to_owned();
+    };
+    command
+        .replace("${HOME}", home)
+        .replace("$HOME", home)
+        .replace("%USERPROFILE%", home)
+}
+
+fn command_path_fragments(token: &str) -> Vec<&str> {
+    let mut fragments = Vec::new();
+    for fragment in token.split(|ch| {
+        matches!(
+            ch,
+            '(' | ')' | '<' | '>' | ';' | '&' | '|' | '`' | '\'' | '"'
+        )
+    }) {
+        let fragment = fragment.trim();
+        if fragment.is_empty() {
+            continue;
+        }
+        fragments.push(fragment);
+        if let Some((_, value)) = fragment.split_once('=') {
+            fragments.push(value);
+        }
+    }
+    fragments
+}
+
+fn command_path_like(fragment: &str) -> bool {
+    fragment.contains('/')
+        || fragment.contains('\\')
+        || fragment.starts_with('~')
+        || crewdeck_git::is_env_file_name(Path::new(fragment))
+}
+
 fn expand_home(raw: &Path, home: Option<&Path>) -> PathBuf {
     let is_home = raw
         .components()
@@ -196,14 +263,6 @@ fn expand_home(raw: &Path, home: Option<&Path>) -> PathBuf {
         expanded.push(component.as_os_str());
     }
     expanded
-}
-
-fn is_env_file_name(path: &Path) -> bool {
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    let name = name.to_string_lossy().to_lowercase();
-    name == ".env" || name.starts_with(".env.")
 }
 
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
@@ -227,14 +286,14 @@ pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn within(path: &Path, root: &Path) -> bool {
+fn within_secret(path: &Path, root: &Path) -> bool {
     let path = path.to_string_lossy().to_lowercase();
     let root = root.to_string_lossy().to_lowercase();
     Path::new(&path).starts_with(Path::new(&root))
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn within(path: &Path, root: &Path) -> bool {
+fn within_secret(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
@@ -486,6 +545,35 @@ mod tests {
             scope.classify(&gh.join("hosts.yml")),
             (Access::Secret, _)
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_case_only_sibling_is_inside_only_when_it_is_the_same_file() {
+        let fixture = Fixture::new();
+        let base = fixture.root.join("case");
+        let worktree = base.join("worktree");
+        let sibling = base.join("WORKTREE");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&sibling).expect("sibling");
+        std::fs::write(
+            sibling.join("file.txt"),
+            "file
+",
+        )
+        .expect("file");
+        let scope = ReadScope::new(&worktree, &fixture.data, Some(fixture.home.clone()), |_| {
+            None
+        });
+        let path = sibling.join("file.txt");
+        let same_file = path.canonicalize().ok() == worktree.join("file.txt").canonicalize().ok();
+        let expected = if same_file {
+            Access::Inside
+        } else {
+            Access::Outside
+        };
+
+        assert!(matches!(scope.classify(&path), (access, _) if access == expected));
     }
 
     #[test]

@@ -223,7 +223,7 @@ async fn env_files_finds_a_nested_untracked_env_file() {
 }
 
 #[tokio::test]
-async fn env_files_omits_a_gitignored_env_file() {
+async fn env_files_finds_a_gitignored_env_file() {
     let fixture = Fixture::new();
     fixture.commit_file(
         &fixture.repo,
@@ -235,7 +235,21 @@ async fn env_files_omits_a_gitignored_env_file() {
 
     let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
 
-    assert!(files.is_empty());
+    assert_eq!(files, vec![fixture.repo.join(".env.local")]);
+}
+
+#[tokio::test]
+async fn env_files_finds_an_env_file_inside_a_nested_git_repository() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "nested/.env", "TOKEN=secret\n");
+    git(
+        &fixture.repo.join("nested"),
+        &[OsString::from("init"), OsString::from("-q")],
+    );
+
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert_eq!(files, vec![fixture.repo.join("nested/.env")]);
 }
 
 #[tokio::test]

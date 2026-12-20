@@ -13,6 +13,7 @@ crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 dirs.workspace = true
+shell-words.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

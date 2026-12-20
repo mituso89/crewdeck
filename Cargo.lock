@@ -974,6 +974,7 @@ dependencies = [
  "rmcp",
  "rusqlite",
  "serde_json",
+ "shell-words",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

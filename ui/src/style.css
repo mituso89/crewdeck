@@ -910,6 +910,13 @@ button:focus-visible, input:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.agent-warning {
+  margin-top: 8px;
+  color: var(--hot);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .signin-help {
   display: flex;
   align-items: center;

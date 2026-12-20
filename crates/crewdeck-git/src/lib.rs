@@ -59,27 +59,31 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
+pub fn is_env_file_name(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    name == ".env" || name.starts_with(".env.")
+}
+
 pub async fn env_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let output = process::run(
-        dir,
-        argv![
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            ":(glob,icase)**/.env",
-            ":(glob,icase)**/.env.*",
-        ],
-    )
-    .await?;
-    Ok(output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| dir.join(String::from_utf8_lossy(entry).as_ref()))
-        .collect())
+    let mut pending = vec![dir.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(next) = pending.pop() {
+        let mut entries = tokio::fs::read_dir(&next).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if is_env_file_name(&path) {
+                files.push(path.clone());
+            }
+            if entry.file_type().await?.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 #[derive(Debug, Clone)]

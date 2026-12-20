@@ -227,6 +227,25 @@ describe("agent row while checking", () => {
   });
 });
 
+describe("agent shell confinement warning", () => {
+  it("shows the warning only on the Codex row", () => {
+    const warning = "Shell commands for this agent are not confined.";
+    for (const agent of ["devin", "claude", "codex"] as const) {
+      const markup = renderToStaticMarkup(
+        <AgentRow
+          agent={agent}
+          status={statuses.find((status) => status.agent === agent) ?? null}
+          checking={false}
+          savedModel={null}
+          onModelChange={noop}
+          onCopyCommand={noop}
+        />,
+      );
+      expect(markup.includes(warning)).toBe(agent === "codex");
+    }
+  });
+});
+
 describe("refused project remove", () => {
   const refusal = "this project has open tasks; finish or cancel them first";
 

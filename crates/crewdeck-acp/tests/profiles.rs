@@ -52,6 +52,7 @@ fn listed_preferred_model() -> Value {
 struct Startup {
     lines: Vec<Value>,
     model: Option<String>,
+    cwd: std::path::PathBuf,
 }
 
 async fn startup_with(
@@ -79,6 +80,7 @@ async fn startup_with(
     Startup {
         lines: fixture.log_lines(),
         model: started.model,
+        cwd: fixture.cwd.clone(),
     }
 }
 
@@ -109,6 +111,38 @@ async fn claude_new_session_uses_the_default_ask_mode() {
 }
 
 #[tokio::test]
+async fn claude_new_session_asks_before_every_shell_command() {
+    let lines = startup_log(AgentProfile::claude(), None, None, None).await;
+    let sessions = method_messages(&lines, "session/new");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0]["params"]["_meta"],
+        json!({
+            "claudeCode": {
+                "options": {
+                    "settings": {
+                        "permissions": {
+                            "ask": ["Bash", "PowerShell"]
+                        }
+                    }
+                }
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn claude_loaded_session_asks_before_every_shell_command() {
+    let lines = startup_log(AgentProfile::claude(), None, None, Some("old-session")).await;
+    let sessions = method_messages(&lines, "session/load");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["permissions"]["ask"],
+        json!(["Bash", "PowerShell"])
+    );
+}
+
+#[tokio::test]
 async fn claude_new_session_omits_model_config_without_a_model() {
     let lines = startup_log(AgentProfile::claude(), None, None, None).await;
     assert!(method_messages(&lines, "session/set_config_option").is_empty());
@@ -133,8 +167,27 @@ async fn claude_new_session_sets_model_config_after_mode() {
 }
 
 #[tokio::test]
-async fn codex_new_session_sets_mode_before_model_config() {
-    let lines = startup_log(AgentProfile::codex(), None, None, None).await;
+async fn codex_new_session_marks_the_worktree_untrusted_and_leaves_mode_unset() {
+    let startup = startup_with(
+        AgentProfile::codex(),
+        None,
+        None,
+        None,
+        listed_preferred_model(),
+    )
+    .await;
+    assert!(method_messages(&startup.lines, "session/set_mode").is_empty());
+    let encoded = startup.lines[0]["env"]["CODEX_CONFIG"].as_str().unwrap();
+    let config: Value = serde_json::from_str(encoded).unwrap();
+    assert_eq!(config["sandbox_mode"], "read-only");
+    assert!(config.get("approval_policy").is_none());
+    let cwd = startup.cwd.to_string_lossy();
+    assert_eq!(config["projects"][cwd.as_ref()]["trust_level"], "untrusted");
+}
+
+#[tokio::test]
+async fn codex_caller_mode_is_set_before_model_config() {
+    let lines = startup_log(AgentProfile::codex(), None, Some("workspace-write"), None).await;
     let names = methods(&lines);
     let mode_at = names
         .iter()
@@ -145,15 +198,6 @@ async fn codex_new_session_sets_mode_before_model_config() {
         .position(|method| method == "session/set_config_option")
         .unwrap();
     assert!(mode_at < config_at, "{names:?}");
-}
-
-#[tokio::test]
-async fn codex_new_session_uses_the_read_only_ask_mode() {
-    let lines = startup_log(AgentProfile::codex(), None, None, None).await;
-    assert_eq!(
-        method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
-        "read-only"
-    );
 }
 
 #[tokio::test]
@@ -199,7 +243,7 @@ async fn codex_new_session_starts_without_model_config_options() {
 }
 
 #[tokio::test]
-async fn caller_mode_overrides_the_codex_ask_mode() {
+async fn caller_mode_is_applied_for_codex() {
     let lines = startup_log(AgentProfile::codex(), None, Some("workspace-write"), None).await;
     assert_eq!(
         method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
@@ -208,22 +252,19 @@ async fn caller_mode_overrides_the_codex_ask_mode() {
 }
 
 #[tokio::test]
-async fn codex_reapplies_mode_and_model_after_session_load() {
+async fn codex_reapplies_model_after_session_load_without_a_mode() {
     let lines = startup_log(AgentProfile::codex(), None, None, Some("old-codex")).await;
     let names = methods(&lines);
     let load_at = names
         .iter()
         .position(|method| method == "session/load")
         .unwrap();
-    let mode_at = names
-        .iter()
-        .position(|method| method == "session/set_mode")
-        .unwrap();
     let config_at = names
         .iter()
         .position(|method| method == "session/set_config_option")
         .unwrap();
-    assert!(load_at < mode_at && mode_at < config_at, "{names:?}");
+    assert!(load_at < config_at, "{names:?}");
+    assert!(!names.contains(&"session/set_mode".to_owned()));
     assert!(!names.contains(&"session/resume".to_owned()));
 }
 

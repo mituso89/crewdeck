@@ -40,7 +40,9 @@ A file name search does not show file contents and can run inside the worktree.
 Any other read outside the worktree asks you with a card that shows the exact resolved path.
 Shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
-Shell commands are not path-checked; they are only shown on permission cards.
+A shell command that names a secret path is refused when it reaches a permission card.
+Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
+Because those user settings can bypass the approval rule, shell commands for Codex builders are not confined.
 
 ## Project status and safety
 
