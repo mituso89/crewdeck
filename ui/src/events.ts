@@ -67,6 +67,8 @@ export function eventWords(event: TaskEvent): string {
       return "Discarded";
     case "sessionRecorded":
       return "Crewmate joined";
+    case "agentSelfApprovalConfigured":
+      return "this project configures the agent to approve some tools by itself";
     case "sessionResumed":
       return "Crewmate resumed";
     case "assistantSessionStartedFresh":
@@ -99,6 +101,7 @@ export function eventDot(event: TaskEvent): EventDot {
     (kind.type === "stateChanged" && kind.to === "waiting") ||
     (kind.type === "statusReported" && kind.state === "waiting") ||
     kind.type === "cardEmitted" ||
+    kind.type === "agentSelfApprovalConfigured" ||
     kind.type === "pullRequestMergeCardPosted" ||
     kind.type === "localMergeCardPosted"
   ) {

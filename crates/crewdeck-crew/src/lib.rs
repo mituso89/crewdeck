@@ -1,3 +1,4 @@
+mod agent_config;
 mod driver;
 mod error;
 mod permissions;
@@ -24,6 +25,7 @@ use crewdeck_types::{
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
+use agent_config::project_configures_agent_approval;
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result};
 use permissions::{
@@ -158,6 +160,17 @@ where
         &self.inner.config.worktrees_dir
     }
 
+    async fn record_agent_config_warning(&self, task_id: TaskId, worktree: &Path) -> Result<()> {
+        if project_configures_agent_approval(worktree).await {
+            self.inner
+                .store
+                .writer()
+                .record_agent_self_approval_configured(task_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn spawn(&self, request: SpawnRequest) -> Result<crewdeck_types::AgentSession> {
         self.spawn_with_action(request, None).await
     }
@@ -219,6 +232,8 @@ where
             }
         };
         let worktree_path = canonical_worktree_path(&worktree.path);
+        self.record_agent_config_warning(task_id, &worktree_path)
+            .await?;
         let session_id = AgentSessionId::new();
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -943,6 +958,8 @@ where
             .await;
             return Err(error);
         }
+        self.record_agent_config_warning(row.task_id, &worktree_path)
+            .await?;
         if let Err(error) = self
             .expire_permission_cards(session_id, permission_reason)
             .await

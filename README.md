@@ -32,6 +32,7 @@ See [the CLI reference](docs/cli.md).
 
 ## What workers can read
 
+crewdeck can only mediate reads that the agent asks it about.
 A builder crewmate can read, grep and glob inside its own task worktree without asking.
 Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, netrc files, git credentials, npm and PyPI configuration, OS keychain stores, and crewdeck's own data folder outside the task worktree.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
@@ -42,8 +43,9 @@ Shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
 A shell command that names a secret path is refused when it reaches a permission card.
 Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
-The boundary holds for Devin unless user or project Devin configuration, skills or hooks auto-approve tools.
-Permission allow rules, skills with `allowed-tools` and `PermissionRequest` hooks can bypass crewdeck.
+An agent's own user or project configuration can approve tools without asking crewdeck.
+Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
+When a task worktree contains project Devin hooks, a project Devin skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
 Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user's Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
 Because those user settings can bypass the approval rule, shell commands for Codex builders are not confined.

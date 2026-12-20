@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::support::{TEST_START_MS, base_script, immediate_turn, wait_for_turn};
+use crate::support::{TEST_START_MS, base_script, immediate_turn, prepare_worktree, wait_for_turn};
 use crewdeck_types::{CardShape, InboxMessageBody};
 use serde_json::json;
 
@@ -188,17 +188,6 @@ fn search_script(glob: bool) -> serde_json::Value {
     } else {
         grep_script("main")
     }
-}
-
-async fn prepare_worktree(fixture: &crate::support::Fixture) -> PathBuf {
-    let git = crewdeck_git::Git::new(
-        fixture.dir.path().join("repo"),
-        fixture.dir.path().join("worktrees"),
-    );
-    git.create_worktree(fixture.task.id, "main")
-        .await
-        .expect("worktree")
-        .path
 }
 
 fn commit_env_example(worktree: &Path) {
@@ -597,6 +586,17 @@ async fn a_glob_query_with_parent_components_after_a_wildcard_posts_a_card() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shell_command_naming_a_home_secret_is_rejected_without_a_card() {
     let script = command_permission_script("cat ~/.ssh/id_rsa");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_after_cd_into_home_is_rejected_without_a_card() {
+    let script = command_permission_script("cd ~; cat .ssh/id_rsa");
     let fixture = crate::support::Fixture::new(&script).await;
 
     let outcome = outcome_without_card(fixture).await;

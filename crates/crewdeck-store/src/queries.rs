@@ -620,6 +620,16 @@ pub fn last_event_seq(conn: &Connection) -> Result<i64> {
     )
 }
 
+pub fn has_event(conn: &Connection, task_id: TaskId, kind: &TaskEventKind) -> Result<bool> {
+    let body = serde_json::to_string(kind).map_err(|e| Error::Corrupt(e.to_string()))?;
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id = ?1 AND body = ?2)",
+        params![task_id.to_string(), body],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
+}
+
 pub fn append_event(
     conn: &Connection,
     task_id: TaskId,

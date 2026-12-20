@@ -115,6 +115,7 @@ pub enum TaskEventKind {
     SessionRecorded {
         session_id: AgentSessionId,
     },
+    AgentSelfApprovalConfigured,
     SessionResumed {
         session_id: AgentSessionId,
     },

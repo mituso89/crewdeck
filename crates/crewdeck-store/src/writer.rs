@@ -782,6 +782,21 @@ impl Writer {
         .await
     }
 
+    pub async fn record_agent_self_approval_configured(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<TaskEvent>> {
+        self.write(move |tx, now| {
+            queries::require_task(tx, task_id)?;
+            if queries::has_event(tx, task_id, &TaskEventKind::AgentSelfApprovalConfigured)? {
+                return Ok(None);
+            }
+            queries::append_event(tx, task_id, now, TaskEventKind::AgentSelfApprovalConfigured)
+                .map(Some)
+        })
+        .await
+    }
+
     async fn record_event(&self, task_id: TaskId, kind: TaskEventKind) -> Result<TaskEvent> {
         self.write(move |tx, now| {
             queries::require_task(tx, task_id)?;

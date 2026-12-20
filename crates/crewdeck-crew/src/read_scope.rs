@@ -11,6 +11,7 @@ pub(crate) enum Access {
 pub(crate) struct ReadScope {
     pub(crate) worktree: PathBuf,
     home: Option<PathBuf>,
+    user: Option<String>,
     secrets: Vec<PathBuf>,
 }
 
@@ -62,12 +63,19 @@ impl ReadScope {
             push_secret(&mut secrets, config.join("gcloud"));
         }
         add_keychain_secrets(&mut secrets, home.as_deref(), &env);
+        let user = ["USER", "LOGNAME", "USERNAME"].iter().find_map(|key| {
+            env(key).and_then(|value| {
+                let value = value.to_string_lossy().into_owned();
+                (!value.is_empty()).then_some(value)
+            })
+        });
         let worktree = worktree
             .canonicalize()
             .unwrap_or_else(|_| worktree.to_path_buf());
         Self {
             worktree,
             home,
+            user,
             secrets,
         }
     }
@@ -91,10 +99,17 @@ impl ReadScope {
     }
 
     fn classify_in(&self, base: &Path, raw: &Path) -> (Access, PathBuf) {
-        let resolved = self.resolve_in(base, raw);
-        let shown = resolved
-            .clone()
-            .unwrap_or_else(|| self.absolutize_in(base, raw));
+        let unresolvable = unresolvable_tilde_user(raw, self.user.as_deref());
+        let resolved = (!unresolvable)
+            .then(|| self.resolve_in(base, raw))
+            .flatten();
+        let shown = if unresolvable {
+            raw.to_path_buf()
+        } else {
+            resolved
+                .clone()
+                .unwrap_or_else(|| self.absolutize_in(base, raw))
+        };
         if crewdeck_git::is_env_file_name(raw)
             || resolved
                 .as_deref()
@@ -123,33 +138,37 @@ impl ReadScope {
         command: &str,
         workdir: Option<&Path>,
     ) -> Option<PathBuf> {
-        let base = match workdir {
+        let mut base = match workdir {
             Some(dir) => self.absolutize_in(&self.worktree, dir),
             None => self.worktree.clone(),
         };
         let expanded = expand_command_home(command, self.home.as_deref());
-        let mut tokens = shell_words::split(&expanded).unwrap_or_default();
-        for token in expanded.split_whitespace() {
-            if !tokens.iter().any(|seen| seen == token) {
-                tokens.push(token.to_owned());
+        for segment in shell_segments(&expanded) {
+            let words = shell_words::split(&segment)
+                .unwrap_or_else(|_| segment.split_whitespace().map(str::to_owned).collect());
+            if words.is_empty() {
+                continue;
             }
-        }
-        for token in &tokens {
-            for fragment in command_path_fragments(token) {
-                if !command_path_like(fragment) {
-                    continue;
+            for word in &words {
+                for fragment in command_path_fragments(word) {
+                    if !command_path_like(fragment) {
+                        continue;
+                    }
+                    let (access, path) = self.classify_in(&base, Path::new(fragment));
+                    if access == Access::Secret {
+                        return Some(path);
+                    }
                 }
-                let (access, path) = self.classify_in(&base, Path::new(fragment));
-                if access == Access::Secret {
-                    return Some(path);
-                }
+            }
+            if let Some(directory) = shell_directory_change(&words, self.home.as_deref()) {
+                base = self.absolutize_in(&base, &directory);
             }
         }
         None
     }
 
     fn absolutize_in(&self, base: &Path, raw: &Path) -> PathBuf {
-        let expanded = expand_home(raw, self.home.as_deref());
+        let expanded = expand_home(raw, self.home.as_deref(), self.user.as_deref());
         if expanded.is_absolute() {
             expanded
         } else {
@@ -261,11 +280,142 @@ fn command_path_like(fragment: &str) -> bool {
         || crewdeck_git::is_env_file_name(Path::new(fragment))
 }
 
-fn expand_home(raw: &Path, home: Option<&Path>) -> PathBuf {
-    let is_home = raw
-        .components()
+fn shell_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut single = false;
+    let mut double = false;
+    let mut escaped = false;
+    for ch in command.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !single {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !double {
+            single = !single;
+            current.push(ch);
+            continue;
+        }
+        if ch == '"' && !single {
+            double = !double;
+            current.push(ch);
+            continue;
+        }
+        if !single && !double && matches!(ch, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '\n') {
+            if !current.trim().is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+            current.clear();
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.trim().is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
+fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<PathBuf> {
+    let words = shell_command_words(words);
+    let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
+    while matches!(
+        words.get(command_at).copied(),
+        Some("then" | "do" | "else" | "time" | "command" | "builtin")
+    ) {
+        command_at += 1;
+    }
+    let command = *words.get(command_at)?;
+    if command != "cd" && command != "pushd" {
+        return None;
+    }
+    let arguments = &words[command_at + 1..];
+    if arguments.first() == Some(&"--") {
+        let directory = *arguments.get(1)?;
+        if arguments.len() != 2 || directory.starts_with('-') {
+            return None;
+        }
+        return Some(PathBuf::from(directory));
+    }
+    let Some(&directory) = arguments.first() else {
+        if command != "cd" {
+            return None;
+        }
+        return home.map(Path::to_path_buf);
+    };
+    if arguments.len() != 1 || directory.starts_with('-') {
+        return None;
+    }
+    Some(PathBuf::from(directory))
+}
+
+fn shell_command_words(words: &[String]) -> Vec<&str> {
+    let mut command = Vec::new();
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index].as_str();
+        if shell_redirection(word) {
+            index += if shell_redirection_needs_target(word) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        command.push(word);
+        index += 1;
+    }
+    command
+}
+
+fn shell_redirection(word: &str) -> bool {
+    let operator = word.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    operator.starts_with('>') || operator.starts_with('<')
+}
+
+fn shell_redirection_needs_target(word: &str) -> bool {
+    let operator = word.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    matches!(operator, ">" | ">>" | "<" | "<<" | "<>")
+}
+
+fn shell_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    chars
         .next()
-        .is_some_and(|component| component == Component::Normal(std::ffi::OsStr::new("~")));
+        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+fn unresolvable_tilde_user(raw: &Path, user: Option<&str>) -> bool {
+    let Some(Component::Normal(first)) = raw.components().next() else {
+        return false;
+    };
+    let first = first.to_string_lossy();
+    let Some(name) = first.strip_prefix('~') else {
+        return false;
+    };
+    !name.is_empty() && Some(name) != user
+}
+
+fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {
+    let first = raw.components().next();
+    let is_home = first.is_some_and(|component| {
+        component == Component::Normal(std::ffi::OsStr::new("~"))
+            || component
+                .as_os_str()
+                .to_str()
+                .and_then(|name| name.strip_prefix('~'))
+                .is_some_and(|name| !name.is_empty() && Some(name) == user)
+    });
     if !is_home {
         return raw.to_path_buf();
     }
@@ -599,5 +749,118 @@ mod tests {
             scope.classify(Path::new("missing/../file.txt")),
             (Access::Outside, _)
         ));
+    }
+
+    #[test]
+    fn a_shell_command_after_cd_uses_the_changed_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("cd ~;cat .ssh/id_rsa", None)
+                .is_some()
+        );
+        assert!(
+            scope
+                .secret_path_in_command("cd; cat .ssh/id_rsa", None)
+                .is_some()
+        );
+        assert!(
+            scope
+                .secret_path_in_command("{ cd ~; cat .ssh/id_rsa; }", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_shell_command_after_pushd_uses_the_changed_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("pushd ~ && cat .ssh/id_rsa", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_shell_command_follows_relative_directory_changes() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.data.join("crewdeck.db"), "database\n").expect("database");
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("cd ..; cat ../crewdeck.db", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_shell_command_tracks_cd_past_a_redirection() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("cd ~ 2>/dev/null; cat .ssh/id_rsa", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_cd_word_used_as_an_argument_does_not_change_the_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("echo cd ~; cat .ssh/id_rsa", None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_current_users_tilde_name_resolves_to_home() {
+        let fixture = Fixture::new();
+        let scope = ReadScope::new(
+            &fixture.worktree,
+            &fixture.data,
+            Some(fixture.home.clone()),
+            |key| (key == "USER").then(|| OsString::from("mitu")),
+        );
+
+        assert!(
+            scope
+                .secret_path_in_command("cat ~mitu/.ssh/id_rsa", None)
+                .is_some()
+        );
+        assert!(matches!(
+            scope.classify(Path::new("~mitu/.ssh/id_rsa")),
+            (Access::Secret, _)
+        ));
+    }
+
+    #[test]
+    fn another_users_tilde_name_is_unresolvable_and_not_secret_by_guess() {
+        let fixture = Fixture::new();
+        let scope = ReadScope::new(
+            &fixture.worktree,
+            &fixture.data,
+            Some(fixture.home.clone()),
+            |key| (key == "USER").then(|| OsString::from("mitu")),
+        );
+
+        assert!(matches!(
+            scope.classify(Path::new("~other/.ssh/id_rsa")),
+            (Access::Outside, _)
+        ));
+        assert!(
+            scope
+                .secret_path_in_command("cat ~other/.ssh/id_rsa", None)
+                .is_none()
+        );
     }
 }

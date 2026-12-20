@@ -271,9 +271,7 @@ fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<
     let mut unproven = false;
     if !content {
         let query = raw_input_string(call, "query").or_else(|| raw_input_string(call, "pattern"));
-        let Some(query) = query else {
-            return None;
-        };
+        let query = query?;
         match glob_query_target(query, &targets[0]) {
             GlobTarget::Confined => {}
             GlobTarget::Target(target) => targets.push(target),
