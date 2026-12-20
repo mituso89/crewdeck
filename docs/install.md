@@ -3,7 +3,36 @@
 crewdeck is packaged for Linux, macOS, and Windows.
 The packages are not signed with a developer certificate for now, because signing keys and release publishing are not set up yet.
 Only install a package you downloaded from a workflow run or release source you trust.
+
+There are no numbered releases yet.
+Download the artifact for your platform from the latest successful [Bundles workflow run](https://github.com/mituso89/crewdeck/actions/workflows/bundles.yml).
+Open the newest run with a green check mark and scroll to its Artifacts section:
+
+- Linux: `crewdeck-linux-x86_64`
+- macOS: `crewdeck-macos-universal`
+- Windows: `crewdeck-windows-x86_64`
+
+GitHub artifact downloads require a signed-in GitHub account with access to the repository.
 Workflow artifacts download as zip files, so unzip the artifact first to reach the installer or AppImage.
+If no artifact is available, build the packages locally with the instructions at the end of this page.
+
+## Other software needed
+
+crewdeck uses the system `git` command when it adds a project, creates task worktrees, reviews work, and lands or discards it.
+Install Git and make sure this command works in a terminal:
+
+```sh
+git --version
+```
+
+On Debian or Ubuntu, install it with `sudo apt install git`.
+On macOS, running `git --version` offers to install Apple's command line developer tools when Git is missing.
+On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
+Open a new terminal after installing Git before checking the command.
+
+crewdeck v0.1 also needs the [Devin CLI](https://docs.devin.ai/cli) for the first mate and crewmates.
+You can install it before or after installing crewdeck.
+The sign-in steps are in [the user guide](guide.md#first-start-and-signing-in-devin).
 
 ## Linux
 
@@ -77,5 +106,77 @@ Direct `tauri build` and `tauri bundle` invocations are not supported package bu
 
 ## Headless CLI
 
-Every desktop package carries the matching `crewdeck-cli` binary inside the application package.
-The `.deb` also installs `crewdeck-cli` on `PATH`; see [docs/cli.md](cli.md) for its commands.
+Every desktop package carries the matching `crewdeck-cli` binary.
+Where it is depends on the package.
+
+### Debian package
+
+The `.deb` installs `crewdeck-cli` on `PATH` as `/usr/bin/crewdeck-cli`.
+Use the command name directly:
+
+```sh
+crewdeck-cli --help
+```
+
+### AppImage
+
+The AppImage does not put `crewdeck-cli` on `PATH`.
+To use it, extract the AppImage once in the folder that contains it:
+
+```sh
+./crewdeck_<version>_amd64.AppImage --appimage-extract
+./squashfs-root/usr/bin/crewdeck-cli --help
+```
+
+Replace `<version>` with the version in the downloaded file name.
+Extraction creates the `squashfs-root` folder next to the AppImage.
+Use `./squashfs-root/usr/bin/crewdeck-cli` wherever the docs show `crewdeck-cli`.
+The leading `./` works while the terminal is in the folder that contains `squashfs-root`.
+From another folder, replace the leading `.` with that folder's full path.
+
+### macOS
+
+When the app is in Applications, the CLI is:
+
+```text
+/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli
+```
+
+Run it with its full path:
+
+```sh
+/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli --help
+```
+
+If you put the app somewhere other than Applications, replace `/Applications` with that folder.
+If `/usr/local/bin` is on your `PATH`, you can optionally link it once:
+
+```sh
+sudo ln -s /Applications/crewdeck.app/Contents/MacOS/crewdeck-cli /usr/local/bin/crewdeck-cli
+```
+
+After that, use `crewdeck-cli` directly.
+
+### Windows
+
+The default per-user install folder is `%LOCALAPPDATA%\crewdeck`.
+The CLI is `%LOCALAPPDATA%\crewdeck\crewdeck-cli.exe`.
+In PowerShell, run it with:
+
+```powershell
+& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe" --help
+```
+
+The initial `&` is PowerShell's command operator.
+If you chose a different install folder, use `crewdeck-cli.exe` from that folder instead.
+
+To put the CLI on `PATH` for your Windows account:
+
+1. Open Start and search for `Edit environment variables for your account`.
+2. In the user variables list, select `Path` and choose `Edit`.
+3. Choose `New` and enter `%LOCALAPPDATA%\crewdeck`.
+4. Confirm the dialogs and open a new terminal.
+
+After that, use `crewdeck-cli` directly in the new terminal.
+
+See [the CLI reference](cli.md) for the commands.

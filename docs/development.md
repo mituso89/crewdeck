@@ -1,0 +1,134 @@
+# crewdeck development
+
+This page holds the developer setup and repository notes that used to be in the README.
+For user documentation, start with [the user guide](guide.md).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `crates/crewdeck-types` | Shared domain types, their JSON Schema and the shared clock |
+| `crates/crewdeck-store` | SQLite store with migrations and the one-writer task service |
+| `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
+| `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
+| `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
+| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI and merge cards pinned to the reviewed head |
+| `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
+| `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
+| `crates/crewdeck-mate` | First mate seat: prompt, MCP tools, inbox wakes, and settle |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, and command operations |
+| `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
+| `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
+| `crates/xtask` | Repo tooling (`cargo xtask contract`) |
+| `ui/` | The React/TypeScript UI (Vite) |
+| `contract/` | Generated JSON Schema and TypeScript types for the UI |
+
+`crewdeck-forge` is a library crate in v0.1.
+It is not wired into the running app or CLI core yet.
+
+The headless CLI is documented in [the CLI reference](cli.md).
+It runs the same first mate and crewmates as the app, without a window.
+The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time.
+A second `crewdeck-cli run` exits with `crewdeck is already running on this data folder`.
+A second app stays open with a notice and a Retry button.
+
+## Build and test
+
+Install Rust with [rustup](https://rustup.rs).
+The toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
+SQLite is bundled, so the store crates need no extra system packages.
+`crewdeck-git`, `crewdeck-crew`, `crewdeck-forge` and their tests need `git` on your `PATH`.
+`crewdeck-forge` also needs the GitHub CLI (`gh`), signed in with `gh auth login`; its tests use a fake `gh` instead.
+The UI needs Node 24.
+
+On Linux the Tauri app needs the WebKitGTK development packages:
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config file
+```
+
+Build the UI once before touching the app crate.
+`generate_context!` needs `ui/dist` to exist:
+
+```sh
+cd ui && npm ci && npm run build
+cargo build
+cargo test
+```
+
+The full set of checks that CI runs:
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo xtask contract --check
+```
+
+After changing a type in `crewdeck-types`, regenerate the contract and commit it:
+
+```sh
+cargo xtask contract
+```
+
+The UI checks run in `ui/`:
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+## Run the app
+
+On Linux, including WSL2 with WSLg, one command builds and runs the app off-screen under `xvfb-run`.
+Install the `xvfb` package first:
+
+```sh
+cd ui && npm ci && npm run app
+```
+
+This is the form for checks and agents.
+It never opens a window on your display.
+To see the window yourself, run the visible form instead:
+
+```sh
+cd ui && npm ci && npm run app:visible
+```
+
+Both forms pass extra arguments after `--` to the app binary.
+Use `--data-dir <DIR>` for a separate data folder, for example `npm run app -- --data-dir /tmp/crewdeck-x`.
+Without it the app uses the default application data folder, shared with `crewdeck-cli run`.
+Only one of them can own it at a time.
+
+The first mate and the crewmates launch the `devin` CLI by default.
+To launch something else, set the test hooks described in [the CLI reference](cli.md#test-hooks).
+
+For a release build:
+
+```sh
+cd ui && npm ci && npm run build
+cargo build --release -p crewdeck-app
+```
+
+The app crate turns on `tauri/custom-protocol` by default, so the binary serves the bundled UI from `ui/dist`.
+The binary lands at `target/release/crewdeck` and takes the same `--data-dir <DIR>` flag.
+For checks, run it off-screen:
+
+```sh
+xvfb-run -a -s "-screen 0 1440x900x24" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 ./target/release/crewdeck --data-dir /tmp/crewdeck-x
+```
+
+To see the window yourself:
+
+```sh
+./target/release/crewdeck
+```
+
+## Contract
+
+The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
+Never edit generated files in `contract/` by hand.
+Wire names are camelCase.
+Enum tags are `type` for events and `kind` for card shapes.

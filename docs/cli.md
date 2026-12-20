@@ -3,6 +3,13 @@
 `crewdeck-cli` is the headless command line interface to the crewdeck core.
 It starts and controls the same store, inbox, MCP tool server, crew supervisor, and first mate seat as the desktop app, without Tauri, WebKit, or a display.
 
+## Installed packages
+
+When you use a desktop package, use the matching installed or extracted CLI rather than building it.
+The `.deb` package puts `crewdeck-cli` on `PATH`.
+For the AppImage, macOS, and Windows locations, use the exact invocation in [the install guide](install.md#headless-cli).
+The examples below write `crewdeck-cli`; replace it with that invocation when it is not on `PATH`.
+
 ## Build and run
 
 Build or run it through Cargo:
@@ -157,7 +164,7 @@ For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the first mate posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
 When independent review ran at that head, the local merge card starts with the review summary.
-The review requirement described under `care` is checked again before `land` or a GitHub PR merge is carried out; `discard` does not require a review.
+The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
 Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
@@ -170,6 +177,9 @@ When landing would not be a fast-forward because the target branch moved, the me
 When `land` or `discard` is refused, the task stays waiting and the first mate is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the first mate tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the first mate is told the error so it can fix the cause and finish the task.
+The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.1, so crewdeck does not post GitHub merge cards.
+A local merge answer is carried out by the first mate rather than by the answering command itself.
+If the first mate is down, the answer stays stored and is carried out when the first mate is back.
 A running `crewdeck-cli run` process is required.
 The success output is:
 
@@ -245,6 +255,8 @@ For the first mate, a message that never finishes after several attempts is repo
 For a crewmate, the session is marked stopped and the first mate is told instead of looping.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
+If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the first mate is still told.
+A message cut off after it started work can produce a `The first mate could not handle this` card instead of a `The first mate hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
 If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
