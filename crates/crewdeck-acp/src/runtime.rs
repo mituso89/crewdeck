@@ -190,11 +190,7 @@ impl AcpRuntime {
                 DEVIN_CONFIG
             };
             tokio::fs::write(&config, contents).await?;
-            args.extend([
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "acp".to_owned(),
-            ]);
+            extend_devin_launch_args(&mut args, &config);
             if let Some(model) = effective_model {
                 args.extend(["--model".to_owned(), model]);
             }
@@ -255,11 +251,7 @@ impl AgentRuntime for AcpRuntime {
             tokio::fs::create_dir_all(&req.state_dir).await?;
             let config = req.state_dir.join(DEVIN_CONFIG_FILE);
             tokio::fs::write(&config, DEVIN_CONFIG).await?;
-            args.extend([
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "acp".to_owned(),
-            ]);
+            extend_devin_launch_args(&mut args, &config);
         }
         check_connected(
             launch.program,
@@ -275,6 +267,16 @@ impl AgentRuntime for AcpRuntime {
     }
 }
 
+fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
+    args.extend([
+        "--config".to_owned(),
+        config.to_string_lossy().into_owned(),
+        "--permission-mode".to_owned(),
+        "normal".to_owned(),
+        "acp".to_owned(),
+    ]);
+}
+
 fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
@@ -282,6 +284,9 @@ fn prepare_environment(
     cwd: &Path,
 ) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
     let mut env = base.clone();
+    if profile.agent == AgentKind::Devin {
+        env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
+    }
     if profile.agent == AgentKind::Codex {
         env.insert("CODEX_CONFIG".to_owned(), codex_config(cwd).to_string());
     }

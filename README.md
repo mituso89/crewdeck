@@ -41,6 +41,10 @@ Any other read outside the worktree asks you with a card that shows the exact re
 Shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
 A shell command that names a secret path is refused when it reaches a permission card.
+Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
+The boundary holds for Devin unless user or project Devin configuration, skills or hooks auto-approve tools.
+Permission allow rules, skills with `allowed-tools` and `PermissionRequest` hooks can bypass crewdeck.
+Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
 Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user's Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
 Because those user settings can bypass the approval rule, shell commands for Codex builders are not confined.
 Claude builders load the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.

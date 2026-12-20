@@ -90,9 +90,15 @@ async fn launch_uses_devin_config_model_and_exact_ask_rules() {
     let config = config.to_string_lossy();
     let position = argv.iter().position(|part| *part == "--config").unwrap();
     assert_eq!(argv[position + 1], config.as_ref());
-    assert_eq!(argv[position + 2], "acp");
-    assert_eq!(argv[position + 3], "--model");
-    assert_eq!(argv[position + 4], "swe-2-1-medium");
+    assert_eq!(argv[position + 2], "--permission-mode");
+    assert_eq!(argv[position + 3], "normal");
+    assert_eq!(argv[position + 4], "acp");
+    assert_eq!(argv[position + 5], "--model");
+    assert_eq!(argv[position + 6], "swe-2-1-medium");
+    assert_eq!(
+        lines[0]["env"]["DEVIN_PERMISSION_MODE"].as_str(),
+        Some("normal")
+    );
     let config: serde_json::Value =
         serde_json::from_str(lines[0]["config"].as_str().unwrap()).unwrap();
     assert_eq!(config["version"], 1);
@@ -116,5 +122,26 @@ async fn launch_uses_devin_config_model_and_exact_ask_rules() {
             "Write(/**)",
             "Write(**)"
         ])
+    );
+}
+
+#[tokio::test]
+async fn devin_launch_replaces_a_preset_permission_mode() {
+    let fixture = FakeFixture::new(&base_script(&json!([
+        {"steps":[],"response":{"stopReason":"end_turn","usage":null}}
+    ])));
+    let runtime = fixture.runtime().env("DEVIN_PERMISSION_MODE", "dangerous");
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        )))
+        .await
+        .unwrap();
+    close_session(started.session.clone()).await;
+
+    let lines = fixture.log_lines();
+    assert_eq!(
+        lines[0]["env"]["DEVIN_PERMISSION_MODE"].as_str(),
+        Some("normal")
     );
 }
