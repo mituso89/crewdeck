@@ -62,12 +62,7 @@ impl ReviewerPermissions {
             .as_ref()
             .is_some_and(|call| match call.kind {
                 ToolKind::Think => true,
-                ToolKind::Read => {
-                    !call.locations.is_empty() && self.locations_confined(&call.locations)
-                }
-                ToolKind::Search => {
-                    !call.locations.is_empty() && self.locations_confined(&call.locations)
-                }
+                ToolKind::Read | ToolKind::Search => self.call_targets_confined(call),
                 _ => false,
             });
         if own_tool || read_tool {
@@ -75,6 +70,11 @@ impl ReviewerPermissions {
         } else {
             PermissionDecision::RejectOnce
         }
+    }
+
+    fn call_targets_confined(&self, call: &crewdeck_acp::ToolCallInfo) -> bool {
+        explicit_target_paths(call, &["file_path", "path"])
+            .is_some_and(|targets| self.locations_confined(&targets))
     }
 
     fn locations_confined(&self, locations: &[PathBuf]) -> bool {
@@ -129,8 +129,12 @@ impl BuilderPermissions {
     }
 
     async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
-        let mut result = ContentSearchScan::default();
-        for (_, path) in classified {
+        let plan = content_scan_plan(classified);
+        let mut result = ContentSearchScan {
+            unproven: plan.unproven,
+            ..ContentSearchScan::default()
+        };
+        for path in &plan.roots {
             if !path.is_dir() {
                 continue;
             }
@@ -162,19 +166,23 @@ impl BuilderPermissions {
             return self.cards.decide_inner(request).await;
         };
         if call.kind == ToolKind::Execute {
-            let workdir = raw_input_path(call, &["workdir", "cwd"]);
+            let workdirs = raw_input_paths(call, &["workdir", "cwd"]);
             let secret = call
                 .locations
                 .iter()
-                .chain(workdir.iter())
+                .chain(workdirs.iter())
                 .map(|path| self.scope.classify(path))
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
             let command = raw_input_string(call, "command").or(request.command.as_deref());
             let secret = secret.or_else(|| {
                 command.and_then(|command| {
-                    self.scope
-                        .secret_path_in_command(command, workdir.as_deref())
+                    if workdirs.is_empty() {
+                        return self.scope.secret_path_in_command(command, None);
+                    }
+                    workdirs.iter().find_map(|workdir| {
+                        self.scope.secret_path_in_command(command, Some(workdir))
+                    })
                 })
             });
             if let Some(path) = secret {
@@ -314,6 +322,24 @@ struct ContentSearchScan {
     unproven: bool,
 }
 
+struct ContentScanPlan {
+    roots: Vec<PathBuf>,
+    unproven: bool,
+}
+
+fn content_scan_plan(classified: &[(Access, PathBuf)]) -> ContentScanPlan {
+    let mut roots = Vec::new();
+    let mut unproven = false;
+    for (_, path) in classified {
+        if is_network_path(path) {
+            unproven = true;
+        } else {
+            roots.push(path.clone());
+        }
+    }
+    ContentScanPlan { roots, unproven }
+}
+
 fn permission_targets(
     call: &crewdeck_acp::ToolCallInfo,
     scope: &ReadScope,
@@ -327,21 +353,13 @@ fn permission_targets(
 }
 
 fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
-    if !call.locations.is_empty() {
-        return Some(call.locations.clone());
-    }
-    raw_input_path(call, &["file_path", "path"]).map(|path| vec![path])
+    explicit_target_paths(call, &["file_path", "path"])
 }
 
 fn search_targets(call: &crewdeck_acp::ToolCallInfo, scope: &ReadScope) -> Option<SearchTargets> {
     let content = search_content(call)?;
-    let mut targets = if !call.locations.is_empty() {
-        call.locations.clone()
-    } else if let Some(path) = raw_input_path(call, &["path", "file_path"]) {
-        vec![path]
-    } else {
-        vec![scope.worktree.clone()]
-    };
+    let mut targets = explicit_target_paths(call, &["path", "file_path"])
+        .unwrap_or_else(|| vec![scope.worktree.clone()]);
     let mut unproven = false;
     if !content {
         let query = raw_input_string(call, "query").or_else(|| raw_input_string(call, "pattern"));
@@ -359,29 +377,46 @@ fn search_targets(call: &crewdeck_acp::ToolCallInfo, scope: &ReadScope) -> Optio
     })
 }
 
+fn explicit_target_paths(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Option<Vec<PathBuf>> {
+    let mut targets = raw_input_paths(call, keys);
+    for location in &call.locations {
+        push_unique_path(&mut targets, location.clone());
+    }
+    (!targets.is_empty()).then_some(targets)
+}
+
+fn raw_input_paths(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for key in keys {
+        if let Some(path) = raw_input_string(call, key) {
+            push_unique_path(&mut paths, PathBuf::from(path));
+        }
+    }
+    paths
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.contains(&path) {
+        paths.push(path);
+    }
+}
+
 fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
-    let title = call.title.as_str();
-    if raw_input_string(call, "pattern").is_some() {
-        if title.starts_with("Search for ") {
-            return Some(true);
-        }
-        if title == "Find" || title.starts_with("Find ") {
-            return Some(false);
-        }
-        if title == "grep" || title.starts_with("grep ") {
-            return Some(true);
-        }
+    if raw_input_string(call, "pattern").is_none() && raw_input_string(call, "query").is_none() {
         return None;
     }
-    if raw_input_string(call, "query").is_some() {
-        if title.starts_with("Search for ") {
-            return Some(true);
-        }
-        if title.starts_with("Find files matching") {
-            return Some(false);
-        }
+    let name = call.name.as_deref()?;
+    let name = name.rsplit("__").next().unwrap_or(name);
+    let normalized = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    match normalized.as_str() {
+        "grep" => Some(true),
+        "glob" => Some(false),
+        _ => None,
     }
-    None
 }
 
 fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
@@ -391,11 +426,6 @@ fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
         return None;
     }
     parsed.to_file_path().ok()
-}
-
-fn raw_input_path(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Option<PathBuf> {
-    keys.iter()
-        .find_map(|key| raw_input_string(call, key).map(PathBuf::from))
 }
 
 fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Option<&'a str> {
@@ -872,6 +902,7 @@ mod builder_credential_tests {
             tool_call: Some(ToolCallInfo {
                 tool_call_id: "read-1".to_owned(),
                 title: "Read file".to_owned(),
+                name: None,
                 kind: ToolKind::Read,
                 status: ToolStatus::Pending,
                 raw_input: Some(serde_json::json!({"file_path": path})),
@@ -894,6 +925,7 @@ mod builder_credential_tests {
             tool_call: Some(ToolCallInfo {
                 tool_call_id: "search-1".to_owned(),
                 title: "Search for 'TOKEN'".to_owned(),
+                name: Some("grep".to_owned()),
                 kind: ToolKind::Search,
                 status: ToolStatus::Pending,
                 raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":path.clone()})),
@@ -1041,6 +1073,34 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+    {
+        let fixture = Fixture::new(None).await;
+        let main = fixture.worktree.join("src/main.rs");
+        std::fs::create_dir_all(main.parent().expect("src parent")).expect("src");
+        std::fs::write(&main, "fn main() {}\n").expect("main");
+        let mut request = read_request("~/.ssh/id_rsa");
+        request.tool_call.as_mut().expect("tool call").locations =
+            vec![PathBuf::from("src/main.rs")];
+
+        assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+     {
+        let fixture = Fixture::new(None).await;
+        let main = fixture.worktree.join("src/main.rs");
+        std::fs::create_dir_all(main.parent().expect("src parent")).expect("src");
+        std::fs::write(&main, "fn main() {}\n").expect("main");
+        let mut request = content_search_request_at(Path::new("~/.ssh"));
+        request.tool_call.as_mut().expect("tool call").locations =
+            vec![PathBuf::from("src/main.rs")];
+
+        assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_secret_store_inside_the_worktree_is_rejected_without_a_card() {
         let fixture = Fixture::with_env(|worktree| {
             vec![(
@@ -1096,10 +1156,11 @@ mod builder_credential_tests {
 #[cfg(test)]
 mod builder_glob_tests {
     use std::ffi::OsString;
+    use std::path::PathBuf;
 
     use crewdeck_acp::{ToolCallInfo, ToolKind, ToolStatus};
 
-    use super::{Access, search_targets};
+    use super::{Access, content_scan_plan, search_targets};
     use crate::read_scope::ReadScope;
 
     fn scope(root: &std::path::Path, user: &str) -> ReadScope {
@@ -1118,6 +1179,7 @@ mod builder_glob_tests {
         ToolCallInfo {
             tool_call_id: "glob".to_owned(),
             title: format!("Find files matching `{query}`"),
+            name: Some("glob".to_owned()),
             kind: ToolKind::Search,
             status: ToolStatus::Pending,
             raw_input: Some(serde_json::json!({"query":query})),
@@ -1143,6 +1205,14 @@ mod builder_glob_tests {
         let targets = search_targets(&glob_call("~other/.ssh/*"), &scope).expect("targets");
 
         assert!(targets.unproven);
+    }
+
+    #[test]
+    fn a_network_content_search_target_is_unproven_without_a_scan_root() {
+        let plan = content_scan_plan(&[(Access::Outside, PathBuf::from("/net/fileserver/share"))]);
+
+        assert!(plan.unproven);
+        assert!(plan.roots.is_empty());
     }
 }
 
@@ -1188,6 +1258,7 @@ mod reviewer_tests {
             tool_call: Some(ToolCallInfo {
                 tool_call_id: "call".to_owned(),
                 title: "call".to_owned(),
+                name: None,
                 kind,
                 status: ToolStatus::InProgress,
                 raw_input: None,
@@ -1264,6 +1335,23 @@ mod reviewer_tests {
             decision(&permissions, ToolKind::Read, None).await,
             PermissionDecision::RejectOnce,
             "a read without a location cannot be proven confined"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+    {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        let secret = dirs::home_dir().expect("home").join(".ssh/id_rsa");
+        let mut request = locate(request(ToolKind::Read, None), PathBuf::from("src/main.rs"));
+        request.tool_call.as_mut().expect("tool call").raw_input = Some(serde_json::json!({
+            "file_path": secret.to_string_lossy(),
+        }));
+
+        assert_eq!(
+            permissions.decide(request).await,
+            PermissionDecision::RejectOnce
         );
     }
 

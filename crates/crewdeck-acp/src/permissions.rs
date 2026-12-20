@@ -71,6 +71,7 @@ mod tests {
             tool_call: Some(ToolCallInfo {
                 tool_call_id: "call-1".to_owned(),
                 title: "touch gate.txt".to_owned(),
+                name: None,
                 kind: ToolKind::Execute,
                 status: ToolStatus::InProgress,
                 raw_input: None,

@@ -34,6 +34,7 @@ impl std::fmt::Debug for McpServerSpec {
 pub struct ToolCallInfo {
     pub tool_call_id: String,
     pub title: String,
+    pub name: Option<String>,
     pub kind: ToolKind,
     pub status: ToolStatus,
     pub raw_input: Option<serde_json::Value>,
@@ -45,6 +46,7 @@ pub struct ToolCallInfo {
 pub struct ToolCallUpdateInfo {
     pub tool_call_id: String,
     pub title: Option<String>,
+    pub name: Option<String>,
     pub kind: Option<ToolKind>,
     pub status: Option<ToolStatus>,
     pub raw_input: Option<serde_json::Value>,

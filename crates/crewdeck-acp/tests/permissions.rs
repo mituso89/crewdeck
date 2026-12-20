@@ -79,6 +79,7 @@ async fn permission_request_is_joined_and_allow_once_maps_by_id() {
     assert_eq!(request.tool_call_id, "call-1");
     let tool_call = request.tool_call.as_ref().unwrap();
     assert_eq!(tool_call.title, "touch gate.txt");
+    assert_eq!(tool_call.name.as_deref(), Some("exec"));
     assert_eq!(tool_call.kind, crewdeck_acp::ToolKind::Execute);
     assert_eq!(
         tool_call.raw_input.as_ref().unwrap()["command"],

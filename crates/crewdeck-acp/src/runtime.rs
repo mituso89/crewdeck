@@ -778,6 +778,7 @@ fn tool_call_info(call: &WireToolCall) -> ToolCallInfo {
     ToolCallInfo {
         tool_call_id: call.tool_call_id.to_string(),
         title: call.title.clone(),
+        name: call.name.clone(),
         kind: tool_kind(call.kind),
         status: tool_status(call.status),
         raw_input: call.raw_input.clone(),
@@ -801,6 +802,9 @@ fn apply_tool_update(
     if let Some(title) = &update.title {
         call.title.clone_from(title);
     }
+    if let Some(name) = &update.name {
+        call.name = Some(name.clone());
+    }
     if let Some(kind) = update.kind {
         call.kind = kind;
     }
@@ -820,6 +824,7 @@ fn permission_tool_call(
     cached: Option<ToolCallInfo>,
 ) -> Option<ToolCallInfo> {
     let has_details = update.fields.title.is_some()
+        || update.fields.name.is_some()
         || update.fields.kind.is_some()
         || update.fields.status.is_some()
         || update.fields.raw_input.is_some()
@@ -829,6 +834,7 @@ fn permission_tool_call(
         None if has_details => ToolCallInfo {
             tool_call_id: update.tool_call_id.to_string(),
             title: String::new(),
+            name: None,
             kind: ToolKind::Other,
             status: ToolStatus::Pending,
             raw_input: None,
@@ -838,6 +844,9 @@ fn permission_tool_call(
     };
     if let Some(title) = &update.fields.title {
         call.title.clone_from(title);
+    }
+    if let Some(name) = &update.fields.name {
+        call.name = Some(name.clone());
     }
     if let Some(kind) = update.fields.kind {
         call.kind = tool_kind(kind);
@@ -863,6 +872,7 @@ fn tool_update_info(
     ToolCallUpdateInfo {
         tool_call_id: update.tool_call_id.to_string(),
         title: update.fields.title.clone(),
+        name: update.fields.name.clone(),
         kind: update.fields.kind.map(tool_kind),
         status: update.fields.status.map(tool_status),
         raw_input: update.fields.raw_input.clone(),

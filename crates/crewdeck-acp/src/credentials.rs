@@ -219,6 +219,7 @@ impl Redact for ToolCallInfo {
         Self {
             tool_call_id: self.tool_call_id.redact(key),
             title: self.title.redact(key),
+            name: self.name.redact(key),
             kind: self.kind,
             status: self.status,
             raw_input: self.raw_input.redact(key),
@@ -232,6 +233,7 @@ impl Redact for ToolCallUpdateInfo {
         Self {
             tool_call_id: self.tool_call_id.redact(key),
             title: self.title.redact(key),
+            name: self.name.redact(key),
             kind: self.kind,
             status: self.status,
             raw_input: self.raw_input.redact(key),

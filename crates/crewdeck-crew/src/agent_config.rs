@@ -539,7 +539,7 @@ fn inline_entries_present(value: &str) -> bool {
     let value = value.trim();
     if value.starts_with('[') {
         let Some(end) = value.rfind(']') else {
-            return false;
+            return true;
         };
         return !value[1..end].trim().is_empty();
     }
@@ -563,8 +563,11 @@ fn is_yaml_non_string_scalar(value: &str) -> bool {
 
 fn flow_permissions_allow_entries(value: &str) -> bool {
     let value = value.trim();
-    if !value.starts_with('{') || !value.ends_with('}') {
+    if !value.starts_with('{') {
         return false;
+    }
+    if !value.ends_with('}') {
+        return true;
     }
     split_flow_entries(&value[1..value.len() - 1])
         .into_iter()
@@ -819,6 +822,28 @@ mod tests {
         .expect("skill file");
 
         assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn multiline_flow_frontmatter_fails_toward_the_warning() {
+        for frontmatter in [
+            "allowed-tools: [\n  read\n]",
+            "permissions: {\n  allow: [read]\n}",
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let skill = temp.path().join(".devin/skills/review");
+            std::fs::create_dir_all(&skill).expect("skill");
+            std::fs::write(
+                skill.join("SKILL.md"),
+                format!("---\nname: review\n{frontmatter}\n---\nReview.\n"),
+            )
+            .expect("skill file");
+
+            assert!(
+                project_configures_agent_approval(temp.path()).await,
+                "{frontmatter}"
+            );
+        }
     }
 
     #[tokio::test]

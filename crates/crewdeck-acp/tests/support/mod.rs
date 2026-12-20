@@ -128,6 +128,7 @@ pub fn update_tool_call(id: &str) -> Value {
         "sessionUpdate":"tool_call",
         "toolCallId":id,
         "title":"touch gate.txt",
+        "name":"exec",
         "kind":"execute",
         "status":"pending",
         "rawInput":{"command":"touch gate.txt"}

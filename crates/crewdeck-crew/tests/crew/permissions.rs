@@ -55,6 +55,7 @@ fn tool_permission_script(
     id: &str,
     title: &str,
     kind: &str,
+    name: Option<&str>,
     raw_input: &serde_json::Value,
     locations: Option<serde_json::Value>,
     rule: &str,
@@ -67,6 +68,9 @@ fn tool_permission_script(
         "status":"pending",
         "rawInput":raw_input,
     });
+    if let Some(name) = name {
+        update["name"] = json!(name);
+    }
     if let Some(locations) = locations {
         update["locations"] = locations;
     }
@@ -99,6 +103,7 @@ fn read_script(path: &str) -> serde_json::Value {
         "read-1",
         "Read file",
         "read",
+        Some("read"),
         &json!({"file_path":path}),
         Some(path_locations(&[path])),
         "Read(~/some/root)",
@@ -110,6 +115,7 @@ fn fetch_script(url: &str) -> serde_json::Value {
         "fetch-1",
         &format!("Fetched {url}"),
         "fetch",
+        Some("fetch"),
         &json!({"url":url}),
         None,
         "fetch",
@@ -121,6 +127,7 @@ fn grep_script(query: &str) -> serde_json::Value {
         "grep-1",
         &format!("Search for '{query}'"),
         "search",
+        Some("grep"),
         &json!({"query":query,"path":"."}),
         Some(path_locations(&["."])),
         "Read(~/some/root)",
@@ -132,6 +139,7 @@ fn glob_script(query: &str) -> serde_json::Value {
         "glob-1",
         &format!("Find files matching `{query}`"),
         "search",
+        Some("glob"),
         &json!({"query":query}),
         Some(serde_json::Value::Null),
         "Read(~/some/root)",
@@ -143,6 +151,7 @@ fn claude_grep_script(pattern: &str, root: &str) -> serde_json::Value {
         "grep-1",
         &format!("grep \"{pattern}\""),
         "search",
+        Some("Grep"),
         &json!({"pattern":pattern,"file_path":root,"output_mode":"content"}),
         None,
         "Bash(grep:*)",
@@ -154,6 +163,7 @@ fn claude_glob_script(pattern: &str) -> serde_json::Value {
         "glob-1",
         &format!("Find {pattern}"),
         "search",
+        Some("Glob"),
         &json!({"pattern":pattern}),
         None,
         "Bash(find:*)",
@@ -165,6 +175,7 @@ fn command_permission_script(command: &str) -> serde_json::Value {
         "exec-1",
         command,
         "execute",
+        Some("exec"),
         &json!({"command":command}),
         None,
         "Exec(cat)",
@@ -176,6 +187,7 @@ fn command_in_workdir_script(command: &str, workdir: &str) -> serde_json::Value 
         "exec-1",
         command,
         "execute",
+        Some("exec"),
         &json!({"command":command,"workdir":workdir}),
         None,
         "Exec(cat)",
@@ -562,6 +574,7 @@ async fn a_devin_grep_with_the_pattern_spelling_is_allowed_inside_the_worktree()
         "grep-1",
         "Search for 'TOKEN'",
         "search",
+        Some("grep"),
         &json!({"pattern":"TOKEN","path":"."}),
         Some(path_locations(&["."])),
         "Read(~/some/root)",
@@ -580,6 +593,7 @@ async fn a_devin_glob_with_the_pattern_spelling_is_allowed_inside_the_worktree()
         "glob-1",
         "Find files matching `**/*.rs`",
         "search",
+        Some("glob"),
         &json!({"pattern":"**/*.rs"}),
         Some(serde_json::Value::Null),
         "Read(~/some/root)",
@@ -628,11 +642,12 @@ async fn a_claude_glob_pattern_into_a_home_secret_is_rejected_without_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_search_with_an_unknown_title_posts_a_card() {
+async fn a_search_without_a_programmatic_name_posts_a_card() {
     let script = tool_permission_script(
         "search-1",
         "Locate things",
         "search",
+        None,
         &json!({"pattern":"main","path":"."}),
         None,
         "Read(~/some/root)",
@@ -734,6 +749,27 @@ async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_c
     let fixture = crate::support::Fixture::new(&script).await;
     let worktree = prepare_worktree(&fixture).await;
     commit_env_example(&worktree);
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_with_a_filename_title_is_rejected_over_an_env_file() {
+    let script = tool_permission_script(
+        "grep-1",
+        "Find files matching `TOKEN`",
+        "search",
+        Some("grep"),
+        &json!({"pattern":"TOKEN","path":"."}),
+        Some(path_locations(&["."])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(worktree.join(".env"), "TOKEN=secret\n").expect("env");
 
     let outcome = outcome_without_card(fixture).await;
 
