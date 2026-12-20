@@ -13,7 +13,7 @@ Settings (Ctrl+, or Cmd+,) manages projects, checks each agent's sign-in and mod
 ## Install
 
 Linux, macOS, and Windows packages are built by the bundle workflow.
-They are unsigned for now; see [docs/install.md](docs/install.md) for each platform's install steps and warning prompts.
+They are not signed with a developer certificate for now; see [docs/install.md](docs/install.md) for each platform's install steps and warning prompts.
 
 ## Layout
 

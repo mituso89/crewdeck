@@ -67,12 +67,17 @@ jobs:
             rustup target add "$target"
           done
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build the unsigned application
+      - name: Build the application
         shell: bash
-        run: node ui/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --no-bundle --target "${{ matrix.target }}"
-      - name: Bundle the unsigned application
+        run: node ui/node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle --target "${{ matrix.target }}"
+      - name: Bundle the application
         shell: bash
-        run: node ui/node_modules/@tauri-apps/cli/tauri.js bundle --ci --no-sign --target "${{ matrix.target }}" --config crates/crewdeck-app/tauri.sidecar.conf.json
+        run: |
+          signing_args=(--no-sign)
+          case "${{ matrix.target }}" in
+            *-apple-darwin) signing_args=() ;;
+          esac
+          node ui/node_modules/@tauri-apps/cli/tauri.js bundle --ci "${signing_args[@]}" --target "${{ matrix.target }}" --config crates/crewdeck-app/tauri.sidecar.conf.json
       - name: Collect the bundle artifacts
         shell: bash
         run: |

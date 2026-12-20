@@ -1,7 +1,7 @@
 # Install
 
 crewdeck is packaged for Linux, macOS, and Windows.
-The packages are unsigned for now, because signing keys and release publishing are not set up yet.
+The packages are not signed with a developer certificate for now, because signing keys and release publishing are not set up yet.
 Only install a package you downloaded from a workflow run or release source you trust.
 Workflow artifacts download as zip files, so unzip the artifact first to reach the installer or AppImage.
 
@@ -35,9 +35,16 @@ The AppImage format uses FUSE; install your distribution's FUSE package if the s
 Open the universal `.dmg` and drag `crewdeck` into Applications.
 The same app runs on Apple silicon and Intel Macs.
 
-The app is not Developer-ID signed or notarized yet, so Gatekeeper can warn that Apple cannot check it for malicious software.
+The app bundle is sealed with an ad-hoc signature, so macOS does not treat the bundle itself as damaged.
+It is not Developer-ID signed or notarized yet, so Gatekeeper can warn that Apple cannot check it for malicious software.
 For a build you trust, control-click `crewdeck` in Applications, choose Open, and confirm Open in the dialog.
 If macOS only offers to move the app to the Bin or cancel, open System Settings, go to Privacy & Security, and use Open Anyway for crewdeck.
+If Open Anyway is not available for a build you trust, remove the download quarantine attribute from the installed app:
+
+```sh
+cd /Applications
+xattr -dr com.apple.quarantine crewdeck.app
+```
 
 ## Windows
 
