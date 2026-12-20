@@ -8,8 +8,11 @@ use std::sync::Arc;
 
 use crewdeck_forge::{CheckState, Error, Forge, MergeCardOutcome, MergeOutcome, PullRequestState};
 use crewdeck_git::Git;
-use crewdeck_store::Store;
-use crewdeck_types::{CardShape, Task, TaskEventKind};
+use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, CardShape, CareLevel, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, Task, TaskEventKind, TaskState,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -100,6 +103,10 @@ impl Fixture {
             .await
             .unwrap();
         writer
+            .set_project_care(project.id, CareLevel::Quick)
+            .await
+            .unwrap();
+        writer
             .create_task(project.id, "Fix the bug", "task brief")
             .await
             .unwrap()
@@ -121,6 +128,57 @@ impl Fixture {
         let (task, _, head) = self.task_with_worktree().await;
         let pr = self.forge.open_pr(task.id).await.unwrap();
         (task, head, pr)
+    }
+
+    async fn record_review(&self, task: &Task, head: &str) {
+        let writer = self.store.writer();
+        writer
+            .record_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: "swe".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("builder-{}", AgentSessionId::new()),
+                    worktree_path: None,
+                    role: SessionRole::Builder,
+                },
+                "opening prompt".to_owned(),
+            )
+            .await
+            .unwrap();
+        let session_id = AgentSessionId::new();
+        let reviewer = writer
+            .record_review_session(
+                NewAgentSession {
+                    id: session_id,
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: "opus".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("review-{session_id}"),
+                    worktree_path: None,
+                    role: SessionRole::Reviewer,
+                },
+                ReviewRequest {
+                    head: head.to_owned(),
+                    base: "main".to_owned(),
+                    builder_model: "swe".to_owned(),
+                    reviewer_model: "opus".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .record_review(
+                reviewer.id,
+                ReviewVerdict::LooksGood,
+                "the change looks good".to_owned(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
     }
 
     fn state(&self) -> Value {
@@ -515,6 +573,93 @@ async fn merge_card_is_posted_with_link_checks_and_recommended_merge_button() {
 
     let again = fixture.forge.merge_card(task.id).await.unwrap();
     assert!(matches!(again, MergeCardOutcome::Existing(existing) if existing.id == card.id));
+}
+
+#[tokio::test]
+async fn a_default_care_merge_card_is_not_posted_without_a_review_at_that_head() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(task.project_id, CareLevel::Default)
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+
+    assert!(matches!(outcome, MergeCardOutcome::NotReady(_)));
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. })),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_commit_after_review_refuses_merge_and_posts_no_card_for_the_unreviewed_head() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(task.project_id, CareLevel::Default)
+        .await
+        .unwrap();
+    fixture.record_review(&task, &head).await;
+    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
+        panic!("reviewed merge card was not posted");
+    };
+    let moved_head = "f".repeat(40);
+    let moved_for_fake = moved_head.clone();
+    fixture.update_fake_pr(|pr| {
+        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
+    });
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
+
+    let MergeOutcome::HeadMoved {
+        expected_head,
+        actual_head,
+        fresh_card,
+    } = outcome
+    else {
+        panic!("expected head-moved refusal, got {outcome:?}");
+    };
+    assert_eq!(expected_head, head);
+    assert_eq!(actual_head, moved_head);
+    assert_eq!(fresh_card, None);
+    assert!(fixture.gh_commands_named("merge").is_empty());
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    let refusal = events.iter().find_map(|event| {
+        let TaskEventKind::PullRequestMergeRefused {
+            card_id, reason, ..
+        } = &event.kind
+        else {
+            return None;
+        };
+        (*card_id == card.id).then_some(reason)
+    });
+    assert!(
+        refusal.is_some_and(|reason| reason.contains("a new review is needed")),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. }))
+            .count(),
+        1,
+        "{events:?}"
+    );
 }
 
 #[tokio::test]
@@ -1787,4 +1932,84 @@ async fn status_reads_legacy_status_context_checks_as_typed_data() {
         ]
     );
     assert!(!status.is_merge_ready());
+}
+
+#[tokio::test]
+async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(vec![check_run("build", "COMPLETED", Some("SUCCESS"))]);
+    fixture
+        .store
+        .writer()
+        .transition_task(task.id, TaskState::Running, None)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .writer()
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "swe-2-1-medium".to_owned(),
+                mode: None,
+                acp_session_id: "builder-acp".to_owned(),
+                worktree_path: None,
+                role: SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reviewer = fixture
+        .store
+        .writer()
+        .record_review_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "opus<review>".to_owned(),
+                mode: None,
+                acp_session_id: "review-acp".to_owned(),
+                worktree_path: None,
+                role: SessionRole::Reviewer,
+            },
+            ReviewRequest {
+                head: head.clone(),
+                base: "base".to_owned(),
+                builder_model: "swe-2-1-medium".to_owned(),
+                reviewer_model: "opus<review>".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .writer()
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::NeedsChanges,
+            "one <problem> needs fixing".to_owned(),
+            vec![ReviewFinding {
+                file: "feature.txt".to_owned(),
+                line: Some(1),
+                note: "check this".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+
+    let MergeCardOutcome::Posted(card) = outcome else {
+        panic!("expected a posted merge card, got {outcome:?}");
+    };
+    let line = format!(
+        "<p>Review: needs changes (1 finding) · opus&lt;review&gt; · head {}</p>",
+        &head[..12]
+    );
+    assert!(card.body_html.starts_with(&line), "{}", card.body_html);
 }

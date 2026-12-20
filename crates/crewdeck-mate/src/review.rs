@@ -1,0 +1,401 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use crewdeck_acp::{AgentRuntime, ModelOption};
+use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
+use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
+use crewdeck_mcp::MateToolError;
+use crewdeck_types::{
+    AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
+    Task, builder_model_identity, latest_review_request, verified_review_at,
+};
+use serde_json::{Value, json};
+
+use crate::backend::{error_chain, map_crew_error};
+use crate::prompt::reviewer_brief;
+
+pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
+    crew: &'a CrewSupervisor<C>,
+    project: &'a Project,
+    sessions: &'a [AgentSession],
+    events: &'a [crewdeck_types::TaskEvent],
+    model_identities: &'a HashMap<AgentSessionId, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GateOutcome {
+    Pass,
+    Waiting(Value),
+}
+
+impl<'a, C> ReviewGate<'a, C>
+where
+    C: AgentRuntime + 'static,
+    C::Session: Clone + 'static,
+{
+    pub(crate) fn new(
+        crew: &'a CrewSupervisor<C>,
+        project: &'a Project,
+        sessions: &'a [AgentSession],
+        events: &'a [crewdeck_types::TaskEvent],
+        model_identities: &'a HashMap<AgentSessionId, String>,
+    ) -> Self {
+        Self {
+            crew,
+            project,
+            sessions,
+            events,
+            model_identities,
+        }
+    }
+
+    pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, MateToolError> {
+        if self.project.care == CareLevel::Quick {
+            return Ok(GateOutcome::Pass);
+        }
+        let git = Git::new(
+            self.project.repo_path.clone(),
+            self.crew.worktrees_dir().to_path_buf(),
+        );
+        let worktree = match git.open_worktree(task.id).await {
+            Ok(worktree) => worktree,
+            Err(crewdeck_git::Error::NotFound(_)) => return Ok(GateOutcome::Pass),
+            Err(error) => return Err(MateToolError::Refused(error_chain(&error))),
+        };
+        let inspection = git
+            .inspect(&worktree)
+            .await
+            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+        if !inspection.dirty_files.is_empty() {
+            let files = inspection
+                .dirty_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(MateToolError::Refused(format!(
+                "the task worktree has uncommitted changes: {files}; ask the crewmate to commit or remove them before settling"
+            )));
+        }
+        if inspection.ahead_of_base == 0 {
+            return Ok(GateOutcome::Pass);
+        }
+        let head = inspection.head;
+        if verified_review_at(self.events, self.sessions, self.model_identities, &head).is_some() {
+            return Ok(GateOutcome::Pass);
+        }
+        if let Some((session_id, request)) = latest_review_request(self.events)
+            && request.head == head
+            && let Some(session) = self
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+            && session.state == SessionState::Active
+        {
+            return Ok(GateOutcome::Waiting(json!({
+                "task": task,
+                "waitingFor": "review",
+                "review": request,
+                "reviewer": session,
+            })));
+        }
+        for session in self.sessions.iter().filter(|session| {
+            session.role == SessionRole::Reviewer
+                && matches!(session.state, SessionState::Active | SessionState::Dead)
+        }) {
+            if let Err(error) = self.crew.close(session.id).await {
+                tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
+            }
+        }
+        let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
+        let Some(builder_model) = builder_model else {
+            return Err(MateToolError::Refused(
+                "the review could not run because the builder model identity could not be verified"
+                    .to_owned(),
+            ));
+        };
+        let configured = self
+            .project
+            .reviewer_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty());
+        let advertised = if configured.is_some() {
+            Vec::new()
+        } else {
+            self.crew.models().await.map_err(|error| {
+                MateToolError::Refused(format!(
+                    "the review could not run because the crew agent's models could not be discovered: {}",
+                    error_chain(&error)
+                ))
+            })?
+        };
+        let automatic = configured.is_none();
+        let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
+            .map_err(MateToolError::Refused)?;
+        for reviewer_model in candidates {
+            let request = ReviewRequest {
+                head: head.clone(),
+                base: inspection.base_head.clone(),
+                builder_model: builder_model.clone(),
+                reviewer_model,
+            };
+            let reviewer_session_id = AgentSessionId::new();
+            let (material, diff_guard) = owned_review_material(
+                &git,
+                &worktree.path,
+                &inspection.base_head,
+                &head,
+                &reviewer_session_id.to_string(),
+            )
+            .await
+            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+            let session = match self
+                .crew
+                .spawn_reviewer(ReviewSpawn {
+                    session_id: reviewer_session_id,
+                    task_id: task.id,
+                    prompt: reviewer_brief(task, &request, &material),
+                    request: request.clone(),
+                    diff_guard,
+                })
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => {
+                    if automatic && matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
+                        continue;
+                    }
+                    return Err(map_crew_error(error));
+                }
+            };
+            let request = ReviewRequest {
+                reviewer_model: session.model.clone(),
+                ..request
+            };
+            return Ok(GateOutcome::Waiting(json!({
+                "task": task,
+                "waitingFor": "review",
+                "review": request,
+                "reviewer": session,
+                "started": true,
+            })));
+        }
+        Err(MateToolError::Refused(NO_DIFFERENT_MODEL_ERROR.to_owned()))
+    }
+}
+
+async fn owned_review_material(
+    git: &Git,
+    dir: &Path,
+    base: &str,
+    head: &str,
+    name: &str,
+) -> Result<(ReviewMaterial, ReviewDiffGuard), crewdeck_git::Error> {
+    let guard = git.review_diff_guard(name)?;
+    let material = git.review_material(dir, base, head, name).await?;
+    Ok((material, guard))
+}
+
+const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care";
+
+pub(crate) fn reviewer_model_candidates(
+    builder: &str,
+    configured: Option<&str>,
+    advertised: &[ModelOption],
+) -> Result<Vec<String>, String> {
+    if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
+        if configured == builder {
+            return Err(format!(
+                "review could not run: no different model available because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
+            ));
+        }
+        return Ok(vec![configured.to_owned()]);
+    }
+    let candidates = advertised
+        .iter()
+        .filter(|model| model.id != builder && !routing_entry(model))
+        .map(|model| model.id.clone())
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(NO_DIFFERENT_MODEL_ERROR.to_owned());
+    }
+    Ok(candidates)
+}
+
+fn routing_entry(model: &ModelOption) -> bool {
+    let description = model.description.as_deref().unwrap_or_default();
+    format!("{} {} {}", model.id, model.name, description)
+        .to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|part| matches!(part, "adaptive" | "auto" | "router"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::path::Path;
+    use std::task::Context;
+
+    use crewdeck_acp::ModelOption;
+
+    use super::{owned_review_material, reviewer_model_candidates};
+
+    fn model(id: &str, name: &str, description: Option<&str>) -> ModelOption {
+        ModelOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+        }
+    }
+
+    fn advertised(models: &[&str]) -> Vec<ModelOption> {
+        models.iter().map(|id| model(id, id, None)).collect()
+    }
+
+    #[test]
+    fn a_configured_reviewer_model_wins() {
+        assert_eq!(
+            reviewer_model_candidates(
+                "swe-2-1-medium",
+                Some(" opus "),
+                &advertised(&["swe-2-1-medium"])
+            ),
+            Ok(vec!["opus".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_configured_reviewer_model_equal_to_the_builder_is_refused() {
+        let error = reviewer_model_candidates("swe-2-1-medium", Some("swe-2-1-medium"), &[])
+            .expect_err("the builder model pin must be refused");
+        assert!(error.contains("pinned reviewer model"), "{error}");
+        assert!(error.contains("swe-2-1-medium"), "{error}");
+        assert!(error.contains("builder model"), "{error}");
+    }
+
+    #[test]
+    fn automatic_reviewer_candidates_exclude_the_builder_in_advertised_order() {
+        assert_eq!(
+            reviewer_model_candidates(
+                "swe-2-1-medium",
+                None,
+                &advertised(&["custom", "swe-2-1-medium", "opus"])
+            ),
+            Ok(vec!["custom".to_owned(), "opus".to_owned()])
+        );
+        assert_eq!(
+            reviewer_model_candidates(
+                "opus",
+                None,
+                &advertised(&["opus", "swe-1", "swe-2-1-medium"])
+            ),
+            Ok(vec!["swe-1".to_owned(), "swe-2-1-medium".to_owned()])
+        );
+    }
+
+    #[test]
+    fn adaptive_auto_and_router_entries_are_not_automatic_reviewers() {
+        let advertised = vec![
+            model("adaptive", "Adaptive", Some("Chooses a model")),
+            model("auto-select", "Auto", None),
+            model("traffic", "Traffic router", None),
+            model("opus", "Opus", None),
+        ];
+        assert_eq!(
+            reviewer_model_candidates("swe-2-1-medium", None, &advertised),
+            Ok(vec!["opus".to_owned()])
+        );
+    }
+
+    #[test]
+    fn automatic_selection_is_refused_when_no_advertised_model_differs() {
+        for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
+            let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
+                .expect_err("automatic same-model selection must be refused");
+            assert!(
+                error.contains("review could not run: no different model available"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn routing_entries_do_not_count_as_a_different_automatic_model() {
+        let advertised = vec![
+            model("adaptive", "Adaptive", None),
+            model("swe-2-1-medium", "swe-2-1-medium", None),
+        ];
+        let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
+            .expect_err("routing entries must not satisfy independent review");
+        assert!(
+            error.contains("review could not run: no different model available"),
+            "{error}"
+        );
+    }
+
+    fn run_git(repo: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn git_output(repo: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("git output utf8")
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn cancelling_review_material_collection_removes_the_diff_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo dir");
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "crewdeck test"]);
+        run_git(&repo, &["config", "user.email", "crewdeck@example.test"]);
+        std::fs::write(repo.join("change.txt"), "before\n").expect("write base");
+        run_git(&repo, &["add", "change.txt"]);
+        run_git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git_output(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("change.txt"), "after\n").expect("write change");
+        run_git(&repo, &["add", "change.txt"]);
+        run_git(&repo, &["commit", "-q", "-m", "change"]);
+        let head = git_output(&repo, &["rev-parse", "HEAD"]);
+        let git = crewdeck_git::Git::new(&repo, temp.path().join("worktrees"));
+        let diff_path = git.review_diff_path("cancelled-review").expect("diff path");
+        let mut collection = Box::pin(owned_review_material(
+            &git,
+            &repo,
+            &base,
+            &head,
+            "cancelled-review",
+        ));
+        let waker = std::task::Waker::noop();
+        let mut context = Context::from_waker(waker);
+
+        assert!(collection.as_mut().poll(&mut context).is_pending());
+        assert!(diff_path.is_file());
+        drop(collection);
+
+        assert!(!diff_path.exists());
+    }
+}

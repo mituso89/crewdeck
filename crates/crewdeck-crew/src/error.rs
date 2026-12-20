@@ -17,6 +17,8 @@ pub enum Error {
         source: crewdeck_acp::Error,
     },
     #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
     Store(#[from] crewdeck_store::Error),
     #[error(transparent)]
     Inbox(#[from] crewdeck_inbox::Error),
@@ -54,6 +56,27 @@ pub enum Error {
         stored: String,
         found: String,
     },
+    #[error("review session {0} cannot be resumed")]
+    ReviewerNotResumable(AgentSessionId),
+    #[error("session {session_id}: the agent did not report its resolved model")]
+    AgentModelUnknown { session_id: AgentSessionId },
+    #[error("review session {session_id} did not start in time")]
+    ReviewStartupTimeout { session_id: AgentSessionId },
+    #[error("review session {session_id} close did not finish in time")]
+    ReviewerCloseTimeout { session_id: AgentSessionId },
+    #[error("review session {session_id} could not be asked to close")]
+    ReviewerCloseNotSent { session_id: AgentSessionId },
+    #[error(
+        "review could not run: no different model available because the reviewer model is the builder model {model}"
+    )]
+    ReviewerModelIsBuilder { model: String },
+    #[error("model check failed")]
+    ModelCheck {
+        #[source]
+        source: crewdeck_acp::Error,
+    },
+    #[error("model check timed out")]
+    ModelCheckTimeout,
     #[error("a blocking task failed to join")]
     Join(#[from] tokio::task::JoinError),
 }

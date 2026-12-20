@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_app::{
@@ -9,8 +9,8 @@ use crewdeck_app::{
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
     AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
-    InboxMessage, InboxMessageBody, InboxRecipient, ProjectId, SessionState, SubmitText, Task,
-    TaskEventKind, TaskState,
+    InboxMessage, InboxMessageBody, InboxRecipient, ProjectId, SessionRole, SessionState,
+    SubmitText, Task, TaskEventKind, TaskState,
 };
 use tempfile::TempDir;
 
@@ -319,20 +319,21 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
 }
 
 fn fake_agent_path() -> std::path::PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let exe_dir = exe.parent().unwrap();
-    let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
-        exe_dir.parent().unwrap()
-    } else if exe_dir.file_name().is_some_and(|name| name == "out") {
-        exe_dir.ancestors().nth(4).unwrap()
-    } else {
-        exe_dir.parent().and_then(std::path::Path::parent).unwrap()
-    };
-    let binary = profile_dir.join(format!(
-        "crewdeck-fake-acp-agent{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    if !binary.exists() {
+    static PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let exe_dir = exe.parent().unwrap();
+        let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
+            exe_dir.parent().unwrap()
+        } else if exe_dir.file_name().is_some_and(|name| name == "out") {
+            exe_dir.ancestors().nth(4).unwrap()
+        } else {
+            exe_dir.parent().and_then(std::path::Path::parent).unwrap()
+        };
+        let binary = profile_dir.join(format!(
+            "crewdeck-fake-acp-agent{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(std::path::Path::parent)
@@ -363,8 +364,9 @@ fn fake_agent_path() -> std::path::PathBuf {
         .status()
         .unwrap();
         assert!(status.success(), "fake agent build failed");
-    }
-    binary
+        binary
+    })
+    .clone()
 }
 
 fn fake_devin(dir: &std::path::Path) -> (AcpRuntime, std::path::PathBuf) {
@@ -399,6 +401,13 @@ fn scripted_agent(
                 "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
             },
             "sessionNew": {"sessionId":session_id},
+            "configOptions": [{
+                "id":"model",
+                "name":"Model",
+                "type":"select",
+                "currentValue":"swe-2-1-medium",
+                "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
+            }],
             "sessionLoad": {"requirePrompt": true},
             "turns": turns
         })
@@ -605,6 +614,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
                 mode: None,
                 acp_session_id: "permission-session".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )

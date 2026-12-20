@@ -18,7 +18,7 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, createdAtMs: 1 };
 
 const statuses: AgentStatusView[] = [
   { agent: "devin", status: "signedIn", detail: null, models: [], signInCommand: null },

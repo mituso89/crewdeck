@@ -11,7 +11,8 @@ use std::sync::Arc;
 use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    Card, CardId, CardShape, DecisionOption, Project, Task, TaskEvent, TaskEventKind, TaskId,
+    Card, CardId, CardShape, CareLevel, DecisionOption, Project, Task, TaskEvent, TaskEventKind,
+    TaskId,
 };
 
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
@@ -182,24 +183,25 @@ impl Forge {
     }
 
     pub async fn pr_status(&self, task_id: TaskId) -> Result<PullRequest> {
-        let (_, status) = self.repo_and_status(task_id).await?;
+        let (_, _, status) = self.repo_and_status(task_id).await?;
         Ok(status)
     }
 
     pub async fn merge_card(&self, task_id: TaskId) -> Result<MergeCardOutcome> {
-        let (repo, status) = self.repo_and_status(task_id).await?;
+        let (repo, project, status) = self.repo_and_status(task_id).await?;
         if !status.is_merge_ready() {
             return Ok(MergeCardOutcome::NotReady(status));
         }
-        self.ensure_merge_card(&repo, task_id, &status).await
+        self.ensure_merge_card(&repo, task_id, &project, &status)
+            .await
     }
 
-    async fn repo_and_status(&self, task_id: TaskId) -> Result<(PathBuf, PullRequest)> {
+    async fn repo_and_status(&self, task_id: TaskId) -> Result<(PathBuf, Project, PullRequest)> {
         let (_, project) = self.task_and_project(task_id).await?;
         let record = self.latest_pull_request(task_id).await?;
-        let repo = PathBuf::from(project.repo_path);
+        let repo = PathBuf::from(project.repo_path.clone());
         let status = self.gh.view(&repo, &record.url).await?;
-        Ok((repo, status))
+        Ok((repo, project, status))
     }
 
     pub async fn merge_answered(&self, card_id: CardId) -> Result<MergeOutcome> {
@@ -231,7 +233,7 @@ impl Forge {
                         return Ok(MergeOutcome::Accepted { status });
                     }
                     return self
-                        .head_moved(repo, card.task_id, card_id, record, status)
+                        .head_moved(repo, card.task_id, card_id, record, &project, status)
                         .await;
                 }
                 if snapshot.state == PullRequestState::Merged {
@@ -256,7 +258,9 @@ impl Forge {
                     )
                     .await?;
                 let status = self.gh.view(repo, &record.url).await?;
-                let fresh_card = self.fresh_merge_card(repo, card.task_id, &status).await?;
+                let fresh_card = self
+                    .fresh_merge_card(repo, card.task_id, &project, &status)
+                    .await?;
                 return Ok(MergeOutcome::Dropped { fresh_card });
             }
             None => {}
@@ -264,7 +268,7 @@ impl Forge {
         let status = self.gh.view(repo, &record.url).await?;
         if status.head != record.head {
             return self
-                .head_moved(repo, card.task_id, card_id, record, status)
+                .head_moved(repo, card.task_id, card_id, record, &project, status)
                 .await;
         }
         if status.state == PullRequestState::Merged {
@@ -274,6 +278,26 @@ impl Forge {
                 url: record.url,
                 head: record.head,
             });
+        }
+        if project.care == CareLevel::Default
+            && self
+                .review_html_at(card.task_id, &record.head)
+                .await?
+                .is_none()
+        {
+            let reason = format!(
+                "head {} has no matching review; a new review is needed before it can be merged",
+                short_head(&record.head)
+            );
+            self.record_merge_refusal(
+                card.task_id,
+                card_id,
+                &record,
+                Some(status.head.clone()),
+                reason.clone(),
+            )
+            .await?;
+            return Ok(MergeOutcome::NotReady { reason });
         }
         if !status.is_merge_ready() {
             let reason = status
@@ -294,7 +318,7 @@ impl Forge {
                 && after.head != record.head
             {
                 return self
-                    .head_moved(repo, card.task_id, card_id, record, after)
+                    .head_moved(repo, card.task_id, card_id, record, &project, after)
                     .await;
             }
             return Err(error);
@@ -327,18 +351,28 @@ impl Forge {
         task_id: TaskId,
         card_id: CardId,
         record: MergeCardRecord,
+        project: &Project,
         status: PullRequest,
     ) -> Result<MergeOutcome> {
         let expected_head = record.head.clone();
         let actual_head = status.head.clone();
-        let reason = format!(
+        let mut reason = format!(
             "pull request head moved from {} to {}",
             short_head(&expected_head),
             short_head(&actual_head)
         );
+        if project.care == CareLevel::Default
+            && self.review_html_at(task_id, &actual_head).await?.is_none()
+        {
+            reason.push_str(
+                "; the new head has no matching review, so a new review is needed before it can be merged",
+            );
+        }
         self.record_merge_refusal(task_id, card_id, &record, Some(actual_head.clone()), reason)
             .await?;
-        let fresh_card = self.fresh_merge_card(repo, task_id, &status).await?;
+        let fresh_card = self
+            .fresh_merge_card(repo, task_id, project, &status)
+            .await?;
         Ok(MergeOutcome::HeadMoved {
             expected_head,
             actual_head,
@@ -422,17 +456,23 @@ impl Forge {
         &self,
         repo: &Path,
         task_id: TaskId,
+        project: &Project,
         status: &PullRequest,
     ) -> Result<Option<Card>> {
         if !status.is_merge_ready() {
             return Ok(None);
         }
-        Ok(match self.ensure_merge_card(repo, task_id, status).await? {
-            MergeCardOutcome::Posted(card) | MergeCardOutcome::Existing(card) => Some(card),
-            MergeCardOutcome::Approved(_)
-            | MergeCardOutcome::Declined(_)
-            | MergeCardOutcome::NotReady(_) => None,
-        })
+        Ok(
+            match self
+                .ensure_merge_card(repo, task_id, project, status)
+                .await?
+            {
+                MergeCardOutcome::Posted(card) | MergeCardOutcome::Existing(card) => Some(card),
+                MergeCardOutcome::Approved(_)
+                | MergeCardOutcome::Declined(_)
+                | MergeCardOutcome::NotReady(_) => None,
+            },
+        )
     }
 
     async fn record_merge_refusal(
@@ -461,6 +501,7 @@ impl Forge {
         &self,
         repo: &Path,
         task_id: TaskId,
+        project: &Project,
         status: &PullRequest,
     ) -> Result<MergeCardOutcome> {
         let open_cards = self.open_merge_cards(task_id, &status.url).await?;
@@ -469,6 +510,19 @@ impl Forge {
                 .writer()
                 .expire_decision(stale.card.id, "the pull request head moved".to_owned())
                 .await?;
+        }
+        let review_html = self.review_html_at(task_id, &status.head).await?;
+        if project.care == CareLevel::Default && review_html.is_none() {
+            for open in open_cards.iter().filter(|open| open.head == status.head) {
+                self.store
+                    .writer()
+                    .expire_decision(
+                        open.card.id,
+                        "the pull request head has no matching review".to_owned(),
+                    )
+                    .await?;
+            }
+            return Ok(MergeCardOutcome::NotReady(status.clone()));
         }
         if let Some(card) = open_cards
             .iter()
@@ -526,13 +580,27 @@ impl Forge {
             .emit_pull_request_merge_card(
                 task_id,
                 format!("Merge \"{}\"?", status.title),
-                merge_card_body(status),
+                merge_card_body(status, review_html.as_deref()),
                 shape,
                 status.url.clone(),
                 status.head.clone(),
             )
             .await?;
         Ok(MergeCardOutcome::Posted(card))
+    }
+
+    async fn review_html_at(&self, task_id: TaskId, head: &str) -> Result<Option<String>> {
+        let head = head.to_owned();
+        self.read_store(move |reader| {
+            let events = reader.events(task_id)?;
+            let sessions = reader.sessions(task_id)?;
+            let model_identities = reader.session_model_identities(task_id)?;
+            Ok(
+                crewdeck_types::verified_review_at(&events, &sessions, &model_identities, &head)
+                    .map(|(_, review)| review.summary_html()),
+            )
+        })
+        .await
     }
 
     async fn latest_merge_card_at(
@@ -825,7 +893,7 @@ fn decision_answer(card: &Card) -> Option<&str> {
     answer.as_deref()
 }
 
-fn merge_card_body(pr: &PullRequest) -> String {
+fn merge_card_body(pr: &PullRequest, review_html: Option<&str>) -> String {
     let passed = pr
         .checks
         .iter()
@@ -858,8 +926,10 @@ fn merge_card_body(pr: &PullRequest) -> String {
             .collect::<Vec<_>>()
             .join("")
     };
+    let review = review_html.unwrap_or_default();
     format!(
-        "<p><a href=\"{}\">PR #{}</a> · head <code>{}</code> · {}</p><ul>{}</ul>",
+        "{}<p><a href=\"{}\">PR #{}</a> · head <code>{}</code> · {}</p><ul>{}</ul>",
+        review,
         escape_html(&pr.url),
         pr.number,
         escape_html(&short_head(&pr.head)),

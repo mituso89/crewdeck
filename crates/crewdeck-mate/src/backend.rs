@@ -9,13 +9,15 @@ use crewdeck_git::Git;
 use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
 use crewdeck_store::{FirstMateAction, Reader, Store};
 use crewdeck_types::{
-    AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId, TaskState,
+    AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
+    TaskState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::finish::{LocalFinish, LocalMergeAnswer, PrepareLocalMerge, dirty_file_list};
 use crate::prompt::crewmate_brief;
+use crate::review::{GateOutcome, ReviewGate};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CurrentTurn {
@@ -47,6 +49,7 @@ pub(crate) enum ActionKind {
     PostedCard { title: String },
     SettledTask { state: TaskState },
     WaitingOnLocalMerge,
+    WaitedForReview { started: bool },
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -132,48 +135,61 @@ where
                     title: title.clone(),
                 },
             )),
+            MateCall::SettleTask { .. }
+            | MateCall::CreateTask { .. }
+            | MateCall::ReadState { .. } => None,
+        };
+        let settle = match &call {
             MateCall::SettleTask {
                 task_id, outcome, ..
-            } => Some((
-                *task_id,
-                ActionKind::SettledTask {
-                    state: TaskState::from(*outcome),
-                },
-            )),
-            MateCall::CreateTask { .. } | MateCall::ReadState { .. } => None,
+            } => Some((*task_id, TaskState::from(*outcome))),
+            _ => None,
         };
         let result = self.run(call).await;
-        if let Ok(value) = &result
-            && let Some((task_id, kind)) = action
-        {
-            let kind = match kind {
-                ActionKind::SettledTask { .. } if value.get("waitingFor").is_some() => {
+        if let Ok(value) = &result {
+            if let Some((task_id, kind)) = action {
+                let kind = match kind {
+                    ActionKind::SpawnedCrewmate
+                        if value.get("alreadyRunning").and_then(Value::as_bool) == Some(true) =>
+                    {
+                        None
+                    }
+                    ActionKind::SteeredCrewmate { .. }
+                        if value.get("alreadyQueued").and_then(Value::as_bool) == Some(true) =>
+                    {
+                        None
+                    }
+                    kind => Some(kind),
+                };
+                if let Some(kind) = kind {
+                    self.record(TurnAction {
+                        task_id,
+                        kind,
+                        confirmed: true,
+                    });
+                }
+            }
+            if let Some((task_id, state)) = settle {
+                let kind = if value.get("waitingFor").and_then(Value::as_str) == Some("review") {
+                    Some(ActionKind::WaitedForReview {
+                        started: value.get("started").and_then(Value::as_bool) == Some(true),
+                    })
+                } else if value.get("waitingFor").is_some() {
                     Some(ActionKind::WaitingOnLocalMerge)
-                }
-                ActionKind::SettledTask { .. }
-                    if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
-                        || value.get("alreadySettled").and_then(Value::as_bool) == Some(true) =>
+                } else if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
+                    || value.get("alreadySettled").and_then(Value::as_bool) == Some(true)
                 {
                     None
+                } else {
+                    Some(ActionKind::SettledTask { state })
+                };
+                if let Some(kind) = kind {
+                    self.record(TurnAction {
+                        task_id,
+                        kind,
+                        confirmed: true,
+                    });
                 }
-                ActionKind::SpawnedCrewmate
-                    if value.get("alreadyRunning").and_then(Value::as_bool) == Some(true) =>
-                {
-                    None
-                }
-                ActionKind::SteeredCrewmate { .. }
-                    if value.get("alreadyQueued").and_then(Value::as_bool) == Some(true) =>
-                {
-                    None
-                }
-                kind => Some(kind),
-            };
-            if let Some(kind) = kind {
-                self.record(TurnAction {
-                    task_id,
-                    kind,
-                    confirmed: true,
-                });
             }
         }
         result
@@ -363,7 +379,32 @@ where
     }
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
-        let session = self.required_open_session(task_id).await?;
+        let sessions = read_store(&self.store, move |reader| reader.sessions(task_id)).await?;
+        if let Some(reviewer) = sessions.iter().find(|session| {
+            session.role == crewdeck_types::SessionRole::Reviewer
+                && session.state == SessionState::Active
+        }) {
+            let stopped = self
+                .crew
+                .stop_unfinished_review(
+                    reviewer.id,
+                    "the first mate interrupted the review; it was stopped without a verdict"
+                        .to_owned(),
+                    None,
+                )
+                .await
+                .map_err(map_crew_error)?;
+            if stopped {
+                return Ok(json!({
+                    "interrupted": true,
+                    "reviewStopped": true,
+                    "review": "stopped without a verdict; call settle_task with outcome done again for a fresh review"
+                }));
+            }
+        }
+        let session = open_session(&sessions).cloned().ok_or_else(|| {
+            MateToolError::Refused(format!("task {task_id} has no crewmate session"))
+        })?;
         self.journal_standalone_with_confirmation(task_id, &ActionKind::InterruptedCrewmate, false)
             .await?;
         self.crew
@@ -458,11 +499,32 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, MateToolError> {
-        let (task, sessions) = read_store(&self.store, move |reader| {
-            Ok((require_task(reader, task_id)?, reader.sessions(task_id)?))
-        })
-        .await?;
+        let (task, project, sessions, model_identities, events) =
+            read_store(&self.store, move |reader| {
+                let task = require_task(reader, task_id)?;
+                let project = reader.project(task.project_id)?.ok_or_else(|| {
+                    crewdeck_store::Error::NotFound {
+                        kind: "project",
+                        id: task.project_id.to_string(),
+                    }
+                })?;
+                let sessions = reader.sessions(task_id)?;
+                let model_identities = reader.session_model_identities(task_id)?;
+                let events = reader.events(task_id)?;
+                Ok((task, project, sessions, model_identities, events))
+            })
+            .await?;
         let to = TaskState::from(outcome);
+        let verify_reviewed_head = outcome == SettleOutcome::Done
+            && project.care == CareLevel::Default
+            && !is_finished(task.state);
+        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
+        if verify_reviewed_head {
+            match gate.before_done(&task).await? {
+                GateOutcome::Pass => {}
+                GateOutcome::Waiting(value) => return Ok(value),
+            }
+        }
         if is_finished(task.state) && task.state != to {
             return Err(MateToolError::Refused(format!(
                 "task {task_id} is already {}; it cannot settle as {to}",
@@ -517,11 +579,21 @@ where
                 }
             }
         }
-        let open = open_session(&sessions).map(|session| session.id);
+        let open = sessions
+            .iter()
+            .filter(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+            .map(|session| session.id)
+            .collect::<Vec<_>>();
         let mut session_closed = false;
-        if let Some(session_id) = open {
+        for session_id in open {
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
+        }
+        if verify_reviewed_head {
+            match gate.before_done(&task).await? {
+                GateOutcome::Pass => {}
+                GateOutcome::Waiting(value) => return Ok(value),
+            }
         }
         let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
             Some(
@@ -612,9 +684,10 @@ where
 }
 
 pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
-    sessions
-        .iter()
-        .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+    sessions.iter().find(|session| {
+        session.role == crewdeck_types::SessionRole::Builder
+            && matches!(session.state, SessionState::Active | SessionState::Dead)
+    })
 }
 
 fn is_finished(state: TaskState) -> bool {
@@ -684,15 +757,24 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::ShuttingDown
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
-        | crewdeck_crew::Error::WorktreeMismatch { .. } => {
+        | crewdeck_crew::Error::WorktreeMismatch { .. }
+        | crewdeck_crew::Error::ReviewerNotResumable(_)
+        | crewdeck_crew::Error::AgentModelUnknown { .. }
+        | crewdeck_crew::Error::ReviewStartupTimeout { .. }
+        | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
+        | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
+        | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             MateToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
         crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
             MateToolError::Refused(error_chain(&error))
         }
-        crewdeck_crew::Error::Inbox(_)
+        crewdeck_crew::Error::Io(_)
+        | crewdeck_crew::Error::Inbox(_)
         | crewdeck_crew::Error::Mcp(_)
+        | crewdeck_crew::Error::ModelCheck { .. }
+        | crewdeck_crew::Error::ModelCheckTimeout
         | crewdeck_crew::Error::Join(_) => MateToolError::Internal(error_chain(&error)),
     }
 }

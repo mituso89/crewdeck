@@ -91,6 +91,7 @@ pub struct StartRequest {
     pub credentials: Credentials,
     pub mcp_servers: Vec<McpServerSpec>,
     pub built_in_tools: BuiltInTools,
+    pub ask_before_reads: bool,
 }
 
 #[derive(Clone)]

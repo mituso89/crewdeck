@@ -5,6 +5,7 @@ mod ids;
 mod inbox;
 mod ipc;
 mod project;
+mod review;
 mod session;
 mod settings;
 mod task;
@@ -17,8 +18,12 @@ pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Time
 pub use ipc::{
     AnswerCard, CommandError, Exchange, Snapshot, StartupView, StoreChanged, SubmitText,
 };
-pub use project::Project;
-pub use session::{AgentKind, AgentSession, SessionState};
+pub use project::{CareLevel, Project};
+pub use review::{
+    Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, latest_review,
+    latest_review_request, verified_review_at,
+};
+pub use session::{AgentKind, AgentSession, SessionRole, SessionState};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, KeyState,
     RemoveProject, SetAgentModel, SettingsView,

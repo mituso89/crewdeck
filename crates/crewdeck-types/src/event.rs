@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSessionId, CardId, SessionState, TaskId, TaskState};
+use crate::{AgentSessionId, CardId, Review, ReviewRequest, SessionState, TaskId, TaskState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +134,14 @@ pub enum TaskEventKind {
         session_id: AgentSessionId,
         state: TaskState,
         reason: String,
+    },
+    ReviewRequested {
+        session_id: AgentSessionId,
+        request: ReviewRequest,
+    },
+    Reviewed {
+        session_id: AgentSessionId,
+        review: Review,
     },
 }
 

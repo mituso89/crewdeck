@@ -198,6 +198,21 @@ pub async fn start_first_mate(
             state_dir: dir.join("crew-state"),
         },
     );
+    if let Err(error) = crew.reconcile_reviewers_at_startup().await {
+        let reason = cannot_start(&error);
+        drop(crew);
+        if let Ok(mcp) = Arc::try_unwrap(mcp) {
+            let _ = mcp.shutdown().await;
+        }
+        return MateSeat {
+            mate: FirstMate::unavailable(store, reason.clone()),
+            crew: None,
+            mcp: None,
+            dir: Some(dir.to_path_buf()),
+            down_reason: Some(reason),
+            recovered: Vec::new(),
+        };
+    }
     let recovered = match crew.recover_after_restart().await {
         Ok(recovered) => recovered,
         Err(error) => {
@@ -279,6 +294,32 @@ pub async fn ensure_project(
             .ok_or_else(|| command_error(&error)),
         Err(error) => Err(command_error(&error)),
     }
+}
+
+pub async fn set_project_care(
+    store: &Arc<Store>,
+    path: &Path,
+    care: crewdeck_types::CareLevel,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_care(project.id, care)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_project_reviewer_model(
+    store: &Arc<Store>,
+    path: &Path,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_reviewer_model(project.id, model, CREW_MODEL)
+        .await
+        .map_err(|error| command_error(&error))
 }
 
 async fn registered_project(

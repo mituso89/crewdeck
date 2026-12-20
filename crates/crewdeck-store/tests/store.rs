@@ -11,8 +11,8 @@ use crewdeck_store::{
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, ProjectId, SessionState, Task, TaskEventKind, TaskId,
-    TaskState,
+    InboxMessageBody, InboxRecipient, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -504,6 +504,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -520,6 +521,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 mode: None,
                 acp_session_id: "acp-2".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -559,6 +561,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 mode: None,
                 acp_session_id: "acp-3".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -588,6 +591,7 @@ async fn expired_decisions_leave_the_open_list_and_cannot_be_answered() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -1082,6 +1086,7 @@ async fn agent_sessions_round_trip_for_every_agent() {
                         mode: mode.map(str::to_owned),
                         acp_session_id: format!("{agent}-acp-1"),
                         worktree_path: None,
+                        role: SessionRole::Builder,
                     },
                     "opening prompt".to_owned(),
                 )
@@ -1123,6 +1128,7 @@ async fn agent_sessions_round_trip_for_every_agent() {
                 mode: None,
                 acp_session_id: "devin-acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -1193,6 +1199,7 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -1396,6 +1403,7 @@ async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() 
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -1434,6 +1442,7 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -1710,6 +1719,7 @@ async fn recorded_session(fixture: &Fixture, task: &Task) -> crewdeck_types::Age
                 mode: Some("ask".to_owned()),
                 acp_session_id: format!("acp-{}", AgentSessionId::new()),
                 worktree_path: Some("/worktrees/task".to_owned()),
+                role: SessionRole::Builder,
             },
             "opening prompt".to_owned(),
         )
@@ -3445,6 +3455,7 @@ async fn recording_a_session_for_a_finished_task_is_refused() {
                     mode: None,
                     acp_session_id: format!("acp-{state}"),
                     worktree_path: None,
+                    role: SessionRole::Builder,
                 },
                 "opening prompt".to_owned(),
             )
@@ -3662,6 +3673,31 @@ async fn card_purpose_follows_the_insert_path() {
     }
 }
 
+fn test_session(task_id: TaskId, role: SessionRole, acp: &str) -> NewAgentSession {
+    NewAgentSession {
+        id: AgentSessionId::new(),
+        task_id,
+        agent: AgentKind::Devin,
+        model: match role {
+            SessionRole::Builder => "swe-2-1-medium".to_owned(),
+            SessionRole::Reviewer => "opus".to_owned(),
+        },
+        mode: None,
+        acp_session_id: acp.to_owned(),
+        worktree_path: None,
+        role,
+    }
+}
+
+fn test_request(head: &str) -> ReviewRequest {
+    ReviewRequest {
+        head: head.to_owned(),
+        base: "base".to_owned(),
+        builder_model: "swe-2-1-medium".to_owned(),
+        reviewer_model: "opus".to_owned(),
+    }
+}
+
 #[tokio::test]
 async fn migration_from_version_11_backfills_card_purposes() {
     let dir = tempfile::tempdir().unwrap();
@@ -3737,6 +3773,7 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "do the work".to_owned(),
         )
@@ -3779,6 +3816,7 @@ async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
+                role: SessionRole::Builder,
             },
             "do the work".to_owned(),
         )
@@ -4243,4 +4281,534 @@ async fn a_damaged_database_is_reported_at_open_and_left_untouched() {
     );
     assert!(message.contains("damaged"), "{message}");
     assert_eq!(std::fs::read(&path).unwrap(), before, "file was modified");
+}
+
+#[tokio::test]
+async fn project_care_and_reviewer_model_settings_round_trip() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.reviewer_model, None);
+
+    let project = writer
+        .set_project_care(project.id, crewdeck_types::CareLevel::Quick)
+        .await
+        .unwrap();
+    assert_eq!(project.care, crewdeck_types::CareLevel::Quick);
+    let project = writer
+        .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()), "swe-2")
+        .await
+        .unwrap();
+    assert_eq!(project.reviewer_model.as_deref(), Some("opus"));
+    let project = writer
+        .set_project_reviewer_model(project.id, Some("   ".to_owned()), "swe-2")
+        .await
+        .unwrap();
+    assert_eq!(project.reviewer_model, None);
+    let error = writer
+        .set_project_reviewer_model(project.id, Some(" swe-2 ".to_owned()), "swe-2")
+        .await
+        .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("reviewer model"), "{message}");
+    assert!(message.contains("crew model swe-2"), "{message}");
+    assert!(message.contains("different model"), "{message}");
+    let reader = fixture.store.reader().unwrap();
+    let stored = reader.project(project.id).unwrap().unwrap();
+    assert_eq!(stored.care, crewdeck_types::CareLevel::Quick);
+    assert_eq!(stored.reviewer_model, None);
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn builder_and_reviewer_open_sessions_are_scoped_by_role() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let builder = writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("0123456789abcdef"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reviewer.role, SessionRole::Reviewer);
+
+    let conflict = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer-two"),
+            test_request("0123456789abcdef"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(conflict, Error::OpenSessionExists { session_id, .. } if session_id == reviewer.id),
+        "{conflict}"
+    );
+    let builder_conflict = writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder-two"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(builder_conflict, Error::OpenSessionExists { session_id, .. } if session_id == builder.id),
+        "{builder_conflict}"
+    );
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    let requested = events.iter().find_map(|event| match &event.kind {
+        TaskEventKind::ReviewRequested {
+            session_id,
+            request,
+        } => Some((*session_id, request)),
+        _ => None,
+    });
+    assert_eq!(requested.map(|(id, _)| id), Some(reviewer.id));
+    let identities = fixture
+        .store
+        .reader()
+        .unwrap()
+        .session_model_identities(task.id)
+        .unwrap();
+    assert_eq!(
+        identities.get(&builder.id).map(String::as_str),
+        Some("swe-2-1-medium")
+    );
+    assert_eq!(
+        identities.get(&reviewer.id).map(String::as_str),
+        Some("opus")
+    );
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .task(task.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        TaskState::Running
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn a_dead_reviewer_does_not_block_a_replacement() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let first = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("first-head"),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_session_state(first.id, SessionState::Dead, None)
+        .await
+        .unwrap();
+
+    let replacement = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer-two"),
+            test_request("second-head"),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(replacement.role, SessionRole::Reviewer);
+    assert_eq!(replacement.state, SessionState::Active);
+    let third = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer-three"),
+            test_request("third-head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(third, Error::OpenSessionExists { session_id, .. } if session_id == replacement.id),
+        "{third}"
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn a_review_request_for_the_builder_model_is_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let mut request = test_request("head");
+    request.reviewer_model = request.builder_model.clone();
+
+    let error = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            request,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
+        "{error}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.sessions(task.id).unwrap().is_empty());
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .all(|event| { !matches!(event.kind, TaskEventKind::ReviewRequested { .. }) })
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn a_review_session_whose_model_does_not_match_the_request_is_refused() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
+    reviewer.model = "gemini".to_owned();
+
+    let error = writer
+        .record_review_session(reviewer, test_request("head"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run because the reviewer model identity does not match the review session"),
+        "{error}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.sessions(task.id).unwrap().len(), 1);
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_report() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("0123456789abcdef0123456789abcdef01234567"),
+        )
+        .await
+        .unwrap();
+    let before = fixture.store.reader().unwrap().last_seq().unwrap();
+    let findings = vec![ReviewFinding {
+        file: "src/lib.rs".to_owned(),
+        line: Some(7),
+        note: "this unwraps input".to_owned(),
+    }];
+
+    let review = writer
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::NeedsChanges,
+            "one problem needs fixing".to_owned(),
+            findings.clone(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(review.head, "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(review.reviewer_model, "opus");
+    assert_eq!(review.findings, findings);
+    let reader = fixture.store.reader().unwrap();
+    let events = reader.events(task.id).unwrap();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::Reviewed { session_id, review: stored }
+            if *session_id == reviewer.id && stored.summary == "one problem needs fixing"
+    )));
+    let inbox = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert!(inbox.iter().any(|message| matches!(
+        &message.body,
+        InboxMessageBody::ReviewReported { session_id, review: stored }
+            if *session_id == reviewer.id && stored.verdict == ReviewVerdict::NeedsChanges
+    )));
+    assert!(reader.last_seq().unwrap() > before);
+
+    let second = writer
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::LooksGood,
+            "fine".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(second, Error::Invalid(ref message) if message == "this review crewmate already reported its review"),
+        "{second}"
+    );
+    assert!(
+        writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                Some("timeout report must not replace the verdict".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .session(reviewer.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Dead
+    );
+    assert!(
+        !fixture
+            .store
+            .reader()
+            .unwrap()
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap()
+            .iter()
+            .any(|message| matches!(
+                &message.body,
+                InboxMessageBody::CrewReport { session_id, .. } if *session_id == reviewer.id
+            ))
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn record_review_requires_an_active_reviewer_and_an_unfinished_task() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let builder = writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let err = writer
+        .record_review(
+            builder.id,
+            ReviewVerdict::LooksGood,
+            "fine".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("head"),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_session_state(reviewer.id, SessionState::Closed, None)
+        .await
+        .unwrap();
+    let err = writer
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::LooksGood,
+            "fine".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+
+    let done = fixture.task_in(TaskState::Done).await;
+    let reviewer = test_session(done.id, SessionRole::Reviewer, "done-reviewer");
+    let err = writer
+        .record_review_session(reviewer, test_request("head"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::InvalidTransition { .. } | Error::Invalid(_)),
+        "{err}"
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn close_unfinished_review_marks_a_reviewer_dead_after_a_completed_turn() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    writer
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            test_request("head"),
+        )
+        .await
+        .unwrap();
+    let turn = writer
+        .steer_session(reviewer.id, "finish the review")
+        .await
+        .unwrap();
+    writer.acknowledge_inbox_message(turn.id).await.unwrap();
+
+    assert!(
+        writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                Some("the review did not finish".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(
+        reader.session(reviewer.id).unwrap().unwrap().state,
+        SessionState::Dead
+    );
+    assert!(reader.events(task.id).unwrap().iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::SessionStateChanged {
+            session_id,
+            to: SessionState::Dead,
+            reason: Some(reason),
+            ..
+        } if *session_id == reviewer.id && reason == "the review hit its time limit"
+    )));
+    assert!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unwrap()
+            .iter()
+            .any(|message| matches!(
+                &message.body,
+                InboxMessageBody::CrewReport { session_id, report }
+                    if *session_id == reviewer.id && report == "the review did not finish"
+            ))
+    );
+    assert!(
+        !writer
+            .close_unfinished_review(
+                reviewer.id,
+                "the review hit its time limit".to_owned(),
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn migration_from_version_ten_keeps_project_and_session_review_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("../migrations/0001_initial.sql"),
+            include_str!("../migrations/0002_inbox.sql"),
+            include_str!("../migrations/0003_ui.sql"),
+            include_str!("../migrations/0004_crew_sessions.sql"),
+            include_str!("../migrations/0005_decision_expiry.sql"),
+            include_str!("../migrations/0006_settings.sql"),
+            include_str!("../migrations/0007_first_mate.sql"),
+            include_str!("../migrations/0008_first_mate_cards.sql"),
+            include_str!("../migrations/0009_first_mate_reply.sql"),
+            include_str!("../migrations/0010_waiting_decisions.sql"),
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 1000);
+             INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms, number) VALUES
+                ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'work', '', 'running', 1000, 1000, 1);
+             INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, created_at_ms, worktree_path, state) VALUES
+                ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000002', 'devin', 'swe', NULL, 'acp', 1000, NULL, 'active');",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    let project_id: ProjectId = "01960000-0000-7000-8000-000000000001".parse().unwrap();
+    let task_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
+    let project = reader.project(project_id).unwrap().unwrap();
+    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.reviewer_model, None);
+    let session = &reader.sessions(task_id).unwrap()[0];
+    assert_eq!(session.role, SessionRole::Builder);
+    assert!(reader.session_model_identities(task_id).unwrap().is_empty());
+    drop(reader);
+    let error = store
+        .writer()
+        .record_review_session(
+            test_session(task_id, SessionRole::Reviewer, "reviewer"),
+            test_request("head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Invalid(ref message) if message == "review could not run because the builder model identity could not be verified"),
+        "{error}"
+    );
+    store.close().await;
 }

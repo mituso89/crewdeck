@@ -7,8 +7,8 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_mate::FirstMate;
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardShape, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
-    TaskState,
+    Card, CardShape, CareLevel, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind,
+    TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -97,6 +97,17 @@ struct StartedMerge {
     base_head: String,
 }
 
+async fn quick_fixture(mate_turns: &Value, crew_turns: &Value) -> Fixture {
+    let fixture = Fixture::new(mate_turns, crew_turns).await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Quick)
+        .await
+        .expect("quick care");
+    fixture
+}
+
 async fn start_merge_card() -> StartedMerge {
     start_merge_card_with(&json!([
         create_spawn_turn(),
@@ -109,7 +120,7 @@ async fn start_merge_card() -> StartedMerge {
 
 async fn start_merge_card_with(mate_turns: &Value) -> StartedMerge {
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(mate_turns, &crew_turns).await;
     let (mate, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (task, card) = wait_for_merge_card(&fixture).await;
@@ -281,6 +292,7 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
     assert_eq!(options[1].label, "Discard");
     assert!(options[0].recommended);
     let body = &started.card.body_html;
+    assert!(!body.contains("Review:"), "{body}");
     assert!(body.contains("The crewmate finished this work"), "{body}");
     assert!(
         body.contains("What changed: 1 commit touching 1 file"),
@@ -416,7 +428,7 @@ async fn a_death_after_posting_the_merge_card_redelivers_the_waiting_action() {
         ],
         "response":{"stopReason":"end_turn","usage":null}
     });
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_then_die,
@@ -750,7 +762,7 @@ async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
 
 #[tokio::test]
 async fn settling_a_task_with_an_embedded_repository_refuses_manual_finish() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_turn(),
@@ -1047,6 +1059,66 @@ async fn a_redelivered_land_answer_after_the_merge_was_recorded_still_cleans_up(
 }
 
 #[tokio::test]
+async fn land_is_refused_when_default_care_arrives_after_an_unreviewed_card() {
+    let started = start_merge_card().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+
+    answer(fixture, &started.card, "land").await;
+    wait_until(
+        || {
+            events(fixture, started.task.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+        },
+        "the missing-review refusal",
+    )
+    .await;
+
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert!(!repo.join("hello.txt").exists());
+    assert!(worktree.is_dir());
+    assert!(ref_exists(&repo, &format!("refs/heads/{}", started.branch)));
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        fixture.sessions(started.task.id)[0].state,
+        SessionState::Active
+    );
+    let refusal = events(fixture, started.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused { reason, action, .. } => Some((reason, action)),
+            _ => None,
+        })
+        .expect("refusal event");
+    assert!(
+        refusal.0.contains("has no matching review")
+            && refusal.0.contains("a new review is needed")
+            && refusal.0.contains("settle_task with outcome done"),
+        "{}",
+        refusal.0
+    );
+    assert_eq!(refusal.1, LocalMergeAction::Land);
+    assert!(
+        events(fixture, started.task.id)
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
 async fn land_is_refused_when_the_target_checkout_is_dirty() {
     let started = start_merge_card().await;
     let fixture = &started.fixture;
@@ -1173,7 +1245,7 @@ async fn land_is_refused_when_the_target_branch_diverged() {
 
 #[tokio::test]
 async fn land_is_refused_when_the_target_is_rewound_after_the_card() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_turn(),
@@ -1795,7 +1867,7 @@ async fn settling_an_externally_landed_task_with_an_ignored_file_keeps_the_folde
 
 #[tokio::test]
 async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             immediate_turn(),
@@ -1926,7 +1998,7 @@ async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_first_mate_about_
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(&mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(&mate_turns, &crew_turns).await;
     let (mate, crew) = fixture.start().await;
     let repo = fixture.dir.path().join("repo");
     let base = git_output(&repo, &["rev-parse", "refs/heads/main"]);
@@ -2166,7 +2238,7 @@ async fn discard_through_an_answered_card_does_not_need_the_deleted_base() {
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(&mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(&mate_turns, &crew_turns).await;
     let repo = fixture.dir.path().join("repo");
     git_output(&repo, &["checkout", "-b", "feature-x"]);
     std::fs::write(

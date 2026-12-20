@@ -19,7 +19,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The first mate and the crewmates are Devin, the same as in the desktop app, and crewmates use the `swe-2` model.
+The first mate and the crewmates are Devin, the same as in the desktop app; builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -38,7 +38,7 @@ It prints one ready line after the first mate seat has started or reported why i
 crewdeck core running with data folder ./data; press Ctrl-C to stop
 ```
 
-Before the ready line it prints one line for each crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when a session that was live at the last stop is running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be resumed.
+Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `first mate resumed its session` or `first mate started a fresh session` for the first mate itself.
 It then prints one line for each first mate session open, turn start, turn end, turn failure, restart, or stop.
 On Ctrl-C it removes the control file, stops the control server, shuts down the first mate and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
@@ -79,6 +79,49 @@ Project names and task titles show newlines, carriage returns, and tabs as the v
 An empty board prints `No tasks.`.
 `--json` prints a JSON array of `Task` values.
 
+### `task <TASK_ID> [--json]`
+
+```sh
+crewdeck-cli --data-dir ./data task 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
+crewdeck-cli --data-dir ./data task 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 --json
+```
+
+`task` prints one task with its latest independent review state.
+Plain output starts with the same task line as `tasks`, then a `review:` line for a pending review request or the latest review, or `none`.
+A pending request newer than a completed review wins, and the completed review follows as `previous review:`.
+A request counts as pending only while its reviewer is active; after that reviewer stops, the output falls back to the latest completed review.
+A completed review also prints its summary and one finding per line.
+`--json` prints an object with `task`, `review`, and `reviewRequest` fields.
+
+### `care <quick|default>`
+
+```sh
+crewdeck-cli --data-dir ./data care --project ~/src/example quick
+```
+
+`care` sets how much independent review the project asks for before work is offered.
+New projects use `default`.
+Under `default` care, a verified independent review of the exact head is required before a merge card is offered and again before the merge is carried out.
+A verified review is recorded at that head by a reviewer whose resolved model differs from the builder's resolved model.
+Under `quick` care, that review is skipped.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output is `project <name> care is now <quick|default>`.
+
+### `reviewer-model <MODEL|auto>`
+
+```sh
+crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example opus
+crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
+```
+
+`reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
+A pin equal to the crew model is rejected.
+If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output is `project <name> reviewer model is now <model|automatic>`.
+
 ### `cards [--json]`
 
 ```sh
@@ -113,6 +156,8 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the first mate posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
+When independent review ran at that head, the local merge card starts with the review summary.
+The review requirement described under `care` is checked again before `land` or a GitHub PR merge is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
 Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
@@ -146,15 +191,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say` and `answer` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, and `reviewer-model` require a running `crewdeck-cli run` core and call its control API.
 They never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks` and `cards` never take the lock and never write.
+`tasks`, `task`, and `cards` never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, they print an empty board and create neither the data folder nor the database.
+When the database does not exist, `tasks` and `cards` print an empty board and `task` reports that the task was not found; none of them creates the data folder or the database.
 
 ## Exit codes
 
@@ -184,9 +229,13 @@ Release builds do not contain the hook.
 ## Restart recovery
 
 A core that is restarted on the same data folder picks up where it stopped.
-Crewmates that were live are resumed through ACP session loading when the agent supports it.
-Session loading is retried a few times for transient failures; a crewmate that still cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
-It is never silently restarted as a fresh session.
+Builder crewmates that were live are resumed through ACP session loading when the agent supports it.
+Session loading is retried a few times for transient failures.
+When session loading still fails with an RPC error and the crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
+Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
+A builder crewmate that had acknowledged a message is never restarted fresh.
+Review crewmates are not resumed.
+An active review at startup is closed where possible, marked stopped with the reason, and the first mate is told to settle the task as done again for a fresh review.
 The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
 Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
 If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the first mate.
@@ -198,6 +247,8 @@ Open permission requests are expired because the agent process that was waiting 
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
+If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
+Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run
 

@@ -93,6 +93,13 @@ impl Reader {
         queries::sessions(&self.conn, task_id)
     }
 
+    pub fn session_model_identities(
+        &self,
+        task_id: TaskId,
+    ) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+        queries::session_model_identities(&self.conn, task_id)
+    }
+
     pub fn open_sessions(&self) -> Result<Vec<AgentSession>> {
         queries::open_sessions(&self.conn)
     }
@@ -113,6 +120,10 @@ impl Reader {
         recipient: &InboxRecipient,
     ) -> Result<Vec<InboxMessage>> {
         queries::unacknowledged_inbox_messages(&self.conn, recipient)
+    }
+
+    pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
+        queries::has_acknowledged_inbox_message(&self.conn, recipient)
     }
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {

@@ -69,7 +69,7 @@ where
     let current_turn = crate::backend::current_turn_slot();
     let backend = Arc::new(MateBackend::new(
         Arc::clone(&store),
-        crew,
+        crew.clone(),
         config.crew_model.clone(),
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
@@ -97,6 +97,7 @@ where
             mcp,
             runtime,
             backend,
+            crew,
             config,
             first,
             current_turn,
@@ -155,6 +156,7 @@ where
             headers: grant.headers(),
         }],
         built_in_tools: BuiltInTools::Disabled,
+        ask_before_reads: false,
     };
     let agent = runtime.profile().agent;
     let stored = {
@@ -407,6 +409,12 @@ fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnLocalMerge => {
             "Posted the merge question; the task is waiting for your answer.".to_owned()
         }
+        ActionKind::WaitedForReview { started: true } => {
+            "Started the independent review.".to_owned()
+        }
+        ActionKind::WaitedForReview { started: false } => {
+            "The independent review is still running.".to_owned()
+        }
     })
 }
 
@@ -462,6 +470,7 @@ async fn seat_loop<M, C>(
     mcp: Arc<McpServer>,
     runtime: M,
     backend: Arc<MateBackend<C>>,
+    crew: crewdeck_crew::CrewSupervisor<C>,
     config: MateConfig,
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
@@ -630,6 +639,29 @@ where
                     context.earlier_actions.push(action.clone());
                 }
             }
+        }
+        match &message.body {
+            InboxMessageBody::ReviewReported { session_id, .. } => {
+                if let Err(error) = crew.close(*session_id).await {
+                    tracing::warn!(%error, session_id = %session_id, "reviewer close after report failed");
+                }
+            }
+            InboxMessageBody::CrewReport { session_id, .. }
+                if context.session.as_ref().is_some_and(|session| {
+                    session.role == crewdeck_types::SessionRole::Reviewer
+                }) =>
+            {
+                if context.review_recorded {
+                    if let Err(error) = inbox.acknowledge(message.id).await {
+                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                    }
+                    continue;
+                }
+                if let Err(error) = crew.close(*session_id).await {
+                    tracing::warn!(%error, session_id = %session_id, "reviewer close after empty report failed");
+                }
+            }
+            _ => {}
         }
         let rendered = prompt::render_message(&context);
         let text = if running.used {
@@ -897,7 +929,7 @@ where
     let result = if mid_turn {
         session.detach().await
     } else {
-        session.close().await
+        session.close().await.map(|_| ())
     };
     if let Err(error) = result {
         tracing::warn!(%error, "first mate session cleanup failed");
@@ -959,6 +991,8 @@ async fn gather_context(
         }
         let mut project = None;
         let mut task = None;
+        let mut session = None;
+        let mut review_recorded = false;
         let mut card = None;
         let mut local_merge_refusal = None;
         match &message.body {
@@ -966,13 +1000,25 @@ async fn gather_context(
                 project = reader.project(*project_id)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
+            | InboxMessageBody::ReviewReported { session_id, .. }
             | InboxMessageBody::CardPosted { session_id, .. }
             | InboxMessageBody::StatusReported { session_id, .. }
             | InboxMessageBody::PermissionRequested { session_id, .. }
             | InboxMessageBody::SessionDied { session_id, .. } => {
-                let session = reader.session(*session_id)?;
+                session = reader.session(*session_id)?;
                 if let Some(found) = &session {
                     task = reader.task(found.task_id)?;
+                    if found.role == crewdeck_types::SessionRole::Reviewer {
+                        review_recorded = reader.events(found.task_id)?.iter().any(|event| {
+                            matches!(
+                                &event.kind,
+                                TaskEventKind::Reviewed {
+                                    session_id: reviewed_by,
+                                    ..
+                                } if reviewed_by == session_id
+                            )
+                        });
+                    }
                 }
             }
             InboxMessageBody::DecisionAnswered {
@@ -1018,6 +1064,8 @@ async fn gather_context(
             message,
             project,
             task,
+            session,
+            review_recorded,
             card,
             local_merge_refusal,
             local_merge_failure: None,
@@ -1034,4 +1082,34 @@ async fn gather_context(
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use crewdeck_types::TaskId;
+
+    use super::{ActionKind, TurnAction, fallback_reply};
+
+    #[test]
+    fn review_wait_fallbacks_do_not_claim_the_task_was_settled() {
+        let task_id = TaskId::new();
+        let started = [TurnAction {
+            task_id,
+            kind: ActionKind::WaitedForReview { started: true },
+            confirmed: true,
+        }];
+        assert_eq!(
+            fallback_reply(&started).as_deref(),
+            Some("Started the independent review.")
+        );
+        let waiting = [TurnAction {
+            task_id,
+            kind: ActionKind::WaitedForReview { started: false },
+            confirmed: true,
+        }];
+        assert_eq!(
+            fallback_reply(&waiting).as_deref(),
+            Some("The independent review is still running.")
+        );
+    }
 }

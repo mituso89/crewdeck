@@ -9,13 +9,13 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{Error, FirstMateAction, Result, StoredFirstMateSession, StoredSettings};
 
-const PROJECT_COLUMNS: &str = "id, name, repo_path, created_at_ms";
+const PROJECT_COLUMNS: &str = "id, name, repo_path, care, reviewer_model, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose";
 const SESSION_COLUMNS: &str =
-    "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, created_at_ms";
+    "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
@@ -96,7 +96,9 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         id: parse(row, 0)?,
         name: row.get(1)?,
         repo_path: row.get(2)?,
-        created_at_ms: row.get(3)?,
+        care: parse(row, 3)?,
+        reviewer_model: row.get(4)?,
+        created_at_ms: row.get(5)?,
     })
 }
 
@@ -170,7 +172,8 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         acp_session_id: row.get(5)?,
         worktree_path: row.get(6)?,
         state: parse(row, 7)?,
-        created_at_ms: row.get(8)?,
+        role: parse(row, 8)?,
+        created_at_ms: row.get(9)?,
     })
 }
 
@@ -357,6 +360,28 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
     collect(conn, &sql, [task_id.to_string()], session_row)
 }
 
+pub fn session_model_identities(
+    conn: &Connection,
+    task_id: TaskId,
+) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+    let mut statement = conn.prepare(
+        "SELECT id, resolved_model FROM agent_sessions WHERE task_id = ?1 AND resolved_model IS NOT NULL",
+    )?;
+    let rows = statement.query_map([task_id.to_string()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut identities = std::collections::HashMap::new();
+    for row in rows {
+        let (id, model) = row?;
+        identities.insert(
+            id.parse::<AgentSessionId>()
+                .map_err(|error| Error::Corrupt(format!("session id {id}: {error}")))?,
+            model,
+        );
+    }
+    Ok(identities)
+}
+
 pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {
     let sql = format!(
         "SELECT {SESSION_COLUMNS} FROM agent_sessions WHERE state != 'closed' ORDER BY created_at_ms, id"
@@ -404,6 +429,19 @@ pub fn unacknowledged_inbox_messages(
          ORDER BY seq"
     );
     collect(conn, &sql, params![kind, session_id], inbox_message_row)
+}
+
+pub fn has_acknowledged_inbox_message(
+    conn: &Connection,
+    recipient: &InboxRecipient,
+) -> Result<bool> {
+    let (kind, session_id) = recipient_parts(recipient);
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM inbox_messages
+         WHERE acknowledged_at_ms IS NOT NULL AND recipient_kind = ?1 AND recipient_session_id IS ?2)",
+        params![kind, session_id],
+        |row| row.get::<_, bool>(0),
+    )?)
 }
 
 pub fn insert_first_mate_action(

@@ -2,7 +2,8 @@ mod error;
 mod process;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::TaskId;
@@ -19,6 +20,10 @@ const KEPT_EMAIL: &str = "crewdeck@localhost";
 const SNAPSHOT_MESSAGE: &str =
     "crewdeck: tracked changes and new non-ignored files kept at discard";
 const JOIN_MESSAGE: &str = "crewdeck: earlier kept work joined with the new head";
+pub const REVIEW_DIFF_INLINE_CAP: usize = 200 * 1024;
+const REVIEW_LOG_CAPTURE_LIMIT: usize = 256 * 1024;
+const REVIEW_NUMSTAT_CAPTURE_LIMIT: usize = 1024 * 1024;
+const REVIEW_FILE_COUNT_LIMIT: usize = 10_000;
 
 static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
@@ -135,6 +140,142 @@ impl Git {
         })
     }
 
+    pub async fn create_review_checkout(&self, name: &str, head: &str) -> Result<PathBuf> {
+        let _writing = self.lock_writes().await?;
+        process::run(
+            &self.repo,
+            argv!["rev-parse", "--verify", format!("{head}^{{commit}}")],
+        )
+        .await?;
+        if !valid_review_checkout_name(name) {
+            return Err(Error::Invalid(
+                "review checkout name must be one path component".to_owned(),
+            ));
+        }
+        let path = self.reviews_dir().join(name);
+        if path.exists() {
+            return Err(Error::ReviewCheckoutExists(path));
+        }
+        std::fs::create_dir_all(self.reviews_dir())?;
+        let hardened = self.review_checkout_git_args().await?;
+        let mut add = hardened.clone();
+        add.extend(argv![
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--detach",
+            path.clone(),
+            head.to_owned(),
+        ]);
+        process::run(&self.repo, add).await?;
+        let mut checkout = hardened;
+        checkout.extend(argv![
+            "-C",
+            path.clone(),
+            "checkout",
+            "-f",
+            "--detach",
+            head.to_owned(),
+        ]);
+        if let Err(error) = process::run(&self.repo, checkout).await {
+            let _ = process::execute(
+                &self.repo,
+                argv!["worktree", "remove", "--force", path.clone()],
+            )
+            .await;
+            return Err(error);
+        }
+        Ok(path)
+    }
+
+    pub fn review_diff_path(&self, name: &str) -> Result<PathBuf> {
+        if !valid_review_checkout_name(name) {
+            return Err(Error::Invalid(
+                "review diff name must be one path component".to_owned(),
+            ));
+        }
+        Ok(self.reviews_dir().join(format!("{name}.diff")))
+    }
+
+    pub fn review_diff_guard(&self, name: &str) -> Result<ReviewDiffGuard> {
+        Ok(ReviewDiffGuard::new(self.review_diff_path(name)?))
+    }
+
+    pub async fn remove_review_checkout(&self, path: &Path) -> Result<()> {
+        let reviews = self.reviews_dir();
+        let Some(name) = path.file_name() else {
+            return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
+        };
+        if path.parent() != Some(reviews.as_path()) {
+            return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
+        }
+        let _writing = self.lock_writes().await?;
+        let removal = if path.exists() {
+            Some(
+                process::run(
+                    &self.repo,
+                    argv!["worktree", "remove", "--force", path.to_path_buf()],
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        if let Some(removal) = removal {
+            removal?;
+        }
+        let diff = reviews.join(format!("{}.diff", name.to_string_lossy()));
+        match std::fs::remove_file(&diff) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::Io(error)),
+        }
+    }
+
+    async fn review_checkout_git_args(&self) -> Result<Vec<OsString>> {
+        let hooks = self.reviews_dir().join(".empty-hooks");
+        std::fs::create_dir_all(&hooks)?;
+        let hooks = hooks.canonicalize()?;
+        let mut args = argv![
+            "--no-pager",
+            "-c",
+            format!("core.hooksPath={}", hooks.display()),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+        ];
+        for key in self.filter_config_keys().await? {
+            args.push("-c".into());
+            args.push(format!("{key}=").into());
+        }
+        Ok(args)
+    }
+
+    async fn filter_config_keys(&self) -> Result<Vec<String>> {
+        let output = process::execute(
+            &self.repo,
+            argv![
+                "config",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(smudge|process)$",
+            ],
+        )
+        .await?;
+        if output.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+        let output = output.require_success()?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|key| !key.is_empty())
+            .map(|key| String::from_utf8_lossy(key).into_owned())
+            .collect())
+    }
+
     pub async fn current_branch(&self) -> Result<String> {
         let output = process::execute(
             &self.repo,
@@ -173,6 +314,109 @@ impl Git {
         self.verify(worktree).await?;
         self.validate_base(&worktree.base).await?;
         self.inspect_verified(worktree).await
+    }
+
+    pub async fn review_material(
+        &self,
+        dir: &Path,
+        base: &str,
+        head: &str,
+        name: &str,
+    ) -> Result<ReviewMaterial> {
+        let diff_path = self.review_diff_path(name)?;
+        if let Some(parent) = diff_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let result = self
+            .review_material_inner(dir, base, head, diff_path.clone())
+            .await;
+        if result.is_err() {
+            let _ = std::fs::remove_file(&diff_path);
+        }
+        result
+    }
+
+    async fn review_material_inner(
+        &self,
+        dir: &Path,
+        base: &str,
+        head: &str,
+        diff_path: PathBuf,
+    ) -> Result<ReviewMaterial> {
+        let diff_range = format!("{base}...{head}");
+        let log_range = format!("{base}..{head}");
+        self.write_review_diff(
+            dir,
+            argv![
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                diff_range.clone(),
+            ],
+            &diff_path,
+        )
+        .await?;
+        let log_output = self
+            .review_output_limited(
+                dir,
+                argv![
+                    "log",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--format=medium",
+                    log_range,
+                ],
+                REVIEW_LOG_CAPTURE_LIMIT,
+            )
+            .await?;
+        let files_output = self
+            .review_output_limited(
+                dir,
+                argv![
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--numstat",
+                    "-z",
+                    diff_range,
+                ],
+                REVIEW_NUMSTAT_CAPTURE_LIMIT,
+            )
+            .await?;
+        let (files, files_count_truncated) =
+            parse_review_numstat(&files_output.stdout, REVIEW_FILE_COUNT_LIMIT)?;
+        let (diff, diff_truncated) = read_diff_prefix(&diff_path)?;
+        Ok(ReviewMaterial {
+            diff,
+            diff_path,
+            diff_truncated,
+            log: String::from_utf8_lossy(&log_output.stdout).into_owned(),
+            log_truncated: log_output.stdout_truncated,
+            files,
+            files_truncated: files_output.stdout_truncated || files_count_truncated,
+        })
+    }
+
+    async fn write_review_diff(&self, dir: &Path, args: Vec<OsString>, path: &Path) -> Result<()> {
+        let file = std::fs::File::create(path)?;
+        process::execute_to_file(dir, review_command(args), file)
+            .await?
+            .require_success()?;
+        Ok(())
+    }
+
+    async fn review_output_limited(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        limit: usize,
+    ) -> Result<process::Executed> {
+        process::execute_limited(dir, review_command(args), limit)
+            .await?
+            .require_success()
     }
 
     pub async fn land(&self, worktree: &TaskWorktree) -> Result<LandReport> {
@@ -1442,6 +1686,10 @@ impl Git {
         self.worktrees.join(task_id.to_string())
     }
 
+    fn reviews_dir(&self) -> PathBuf {
+        self.worktrees.join("reviews")
+    }
+
     fn branch_name(task_id: TaskId) -> String {
         format!("{TASK_BRANCH_PREFIX}{task_id}")
     }
@@ -1508,6 +1756,48 @@ pub struct Inspection {
     pub ahead_of_base: usize,
     pub landed: bool,
     pub can_fast_forward: bool,
+}
+
+#[derive(Debug)]
+pub struct ReviewDiffGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl ReviewDiffGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ReviewDiffGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewMaterial {
+    pub diff: String,
+    pub diff_path: PathBuf,
+    pub diff_truncated: bool,
+    pub log: String,
+    pub log_truncated: bool,
+    pub files: Vec<ReviewFileStat>,
+    pub files_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewFileStat {
+    pub path: String,
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1657,6 +1947,113 @@ fn is_base_checkout_refusal(stderr: &str) -> bool {
         || stderr.contains("would lose untracked files")
 }
 
+fn review_command(args: Vec<OsString>) -> Vec<OsString> {
+    let mut command = argv![
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.external=",
+    ];
+    command.extend(args);
+    command
+}
+
+fn read_diff_prefix(path: &Path) -> Result<(String, bool)> {
+    use std::io::Read;
+
+    let size = std::fs::metadata(path)?.len();
+    let amount = usize::try_from(size.min(REVIEW_DIFF_INLINE_CAP as u64)).map_err(|error| {
+        Error::MalformedOutput(format!("diff size did not fit in memory: {error}"))
+    })?;
+    let mut bytes = vec![0_u8; amount];
+    std::fs::File::open(path)?.read_exact(&mut bytes)?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.len() > REVIEW_DIFF_INLINE_CAP {
+        let mut end = REVIEW_DIFF_INLINE_CAP;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    Ok((text, size > REVIEW_DIFF_INLINE_CAP as u64))
+}
+
+fn parse_review_numstat(bytes: &[u8], limit: usize) -> Result<(Vec<ReviewFileStat>, bool)> {
+    let mut files = Vec::new();
+    let mut position = 0;
+    while position < bytes.len() {
+        let Some(end) = bytes[position..].iter().position(|byte| *byte == 0) else {
+            break;
+        };
+        let first = &bytes[position..position + end];
+        position += end + 1;
+        if first.is_empty() {
+            continue;
+        }
+        let Some(first_tab) = first.iter().position(|byte| *byte == b'\t') else {
+            return Err(Error::MalformedOutput(
+                "unexpected git numstat record".to_owned(),
+            ));
+        };
+        let Some(second_tab) = first[first_tab + 1..]
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .map(|index| first_tab + 1 + index)
+        else {
+            return Err(Error::MalformedOutput(
+                "unexpected git numstat record".to_owned(),
+            ));
+        };
+        let added = parse_review_numstat_count(&first[..first_tab])?;
+        let deleted = parse_review_numstat_count(&first[first_tab + 1..second_tab])?;
+        let remainder = &first[second_tab + 1..];
+        let path = if remainder.is_empty() {
+            let Some((from, next)) = nul_field(bytes, position) else {
+                break;
+            };
+            position = next;
+            let Some((to, next)) = nul_field(bytes, position) else {
+                break;
+            };
+            position = next;
+            format!("{} => {}", lossy(from), lossy(to))
+        } else {
+            lossy(remainder)
+        };
+        if files.len() == limit {
+            return Ok((files, true));
+        }
+        files.push(ReviewFileStat {
+            path,
+            added,
+            deleted,
+        });
+    }
+    Ok((files, false))
+}
+
+fn nul_field(bytes: &[u8], position: usize) -> Option<(&[u8], usize)> {
+    let end = bytes[position..].iter().position(|byte| *byte == 0)?;
+    Some((&bytes[position..position + end], position + end + 1))
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn parse_review_numstat_count(bytes: &[u8]) -> Result<Option<u64>> {
+    if bytes == b"-" {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        Error::MalformedOutput(format!("git numstat count was not UTF-8: {error}"))
+    })?;
+    text.parse::<u64>()
+        .map(Some)
+        .map_err(|error| Error::MalformedOutput(format!("unexpected git numstat count: {error}")))
+}
+
 fn stdout_line(output: process::Executed) -> Result<String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|e| Error::MalformedOutput(format!("git output was not UTF-8: {e}")))?;
@@ -1793,4 +2190,11 @@ fn parse_worktrees(bytes: &[u8]) -> Result<Vec<(PathBuf, Option<String>)>> {
         records.push((path, branch.take()));
     }
     Ok(records)
+}
+
+fn valid_review_checkout_name(name: &str) -> bool {
+    !name.is_empty()
+        && Path::new(name)
+            .components()
+            .eq([Component::Normal(std::ffi::OsStr::new(name))])
 }

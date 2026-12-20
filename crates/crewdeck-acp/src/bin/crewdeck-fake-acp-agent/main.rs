@@ -81,6 +81,28 @@ async fn main() -> FakeResult<()> {
             source: std::env::VarError::NotPresent,
         })?;
     let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    if let Some(model) = argument("--model") {
+        let key = model.replace('~', "~0").replace('/', "~1");
+        if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
+            script["turns"] = turns.clone();
+        }
+        let resolved = script
+            .pointer(&format!("/modelAliases/{key}"))
+            .and_then(Value::as_str)
+            .unwrap_or(&model)
+            .to_owned();
+        if let Some(options) = script
+            .get_mut("configOptions")
+            .and_then(Value::as_array_mut)
+        {
+            for option in options
+                .iter_mut()
+                .filter(|option| option["id"].as_str() == Some("model"))
+            {
+                option["currentValue"] = json!(resolved.clone());
+            }
+        }
+    }
     if let Ok(key) = std::env::var("ANTHROPIC_API_KEY")
         && !key.is_empty()
     {
@@ -115,7 +137,7 @@ async fn main() -> FakeResult<()> {
         .pointer("/sessionNew/sessionId")
         .and_then(Value::as_str)
         .unwrap_or("fake-session")
-        .to_owned();
+        .replace("{pid}", &std::process::id().to_string());
     let shared = Arc::new(tokio::sync::Mutex::new(State {
         script: script.clone(),
         session_id: session_id.clone(),
@@ -203,6 +225,15 @@ async fn main() -> FakeResult<()> {
             }
             "session/new" => {
                 remember_session_request(&shared, &message).await;
+                if script.pointer("/sessionNew/hang").and_then(Value::as_bool) == Some(true) {
+                    std::future::pending::<()>().await;
+                }
+                if let Some(ms) = script
+                    .pointer("/sessionNew/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
                 if let Some(id) = message.get("id") {
                     let response = match script.pointer("/sessionNew/error") {
                         Some(error) => error_message(id, error),
@@ -223,6 +254,12 @@ async fn main() -> FakeResult<()> {
             }
             "session/load" => {
                 remember_session_request(&shared, &message).await;
+                if let Some(ms) = script
+                    .pointer("/sessionLoad/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
                 if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
@@ -286,6 +323,24 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/close" => {
+                if let Some(ms) = script
+                    .pointer("/sessionClose/sleepMs")
+                    .and_then(Value::as_u64)
+                {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+                let close_session = message
+                    .pointer("/params/sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if script
+                    .pointer("/sessionClose/exitFirst")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    && close_request_count(&log_path, close_session)? == 1
+                {
+                    std::process::exit(0);
+                }
                 if let Some(id) = message.get("id") {
                     send(&outgoing, result_message(id, &json!({})));
                 }
@@ -321,6 +376,18 @@ async fn main() -> FakeResult<()> {
         Err(_) => std::process::exit(0),
     }
     Ok(())
+}
+
+fn close_request_count(log_path: &str, session_id: &str) -> FakeResult<usize> {
+    Ok(std::fs::read_to_string(log_path)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            entry["type"] == "received"
+                && entry["message"]["method"] == "session/close"
+                && entry["message"]["params"]["sessionId"] == session_id
+        })
+        .count())
 }
 
 fn was_prompted(log_path: &str, session_id: &str) -> FakeResult<bool> {

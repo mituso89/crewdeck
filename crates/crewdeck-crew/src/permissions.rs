@@ -1,10 +1,11 @@
 use std::future::Future;
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::{
-    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
+    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
 };
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
@@ -13,6 +14,121 @@ pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdr
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
+
+pub(crate) struct ReviewerPermissions {
+    report_status_rule: String,
+    checkout: PathBuf,
+    workspace: PathBuf,
+    diff: PathBuf,
+}
+
+impl ReviewerPermissions {
+    pub(crate) fn new(own_server: &str, checkout: &Path, workspace: &Path, diff: &Path) -> Self {
+        let report_status_rule = format!("mcp__{own_server}__report_status");
+        let checkout = checkout
+            .canonicalize()
+            .unwrap_or_else(|_| checkout.to_path_buf());
+        let workspace = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.to_path_buf());
+        let diff = diff.canonicalize().unwrap_or_else(|_| diff.to_path_buf());
+        Self {
+            report_status_rule,
+            checkout,
+            workspace,
+            diff,
+        }
+    }
+
+    fn decide_inner(&self, request: &PermissionRequest) -> PermissionDecision {
+        let offered_allow = request
+            .options
+            .iter()
+            .any(|option| option.kind == PermissionOptionKind::AllowOnce);
+        if !offered_allow {
+            return PermissionDecision::RejectOnce;
+        }
+        if matches!(
+            request.rule.as_deref(),
+            Some("web_search" | "webfetch" | "fetch")
+        ) {
+            return PermissionDecision::RejectOnce;
+        }
+        let own_tool = request.rule.as_deref() == Some(self.report_status_rule.as_str());
+        let read_tool = request
+            .tool_call
+            .as_ref()
+            .is_some_and(|call| match call.kind {
+                ToolKind::Think => true,
+                ToolKind::Read => {
+                    !call.locations.is_empty() && self.locations_confined(&call.locations)
+                }
+                ToolKind::Search => {
+                    !call.locations.is_empty() && self.locations_confined(&call.locations)
+                }
+                _ => false,
+            });
+        if own_tool || read_tool {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::RejectOnce
+        }
+    }
+
+    fn locations_confined(&self, locations: &[PathBuf]) -> bool {
+        locations
+            .iter()
+            .all(|location| confined_path(&self.workspace, &self.checkout, &self.diff, location))
+    }
+}
+
+impl PermissionHandler for ReviewerPermissions {
+    fn decide<'a>(
+        &'a self,
+        request: PermissionRequest,
+    ) -> Pin<Box<dyn Future<Output = PermissionDecision> + Send + 'a>> {
+        let decision = self.decide_inner(&request);
+        Box::pin(async move { decision })
+    }
+}
+
+fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) -> bool {
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        workspace.join(path)
+    };
+    if let Ok(candidate) = candidate.canonicalize() {
+        return candidate.starts_with(checkout) || candidate == diff;
+    }
+    if candidate
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return false;
+    }
+    let Some(candidate) = canonicalize_lenient(&candidate) else {
+        return false;
+    };
+    candidate.starts_with(checkout) || candidate == diff
+}
+
+fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(mut canonical) = existing.canonicalize() {
+            for part in missing.iter().rev() {
+                canonical.push(part);
+            }
+            return Some(canonical);
+        }
+        missing.push(existing.file_name()?.to_os_string());
+        if !existing.pop() {
+            return None;
+        }
+    }
+}
 
 pub(crate) struct CardPermissions {
     store: Arc<Store>,
@@ -270,4 +386,269 @@ fn escape_html(input: &str) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod reviewer_tests {
+    use std::path::{Path, PathBuf};
+
+    use crewdeck_acp::{
+        OfferedOption, PermissionOptionKind, PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
+    };
+
+    use super::{PermissionDecision, PermissionHandler, ReviewerPermissions};
+
+    struct Checkout {
+        root: PathBuf,
+        outside: PathBuf,
+        _temp: tempfile::TempDir,
+    }
+
+    fn checkout() -> Checkout {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("checkout");
+        std::fs::create_dir(&root).expect("checkout");
+        std::fs::write(root.join("file.rs"), "fn main() {}\n").expect("inside file");
+        let outside = temp.path().join("outside.txt");
+        std::fs::write(&outside, "outside\n").expect("outside file");
+        let root = root.canonicalize().expect("canonical checkout");
+        let outside = outside.canonicalize().expect("canonical outside");
+        Checkout {
+            root,
+            outside,
+            _temp: temp,
+        }
+    }
+
+    fn reviewer(root: &Path) -> ReviewerPermissions {
+        ReviewerPermissions::new("crewdeck", root, root, root)
+    }
+
+    fn request(kind: ToolKind, command: Option<&str>) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "call".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "call".to_owned(),
+                title: "call".to_owned(),
+                kind,
+                status: ToolStatus::InProgress,
+                raw_input: None,
+                locations: vec![],
+            }),
+            command: command.map(str::to_owned),
+            rule: None,
+            options: vec![OfferedOption {
+                id: "allow".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: PermissionOptionKind::AllowOnce,
+            }],
+        }
+    }
+
+    fn locate(mut request: PermissionRequest, location: PathBuf) -> PermissionRequest {
+        request.tool_call.as_mut().expect("tool call").locations = vec![location];
+        request
+    }
+
+    async fn decision(
+        permissions: &ReviewerPermissions,
+        kind: ToolKind,
+        command: Option<&str>,
+    ) -> PermissionDecision {
+        permissions.decide(request(kind, command)).await
+    }
+
+    #[tokio::test]
+    async fn read_search_and_think_are_allowed_inside_the_checkout() {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        let inside = fixture.root.join("file.rs");
+        let read = locate(request(ToolKind::Read, None), inside.clone());
+        assert_eq!(
+            permissions.decide(read).await,
+            PermissionDecision::AllowOnce
+        );
+        let search = locate(request(ToolKind::Search, None), inside);
+        assert_eq!(
+            permissions.decide(search).await,
+            PermissionDecision::AllowOnce
+        );
+        assert_eq!(
+            decision(&permissions, ToolKind::Think, None).await,
+            PermissionDecision::AllowOnce
+        );
+        assert_eq!(
+            decision(&permissions, ToolKind::Search, None).await,
+            PermissionDecision::RejectOnce,
+            "a search without a location cannot be proven confined"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_search_locations_outside_the_checkout_are_rejected() {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        for kind in [ToolKind::Read, ToolKind::Search] {
+            let outside = locate(request(kind, None), fixture.outside.clone());
+            assert_eq!(
+                permissions.decide(outside).await,
+                PermissionDecision::RejectOnce,
+                "{kind:?} outside"
+            );
+            let escape = locate(request(kind, None), fixture.root.join("../outside.txt"));
+            assert_eq!(
+                permissions.decide(escape).await,
+                PermissionDecision::RejectOnce,
+                "{kind:?} escape"
+            );
+        }
+        assert_eq!(
+            decision(&permissions, ToolKind::Read, None).await,
+            PermissionDecision::RejectOnce,
+            "a read without a location cannot be proven confined"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_report_status_is_auto_approved_among_the_crewdeck_tools() {
+        let fixture = checkout();
+        for (tool, expected) in [
+            ("report_status", PermissionDecision::AllowOnce),
+            ("read_task", PermissionDecision::RejectOnce),
+            ("post_card", PermissionDecision::RejectOnce),
+        ] {
+            let mut request = request(ToolKind::Other, None);
+            request.rule = Some(format!("mcp__crewdeck__{tool}"));
+            assert_eq!(
+                reviewer(&fixture.root).decide(request).await,
+                expected,
+                "{tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn relative_reads_resolve_against_the_controlled_workspace_not_the_checkout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let checkout = temp.path().join("checkout");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&checkout).expect("checkout");
+        std::fs::create_dir(&workspace).expect("workspace");
+        std::fs::write(checkout.join("file.rs"), "fn main() {}\n").expect("inside file");
+        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace, &checkout);
+
+        let relative = locate(request(ToolKind::Read, None), PathBuf::from("file.rs"));
+        assert_eq!(
+            permissions.decide(relative).await,
+            PermissionDecision::RejectOnce
+        );
+        let absolute = locate(request(ToolKind::Read, None), checkout.join("file.rs"));
+        assert_eq!(
+            permissions.decide(absolute).await,
+            PermissionDecision::AllowOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn the_review_diff_file_is_readable_outside_the_checkout() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let checkout = temp.path().join("checkout");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&checkout).expect("checkout");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let diff = temp.path().join("review.diff");
+        std::fs::write(&diff, "diff\n").expect("diff");
+        let outside = temp.path().join("outside.txt");
+        std::fs::write(&outside, "outside\n").expect("outside");
+        let permissions = ReviewerPermissions::new("crewdeck", &checkout, &workspace, &diff);
+
+        let read_diff = locate(
+            request(ToolKind::Read, None),
+            diff.canonicalize().expect("diff"),
+        );
+        assert_eq!(
+            permissions.decide(read_diff).await,
+            PermissionDecision::AllowOnce
+        );
+        let read_outside = locate(
+            request(ToolKind::Read, None),
+            outside.canonicalize().expect("outside"),
+        );
+        assert_eq!(
+            permissions.decide(read_outside).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn web_research_rules_are_rejected_even_when_they_look_like_searches() {
+        let fixture = checkout();
+        for rule in ["web_search", "webfetch", "fetch"] {
+            let mut request = request(ToolKind::Search, None);
+            request.rule = Some(rule.to_owned());
+            assert_eq!(
+                reviewer(&fixture.root).decide(request).await,
+                PermissionDecision::RejectOnce,
+                "{rule}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_shell_command_is_rejected() {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        for command in [
+            "git diff base head",
+            "git status --short",
+            "cat file.rs",
+            "ls -la",
+            "cat ../outside.txt",
+            "git diff --out''put=patch",
+            "git diff --out*",
+            "rm file.rs",
+        ] {
+            assert_eq!(
+                decision(&permissions, ToolKind::Execute, Some(command)).await,
+                PermissionDecision::RejectOnce,
+                "{command}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_inside_the_checkout_pointing_outside_is_rejected() {
+        let fixture = checkout();
+        std::os::unix::fs::symlink(&fixture.outside, fixture.root.join("linked.txt"))
+            .expect("symlink");
+        let read = locate(
+            request(ToolKind::Read, None),
+            fixture.root.join("linked.txt"),
+        );
+        assert_eq!(
+            reviewer(&fixture.root).decide(read).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn writes_are_rejected() {
+        let fixture = checkout();
+        assert_eq!(
+            decision(&reviewer(&fixture.root), ToolKind::Edit, None).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_allowed_without_an_allow_once_option() {
+        let fixture = checkout();
+        let mut request = request(ToolKind::Think, None);
+        request.options.clear();
+        assert_eq!(
+            reviewer(&fixture.root).decide(request).await,
+            PermissionDecision::RejectOnce
+        );
+    }
 }

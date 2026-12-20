@@ -93,10 +93,22 @@ impl Fixture {
         &self,
         worktrees_dir: PathBuf,
     ) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_parts(self.agent_runtime(), worktrees_dir)
+    }
+
+    pub fn supervisor_with_runtime(&self, runtime: AcpRuntime) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_parts(runtime, self.dir.path().join("worktrees"))
+    }
+
+    fn supervisor_with_parts(
+        &self,
+        runtime: AcpRuntime,
+        worktrees_dir: PathBuf,
+    ) -> CrewSupervisor<AcpRuntime> {
         CrewSupervisor::new(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
-            self.agent_runtime(),
+            runtime,
             CrewConfig {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),
@@ -445,6 +457,13 @@ pub fn base_script(turns: &Value) -> Value {
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
         "sessionNew": {"sessionId":"fake-session"},
+        "configOptions": [{
+            "id":"model",
+            "name":"Model",
+            "type":"select",
+            "currentValue":"swe-2-1-medium",
+            "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
+        }],
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
     })
@@ -494,20 +513,17 @@ pub fn fake_agent_path() -> PathBuf {
             "crewdeck-fake-acp-agent{}",
             std::env::consts::EXE_SUFFIX
         ));
-        if !binary.exists() {
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let workspace = manifest
-                .parent()
-                .and_then(Path::parent)
-                .expect("workspace root");
-            let status =
-                Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
-                    .current_dir(workspace)
-                    .args(build_args(profile_dir))
-                    .status()
-                    .expect("build fake agent");
-            assert!(status.success(), "fake agent build failed");
-        }
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+            .current_dir(workspace)
+            .args(build_args(profile_dir))
+            .status()
+            .expect("build fake agent");
+        assert!(status.success(), "fake agent build failed");
         binary
     })
     .clone()

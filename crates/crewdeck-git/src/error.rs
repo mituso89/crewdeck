@@ -28,6 +28,10 @@ pub enum Error {
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]
     AlreadyExists(TaskId),
+    #[error("review checkout {} already exists", .0.display())]
+    ReviewCheckoutExists(PathBuf),
+    #[error("review checkout {} is not directly under the crewdeck reviews folder", .0.display())]
+    ReviewCheckoutNotOwned(PathBuf),
     #[error("task {task_id} already has work kept at `{reference}`")]
     KeptWorkExists { task_id: TaskId, reference: String },
     #[error("worktree for task {0} was not found")]

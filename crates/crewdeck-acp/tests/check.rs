@@ -1,6 +1,8 @@
 mod support;
 
-use crewdeck_acp::{AgentProfile, ApiKey, CheckRequest, Credentials, Error, SignInState};
+use crewdeck_acp::{
+    AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, Error, SignInState,
+};
 use serde_json::{Value, json};
 use support::{FakeFixture, base_script};
 

@@ -251,6 +251,43 @@ async fn codex_session_load_keeps_the_adapter_model_when_the_preferred_model_is_
 }
 
 #[tokio::test]
+async fn devin_reports_the_session_model_when_the_launch_model_is_an_alias() {
+    let mut script = base_script(&one_turn());
+    script["configOptions"] = model_config_options(&["swe-2-high"], "swe-2-high");
+    script["modelAliases"] = json!({"swe-2":"swe-2-high"});
+    let fixture = FakeFixture::new(&script);
+    let runtime = fixture.runtime_for(AgentProfile::devin());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.model = Some("swe-2".to_owned());
+
+    let started = runtime.new_session(request).await.unwrap();
+
+    assert_eq!(started.model.as_deref(), Some("swe-2-high"));
+    close_session(started.session.clone()).await;
+    let lines = fixture.log_lines();
+    let argv = lines[0]["argv"].as_array().unwrap();
+    let position = argv.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(argv[position + 1], "swe-2");
+}
+
+#[tokio::test]
+async fn devin_does_not_report_a_launch_alias_as_the_session_model() {
+    let startup = startup_with(
+        AgentProfile::devin(),
+        Some("swe-2"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+
+    assert_eq!(startup.model, None);
+    let argv = startup.lines[0]["argv"].as_array().unwrap();
+    let position = argv.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(argv[position + 1], "swe-2");
+}
+
+#[tokio::test]
 async fn devin_session_load_sends_no_model_config_option() {
     let lines = startup_log(AgentProfile::devin(), None, None, Some("old-devin")).await;
     assert!(method_messages(&lines, "session/set_config_option").is_empty());
@@ -654,7 +691,16 @@ async fn devin_with_built_in_tools_off_writes_a_config_that_denies_every_built_i
     let startup = start_with_tools(AgentProfile::devin(), BuiltInTools::Disabled).await;
     let config = startup.devin_config.unwrap();
     let denied = denied_rules(&config);
-    for tool in ["read", "write", "edit", "exec", "fetch"] {
+    for tool in [
+        "read",
+        "grep",
+        "glob",
+        "write",
+        "edit",
+        "exec",
+        "fetch",
+        "web_search",
+    ] {
         assert!(denied.iter().any(|rule| rule == tool), "{config}");
     }
     assert!(config["permissions"]["ask"].is_null(), "{config}");

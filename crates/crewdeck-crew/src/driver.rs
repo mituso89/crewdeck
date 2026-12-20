@@ -10,10 +10,11 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
+    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, SessionRole,
 };
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason};
 
@@ -22,6 +23,7 @@ const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
 
 pub(crate) struct LiveSession<S> {
     pub(crate) session: S,
+    pub(crate) role: SessionRole,
     pub(crate) grant: GrantId,
     pub(crate) control: mpsc::UnboundedSender<()>,
     pub(crate) stop: Arc<AtomicBool>,
@@ -29,7 +31,7 @@ pub(crate) struct LiveSession<S> {
 }
 
 pub(crate) enum Slot<S> {
-    Starting,
+    Starting(CancellationToken),
     Live(LiveSession<S>),
 }
 
@@ -71,6 +73,7 @@ pub(crate) enum Reserve<S> {
 pub(crate) struct Reservation<S> {
     live: LiveMap<S>,
     session_id: AgentSessionId,
+    cancellation: CancellationToken,
     armed: bool,
 }
 
@@ -81,12 +84,16 @@ pub(crate) fn reserve<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Reser
     }
     match state.sessions.get(&session_id) {
         Some(Slot::Live(_)) => Reserve::Live,
-        Some(Slot::Starting) => Reserve::Starting,
+        Some(Slot::Starting(_)) => Reserve::Starting,
         None => {
-            state.sessions.insert(session_id, Slot::Starting);
+            let cancellation = CancellationToken::new();
+            state
+                .sessions
+                .insert(session_id, Slot::Starting(cancellation.clone()));
             Reserve::Reserved(Reservation {
                 live: Arc::clone(live),
                 session_id,
+                cancellation,
                 armed: true,
             })
         }
@@ -104,10 +111,14 @@ pub(crate) fn claim<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Claim<S
     if state.shutting_down {
         return Claim::ShuttingDown;
     }
-    if matches!(state.sessions.get(&session_id), Some(Slot::Starting)) {
+    if matches!(state.sessions.get(&session_id), Some(Slot::Starting(_))) {
         return Claim::Starting;
     }
-    let current = match state.sessions.insert(session_id, Slot::Starting) {
+    let cancellation = CancellationToken::new();
+    let current = match state
+        .sessions
+        .insert(session_id, Slot::Starting(cancellation.clone()))
+    {
         Some(Slot::Live(session)) => Some(session),
         _ => None,
     };
@@ -115,6 +126,7 @@ pub(crate) fn claim<S>(live: &LiveMap<S>, session_id: AgentSessionId) -> Claim<S
         Reservation {
             live: Arc::clone(live),
             session_id,
+            cancellation,
             armed: true,
         },
         current,
@@ -139,9 +151,12 @@ pub(crate) fn drain_for_shutdown<S>(live: &LiveMap<S>) -> Drained<S> {
                 session.stop.store(true, Ordering::SeqCst);
                 drained.live.push((session_id, session));
             }
-            Slot::Starting => {
+            Slot::Starting(cancellation) => {
+                cancellation.cancel();
                 drained.starting = true;
-                state.sessions.insert(session_id, Slot::Starting);
+                state
+                    .sessions
+                    .insert(session_id, Slot::Starting(cancellation));
             }
         }
     }
@@ -151,6 +166,10 @@ pub(crate) fn drain_for_shutdown<S>(live: &LiveMap<S>) -> Drained<S> {
 impl<S> Reservation<S> {
     pub(crate) fn session_id(&self) -> AgentSessionId {
         self.session_id
+    }
+
+    pub(crate) fn cancellation(&self) -> CancellationToken {
+        self.cancellation.clone()
     }
 
     pub(crate) fn fill(mut self, session: LiveSession<S>) -> Result<(), Refused<S>> {
@@ -182,7 +201,10 @@ impl<S> Drop for Reservation<S> {
         }
         {
             let mut state = lock(&self.live);
-            if matches!(state.sessions.get(&self.session_id), Some(Slot::Starting)) {
+            if matches!(
+                state.sessions.get(&self.session_id),
+                Some(Slot::Starting(_))
+            ) {
                 state.sessions.remove(&self.session_id);
             }
         }
@@ -206,6 +228,7 @@ pub(crate) fn remove_if_owned<S>(
 pub(crate) struct DriverParts<S> {
     pub(crate) session_id: AgentSessionId,
     pub(crate) session: S,
+    pub(crate) role: SessionRole,
     pub(crate) events: mpsc::UnboundedReceiver<SessionEvent>,
     pub(crate) grant: GrantId,
     pub(crate) control: mpsc::UnboundedReceiver<()>,
@@ -222,6 +245,7 @@ pub(crate) struct DriverParts<S> {
 struct DriverContext<S> {
     session_id: AgentSessionId,
     session: S,
+    role: SessionRole,
     grant: GrantId,
     store: Arc<Store>,
     inbox: Inbox,
@@ -261,6 +285,7 @@ where
     let context = DriverContext {
         session_id: parts.session_id,
         session: parts.session,
+        role: parts.role,
         grant: parts.grant,
         store: parts.store,
         inbox: parts.inbox,
@@ -440,8 +465,15 @@ where
             context.stop.store(true, Ordering::SeqCst);
             let reason = format!("sign-in required: {error}");
             mark_dead(context, reason).await;
-            if let Err(detach_error) = context.session.clone().detach().await {
-                tracing::warn!(%detach_error, session_id = %context.session_id, "sign-in session detach failed");
+            let reviewer = context.role == SessionRole::Reviewer;
+            let result = if reviewer {
+                context.session.clone().close().await.map(|_| ())
+            } else {
+                context.session.clone().detach().await
+            };
+            if let Err(finish_error) = result {
+                let operation = if reviewer { "close" } else { "detach" };
+                tracing::warn!(%finish_error, session_id = %context.session_id, operation, "sign-in session finish failed");
             }
             return true;
         }

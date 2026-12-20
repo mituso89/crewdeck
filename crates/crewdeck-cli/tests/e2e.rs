@@ -161,6 +161,16 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
     let mut core = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+    let care = run_cli(
+        &data,
+        &["care", "quick", "--project", &repo.to_string_lossy()],
+    );
+    assert!(
+        care.status.success(),
+        "care failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&care.stdout),
+        String::from_utf8_lossy(&care.stderr)
+    );
 
     say(&data, &repo, "add hello.txt");
     wait_for(|| !cards_json(&data, &repo).is_empty(), "the decision card");

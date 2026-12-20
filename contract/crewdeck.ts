@@ -26,6 +26,7 @@ export interface AgentSession {
   acpSessionId: string;
   worktreePath?: string | null;
   state: SessionState;
+  role: SessionRole;
   createdAtMs: number;
 }
 
@@ -66,6 +67,8 @@ export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }
   | { kind: "note" };
 
+export type CareLevel = "quick" | "default";
+
 export type ClaudeSignIn = "subscription" | "apiKey";
 
 export interface CommandError {
@@ -104,6 +107,7 @@ export type InboxMessageBody =
   | { type: "timerFired"; timerId: TimerId; payload: string }
   | { type: "cardPosted"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }
+  | { type: "reviewReported"; sessionId: AgentSessionId; review: Review }
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
   | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null };
@@ -122,6 +126,8 @@ export interface Project {
   id: ProjectId;
   name: string;
   repoPath: string;
+  care: CareLevel;
+  reviewerModel?: string | null;
   createdAtMs: number;
 }
 
@@ -130,6 +136,31 @@ export type ProjectId = string;
 export interface RemoveProject {
   projectId: ProjectId;
 }
+
+export interface Review {
+  head: string;
+  verdict: ReviewVerdict;
+  reviewerModel: string;
+  summary: string;
+  findings: ReviewFinding[];
+}
+
+export interface ReviewFinding {
+  file: string;
+  line?: number | null;
+  note: string;
+}
+
+export interface ReviewRequest {
+  head: string;
+  base: string;
+  builderModel: string;
+  reviewerModel: string;
+}
+
+export type ReviewVerdict = "looksGood" | "needsChanges";
+
+export type SessionRole = "builder" | "reviewer";
 
 export type SessionState = "active" | "dead" | "closed";
 
@@ -207,7 +238,9 @@ export type TaskEventKind =
   | { type: "firstMateSessionStartedFresh" }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }
-  | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string };
+  | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }
+  | { type: "reviewRequested"; sessionId: AgentSessionId; request: ReviewRequest }
+  | { type: "reviewed"; sessionId: AgentSessionId; review: Review };
 
 export type TaskId = string;
 

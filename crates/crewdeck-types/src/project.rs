@@ -1,7 +1,10 @@
+use std::fmt;
+use std::str::FromStr;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ProjectId;
+use crate::{ProjectId, UnknownVariant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -9,5 +12,57 @@ pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub repo_path: String,
+    pub care: CareLevel,
+    pub reviewer_model: Option<String>,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CareLevel {
+    Quick,
+    Default,
+}
+
+impl CareLevel {
+    pub const ALL: [Self; 2] = [Self::Quick, Self::Default];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Default => "default",
+        }
+    }
+}
+
+impl fmt::Display for CareLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CareLevel {
+    type Err = UnknownVariant;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|care| care.as_str() == s)
+            .ok_or_else(|| UnknownVariant(s.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CareLevel;
+
+    #[test]
+    fn string_form_matches_serde() {
+        for care in CareLevel::ALL {
+            assert_eq!(serde_json::to_string(&care).unwrap(), format!("\"{care}\""));
+            assert_eq!(care.as_str().parse::<CareLevel>(), Ok(care));
+        }
+        assert!("careful".parse::<CareLevel>().is_err());
+    }
 }

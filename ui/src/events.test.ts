@@ -156,6 +156,31 @@ describe("eventWords", () => {
         }),
       ),
     ).toBe("Discarded");
+
+    const request = {
+      head: "h",
+      base: "b",
+      builderModel: "swe",
+      reviewerModel: "opus",
+    };
+    const review = {
+      head: "h",
+      verdict: "looksGood" as const,
+      reviewerModel: "opus",
+      summary: "fine",
+      findings: [],
+    };
+    expect(eventWords(event({ type: "reviewRequested", sessionId: "s", request }))).toBe(
+      "Review requested (opus)",
+    );
+    expect(eventWords(event({ type: "reviewed", sessionId: "s", review }))).toBe(
+      "Reviewed: looks good",
+    );
+    expect(
+      eventWords(
+        event({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
+      ),
+    ).toBe("Reviewed: needs changes");
   });
 });
 
@@ -197,6 +222,20 @@ describe("eventDot", () => {
         }),
       ),
     ).toBe("accent");
+
+    const review = {
+      head: "h",
+      verdict: "looksGood" as const,
+      reviewerModel: "opus",
+      summary: "fine",
+      findings: [],
+    };
+    expect(eventDot(event({ type: "reviewed", sessionId: "s", review }))).toBe("accent");
+    expect(
+      eventDot(
+        event({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
+      ),
+    ).toBe("hot");
   });
 });
 

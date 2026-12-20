@@ -243,3 +243,103 @@ fn stdin_eof_stops_the_agent_even_while_a_turn_is_sleeping() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[tokio::test]
+async fn model_turns_replace_the_default_turns_for_that_model() {
+    let mut script = base_script(&json!([
+        {"response":{"stopReason":"end_turn","usage":null}}
+    ]));
+    script["modelTurns"] = json!({
+        "opus":[{"response":{"stopReason":"cancelled","usage":null}}]
+    });
+    let fixture = FakeFixture::new(&script);
+    let runtime = fixture.runtime();
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.model = Some("opus".to_owned());
+    let started = runtime.new_session(request).await.unwrap();
+
+    let outcome = prompt_bounded(&started.session, &fixture, "review")
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.stop_reason, crewdeck_acp::StopReason::Cancelled);
+    close_session(started.session.clone()).await;
+
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(PermissionDecision::AllowOnce)))
+        .await
+        .unwrap();
+    let outcome = prompt_bounded(&started.session, &fixture, "build")
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, crewdeck_acp::StopReason::EndTurn);
+    close_session(started.session.clone()).await;
+}
+
+#[tokio::test]
+async fn a_pid_marker_in_the_session_id_makes_each_process_unique() {
+    let mut script = base_script(&json!([
+        {"response":{"stopReason":"end_turn","usage":null}}
+    ]));
+    script["sessionNew"]["sessionId"] = json!("fake-{pid}");
+    let fixture = FakeFixture::new(&script);
+    let runtime = fixture.runtime();
+    let first = runtime
+        .new_session(fixture.start_request(decision_handler(PermissionDecision::AllowOnce)))
+        .await
+        .unwrap();
+    let first_id = first.session.acp_session_id().to_owned();
+    close_session(first.session.clone()).await;
+    let runtime = fixture.runtime();
+    let second = runtime
+        .new_session(fixture.start_request(decision_handler(PermissionDecision::AllowOnce)))
+        .await
+        .unwrap();
+    let second_id = second.session.acp_session_id().to_owned();
+    close_session(second.session.clone()).await;
+
+    assert_ne!(first_id, second_id);
+    assert!(first_id.starts_with("fake-"));
+    assert!(second_id.starts_with("fake-"));
+}
+
+#[tokio::test]
+async fn close_reports_when_the_transport_died_before_the_close_request() {
+    let fixture = FakeFixture::new(&base_script(&json!([])));
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(decision_handler(PermissionDecision::AllowOnce)))
+        .await
+        .unwrap();
+    let pid = fixture
+        .log_lines()
+        .iter()
+        .find(|line| line["type"] == "start")
+        .and_then(|line| line["pid"].as_u64())
+        .expect("fake agent pid")
+        .to_string();
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+    } else {
+        Command::new("kill").args(["-9", &pid]).status()
+    };
+    assert!(status.expect("run kill").success(), "kill fake agent");
+    let watcher = started.session.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        while !watcher.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("fake agent close was not observed");
+
+    let outcome = started.session.close().await.unwrap();
+
+    assert_eq!(outcome, crewdeck_acp::CloseOutcome::NotSent);
+    assert!(
+        fixture
+            .log_lines()
+            .iter()
+            .all(|line| line["message"]["method"] != "session/close")
+    );
+}

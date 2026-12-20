@@ -2,12 +2,15 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
+use tokio::io::AsyncReadExt;
+
 use crate::{Error, Result};
 
 pub(crate) struct Executed {
     pub(crate) command: String,
     pub(crate) status: ExitStatus,
     pub(crate) stdout: Vec<u8>,
+    pub(crate) stdout_truncated: bool,
     pub(crate) stderr: String,
 }
 
@@ -47,6 +50,33 @@ const REPOSITORY_ENV: [&str; 15] = [
     "GIT_COMMON_DIR",
 ];
 
+const STDERR_LIMIT: usize = 64 * 1024;
+
+fn command(dir: &Path, args: &[OsString]) -> tokio::process::Command {
+    command_with_env(dir, args, &[])
+}
+
+fn command_with_env(
+    dir: &Path,
+    args: &[OsString],
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> tokio::process::Command {
+    let mut git = tokio::process::Command::new("git");
+    for name in REPOSITORY_ENV {
+        git.env_remove(name);
+    }
+    for (name, value) in environment {
+        git.env(name, value);
+    }
+    git.current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    git
+}
+
 pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
     execute_with_env(dir, args, &[]).await
 }
@@ -56,37 +86,128 @@ pub(crate) async fn execute_with_env(
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Executed> {
-    let command = display_command(&args);
-    let mut git = tokio::process::Command::new("git");
-    for name in REPOSITORY_ENV {
-        git.env_remove(name);
-    }
-    for (name, value) in environment {
-        git.env(name, value);
-    }
-    git.current_dir(dir)
-        .args(&args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+    let command_text = display_command(&args);
+    let output = command_with_env(dir, &args, environment)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = git.spawn().map_err(|source| Error::Process {
-        command: command.clone(),
-        source,
-    })?;
-    let output = child
-        .wait_with_output()
+        .stderr(Stdio::piped())
+        .output()
         .await
         .map_err(|source| Error::Process {
-            command: command.clone(),
+            command: command_text.clone(),
             source,
         })?;
     Ok(Executed {
-        command,
+        command: command_text,
         status: output.status,
         stdout: output.stdout,
+        stdout_truncated: false,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+pub(crate) async fn execute_limited(
+    dir: &Path,
+    args: Vec<OsString>,
+    stdout_limit: usize,
+) -> Result<Executed> {
+    let command_text = display_command(&args);
+    let mut child = command(dir, &args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| Error::Process {
+            command: command_text.clone(),
+            source,
+        })?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| Error::Process {
+        command: command_text.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git stdout was not piped"),
+    })?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| Error::Process {
+        command: command_text.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git stderr was not piped"),
+    })?;
+    let (stdout_read, stderr_read) = tokio::join!(
+        read_capped(stdout_pipe, stdout_limit),
+        read_capped(stderr_pipe, STDERR_LIMIT)
+    );
+    let status = child.wait().await.map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
+    let (stdout, stdout_truncated) = stdout_read.map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
+    let (stderr, _) = stderr_read.map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
+    Ok(Executed {
+        command: command_text,
+        status,
+        stdout,
+        stdout_truncated,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
+}
+
+async fn read_capped<R>(mut reader: R, limit: usize) -> std::io::Result<(Vec<u8>, bool)>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut output = Vec::new();
+    let mut truncated = false;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok((output, truncated));
+        }
+        let remaining = limit.saturating_sub(output.len());
+        if remaining >= read {
+            output.extend_from_slice(&buffer[..read]);
+        } else {
+            output.extend_from_slice(&buffer[..remaining]);
+            truncated = true;
+        }
+    }
+}
+
+pub(crate) async fn execute_to_file(
+    dir: &Path,
+    args: Vec<OsString>,
+    stdout: std::fs::File,
+) -> Result<Executed> {
+    let command_text = display_command(&args);
+    let mut child = command(dir, &args)
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| Error::Process {
+            command: command_text.clone(),
+            source,
+        })?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| Error::Process {
+        command: command_text.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git stderr was not piped"),
+    })?;
+    let stderr_read = read_capped(stderr_pipe, STDERR_LIMIT);
+    let (stderr_read, status) = tokio::join!(stderr_read, child.wait());
+    let status = status.map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
+    let (stderr, _) = stderr_read.map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
+    Ok(Executed {
+        command: command_text,
+        status,
+        stdout: Vec::new(),
+        stdout_truncated: false,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
 
