@@ -15,6 +15,7 @@ enum ShellDirectoryChange {
     Swap,
 }
 
+#[derive(Clone)]
 struct ShellDirectories {
     current: PathBuf,
     previous: Option<PathBuf>,
@@ -232,12 +233,42 @@ impl ReadScope {
             None => self.worktree.clone(),
         };
         let mut directories = ShellDirectories::new(base);
+        self.secret_path_in_command_state(command, &mut directories, 0)
+    }
+
+    fn secret_path_in_command_state(
+        &self,
+        command: &str,
+        directories: &mut ShellDirectories,
+        depth: usize,
+    ) -> Option<PathBuf> {
+        if depth >= NESTED_SHELL_SCAN_MAX_DEPTH {
+            return None;
+        }
         let expanded = expand_command_home(command, self.home.as_deref());
         for segment in shell_segments(&expanded) {
             let words = shell_words::split(&segment)
                 .unwrap_or_else(|_| segment.split_whitespace().map(str::to_owned).collect());
             if words.is_empty() {
                 continue;
+            }
+            if let Some(nested) = nested_shell_command(&words) {
+                let nested_path = match nested {
+                    NestedShellCommand::Subprocess(script) => {
+                        let mut nested_directories = directories.clone();
+                        self.secret_path_in_command_state(
+                            &script,
+                            &mut nested_directories,
+                            depth + 1,
+                        )
+                    }
+                    NestedShellCommand::SameShell(script) => {
+                        self.secret_path_in_command_state(&script, directories, depth + 1)
+                    }
+                };
+                if let Some(path) = nested_path {
+                    return Some(path);
+                }
             }
             let directory_change = shell_directory_change(&words, self.home.as_deref());
             let base_secret = self.is_secret_path(&directories.current);
@@ -255,7 +286,7 @@ impl ReadScope {
                 }
             }
             if let Some(change) = directory_change
-                && let Some(path) = self.apply_directory_change(&mut directories, change)
+                && let Some(path) = self.apply_directory_change(directories, change)
             {
                 return Some(path);
             }
@@ -320,6 +351,8 @@ impl ReadScope {
         }
     }
 }
+
+const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
 
 enum DirectoryAction {
     Enter { push: bool },
@@ -473,16 +506,9 @@ fn shell_segments(command: &str) -> Vec<String> {
 }
 
 fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<ShellDirectoryChange> {
-    let words = shell_command_words(words);
-    let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
-    while matches!(
-        words.get(command_at).copied(),
-        Some("then" | "do" | "else" | "time" | "command" | "builtin")
-    ) {
-        command_at += 1;
-    }
-    let command = *words.get(command_at)?;
-    let arguments = &words[command_at + 1..];
+    let words = shell_invocation(words)?;
+    let command = *words.first()?;
+    let arguments = &words[1..];
     if command == "popd" {
         return arguments.is_empty().then_some(ShellDirectoryChange::Pop);
     }
@@ -568,6 +594,82 @@ fn shell_assignment(word: &str) -> bool {
         .next()
         .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+enum NestedShellCommand {
+    Subprocess(String),
+    SameShell(String),
+}
+
+fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
+    let invocation = shell_invocation(words)?;
+    let command = *invocation.first()?;
+    let arguments = &invocation[1..];
+    if command == "eval" {
+        let script = arguments.join(" ");
+        return (!script.is_empty()).then_some(NestedShellCommand::SameShell(script));
+    }
+    if !shell_executable(command) {
+        return None;
+    }
+    shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
+}
+
+fn shell_invocation<'a>(words: &'a [String]) -> Option<Vec<&'a str>> {
+    let words = shell_command_words(words);
+    let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
+    while matches!(
+        words.get(command_at).copied(),
+        Some("then" | "do" | "else" | "time" | "command" | "builtin")
+    ) {
+        command_at += 1;
+    }
+    (command_at < words.len()).then(|| words[command_at..].to_vec())
+}
+
+fn shell_executable(command: &str) -> bool {
+    let name = command
+        .rsplit(|ch| matches!(ch, '/' | '\\'))
+        .next()
+        .unwrap_or(command);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
+}
+
+fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index];
+        if argument == "--" {
+            return None;
+        }
+        if argument == "-c" {
+            return arguments.get(index + 1).copied();
+        }
+        let Some(options) = argument.strip_prefix('-') else {
+            return None;
+        };
+        if options.is_empty() {
+            return None;
+        }
+        if options.starts_with('-') {
+            index += if matches!(argument, "--init-file" | "--rcfile") {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if options.contains('c') {
+            return arguments.get(index + 1).copied();
+        }
+        index += if options.ends_with('o') || options.ends_with('O') {
+            2
+        } else {
+            1
+        };
+    }
+    None
 }
 
 fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {
@@ -1354,6 +1456,48 @@ mod tests {
         );
 
         assert!(scope.secret_path_in_command(&command, None).is_some());
+    }
+
+    #[test]
+    fn nested_shell_commands_are_scanned_with_their_own_directory_state() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for command in [
+            "sh -c 'cat ~/.ssh/id_rsa'",
+            "bash -c 'cd ~; cat .ssh/id_rsa'",
+            "/bin/sh -xc 'cat ~/.ssh/id_rsa'",
+            "zsh -o pipefail -c 'cd ~; cat .ssh/id_rsa'",
+        ] {
+            assert!(
+                scope.secret_path_in_command(command, None).is_some(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_subshell_directory_change_does_not_change_the_outer_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("sh -c 'cd ~'; cat .ssh/id_rsa", None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_evaluated_command_changes_the_outer_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("eval 'cd ~'; cat .ssh/id_rsa", None)
+                .is_some()
+        );
     }
 
     #[cfg(unix)]
