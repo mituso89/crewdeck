@@ -297,6 +297,13 @@ async fn rejected_card_outcome(script: serde_json::Value) -> serde_json::Value {
 }
 
 async fn rejected_card_outcome_for(fixture: crate::support::Fixture) -> serde_json::Value {
+    let (outcome, _) = rejected_card_outcome_and_body_for(fixture).await;
+    outcome
+}
+
+async fn rejected_card_outcome_and_body_for(
+    fixture: crate::support::Fixture,
+) -> (serde_json::Value, String) {
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
@@ -304,6 +311,14 @@ async fn rejected_card_outcome_for(fixture: crate::support::Fixture) -> serde_js
         .await
         .expect("spawn");
     let (card_id, _) = permission_message(&fixture).await;
+    let body = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row")
+        .body_html;
     fixture
         .store
         .writer()
@@ -313,7 +328,7 @@ async fn rejected_card_outcome_for(fixture: crate::support::Fixture) -> serde_js
     wait_for_turn(&mut events, session.id).await;
     let lines = fixture.log_lines();
     fixture.stop(supervisor).await;
-    outcome(&lines)
+    (outcome(&lines), body)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -755,10 +770,14 @@ async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
         }
     }
 
-    let outcome = rejected_card_outcome_for(fixture).await;
+    let (outcome, body) = rejected_card_outcome_and_body_for(fixture).await;
 
     assert_eq!(outcome["outcome"], "selected");
     assert_eq!(outcome["optionId"], "reject_once");
+    assert!(
+        body.contains("The folder could not be fully checked for secret files."),
+        "{body}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

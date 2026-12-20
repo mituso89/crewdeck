@@ -709,8 +709,10 @@ pub(crate) fn is_network_path(path: &Path) -> bool {
     is_unc_path(&path) || is_automount_path(&path)
 }
 
-#[cfg(target_os = "windows")]
 fn is_unc_path(path: &str) -> bool {
+    if cfg!(not(target_os = "windows")) && !path.starts_with("\\\\") {
+        return false;
+    }
     let mut chars = path.chars();
     if !chars.next().is_some_and(is_network_separator)
         || !chars.next().is_some_and(is_network_separator)
@@ -736,12 +738,6 @@ fn is_unc_path(path: &str) -> bool {
     parts.next().is_some_and(|host| !host.is_empty())
 }
 
-#[cfg(not(target_os = "windows"))]
-fn is_unc_path(_path: &str) -> bool {
-    false
-}
-
-#[cfg(target_os = "windows")]
 fn is_network_separator(ch: char) -> bool {
     matches!(ch, '/' | '\\')
 }

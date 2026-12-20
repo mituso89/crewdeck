@@ -128,6 +128,35 @@ impl BuilderPermissions {
         Self { scope, cards }
     }
 
+    async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
+        let mut result = ContentSearchScan::default();
+        for (_, path) in classified {
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(configured) = self.scope.configured_credential_within(path) {
+                result.credential_files.push(configured);
+            }
+            if let Some(store) = self.scope.secret_store_within(path) {
+                result.secret_stores.push(store);
+            }
+            match crewdeck_git::sensitive_files(path).await {
+                Ok(scan) => {
+                    result.unproven |= scan.truncated;
+                    for file in scan.files {
+                        if crewdeck_git::is_env_file_name(&file) {
+                            result.env_files.push(file);
+                        } else {
+                            result.credential_files.push(file);
+                        }
+                    }
+                }
+                Err(_) => result.unproven = true,
+            }
+        }
+        result
+    }
+
     async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
         let Some(call) = request.tool_call.as_ref() else {
             return self.cards.decide_inner(request).await;
@@ -174,47 +203,12 @@ impl BuilderPermissions {
             tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder secret read rejected");
             return PermissionDecision::RejectOnce;
         }
-        if classified
-            .iter()
-            .any(|(access, _)| *access == Access::Outside)
-        {
-            return self.cards.decide_inner(rewritten).await;
-        }
-        if let PermissionTargets::Search(search) = &targets {
-            if search.unproven {
-                return self.cards.decide_inner(rewritten).await;
-            }
-            if search.content {
-                let mut env_files = Vec::new();
-                let mut credential_files = Vec::new();
-                let mut secret_stores = Vec::new();
-                let mut scan_unproven = false;
-                for (_, path) in &classified {
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    if let Some(configured) = self.scope.configured_credential_within(path) {
-                        credential_files.push(configured);
-                    }
-                    if let Some(store) = self.scope.secret_store_within(path) {
-                        secret_stores.push(store);
-                    }
-                    match crewdeck_git::sensitive_files(path).await {
-                        Ok(scan) => {
-                            scan_unproven |= scan.truncated;
-                            for file in scan.files {
-                                if crewdeck_git::is_env_file_name(&file) {
-                                    env_files.push(file);
-                                } else {
-                                    credential_files.push(file);
-                                }
-                            }
-                        }
-                        Err(_) => scan_unproven = true,
-                    }
-                }
-                if !env_files.is_empty() {
-                    let paths = env_files
+        let scan = match &targets {
+            PermissionTargets::Search(search) if search.content => {
+                let scan = self.scan_content(&classified).await;
+                if !scan.env_files.is_empty() {
+                    let paths = scan
+                        .env_files
                         .iter()
                         .map(|path| path.to_string_lossy())
                         .collect::<Vec<_>>()
@@ -222,8 +216,9 @@ impl BuilderPermissions {
                     tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
                     return PermissionDecision::RejectOnce;
                 }
-                if !secret_stores.is_empty() {
-                    let paths = secret_stores
+                if !scan.secret_stores.is_empty() {
+                    let paths = scan
+                        .secret_stores
                         .iter()
                         .map(|path| path.to_string_lossy())
                         .collect::<Vec<_>>()
@@ -231,11 +226,40 @@ impl BuilderPermissions {
                     tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over secret stores");
                     return PermissionDecision::RejectOnce;
                 }
-                if scan_unproven {
-                    return self.cards.decide_inner(rewritten).await;
+                Some(scan)
+            }
+            _ => None,
+        };
+        let scan_note = scan
+            .as_ref()
+            .is_some_and(|scan| scan.unproven)
+            .then_some("The folder could not be fully checked for secret files.");
+        if classified
+            .iter()
+            .any(|(access, _)| *access == Access::Outside)
+        {
+            return self
+                .cards
+                .decide_inner_with_note(rewritten, scan_note)
+                .await;
+        }
+        if let PermissionTargets::Search(search) = &targets {
+            if search.unproven {
+                return self
+                    .cards
+                    .decide_inner_with_note(rewritten, scan_note)
+                    .await;
+            }
+            if let Some(scan) = scan {
+                if scan.unproven {
+                    return self
+                        .cards
+                        .decide_inner_with_note(rewritten, scan_note)
+                        .await;
                 }
-                if !credential_files.is_empty() {
-                    let paths = credential_files
+                if !scan.credential_files.is_empty() {
+                    let paths = scan
+                        .credential_files
                         .iter()
                         .map(|path| path.to_string_lossy())
                         .collect::<Vec<_>>()
@@ -279,6 +303,14 @@ impl PermissionTargets {
 struct SearchTargets {
     content: bool,
     targets: Vec<PathBuf>,
+    unproven: bool,
+}
+
+#[derive(Default)]
+struct ContentSearchScan {
+    env_files: Vec<PathBuf>,
+    credential_files: Vec<PathBuf>,
+    secret_stores: Vec<PathBuf>,
     unproven: bool,
 }
 
@@ -486,6 +518,14 @@ impl CardPermissions {
     }
 
     async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        self.decide_inner_with_note(request, None).await
+    }
+
+    async fn decide_inner_with_note(
+        &self,
+        request: PermissionRequest,
+        note: Option<&str>,
+    ) -> PermissionDecision {
         let offered_allow = self.offered_allow(&request);
         let own_tool = request
             .rule
@@ -508,7 +548,7 @@ impl CardPermissions {
             recommended: false,
         });
         let title = permission_title(&request);
-        let body = permission_body(&request);
+        let body = permission_body(&request, note);
         let card_id = CardId::new();
         let mut expiry = ExpireGuard::new(
             Arc::clone(&self.store),
@@ -656,8 +696,11 @@ fn single_line(input: &str, max_chars: usize) -> String {
     collapsed.chars().take(max_chars).collect()
 }
 
-fn permission_body(request: &PermissionRequest) -> String {
+fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
     let mut rows = Vec::new();
+    if let Some(note) = note {
+        rows.push(format!("Warning: {}", escape_html(note)));
+    }
     if let Some(call) = &request.tool_call {
         rows.push(format!(
             "Tool: {}",
@@ -838,6 +881,11 @@ mod builder_credential_tests {
     }
 
     fn content_search_request() -> PermissionRequest {
+        content_search_request_at(Path::new("."))
+    }
+
+    fn content_search_request_at(path: &Path) -> PermissionRequest {
+        let path = path.to_string_lossy().into_owned();
         PermissionRequest {
             tool_call_id: "search-1".to_owned(),
             tool_call: Some(ToolCallInfo {
@@ -845,8 +893,8 @@ mod builder_credential_tests {
                 title: "Search for 'TOKEN'".to_owned(),
                 kind: ToolKind::Search,
                 status: ToolStatus::Pending,
-                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":"."})),
-                locations: vec![PathBuf::from(".")],
+                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":path.clone()})),
+                locations: vec![PathBuf::from(path.as_str())],
             }),
             command: None,
             rule: Some("Read(~/some/root)".to_owned()),
@@ -1018,6 +1066,18 @@ mod builder_credential_tests {
         std::fs::write(&credentials, "key=secret\n").expect("credentials");
 
         assert_rejected_without_card(&fixture, content_search_request()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join(".env"), "TOKEN=secret\n").expect("env");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        assert_rejected_without_card(&fixture, content_search_request_at(&outside)).await;
     }
 }
 
