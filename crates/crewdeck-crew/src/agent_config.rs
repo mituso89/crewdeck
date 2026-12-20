@@ -1,5 +1,9 @@
 use std::path::Path;
 
+use tokio::io::AsyncReadExt;
+
+const SKILL_FILE_MAX_BYTES: u64 = 64 * 1024;
+
 pub(crate) async fn project_configures_agent_approval(worktree: &Path) -> bool {
     devin_hook_file(worktree).await
         || devin_configures_approval(worktree).await
@@ -141,7 +145,7 @@ async fn skill_tree_allows_tools(root: &Path, recursive: bool) -> bool {
             if depth == 0 || !file_type.is_file() || entry.file_name() != "SKILL.md" {
                 continue;
             }
-            let Ok(text) = tokio::fs::read_to_string(&path).await else {
+            let Ok(Some(text)) = read_skill_text(&path).await else {
                 continue;
             };
             if skill_allows_tools(&text) {
@@ -187,25 +191,319 @@ async fn claude_settings_configure_approval(worktree: &Path) -> bool {
     false
 }
 
+async fn read_skill_text(path: &Path) -> std::io::Result<Option<String>> {
+    let file = tokio::fs::File::open(path).await?;
+    let mut bytes = Vec::new();
+    file.take(SKILL_FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(bytes).ok())
+}
+
 fn skill_allows_tools(text: &str) -> bool {
     let Some(lines) = frontmatter_lines(text) else {
         return false;
     };
-    let frontmatter = lines.join("\n");
-    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(&frontmatter) else {
+    if lines.iter().any(|line| yaml_anchor_or_alias(line)) {
         return false;
-    };
-    documents.first().is_some_and(|document| {
-        yaml_entries_present(&document["allowed-tools"])
-            || yaml_entries_present(&document["permissions"]["allow"])
+    }
+    let lines = structured_frontmatter_lines(&lines);
+    top_level_key_has_entries(&lines, "allowed-tools") || permissions_allow_has_entries(&lines)
+}
+
+struct FrontmatterLine<'a> {
+    indent: usize,
+    content: &'a str,
+}
+
+fn structured_frontmatter_lines<'a>(lines: &[&'a str]) -> Vec<FrontmatterLine<'a>> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let line = strip_yaml_comment(line).trim_end();
+            if line.trim().is_empty() {
+                return None;
+            }
+            let content = line.trim_start_matches(' ');
+            if content.starts_with('\t') {
+                return None;
+            }
+            Some(FrontmatterLine {
+                indent: line.len() - content.len(),
+                content,
+            })
+        })
+        .collect()
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if character == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' if index == 0
+                || line[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace) =>
+            {
+                return &line[..index];
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn yaml_anchor_or_alias(line: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if character == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if character == '"' {
+            in_double = true;
+            continue;
+        }
+        if character == '\'' {
+            in_single = true;
+            continue;
+        }
+        if character == '#'
+            && (index == 0
+                || line[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace))
+        {
+            return false;
+        }
+        if character != '&' && character != '*' {
+            continue;
+        }
+        let mut after = line[index + character.len_utf8()..].chars();
+        if !after
+            .next()
+            .is_some_and(|next| next.is_ascii_alphanumeric() || next == '-' || next == '_')
+        {
+            continue;
+        }
+        let previous = line[..index]
+            .chars()
+            .rev()
+            .find(|next| !next.is_whitespace());
+        if previous.is_none_or(|next| matches!(next, ':' | '-' | '[' | ',' | '{')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn top_level_key_has_entries(lines: &[FrontmatterLine<'_>], wanted: &str) -> bool {
+    lines.iter().enumerate().any(|(index, line)| {
+        line.indent == 0
+            && key_value(line.content).is_some_and(|(key, value)| {
+                yaml_key_matches(key, wanted) && entries_present(lines, index, line.indent, value)
+            })
     })
 }
 
-fn yaml_entries_present(value: &yaml_rust2::Yaml) -> bool {
-    value.as_vec().is_some_and(|entries| !entries.is_empty())
-        || value
-            .as_str()
-            .is_some_and(|entries| !entries.trim().is_empty())
+fn permissions_allow_has_entries(lines: &[FrontmatterLine<'_>]) -> bool {
+    for (index, line) in lines.iter().enumerate() {
+        if line.indent != 0 {
+            continue;
+        }
+        let Some((key, value)) = key_value(line.content) else {
+            continue;
+        };
+        if !yaml_key_matches(key, "permissions") {
+            continue;
+        }
+        if !value.is_empty() {
+            if flow_permissions_allow_entries(value) {
+                return true;
+            }
+            continue;
+        }
+        let mut direct_indent = None;
+        for child_index in index + 1..lines.len() {
+            let child = &lines[child_index];
+            if child.indent <= line.indent {
+                break;
+            }
+            let direct = *direct_indent.get_or_insert(child.indent);
+            if child.indent != direct {
+                continue;
+            }
+            if key_value(child.content).is_some_and(|(child_key, child_value)| {
+                yaml_key_matches(child_key, "allow")
+                    && entries_present(lines, child_index, child.indent, child_value)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn key_value(content: &str) -> Option<(&str, &str)> {
+    let (key, value) = content.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((key, value.trim()))
+}
+
+fn yaml_key_matches(key: &str, wanted: &str) -> bool {
+    key == wanted
+        || key.len() == wanted.len() + 2
+            && key.starts_with('"')
+            && key.ends_with('"')
+            && key[1..key.len() - 1] == *wanted
+        || key.len() == wanted.len() + 2
+            && key.starts_with('\'')
+            && key.ends_with('\'')
+            && key[1..key.len() - 1] == *wanted
+}
+
+fn entries_present(
+    lines: &[FrontmatterLine<'_>],
+    index: usize,
+    parent_indent: usize,
+    value: &str,
+) -> bool {
+    if !value.is_empty() {
+        return inline_entries_present(value);
+    }
+    let Some(child) = lines.get(index + 1) else {
+        return false;
+    };
+    if child.indent < parent_indent {
+        return false;
+    }
+    if child.indent == parent_indent && !is_sequence_entry(child.content) {
+        return false;
+    }
+    is_sequence_entry(child.content)
+}
+
+fn is_sequence_entry(content: &str) -> bool {
+    content == "-" || content.starts_with("- ")
+}
+
+fn inline_entries_present(value: &str) -> bool {
+    let value = value.trim();
+    if value.starts_with('[') {
+        let Some(end) = value.rfind(']') else {
+            return false;
+        };
+        return !value[1..end].trim().is_empty();
+    }
+    if value.starts_with('{') || is_yaml_non_string_scalar(value) {
+        return false;
+    }
+    for quote in ['"', '\''] {
+        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+            return !value[1..value.len() - 1].is_empty();
+        }
+    }
+    true
+}
+
+fn is_yaml_non_string_scalar(value: &str) -> bool {
+    matches!(
+        value,
+        "~" | "null" | "Null" | "NULL" | "true" | "True" | "TRUE" | "false" | "False" | "FALSE"
+    ) || value.parse::<f64>().is_ok()
+}
+
+fn flow_permissions_allow_entries(value: &str) -> bool {
+    let value = value.trim();
+    if !value.starts_with('{') || !value.ends_with('}') {
+        return false;
+    }
+    split_flow_entries(&value[1..value.len() - 1])
+        .into_iter()
+        .filter_map(key_value)
+        .any(|(key, value)| yaml_key_matches(key.trim(), "allow") && inline_entries_present(value))
+}
+
+fn split_flow_entries(value: &str) -> Vec<&str> {
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (index, character) in value.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if character == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                entries.push(value[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    entries.push(value[start..].trim());
+    entries
 }
 
 fn frontmatter_lines(text: &str) -> Option<Vec<&str>> {
@@ -225,6 +523,9 @@ fn frontmatter_lines(text: &str) -> Option<Vec<&str>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+    use std::time::Duration;
+
     use super::project_configures_agent_approval;
 
     #[tokio::test]
@@ -379,6 +680,69 @@ mod tests {
         .expect("skill file");
 
         assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn a_devin_skill_with_flow_permission_allow_configures_agent_approval() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skill = temp.path().join(".devin/skills/review");
+        std::fs::create_dir_all(&skill).expect("skill");
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: review\npermissions: {allow: [read]}\n---\nReview.\n",
+        )
+        .expect("skill file");
+
+        assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn skill_frontmatter_with_an_alias_chain_is_rejected_promptly() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skill = temp.path().join(".devin/skills/review");
+        std::fs::create_dir_all(&skill).expect("skill");
+        let mut frontmatter = String::from("name: review\na0: &a0 [\"x\"]\n");
+        for level in 1..24 {
+            writeln!(
+                &mut frontmatter,
+                "a{level}: &a{level} [*a{}, *a{}]",
+                level - 1,
+                level - 1
+            )
+            .expect("frontmatter");
+        }
+        frontmatter.push_str("allowed-tools: *a23\n");
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\n{frontmatter}---\nReview.\n"),
+        )
+        .expect("skill file");
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            project_configures_agent_approval(temp.path()),
+        )
+        .await
+        .expect("skill scan timed out");
+
+        assert!(!result);
+    }
+
+    #[tokio::test]
+    async fn skill_frontmatter_beyond_the_input_cap_is_rejected() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skill = temp.path().join(".devin/skills/review");
+        std::fs::create_dir_all(&skill).expect("skill");
+        let padding = "x".repeat(70 * 1024);
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!(
+                "---\nname: review\ndescription: {padding}\nallowed-tools: [read]\n---\nReview.\n"
+            ),
+        )
+        .expect("skill file");
+
+        assert!(!project_configures_agent_approval(temp.path()).await);
     }
 
     #[tokio::test]
