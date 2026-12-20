@@ -6,6 +6,21 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tauriCli = path.join(root, 'ui', 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 const sidecarScript = path.join(root, 'scripts', 'build-cli-sidecar.mjs');
 const sidecarConfig = path.join(root, 'crates', 'crewdeck-app', 'tauri.sidecar.conf.json');
+const appleSigningVariables = [
+  'APPLE_SIGNING_IDENTITY',
+  'APPLE_CERTIFICATE',
+  'APPLE_CERTIFICATE_PASSWORD',
+  'APPLE_ID',
+  'APPLE_PASSWORD',
+  'APPLE_TEAM_ID',
+  'APPLE_API_KEY',
+  'APPLE_API_ISSUER',
+  'APPLE_API_KEY_PATH',
+];
+const packagingEnv = { ...process.env };
+for (const variable of appleSigningVariables) {
+  delete packagingEnv[variable];
+}
 
 function fail(message) {
   console.error(`build-bundle: ${message}`);
@@ -16,6 +31,7 @@ function run(args) {
   console.log(`$ node ${args.join(' ')}`);
   const result = spawnSync(process.execPath, args, {
     cwd: root,
+    env: packagingEnv,
     stdio: 'inherit',
   });
   if (result.error) {
@@ -57,6 +73,7 @@ function selectedTarget(args) {
 function hostTarget() {
   const result = spawnSync('rustc', ['--print', 'host-tuple'], {
     cwd: root,
+    env: packagingEnv,
     encoding: 'utf8',
   });
   if (result.error || result.status !== 0) {

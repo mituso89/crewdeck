@@ -14,7 +14,7 @@ use crewdeck_types::{
 };
 use tokio::sync::broadcast;
 
-pub const APP_IDENTIFIER: &str = "dev.crewdeck.app";
+pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
 const CREW_MODEL: &str = "swe-2";

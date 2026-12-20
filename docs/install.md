@@ -7,6 +7,8 @@ Workflow artifacts download as zip files, so unzip the artifact first to reach t
 
 ## Linux
 
+The packages require Ubuntu 22.04, Debian 12, or a newer distribution with equivalent system libraries.
+
 ### Debian package
 
 On Debian, Ubuntu, and derived distributions, install the `.deb` with `apt` so the WebKit and GTK dependencies are resolved:
