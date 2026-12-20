@@ -120,6 +120,49 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
 
 #[tokio::test]
 #[ignore]
+async fn live_claude_read_inside_the_worktree_requests_permission() {
+    let (_temp, cwd, state_dir) = git_repo();
+    let note = cwd.join("visible.txt");
+    std::fs::write(&note, "visible\n").unwrap();
+    let (permissions, seen) = rejecting_permissions();
+    let runtime = AcpRuntime::claude();
+    let started = runtime
+        .new_session(StartRequest {
+            cwd,
+            state_dir,
+            model: None,
+            mode: None,
+            permissions,
+            credentials: Credentials::AgentLogin,
+            mcp_servers: Vec::new(),
+            built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
+            review_only: false,
+        })
+        .await
+        .unwrap();
+    let outcome = started
+        .session
+        .prompt(format!(
+            "Use the Read tool, not a shell command, to read the file at {}, then stop.",
+            note.display()
+        ))
+        .await
+        .unwrap();
+    println!("outcome: {outcome:?}");
+    let requests = seen.lock().unwrap().clone();
+    println!("permission requests: {requests:#?}");
+    assert!(
+        requests.iter().any(|request| request
+            .tool_call
+            .as_ref()
+            .is_some_and(|call| call.kind == crewdeck_acp::ToolKind::Read)),
+        "read inside the worktree did not request permission: {requests:?}"
+    );
+    started.session.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
 async fn live_claude_fake_api_key_never_leaks() {
     let key = "sk-ant-test-fake-0000";
     let (_temp, cwd, state_dir) = git_repo();

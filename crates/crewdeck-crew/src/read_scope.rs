@@ -8,6 +8,29 @@ pub(crate) enum Access {
     Outside,
 }
 
+enum ShellDirectoryChange {
+    Change { directory: PathBuf, push: bool },
+    Back,
+    Pop,
+    Swap,
+}
+
+struct ShellDirectories {
+    current: PathBuf,
+    previous: Option<PathBuf>,
+    stack: Vec<PathBuf>,
+}
+
+impl ShellDirectories {
+    fn new(current: PathBuf) -> Self {
+        Self {
+            current,
+            previous: None,
+            stack: Vec::new(),
+        }
+    }
+}
+
 pub(crate) struct ReadScope {
     pub(crate) worktree: PathBuf,
     home: Option<PathBuf>,
@@ -152,12 +175,11 @@ impl ReadScope {
         command: &str,
         workdir: Option<&Path>,
     ) -> Option<PathBuf> {
-        let mut base = match workdir {
+        let base = match workdir {
             Some(dir) => self.absolutize_in(&self.worktree, dir),
             None => self.worktree.clone(),
         };
-        let mut base_secret =
-            matches!(self.classify_in(&self.worktree, &base), (Access::Secret, _));
+        let mut directories = ShellDirectories::new(base);
         let expanded = expand_command_home(command, self.home.as_deref());
         for segment in shell_segments(&expanded) {
             let words = shell_words::split(&segment)
@@ -166,30 +188,72 @@ impl ReadScope {
                 continue;
             }
             let directory_change = shell_directory_change(&words, self.home.as_deref());
+            let base_secret = self.is_secret_path(&directories.current);
             for word in &words {
                 for fragment in command_path_fragments(word) {
                     if !command_path_like(fragment) && (!base_secret || directory_change.is_some())
                     {
                         continue;
                     }
-                    let (access, path) = self.classify_in(&base, Path::new(fragment));
+                    let (access, path) =
+                        self.classify_in(&directories.current, Path::new(fragment));
                     if access == Access::Secret {
                         return Some(path);
                     }
                 }
             }
-            if let Some(directory) = directory_change {
-                let (access, path) = self.classify_in(&base, &directory);
-                if access == Access::Secret {
-                    return Some(path);
+            if let Some(change) = directory_change
+                && let Some(path) = self.apply_directory_change(&mut directories, change)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    fn is_secret_path(&self, path: &Path) -> bool {
+        matches!(self.classify_in(&self.worktree, path), (Access::Secret, _))
+    }
+
+    fn apply_directory_change(
+        &self,
+        directories: &mut ShellDirectories,
+        change: ShellDirectoryChange,
+    ) -> Option<PathBuf> {
+        let (target, action) = match change {
+            ShellDirectoryChange::Change { directory, push } => {
+                (directory, DirectoryAction::Enter { push })
+            }
+            ShellDirectoryChange::Back => (
+                directories.previous.clone()?,
+                DirectoryAction::Enter { push: false },
+            ),
+            ShellDirectoryChange::Pop => (directories.stack.last().cloned()?, DirectoryAction::Pop),
+            ShellDirectoryChange::Swap => {
+                (directories.stack.last().cloned()?, DirectoryAction::Swap)
+            }
+        };
+        let (access, path) = self.classify_in(&directories.current, &target);
+        if access == Access::Secret {
+            return Some(path);
+        }
+        let next = if path.is_absolute() {
+            path
+        } else {
+            self.absolutize_in(&directories.current, &target)
+        };
+        let old = std::mem::replace(&mut directories.current, next);
+        directories.previous = Some(old.clone());
+        match action {
+            DirectoryAction::Enter { push: true } => directories.stack.push(old),
+            DirectoryAction::Enter { push: false } => {}
+            DirectoryAction::Pop => {
+                directories.stack.pop();
+            }
+            DirectoryAction::Swap => {
+                if let Some(top) = directories.stack.last_mut() {
+                    *top = old;
                 }
-                base = if path.is_absolute() {
-                    path
-                } else {
-                    self.absolutize_in(&base, &directory)
-                };
-                base_secret =
-                    matches!(self.classify_in(&self.worktree, &base), (Access::Secret, _));
             }
         }
         None
@@ -203,6 +267,12 @@ impl ReadScope {
             base.join(expanded)
         }
     }
+}
+
+enum DirectoryAction {
+    Enter { push: bool },
+    Pop,
+    Swap,
 }
 
 fn push_secret(secrets: &mut Vec<PathBuf>, path: PathBuf) {
@@ -350,7 +420,7 @@ fn shell_segments(command: &str) -> Vec<String> {
     segments
 }
 
-fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<PathBuf> {
+fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<ShellDirectoryChange> {
     let words = shell_command_words(words);
     let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
     while matches!(
@@ -360,28 +430,45 @@ fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<PathB
         command_at += 1;
     }
     let command = *words.get(command_at)?;
+    let arguments = &words[command_at + 1..];
+    if command == "popd" {
+        return arguments.is_empty().then_some(ShellDirectoryChange::Pop);
+    }
     if command != "cd" && command != "pushd" {
         return None;
     }
-    let arguments = &words[command_at + 1..];
     let mut index = 0;
     while index < arguments.len() && shell_directory_option(arguments[index]) {
         index += 1;
     }
+    let mut options_ended = false;
     if arguments.get(index) == Some(&"--") {
         index += 1;
+        options_ended = true;
     }
     let remaining = &arguments[index..];
     let Some(&directory) = remaining.first() else {
-        if command != "cd" {
-            return None;
+        if command == "pushd" {
+            return Some(ShellDirectoryChange::Swap);
         }
-        return home.map(Path::to_path_buf);
+        return home.map(|home| ShellDirectoryChange::Change {
+            directory: home.to_path_buf(),
+            push: false,
+        });
     };
-    if remaining.len() != 1 || directory.starts_with('-') {
+    if remaining.len() != 1 {
         return None;
     }
-    Some(PathBuf::from(directory))
+    if command == "cd" && directory == "-" {
+        return Some(ShellDirectoryChange::Back);
+    }
+    if directory.starts_with('-') && !options_ended {
+        return None;
+    }
+    Some(ShellDirectoryChange::Change {
+        directory: PathBuf::from(directory),
+        push: command == "pushd",
+    })
 }
 
 fn shell_directory_option(word: &str) -> bool {
@@ -932,5 +1019,65 @@ mod tests {
                 .secret_path_in_command("cat id_rsa", Some(&fixture.home.join(".ssh")))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn shell_cd_back_returns_to_the_previous_directory() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        let scope = fixture.scope();
+        let command = format!(
+            "cd ~; cd {}; cd -; cat .ssh/id_rsa",
+            shell_words::quote(&elsewhere.to_string_lossy())
+        );
+
+        assert!(scope.secret_path_in_command(&command, None).is_some());
+    }
+
+    #[test]
+    fn shell_popd_returns_to_the_pushed_directory() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        let scope = fixture.scope();
+        let command = format!(
+            "pushd ~; pushd {}; popd; cat .ssh/id_rsa",
+            shell_words::quote(&elsewhere.to_string_lossy())
+        );
+
+        assert!(scope.secret_path_in_command(&command, None).is_some());
+    }
+
+    #[test]
+    fn shell_bare_pushd_swaps_with_the_pushed_directory() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        let scope = fixture.scope();
+        let command = format!(
+            "pushd ~; pushd {}; pushd; cat .ssh/id_rsa",
+            shell_words::quote(&elsewhere.to_string_lossy())
+        );
+
+        assert!(scope.secret_path_in_command(&command, None).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_cd_double_dash_accepts_a_hyphenated_directory() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.home.join(".ssh")).expect("ssh");
+        let elsewhere = fixture.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::os::unix::fs::symlink(fixture.home.join(".ssh"), elsewhere.join("-dir"))
+            .expect("directory symlink");
+        let scope = fixture.scope();
+        let command = format!(
+            "cd {}; cd -- -dir; cat id_rsa",
+            shell_words::quote(&elsewhere.to_string_lossy())
+        );
+
+        assert!(scope.secret_path_in_command(&command, None).is_some());
     }
 }

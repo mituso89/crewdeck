@@ -67,23 +67,57 @@ pub fn is_env_file_name(path: &Path) -> bool {
     name == ".env" || name.starts_with(".env.")
 }
 
-pub async fn env_files(dir: &Path) -> Result<Vec<PathBuf>> {
+const ENV_FILE_SCAN_ENTRY_BUDGET: usize = 20_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvFileScan {
+    pub files: Vec<PathBuf>,
+    pub truncated: bool,
+}
+
+pub async fn env_files(dir: &Path) -> Result<EnvFileScan> {
     let mut pending = vec![dir.to_path_buf()];
     let mut files = Vec::new();
-    while let Some(next) = pending.pop() {
+    let mut entries_seen = 0usize;
+    let mut truncated = false;
+    'walk: while let Some(next) = pending.pop() {
         let mut entries = tokio::fs::read_dir(&next).await?;
         while let Some(entry) = entries.next_entry().await? {
+            entries_seen += 1;
             let path = entry.path();
             if is_env_file_name(&path) {
                 files.push(path.clone());
             }
-            if entry.file_type().await?.is_dir() {
+            if entry.file_type().await?.is_dir() && !env_scan_skips_directory(&path) {
                 pending.push(path);
+            }
+            if entries_seen >= ENV_FILE_SCAN_ENTRY_BUDGET {
+                truncated = true;
+                break 'walk;
             }
         }
     }
     files.sort();
-    Ok(files)
+    Ok(EnvFileScan { files, truncated })
+}
+
+fn env_scan_skips_directory(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    matches!(
+        name.to_string_lossy().to_lowercase().as_str(),
+        ".git"
+            | "target"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | "dist"
+            | "build"
+            | ".next"
+            | "vendor"
+    )
 }
 
 #[derive(Debug, Clone)]

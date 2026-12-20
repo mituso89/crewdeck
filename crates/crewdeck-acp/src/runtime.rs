@@ -55,7 +55,7 @@ fn session_meta(profile: &AgentProfile) -> Option<Meta> {
             "options": {
                 "settings": {
                     "permissions": {
-                        "ask": ["Bash", "PowerShell"]
+                        "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
                     }
                 }
             }

@@ -207,7 +207,7 @@ async fn env_files_finds_a_tracked_env_example_at_the_root() {
     let fixture = Fixture::new();
     fixture.commit_file(&fixture.repo, ".env.example", "TOKEN=\n", "env example");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
 
     assert_eq!(files, vec![fixture.repo.join(".env.example")]);
 }
@@ -217,7 +217,7 @@ async fn env_files_finds_a_nested_untracked_env_file() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
 
     assert_eq!(files, vec![fixture.repo.join("sub/.env")]);
 }
@@ -233,7 +233,7 @@ async fn env_files_finds_a_gitignored_env_file() {
     );
     write_file(&fixture.repo, ".env.local", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
 
     assert_eq!(files, vec![fixture.repo.join(".env.local")]);
 }
@@ -247,7 +247,7 @@ async fn env_files_finds_an_env_file_inside_a_nested_git_repository() {
         &[OsString::from("init"), OsString::from("-q")],
     );
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
 
     assert_eq!(files, vec![fixture.repo.join("nested/.env")]);
 }
@@ -257,7 +257,7 @@ async fn env_files_matches_env_names_case_insensitively() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, ".ENV", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
 
     assert_eq!(files, vec![fixture.repo.join(".ENV")]);
 }
@@ -270,9 +270,63 @@ async fn env_files_in_a_subdirectory_only_lists_files_below_it() {
 
     let files = crewdeck_git::env_files(&fixture.repo.join("sub"))
         .await
-        .unwrap();
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join("sub").join(".env")]);
+}
+
+#[tokio::test]
+async fn env_files_skips_dependency_and_build_directories() {
+    let fixture = Fixture::new();
+    for directory in [
+        ".git",
+        "target",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        ".next",
+        "vendor",
+    ] {
+        write_file(
+            &fixture.repo,
+            &format!("{directory}/.env"),
+            "TOKEN=secret\n",
+        );
+    }
+    write_file(&fixture.repo, ".gitx/keep/.env", "TOKEN=secret\n");
+    write_file(&fixture.repo, "src/.env", "TOKEN=secret\n");
+
+    let scan = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert_eq!(
+        scan.files,
+        vec![
+            fixture.repo.join(".gitx/keep/.env"),
+            fixture.repo.join("src/.env")
+        ]
+    );
+    assert!(!scan.truncated);
+}
+
+#[tokio::test]
+async fn env_files_reports_truncation_at_the_entry_budget() {
+    let fixture = Fixture::new();
+    let seed = fixture.repo.join("seed");
+    fs::write(&seed, "").unwrap();
+    for index in 0..20_000 {
+        let path = fixture.repo.join(format!("entry-{index}"));
+        if fs::hard_link(&seed, &path).is_err() {
+            fs::write(&path, "").unwrap();
+        }
+    }
+
+    let scan = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+
+    assert!(scan.truncated);
 }
 
 #[tokio::test]

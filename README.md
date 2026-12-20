@@ -48,8 +48,8 @@ Permission allow rules, skills with `allowed-tools` or permission `allow` rules,
 When a task worktree contains project Devin hooks, a project Devin skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
 Codex shell commands are not confined by crewdeck.
+Claude builders ask crewdeck before reads, searches and shell commands.
 Claude builders load the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
-Reads and shell commands for Claude builders are not confined.
 
 ## Project status and safety
 

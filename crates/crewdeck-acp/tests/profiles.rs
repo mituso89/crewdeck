@@ -109,7 +109,7 @@ async fn claude_new_session_uses_the_default_ask_mode() {
 }
 
 #[tokio::test]
-async fn claude_new_session_asks_before_every_shell_command() {
+async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
     let lines = startup_log(AgentProfile::claude(), None, None, None).await;
     let sessions = method_messages(&lines, "session/new");
     assert_eq!(sessions.len(), 1);
@@ -120,7 +120,7 @@ async fn claude_new_session_asks_before_every_shell_command() {
                 "options": {
                     "settings": {
                         "permissions": {
-                            "ask": ["Bash", "PowerShell"]
+                            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
                         }
                     }
                 }
@@ -130,13 +130,13 @@ async fn claude_new_session_asks_before_every_shell_command() {
 }
 
 #[tokio::test]
-async fn claude_loaded_session_asks_before_every_shell_command() {
+async fn claude_loaded_session_asks_before_reads_searches_and_shell_commands() {
     let lines = startup_log(AgentProfile::claude(), None, None, Some("old-session")).await;
     let sessions = method_messages(&lines, "session/load");
     assert_eq!(sessions.len(), 1);
     assert_eq!(
         sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["permissions"]["ask"],
-        json!(["Bash", "PowerShell"])
+        json!(["Bash", "PowerShell", "Read", "Grep", "Glob"])
     );
 }
 

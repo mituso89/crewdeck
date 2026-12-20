@@ -71,7 +71,7 @@ export function AgentRow({
         </div>
       )}
       {agent === "claude" && (
-        <div className="agent-warning">Reads and shell commands for this agent are not confined.</div>
+        <div className="agent-warning">Agent settings can approve reads or shell commands without asking crewdeck.</div>
       )}
       {agent === "codex" && <div className="agent-warning">Shell commands for this agent are not confined by crewdeck.</div>}
       {!checking && status?.status === "needsSignIn" && status.signInCommand && (

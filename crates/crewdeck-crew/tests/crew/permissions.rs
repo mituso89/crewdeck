@@ -293,6 +293,10 @@ fn outcome(lines: &[serde_json::Value]) -> serde_json::Value {
 
 async fn rejected_card_outcome(script: serde_json::Value) -> serde_json::Value {
     let fixture = crate::support::Fixture::new(&script).await;
+    rejected_card_outcome_for(fixture).await
+}
+
+async fn rejected_card_outcome_for(fixture: crate::support::Fixture) -> serde_json::Value {
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
@@ -665,6 +669,26 @@ async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_c
     commit_env_example(&worktree);
 
     let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let seed = worktree.join("seed");
+    std::fs::write(&seed, "").expect("seed");
+    for index in 0..20_000 {
+        let path = worktree.join(format!("entry-{index}"));
+        if std::fs::hard_link(&seed, &path).is_err() {
+            std::fs::write(&path, "").expect("entry");
+        }
+    }
+
+    let outcome = rejected_card_outcome_for(fixture).await;
 
     assert_eq!(outcome["outcome"], "selected");
     assert_eq!(outcome["optionId"], "reject_once");

@@ -188,7 +188,10 @@ impl BuilderPermissions {
                         continue;
                     }
                     match crewdeck_git::env_files(path).await {
-                        Ok(files) => env_files.extend(files),
+                        Ok(scan) if scan.truncated => {
+                            return self.cards.decide_inner(rewritten).await;
+                        }
+                        Ok(scan) => env_files.extend(scan.files),
                         Err(_) => return self.cards.decide_inner(rewritten).await,
                     }
                 }
