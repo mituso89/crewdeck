@@ -518,8 +518,31 @@ async fn devin_auth_status_reports_not_signed_in() {
 }
 
 #[tokio::test]
-async fn an_inconclusive_devin_auth_status_does_not_hide_a_successful_acp_check() {
+async fn an_inconclusive_devin_auth_status_with_unconfirmed_acp_sign_in_is_unknown() {
     let mut script = script(None, model_select());
+    script["devinAuth"] = json!({
+        "exitCode": 1,
+        "stderr": "daemon failed with token-shaped-private-output"
+    });
+
+    let devin = checked_status(&script, AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::Unknown, "{devin:?}");
+    assert_eq!(
+        devin.detail.as_deref(),
+        Some("Unknown - open a session to check")
+    );
+    assert_eq!(devin.models.len(), 2);
+    let serialized = serde_json::to_string(&devin).unwrap();
+    assert!(
+        !serialized.contains("token-shaped-private-output"),
+        "{serialized}"
+    );
+}
+
+#[tokio::test]
+async fn an_inconclusive_devin_auth_status_does_not_hide_confirmed_acp_sign_in() {
+    let mut script = script(Some("authenticated"), model_select());
     script["devinAuth"] = json!({
         "exitCode": 1,
         "stderr": "daemon failed with token-shaped-private-output"

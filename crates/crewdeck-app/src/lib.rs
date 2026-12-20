@@ -440,7 +440,9 @@ async fn check_resolved_agent(
                     description: model.description,
                 })
                 .collect();
-            if agent == AgentKind::Devin {
+            if agent == AgentKind::Devin
+                && (devin_cli_signed_in || report.signed_in == SignInState::Confirmed)
+            {
                 status_view(agent, AgentStatus::SignedIn, None, models, None)
             } else if report.signed_in == SignInState::Unconfirmed {
                 status_view(
