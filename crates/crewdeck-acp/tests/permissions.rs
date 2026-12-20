@@ -142,11 +142,7 @@ async fn embedded_permission_details(
         .unwrap();
     started.session.prompt("run it".to_owned()).await.unwrap();
     close_session(started.session.clone()).await;
-    seen.lock()
-        .unwrap()
-        .first()
-        .expect("permission request")
-        .clone()
+    seen.lock().unwrap().first().unwrap().clone()
 }
 
 #[tokio::test]

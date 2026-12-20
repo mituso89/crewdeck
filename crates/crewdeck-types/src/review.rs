@@ -160,7 +160,7 @@ mod tests {
     fn event(seq: i64, kind: TaskEventKind) -> TaskEvent {
         TaskEvent {
             seq,
-            task_id: TaskId::new(),
+            task_id: Some(TaskId::new()),
             at_ms: seq,
             kind,
         }

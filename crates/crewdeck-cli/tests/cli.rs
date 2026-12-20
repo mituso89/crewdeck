@@ -432,20 +432,19 @@ fn task_prints_the_latest_review_and_json_detail() {
         )
         .expect("run task");
     runtime
-        .block_on(
-            store
-                .writer()
-                .record_session(crewdeck_store::NewAgentSession {
-                    id: crewdeck_types::AgentSessionId::new(),
-                    task_id: task.id,
-                    agent: crewdeck_types::AgentKind::Devin,
-                    model: "swe-2-1-medium".to_owned(),
-                    mode: None,
-                    acp_session_id: "builder-acp".to_owned(),
-                    worktree_path: None,
-                    role: crewdeck_types::SessionRole::Builder,
-                }),
-        )
+        .block_on(store.writer().record_session(
+            crewdeck_store::NewAgentSession {
+                id: crewdeck_types::AgentSessionId::new(),
+                task_id: task.id,
+                agent: crewdeck_types::AgentKind::Devin,
+                model: "swe-2-1-medium".to_owned(),
+                mode: None,
+                acp_session_id: "builder-acp".to_owned(),
+                worktree_path: None,
+                role: crewdeck_types::SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        ))
         .expect("builder");
     let reviewer = runtime
         .block_on(store.writer().record_review_session(

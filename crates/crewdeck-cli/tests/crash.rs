@@ -25,6 +25,13 @@ fn script_json(session_id: &str, turns: &Value) -> Value {
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
         "sessionNew": {"sessionId":session_id},
+        "configOptions": [{
+            "id":"model",
+            "name":"Model",
+            "type":"select",
+            "currentValue":"swe-2-1-medium",
+            "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
+        }],
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
     })
@@ -239,6 +246,17 @@ fn say(data: &Path, repo: &Path, text: &str) -> String {
         .to_owned()
 }
 
+fn quick_care(data: &Path, repo: &Path) {
+    let repo = repo.to_string_lossy().into_owned();
+    let output = run_cli(data, &["care", "quick", "--project", &repo]);
+    assert!(
+        output.status.success(),
+        "care failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn answer(data: &Path, card_id: &str, choice: &str) {
     let output = run_cli(data, &["answer", card_id, choice]);
     assert!(
@@ -325,7 +343,7 @@ impl CrashFixture {
             &self.dir.path().join("crew-script.json"),
             &script_json("crew-session", crew_turns),
         );
-        start_core_with(
+        let core = start_core_with(
             self.dir.path(),
             &self.data,
             &[
@@ -335,7 +353,9 @@ impl CrashFixture {
                     self.marker.to_str().expect("marker path"),
                 ),
             ],
-        )
+        );
+        quick_care(&self.data, &self.repo);
+        core
     }
 
     fn restart(&self, mate_script: &Value, crew_script: &Value) -> support::CoreRun {
@@ -983,7 +1003,7 @@ fn a_crew_prompt_that_never_finishes_stops_the_crewmate_instead_of_looping() {
 }
 
 #[test]
-fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
+fn crash_mid_spawn_after_record_starts_fresh_after_restart() {
     let fixture = CrashFixture::new();
     let mate_turns = json!([
         create_spawn_turn(),
@@ -996,18 +1016,23 @@ fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
     say(&fixture.data, &fixture.repo, "add hello.txt");
     fixture.wait_crash_and_kill(&mut core);
     drop(core);
+    let crew_log_path = fixture.dir.path().join("crew.jsonl");
+    let starts_before_restart = read_log_lines(&crew_log_path)
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .count();
 
     let core = fixture.restart(
         &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
         &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
     );
     wait_for(
-        || core.stdout().contains("was stopped"),
-        "the stopped crewmate line",
+        || core.stdout().contains("resumed crewmate"),
+        "the recovered crewmate line",
     );
     assert!(
-        !core.stdout().contains("resumed crewmate"),
-        "a session that never reached the agent must not be reported as resumed"
+        !core.stdout().contains("was stopped"),
+        "a session that never reached the agent is restarted before any work is repeated"
     );
 
     let id = task_id(&fixture.data);
@@ -1015,21 +1040,27 @@ fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
     let sessions = store_reader
         .sessions(id.parse().expect("task id"))
         .expect("sessions");
-    assert_eq!(sessions.len(), 1, "no replacement session: {sessions:?}");
-    assert_eq!(sessions[0].state, SessionState::Dead);
+    assert_eq!(
+        sessions.len(),
+        1,
+        "the same crewmate row is reused: {sessions:?}"
+    );
+    assert_eq!(sessions[0].state, SessionState::Active);
     let acp_session_id = sessions[0].acp_session_id.clone();
     drop(store_reader);
     assert_eq!(acp_session_id, "crew-session");
     assert!(
         events_json(&fixture.data, &id)
             .iter()
-            .all(|event| !matches!(event.kind, TaskEventKind::SessionResumed { .. })),
-        "no SessionResumed event for a stopped crewmate"
+            .any(|event| matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "the fresh start is still reported as the crewmate recovery"
     );
-    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let crew_lines = read_log_lines(&crew_log_path);
     let restart = crew_lines
         .iter()
-        .rposition(|line| line["type"] == "start")
+        .enumerate()
+        .filter_map(|(index, line)| (line["type"] == "start").then_some(index))
+        .nth(starts_before_restart)
         .expect("a restarted crew agent");
     let methods: Vec<_> = crew_lines[restart..]
         .iter()
@@ -1038,15 +1069,21 @@ fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
         .collect();
     assert!(
         methods.contains(&"session/load"),
-        "recovery tries to load the recorded session: {methods:?}"
+        "recovery first tries to load the recorded session: {methods:?}"
     );
     assert!(
-        !methods.contains(&"session/new"),
-        "no fresh crew session: {methods:?}"
+        methods.contains(&"session/new"),
+        "an unprompted session is replaced exactly once: {methods:?}"
+    );
+    let prompts = post_restart_prompts(&crew_lines);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the stored opening prompt is delivered once: {prompts:?}"
     );
     assert!(
-        post_restart_prompts(&crew_lines).is_empty(),
-        "the opening prompt is not sent by a replacement session"
+        prompts[0].contains("create hello.txt and commit it"),
+        "the replacement receives the stored opening prompt: {prompts:?}"
     );
     let connection =
         rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
@@ -1059,7 +1096,10 @@ fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
             |row| row.get(0),
         )
         .expect("count session death messages");
-    assert_eq!(died, 1, "the first mate is told that the crewmate stopped");
+    assert_eq!(
+        died, 0,
+        "no death is reported for a session that never received work"
+    );
     drop(connection);
     drop(core);
 }
@@ -1074,7 +1114,11 @@ fn drive_to_merge_card(fixture: &CrashFixture, crash_point: Option<&str>) -> sup
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
     let core = match crash_point {
         Some(point) => fixture.start_crashing(point, &mate_turns, &crew_turns),
-        None => start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns),
+        None => {
+            let core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+            quick_care(&fixture.data, &fixture.repo);
+            core
+        }
     };
     say(&fixture.data, &fixture.repo, "add hello.txt");
     core

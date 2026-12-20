@@ -4,7 +4,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines, received_prompts,
+    Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
 };
 
 fn create_spawn_turn(title: &str) -> Value {
@@ -612,7 +612,7 @@ async fn quick_care_skips_the_review_gate() {
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
     let task = fixture.tasks().remove(0);
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
 
     assert!(
@@ -665,7 +665,7 @@ async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_r
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
         .await;
     let task = fixture.tasks().remove(0);
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
 
     let mate_lines = fixture
@@ -717,9 +717,9 @@ async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_r
         .iter()
         .find(|session| session.role == SessionRole::Builder)
         .expect("builder");
-    let final_head = git_output(
-        std::path::Path::new(builder.worktree_path.as_ref().expect("builder worktree")),
-        &["rev-parse", "HEAD"],
+    let final_head = git_output(&fixture.dir.path().join("repo"), &["rev-parse", "main"]);
+    assert!(
+        !std::path::Path::new(builder.worktree_path.as_ref().expect("builder worktree")).exists()
     );
     assert_eq!(requests[1].head, final_head);
     let reviews = review_events(&fixture, task.id);
@@ -772,7 +772,7 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
     let task = fixture.tasks().remove(0);
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
 
     let events = task_events(&fixture, task.id);
@@ -1064,7 +1064,7 @@ async fn interrupting_a_review_stops_it_and_settling_again_starts_a_fresh_review
         .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
         .await;
     let task = fixture.tasks().remove(0);
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
 
     let interrupt = &mcp_results(&mate_lines, "interrupt_crewmate")[0]["result"];
@@ -1136,7 +1136,7 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
         .clock
         .advance_to(crate::support::TEST_START_MS + 30 * 60 * 1_000 + 1);
 
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
+    land_local_merge(&fixture, task.id).await;
     fixture.wait_for_first_mate_empty().await;
 
     let sessions = fixture.sessions(task.id);
@@ -1180,11 +1180,12 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_builder_commit_while_closing_gets_a_fresh_review_before_done() {
+async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done() {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
         &json!([
             create_spawn_turn("Build the feature"),
+            settle_done_turn(),
             settle_done_turn(),
             settle_done_turn(),
             settle_done_turn()
@@ -1192,15 +1193,13 @@ async fn a_builder_commit_while_closing_gets_a_fresh_review_before_done() {
         &builder_turns,
     )
     .await;
-    let mut script = crew_script(
+    install_crew_script(
+        &fixture,
         &builder_turns,
         "opus",
         &json!([repeated_good_reviewer_turn()]),
         &["swe-2-1-medium", "opus"],
-        true,
     );
-    script["sessionClose"] = json!({"sleepMs":500});
-    fixture.replace_crew_script(&script);
     let (mate, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     fixture
@@ -1209,43 +1208,58 @@ async fn a_builder_commit_while_closing_gets_a_fresh_review_before_done() {
 
     let task = fixture.tasks().remove(0);
     wait_for_review_request(&fixture, task.id).await;
+    fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
     let builder = fixture
         .sessions(task.id)
         .into_iter()
         .find(|session| session.role == SessionRole::Builder)
         .expect("builder session");
-    let builder_acp = builder.acp_session_id.clone();
     let builder_worktree =
         std::path::PathBuf::from(builder.worktree_path.as_ref().expect("builder worktree"));
-    let crew_log = fixture.crew_log.clone();
-    let commit_during_close = tokio::spawn(async move {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async move {
-            loop {
-                let closing = read_log_lines(&crew_log).iter().any(|line| {
-                    line["type"] == "received"
-                        && line["message"]["method"] == "session/close"
-                        && line["message"]["params"]["sessionId"] == builder_acp
-                });
-                if closing {
-                    std::fs::write(builder_worktree.join("change.txt"), "change\nsecond\n")
-                        .expect("write second change");
-                    git_output(&builder_worktree, &["add", "change.txt"]);
-                    git_output(&builder_worktree, &["commit", "-m", "commit during close"]);
-                    return true;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-        })
-        .await
-        .unwrap_or(false)
-    });
-
-    wait_for_task_state(&fixture, task.id, TaskState::Done).await;
-    fixture.wait_for_first_mate_empty().await;
-    assert!(
-        commit_during_close.await.expect("close watcher"),
-        "the builder close was not observed"
+    std::fs::write(builder_worktree.join("change.txt"), "change\nsecond\n")
+        .expect("write second change");
+    git_output(&builder_worktree, &["add", "change.txt"]);
+    git_output(
+        &builder_worktree,
+        &["commit", "-m", "commit after the merge card"],
     );
+    let new_head = git_output(&builder_worktree, &["rev-parse", "HEAD"]);
+
+    let store = std::sync::Arc::clone(&fixture.store);
+    let first_card = tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        loop {
+            if let Some(card_id) = store
+                .reader()
+                .expect("reader")
+                .events(task.id)
+                .expect("events")
+                .iter()
+                .find_map(|event| match event.kind {
+                    TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(card_id),
+                    _ => None,
+                })
+            {
+                return card_id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("first local merge card");
+    fixture
+        .store
+        .writer()
+        .answer_decision(first_card, "land", None)
+        .await
+        .expect("answer first local merge card");
+
+    fixture
+        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 4)
+        .await;
+    land_local_merge_card_count(&fixture, task.id, 2).await;
+    fixture.wait_for_first_mate_empty().await;
 
     let events = task_events(&fixture, task.id);
     let requests = events
@@ -1264,16 +1278,47 @@ async fn a_builder_commit_while_closing_gets_a_fresh_review_before_done() {
     assert_ne!(requests[0], requests[1]);
     assert_eq!(reviews[0], requests[0]);
     assert_eq!(reviews[1], requests[1]);
-    let builder = fixture
-        .sessions(task.id)
-        .into_iter()
-        .find(|session| session.role == SessionRole::Builder)
-        .expect("builder session");
-    let final_head = git_output(
-        std::path::Path::new(builder.worktree_path.as_ref().expect("builder worktree")),
-        &["rev-parse", "HEAD"],
+    assert_eq!(requests[1], new_head);
+    let refusal = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::LocalMergeRefused {
+                card_id,
+                actual_head,
+                reason,
+                action,
+                ..
+            } if *card_id == first_card => Some((actual_head, reason, action)),
+            _ => None,
+        })
+        .expect("first land refusal");
+    assert_eq!(refusal.0.as_deref(), Some(new_head.as_str()));
+    assert!(
+        refusal
+            .1
+            .contains("a new review is needed for the new head"),
+        "{}",
+        refusal.1
     );
-    assert_eq!(requests[1], final_head);
+    assert!(
+        refusal
+            .1
+            .contains("call settle_task with outcome done again"),
+        "{}",
+        refusal.1
+    );
+    assert_eq!(*refusal.2, crewdeck_types::LocalMergeAction::Land);
+    assert!(
+        events.iter().all(|event| !matches!(
+            &event.kind,
+            TaskEventKind::LocalMerged { card_id, .. } if *card_id == first_card
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        git_output(&fixture.dir.path().join("repo"), &["rev-parse", "main"]),
+        new_head
+    );
     fixture.stop(mate, crew).await;
 }
 

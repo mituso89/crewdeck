@@ -513,20 +513,17 @@ pub fn fake_agent_path() -> PathBuf {
             "crewdeck-fake-acp-agent{}",
             std::env::consts::EXE_SUFFIX
         ));
-        if !binary.exists() {
-            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let workspace = manifest
-                .parent()
-                .and_then(Path::parent)
-                .expect("workspace root");
-            let status =
-                Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
-                    .current_dir(workspace)
-                    .args(build_args(profile_dir))
-                    .status()
-                    .expect("build fake agent");
-            assert!(status.success(), "fake agent build failed");
-        }
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+            .current_dir(workspace)
+            .args(build_args(profile_dir))
+            .status()
+            .expect("build fake agent");
+        assert!(status.success(), "fake agent build failed");
         binary
     })
     .clone()

@@ -4407,7 +4407,10 @@ async fn a_dead_reviewer_does_not_block_a_replacement() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     writer
-        .record_session(test_session(task.id, SessionRole::Builder, "builder"))
+        .record_session(
+            test_session(task.id, SessionRole::Builder, "builder"),
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let first = writer

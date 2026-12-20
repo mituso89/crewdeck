@@ -7,8 +7,8 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_mate::FirstMate;
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardShape, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
-    TaskState,
+    Card, CardShape, CareLevel, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind,
+    TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -97,6 +97,17 @@ struct StartedMerge {
     base_head: String,
 }
 
+async fn quick_fixture(mate_turns: &Value, crew_turns: &Value) -> Fixture {
+    let fixture = Fixture::new(mate_turns, crew_turns).await;
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Quick)
+        .await
+        .expect("quick care");
+    fixture
+}
+
 async fn start_merge_card() -> StartedMerge {
     start_merge_card_with(&json!([
         create_spawn_turn(),
@@ -109,7 +120,7 @@ async fn start_merge_card() -> StartedMerge {
 
 async fn start_merge_card_with(mate_turns: &Value) -> StartedMerge {
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(mate_turns, &crew_turns).await;
     let (mate, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (task, card) = wait_for_merge_card(&fixture).await;
@@ -417,7 +428,7 @@ async fn a_death_after_posting_the_merge_card_redelivers_the_waiting_action() {
         ],
         "response":{"stopReason":"end_turn","usage":null}
     });
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_then_die,
@@ -751,7 +762,7 @@ async fn settling_while_a_land_answer_waits_carries_out_the_answer() {
 
 #[tokio::test]
 async fn settling_a_task_with_an_embedded_repository_refuses_manual_finish() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_turn(),
@@ -1234,7 +1245,7 @@ async fn land_is_refused_when_the_target_branch_diverged() {
 
 #[tokio::test]
 async fn land_is_refused_when_the_target_is_rewound_after_the_card() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             settle_turn(),
@@ -1856,7 +1867,7 @@ async fn settling_an_externally_landed_task_with_an_ignored_file_keeps_the_folde
 
 #[tokio::test]
 async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes() {
-    let fixture = Fixture::new(
+    let fixture = quick_fixture(
         &json!([
             create_spawn_turn(),
             immediate_turn(),
@@ -1987,7 +1998,7 @@ async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_first_mate_about_
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(&mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(&mate_turns, &crew_turns).await;
     let (mate, crew) = fixture.start().await;
     let repo = fixture.dir.path().join("repo");
     let base = git_output(&repo, &["rev-parse", "refs/heads/main"]);
@@ -2227,7 +2238,7 @@ async fn discard_through_an_answered_card_does_not_need_the_deleted_base() {
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let fixture = Fixture::new(&mate_turns, &crew_turns).await;
+    let fixture = quick_fixture(&mate_turns, &crew_turns).await;
     let repo = fixture.dir.path().join("repo");
     git_output(&repo, &["checkout", "-b", "feature-x"]);
     std::fs::write(

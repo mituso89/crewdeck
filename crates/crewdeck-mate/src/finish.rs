@@ -12,9 +12,7 @@ use crewdeck_types::{
     verified_review_at,
 };
 
-use crate::backend::{
-    error_chain, escape_html, map_crew_error, map_store_error, open_session, read_store,
-};
+use crate::backend::{error_chain, escape_html, map_crew_error, map_store_error, read_store};
 
 pub(crate) const LAND_OPTION: &str = "land";
 pub(crate) const DISCARD_OPTION: &str = "discard";
@@ -714,7 +712,12 @@ where
     }
 
     async fn close_crew(&self, sessions: &[AgentSession]) -> Result<(), MateToolError> {
-        if let Some(session) = open_session(sessions) {
+        for session in sessions.iter().filter(|session| {
+            matches!(
+                session.state,
+                crewdeck_types::SessionState::Active | crewdeck_types::SessionState::Dead
+            )
+        }) {
             match self.crew.close(session.id).await {
                 Ok(()) | Err(crewdeck_crew::Error::SessionClosed(_)) => {}
                 Err(error) => return Err(map_crew_error(error)),

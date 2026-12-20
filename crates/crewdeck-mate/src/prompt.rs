@@ -955,6 +955,7 @@ mod tests {
             text: "work".to_owned(),
         });
         let mut context = context(original);
+        context.redelivered = true;
         context.earlier_actions = vec![
             TurnAction {
                 task_id: task.id,

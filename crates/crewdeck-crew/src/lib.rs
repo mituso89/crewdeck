@@ -992,7 +992,7 @@ where
             .await;
         let mut fresh = false;
         let started = match loaded {
-            Err(source @ crewdeck_acp::Error::Rpc { .. }) => {
+            Err(source @ crewdeck_acp::Error::Rpc { .. }) if row.state == SessionState::Active => {
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
@@ -1020,26 +1020,25 @@ where
         };
         if !fresh {
             while started.events.try_recv().is_ok() {}
-            if let Some(model) = started.model.clone() {
-                if let Err(error) = self
+            if let Some(model) = started.model.clone()
+                && let Err(error) = self
                     .inner
                     .store
                     .writer()
                     .record_session_model_identity(session_id, model)
                     .await
-                {
-                    self.inner.mcp.revoke(grant.id);
-                    if let Err(detach_error) = started.session.detach().await {
-                        tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after model identity record failure failed");
-                    }
-                    self.mark_dead(
-                        session_id,
-                        death_reason(restart, error.to_string()),
-                        permission_reason,
-                    )
-                    .await;
-                    return Err(error.into());
+            {
+                self.inner.mcp.revoke(grant.id);
+                if let Err(detach_error) = started.session.detach().await {
+                    tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after model identity record failure failed");
                 }
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
+                return Err(error.into());
             }
         }
         let mut result = row.clone();
