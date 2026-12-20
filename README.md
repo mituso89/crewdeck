@@ -30,6 +30,18 @@ Read [the user guide](docs/guide.md) for the full first run, card shortcuts, rev
 crewdeck also has a headless CLI for running and controlling the same core.
 See [the CLI reference](docs/cli.md).
 
+## What workers can read
+
+A builder crewmate can read, grep and glob inside its own task worktree without asking.
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, netrc files, git credentials, npm and PyPI configuration, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
+A content search over a folder that contains such a file is refused too, because the search would show its contents.
+A file name search does not show file contents and can run inside the worktree.
+Any other read outside the worktree asks you with a card that shows the exact resolved path.
+Shell commands, edits and web fetches ask as before.
+Review crewmates keep their own stricter read rule.
+Shell commands are not path-checked; they are only shown on permission cards.
+
 ## Project status and safety
 
 crewdeck is at an early stage.
