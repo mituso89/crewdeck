@@ -38,7 +38,7 @@ It prints one ready line after the first mate seat has started or reported why i
 crewdeck core running with data folder ./data; press Ctrl-C to stop
 ```
 
-Before the ready line it prints one line for each crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when a session that was live at the last stop is running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be resumed.
+Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `first mate resumed its session` or `first mate started a fresh session` for the first mate itself.
 It then prints one line for each first mate session open, turn start, turn end, turn failure, restart, or stop.
 On Ctrl-C it removes the control file, stops the control server, shuts down the first mate and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
@@ -229,9 +229,13 @@ Release builds do not contain the hook.
 ## Restart recovery
 
 A core that is restarted on the same data folder picks up where it stopped.
-Crewmates that were live are resumed through ACP session loading when the agent supports it.
-Session loading is retried a few times for transient failures; a crewmate that still cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
-It is never silently restarted as a fresh session.
+Builder crewmates that were live are resumed through ACP session loading when the agent supports it.
+Session loading is retried a few times for transient failures.
+When session loading still fails with an RPC error and the crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
+Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
+A builder crewmate that had acknowledged a message is never restarted fresh.
+Review crewmates are not resumed.
+An active review at startup is closed where possible, marked stopped with the reason, and the first mate is told to settle the task as done again for a fresh review.
 The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
 Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
 If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the first mate.
