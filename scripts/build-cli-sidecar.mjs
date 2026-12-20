@@ -52,7 +52,7 @@ function selectedTarget() {
     }
     return target;
   }
-  return process.env.TAURI_ENV_TARGET_TRIPLE || hostTarget();
+  return hostTarget();
 }
 
 function binaryName(target) {

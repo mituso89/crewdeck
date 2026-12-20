@@ -54,6 +54,25 @@ The installer can download the Microsoft WebView2 runtime when it is not already
 The installer is unsigned, so Windows SmartScreen can warn that it is an unrecognized app.
 For a build you trust, choose More info and then Run anyway.
 
+## Building packages
+
+The only supported way to build packages locally is the bundle npm script:
+
+```sh
+cd ui
+npm ci
+npm run bundle
+```
+
+This builds the package for the host platform and includes the matching `crewdeck-cli` sidecar.
+To select a Rust target or the universal macOS target, pass it after `--`:
+
+```sh
+npm run bundle -- --target universal-apple-darwin
+```
+
+Direct `tauri build` and `tauri bundle` invocations are not supported package builds, because they do not run the complete sidecar packaging path.
+
 ## Headless CLI
 
 Every desktop package carries the matching `crewdeck-cli` binary inside the application package.

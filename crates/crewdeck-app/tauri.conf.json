@@ -10,7 +10,7 @@
       "cwd": "../.."
     },
     "beforeBuildCommand": {
-      "script": "npm --prefix ui run build && node scripts/build-cli-sidecar.mjs",
+      "script": "npm --prefix ui run build",
       "cwd": "../.."
     }
   },
