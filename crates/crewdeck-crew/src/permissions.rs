@@ -770,6 +770,7 @@ mod builder_credential_tests {
         task_id: TaskId,
         worktree: PathBuf,
         home: PathBuf,
+        data_container: PathBuf,
         permissions: BuilderPermissions,
     }
 
@@ -788,7 +789,8 @@ mod builder_credential_tests {
             let temp = tempfile::tempdir().expect("tempdir");
             let repo = temp.path().join("repo");
             let home = temp.path().join("home");
-            let data = temp.path().join("data");
+            let data_container = temp.path().join("container");
+            let data = data_container.join("data");
             let worktree = data.join("worktrees/task");
             std::fs::create_dir_all(&repo).expect("repo");
             std::fs::create_dir_all(&home).expect("home");
@@ -843,6 +845,7 @@ mod builder_credential_tests {
                 task_id: task.id,
                 worktree,
                 home,
+                data_container,
                 permissions: BuilderPermissions::new(scope, cards),
             }
         }
@@ -1078,6 +1081,15 @@ mod builder_credential_tests {
         let outside = outside.canonicalize().expect("canonical outside");
 
         assert_rejected_without_card(&fixture, content_search_request_at(&outside)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_a_folder_containing_the_data_store_is_rejected_without_a_card()
+     {
+        let fixture = Fixture::new(None).await;
+        let container = canonical(&fixture.data_container);
+
+        assert_rejected_without_card(&fixture, content_search_request_at(&container)).await;
     }
 }
 

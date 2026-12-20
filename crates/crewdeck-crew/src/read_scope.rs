@@ -216,9 +216,20 @@ impl ReadScope {
     }
 
     pub(crate) fn secret_store_within(&self, dir: &Path) -> Option<PathBuf> {
-        self.secrets
+        if let Some(secret) = self
+            .secrets
             .iter()
             .find(|secret| configured_file_within(secret, dir))
+        {
+            return Some(secret.clone());
+        }
+        self.data_dir
+            .iter()
+            .find(|secret| {
+                configured_file_within(secret, dir)
+                    && !(within_secret(dir, &self.worktree)
+                        && within_secret(&self.worktree, secret))
+            })
             .cloned()
     }
 
