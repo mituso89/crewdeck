@@ -177,16 +177,16 @@ impl AcpRuntime {
                 args.extend(["--model".to_owned(), model]);
             }
         }
-        connect(
+        connect(ConnectParams {
             program,
             args,
             env,
-            self.profile.clone(),
+            profile: self.profile.clone(),
             api_key,
             req,
-            acp_session_id,
-            self.startup_timeout,
-        )
+            load: acp_session_id,
+            startup_timeout: self.startup_timeout,
+        })
         .await
     }
 }
@@ -1165,7 +1165,7 @@ fn wire_mcp_servers(specs: &[McpServerSpec]) -> Vec<McpServer> {
         .collect()
 }
 
-async fn connect(
+struct ConnectParams {
     program: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
@@ -1174,9 +1174,22 @@ async fn connect(
     req: StartRequest,
     load: Option<String>,
     startup_timeout: Duration,
-) -> Result<Started<AcpSession>> {
-    let scrub_key = api_key.clone();
-    connect_inner(
+}
+
+async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
+    let scrub_key = params.api_key.clone();
+    connect_inner(params)
+        .await
+        .map(|mut started| {
+            started.agent = redact(started.agent, scrub_key.as_ref());
+            started.model = redact(started.model, scrub_key.as_ref());
+            started
+        })
+        .map_err(|error| redact(error, scrub_key.as_ref()))
+}
+
+async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
+    let ConnectParams {
         program,
         args,
         env,
@@ -1185,26 +1198,7 @@ async fn connect(
         req,
         load,
         startup_timeout,
-    )
-    .await
-    .map(|mut started| {
-        started.agent = redact(started.agent, scrub_key.as_ref());
-        started.model = redact(started.model, scrub_key.as_ref());
-        started
-    })
-    .map_err(|error| redact(error, scrub_key.as_ref()))
-}
-
-async fn connect_inner(
-    program: PathBuf,
-    args: Vec<String>,
-    env: BTreeMap<String, String>,
-    profile: AgentProfile,
-    api_key: Option<ApiKey>,
-    req: StartRequest,
-    load: Option<String>,
-    startup_timeout: Duration,
-) -> Result<Started<AcpSession>> {
+    } = params;
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
     let (cancel_watch, _) = watch::channel(0);
