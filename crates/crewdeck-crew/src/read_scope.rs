@@ -158,6 +158,10 @@ impl ReadScope {
             return (Access::Outside, shown);
         };
         if resolved.starts_with(&self.worktree) {
+            if crewdeck_git::has_stream_suffix(raw) || crewdeck_git::has_stream_suffix(&resolved)
+            {
+                return (Access::Outside, shown);
+            }
             return (Access::Inside, shown);
         }
         if self
@@ -701,6 +705,35 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn stream_suffixed_env_names_are_secret_and_other_stream_names_are_outside() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for name in [".env::$DATA", ".env.local:stream", "sub/.env:stream"] {
+            assert!(
+                matches!(scope.classify(Path::new(name)), (Access::Secret, _)),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            scope.classify(Path::new("notes.txt:stream")),
+            (Access::Outside, _)
+        ));
+    }
+
+    #[test]
+    fn a_shell_command_naming_an_env_stream_is_secret() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("cat .env::$DATA", None)
+                .is_some()
+        );
     }
 
     #[test]

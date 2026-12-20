@@ -41,7 +41,8 @@ A file name search does not show file contents and can run inside the worktree.
 Any other read outside the worktree asks you with a card that shows the exact resolved path.
 Devin shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
-A shell command that names a secret path is refused when it reaches a permission card.
+A shell command that plainly names a secret path is refused when it reaches a permission card.
+This check is best effort, and nested or expanded forms it cannot see still reach a permission card.
 Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
 An agent's own user or project configuration can approve tools without asking crewdeck.
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.

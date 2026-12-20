@@ -64,7 +64,13 @@ pub fn is_env_file_name(path: &Path) -> bool {
         return false;
     };
     let name = name.to_string_lossy().to_lowercase();
-    name == ".env" || name.starts_with(".env.")
+    let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
+    base == ".env" || base.starts_with(".env.")
+}
+
+pub fn has_stream_suffix(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().contains(':'))
 }
 
 const ENV_FILE_SCAN_ENTRY_BUDGET: usize = 20_000;

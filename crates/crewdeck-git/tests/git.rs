@@ -252,6 +252,36 @@ async fn env_files_finds_an_env_file_inside_a_nested_git_repository() {
     assert_eq!(files, vec![fixture.repo.join("nested/.env")]);
 }
 
+#[test]
+fn is_env_file_name_matches_env_names_behind_a_stream_suffix() {
+    for name in [
+        ".env",
+        ".env.example",
+        "sub/.env.local",
+        ".env::$DATA",
+        ".env.local:stream",
+        "sub/.ENV:stream",
+    ] {
+        assert!(crewdeck_git::is_env_file_name(Path::new(name)), "{name}");
+    }
+    for name in ["env.txt", ".envx", "notes.txt:stream", ".envx:stream"] {
+        assert!(!crewdeck_git::is_env_file_name(Path::new(name)), "{name}");
+    }
+}
+
+#[test]
+fn has_stream_suffix_only_looks_at_the_final_component() {
+    assert!(crewdeck_git::has_stream_suffix(Path::new(".env::$DATA")));
+    assert!(crewdeck_git::has_stream_suffix(Path::new(
+        "notes.txt:stream"
+    )));
+    assert!(!crewdeck_git::has_stream_suffix(Path::new(".env")));
+    assert!(!crewdeck_git::has_stream_suffix(Path::new("src/main.rs")));
+    assert!(!crewdeck_git::has_stream_suffix(Path::new(
+        "dir:stream/file.txt"
+    )));
+}
+
 #[tokio::test]
 async fn env_files_matches_env_names_case_insensitively() {
     let fixture = Fixture::new();
