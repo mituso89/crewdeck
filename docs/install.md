@@ -1,0 +1,53 @@
+# Install
+
+crewdeck is packaged for Linux, macOS, and Windows.
+The packages are unsigned for now, because signing keys and release publishing are not set up yet.
+Only install a package you downloaded from a workflow run or release source you trust.
+Workflow artifacts download as zip files, so unzip the artifact first to reach the installer or AppImage.
+
+## Linux
+
+### Debian package
+
+On Debian, Ubuntu, and derived distributions, install the `.deb` with `apt` so the WebKit and GTK dependencies are resolved:
+
+```sh
+sudo apt install ./crewdeck_<version>_amd64.deb
+```
+
+Replace `<version>` with the version in the downloaded file name.
+The package installs both `crewdeck` and `crewdeck-cli`.
+
+### AppImage
+
+Make the AppImage executable and run it:
+
+```sh
+chmod +x ./crewdeck_<version>_amd64.AppImage
+./crewdeck_<version>_amd64.AppImage
+```
+
+Replace `<version>` with the version in the downloaded file name.
+The AppImage format uses FUSE; install your distribution's FUSE package if the system reports that FUSE is missing.
+
+## macOS
+
+Open the universal `.dmg` and drag `crewdeck` into Applications.
+The same app runs on Apple silicon and Intel Macs.
+
+The app is not Developer-ID signed or notarized yet, so Gatekeeper can warn that Apple cannot check it for malicious software.
+For a build you trust, control-click `crewdeck` in Applications, choose Open, and confirm Open in the dialog.
+If macOS only offers to move the app to the Bin or cancel, open System Settings, go to Privacy & Security, and use Open Anyway for crewdeck.
+
+## Windows
+
+Run the NSIS installer ending in `-setup.exe`.
+The installer can download the Microsoft WebView2 runtime when it is not already present.
+
+The installer is unsigned, so Windows SmartScreen can warn that it is an unrecognized app.
+For a build you trust, choose More info and then Run anyway.
+
+## Headless CLI
+
+Every desktop package carries the matching `crewdeck-cli` binary inside the application package.
+The `.deb` also installs `crewdeck-cli` on `PATH`; see [docs/cli.md](cli.md) for its commands.
