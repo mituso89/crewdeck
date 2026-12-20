@@ -190,7 +190,8 @@ It is never silently restarted as a fresh session.
 The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
 Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
 If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the first mate.
-A first mate interrupt or recovery request is recorded before it runs, so the redelivered prompt says that it may have happened when the stop came before its confirmation.
+A first mate interrupt or recovery request is recorded before it runs.
+When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the first mate to inspect the current session state and complete the request if it did not happen.
 For the first mate, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped and the first mate is told instead of looping.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
