@@ -37,7 +37,6 @@ pub(crate) struct ReadScope {
     home: Option<PathBuf>,
     user: Option<String>,
     secrets: Vec<PathBuf>,
-    configured_stores: Vec<PathBuf>,
     credential_files: Vec<PathBuf>,
 }
 
@@ -72,6 +71,15 @@ impl ReadScope {
             }
         }
         push_secret(&mut secrets, data_dir.to_path_buf());
+        let env_path = |key: &str| {
+            env(key).map(PathBuf::from).map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    worktree.join(path)
+                }
+            })
+        };
         for key in [
             "GH_CONFIG_DIR",
             "CLOUDSDK_CONFIG",
@@ -80,29 +88,21 @@ impl ReadScope {
             "AZURE_CONFIG_DIR",
             "NETRC",
         ] {
-            if let Some(path) = env(key).map(PathBuf::from)
-                && path.is_absolute()
-            {
+            if let Some(path) = env_path(key) {
                 push_secret(&mut configured_stores, path);
             }
         }
-        if let Some(path) = env("NPM_CONFIG_USERCONFIG").map(PathBuf::from)
-            && path.is_absolute()
-        {
+        if let Some(path) = env_path("NPM_CONFIG_USERCONFIG") {
             credential_files.push(path);
         }
-        if let Some(path) = env("DOCKER_CONFIG").map(PathBuf::from)
-            && path.is_absolute()
-        {
+        if let Some(path) = env_path("DOCKER_CONFIG") {
             push_secret(&mut configured_stores, path.join("config.json"));
         }
-        if let Some(path) = env("XDG_CONFIG_HOME").map(PathBuf::from)
-            && path.is_absolute()
-        {
+        if let Some(path) = env_path("XDG_CONFIG_HOME") {
             push_secret(&mut configured_stores, path.join("gh"));
             push_secret(&mut configured_stores, path.join("gcloud"));
         }
-        for store in configured_stores.clone() {
+        for store in configured_stores {
             push_secret(&mut secrets, store);
         }
         add_keychain_secrets(&mut secrets, home.as_deref(), &env);
@@ -117,7 +117,6 @@ impl ReadScope {
             home,
             user,
             secrets,
-            configured_stores,
             credential_files,
         }
     }
@@ -209,10 +208,11 @@ impl ReadScope {
             .cloned()
     }
 
-    pub(crate) fn configured_store_within(&self, dir: &Path) -> Option<PathBuf> {
-        self.configured_stores
+    pub(crate) fn secret_store_within(&self, dir: &Path) -> Option<PathBuf> {
+        self.secrets
             .iter()
-            .find(|configured| configured_file_within(configured, dir))
+            .filter(|secret| !within_secret(&self.worktree, secret))
+            .find(|secret| configured_file_within(secret, dir))
             .cloned()
     }
 
@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_environment_secret_store_value_is_ignored() {
+    fn a_relative_environment_secret_store_value_resolves_against_the_worktree() {
         let fixture = Fixture::new();
         std::fs::write(
             fixture.worktree.join("creds"),
@@ -1317,11 +1317,39 @@ mod tests {
 
         assert!(matches!(
             scope.classify(Path::new("creds")),
-            (Access::Inside, _)
+            (Access::Secret, _)
         ));
+        assert!(
+            scope
+                .secret_store_within(&canonical(&fixture.worktree))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_plain_worktree_reports_no_secret_store_within() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
         assert_eq!(
-            scope.configured_store_within(&canonical(&fixture.worktree)),
+            scope.secret_store_within(&canonical(&fixture.worktree)),
             None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_home_secret_store_is_reported_within_the_worktree() {
+        let fixture = Fixture::new();
+        let target = fixture.worktree.join("dotssh");
+        std::fs::create_dir_all(&target).expect("target");
+        std::os::unix::fs::symlink(&target, fixture.home.join(".ssh")).expect("ssh symlink");
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_store_within(&canonical(&fixture.worktree))
+                .is_some()
         );
     }
 
@@ -1338,7 +1366,7 @@ mod tests {
         let scope = fixture.scope_with_env("AWS_SHARED_CREDENTIALS_FILE", &credentials);
 
         assert_eq!(
-            scope.configured_store_within(&canonical(&fixture.worktree)),
+            scope.secret_store_within(&canonical(&fixture.worktree)),
             Some(canonical(&credentials))
         );
     }

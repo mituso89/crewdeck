@@ -196,7 +196,7 @@ impl BuilderPermissions {
                     if let Some(configured) = self.scope.configured_credential_within(path) {
                         credential_files.push(configured);
                     }
-                    if let Some(store) = self.scope.configured_store_within(path) {
+                    if let Some(store) = self.scope.secret_store_within(path) {
                         secret_stores.push(store);
                     }
                     match crewdeck_git::sensitive_files(path).await {
@@ -228,7 +228,7 @@ impl BuilderPermissions {
                         .map(|path| path.to_string_lossy())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over configured secret stores");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over secret stores");
                     return PermissionDecision::RejectOnce;
                 }
                 if scan_unproven {
@@ -726,6 +726,7 @@ mod builder_credential_tests {
         store: Arc<Store>,
         task_id: TaskId,
         worktree: PathBuf,
+        home: PathBuf,
         permissions: BuilderPermissions,
     }
 
@@ -750,7 +751,7 @@ mod builder_credential_tests {
             std::fs::create_dir_all(&home).expect("home");
             std::fs::create_dir_all(&worktree).expect("worktree");
             let pairs = env(&worktree);
-            let scope = ReadScope::new(&worktree, &data, Some(home), move |key| {
+            let scope = ReadScope::new(&worktree, &data, Some(home.clone()), move |key| {
                 pairs
                     .iter()
                     .find(|(name, _)| *name == key)
@@ -798,6 +799,7 @@ mod builder_credential_tests {
                 store,
                 task_id: task.id,
                 worktree,
+                home,
                 permissions: BuilderPermissions::new(scope, cards),
             }
         }
@@ -965,6 +967,18 @@ mod builder_credential_tests {
             &canonical(&fixture.worktree),
         )
         .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_symlinked_home_secret_store_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let target = fixture.worktree.join("dotssh");
+        std::fs::create_dir_all(&target).expect("target");
+        std::fs::write(target.join("id_rsa"), "key\n").expect("key");
+        std::os::unix::fs::symlink(&target, fixture.home.join(".ssh")).expect("ssh symlink");
+
+        assert_rejected_without_card(&fixture, content_search_request()).await;
     }
 
     async fn assert_rejected_without_card(fixture: &Fixture, request: PermissionRequest) {
