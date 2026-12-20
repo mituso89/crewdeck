@@ -3,7 +3,18 @@
 crewdeck is packaged for Linux, macOS, and Windows.
 The packages are not signed with a developer certificate for now, because signing keys and release publishing are not set up yet.
 Only install a package you downloaded from a workflow run or release source you trust.
+
+There are no numbered releases yet.
+Download the artifact for your platform from the latest successful [Bundles workflow run](https://github.com/mituso89/crewdeck/actions/workflows/bundles.yml).
+Open the newest run with a green check mark and scroll to its Artifacts section:
+
+- Linux: `crewdeck-linux-x86_64`
+- macOS: `crewdeck-macos-universal`
+- Windows: `crewdeck-windows-x86_64`
+
+GitHub artifact downloads require a signed-in GitHub account with access to the repository.
 Workflow artifacts download as zip files, so unzip the artifact first to reach the installer or AppImage.
+If no artifact is available, build the packages locally with the instructions at the end of this page.
 
 ## Linux
 
@@ -78,4 +89,4 @@ Direct `tauri build` and `tauri bundle` invocations are not supported package bu
 ## Headless CLI
 
 Every desktop package carries the matching `crewdeck-cli` binary inside the application package.
-The `.deb` also installs `crewdeck-cli` on `PATH`; see [docs/cli.md](cli.md) for its commands.
+The `.deb` also installs `crewdeck-cli` on `PATH`; see [the CLI reference](cli.md) for its commands.
