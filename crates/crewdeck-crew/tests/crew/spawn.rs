@@ -26,10 +26,11 @@ async fn spawn_creates_the_worktree_and_records_an_active_session() {
         .join("worktrees")
         .join(fixture.task.id.to_string());
     assert!(worktree.is_dir());
+    let canonical_worktree = std::fs::canonicalize(&worktree).expect("canonical worktree");
     assert_eq!(session.state, SessionState::Active);
     assert_eq!(
-        session.worktree_path.as_deref(),
-        Some(worktree.to_string_lossy().as_ref())
+        session.worktree_path.as_deref().map(std::path::Path::new),
+        Some(canonical_worktree.as_path())
     );
     assert_eq!(session.acp_session_id, "fake-session");
     assert_eq!(session.agent, crewdeck_types::AgentKind::Devin);
