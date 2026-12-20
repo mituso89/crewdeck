@@ -92,6 +92,8 @@ pub struct AgentStatusView {
     pub detail: Option<String>,
     pub models: Vec<AgentModelOption>,
     pub sign_in_command: Option<String>,
+    pub program_path: Option<String>,
+    pub install_command: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

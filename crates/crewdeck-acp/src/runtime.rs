@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -27,6 +26,7 @@ use tokio::task::JoinHandle;
 use crewdeck_types::AgentKind;
 
 use crate::credentials::{StreamRedactor, redact};
+use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
     CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
@@ -139,19 +139,21 @@ impl AcpRuntime {
         req: StartRequest,
         acp_session_id: Option<String>,
     ) -> Result<Started<AcpSession>> {
-        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
-            Error::NotInstalled {
-                agent: self.profile.agent,
-                program,
-            }
-        })?;
+        let launch =
+            resolve_launch(&self.profile)
+                .await
+                .map_err(|program| Error::NotInstalled {
+                    agent: self.profile.agent,
+                    program,
+                })?;
         let tools_off = req.built_in_tools == BuiltInTools::Disabled;
         if tools_off && !self.profile.can_disable_built_in_tools {
             return Err(Error::BuiltInToolsUnsupported {
                 agent: self.profile.agent,
             });
         }
-        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
             .model
@@ -178,7 +180,7 @@ impl AcpRuntime {
             }
         }
         connect(ConnectParams {
-            program,
+            program: launch.program,
             args,
             env,
             profile: self.profile.clone(),
@@ -217,13 +219,15 @@ impl AgentRuntime for AcpRuntime {
     }
 
     async fn check(&self, req: CheckRequest) -> Result<CheckReport> {
-        let program = resolve_program(&self.profile.launch.program).map_err(|program| {
-            Error::NotInstalled {
-                agent: self.profile.agent,
-                program,
-            }
-        })?;
-        let (env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let launch =
+            resolve_launch(&self.profile)
+                .await
+                .map_err(|program| Error::NotInstalled {
+                    agent: self.profile.agent,
+                    program,
+                })?;
+        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        env.insert("PATH".to_owned(), launch.path_env.clone());
         let scrub_key = api_key.clone();
         let mut args = self.profile.launch.args.clone();
         if self.profile.agent == AgentKind::Devin {
@@ -237,7 +241,7 @@ impl AgentRuntime for AcpRuntime {
             ]);
         }
         check_connected(
-            program,
+            launch.program,
             args,
             env,
             self.profile.clone(),
@@ -276,61 +280,6 @@ fn prepare_environment(
         }
     };
     Ok((env, key))
-}
-
-fn resolve_program(program: &Path) -> std::result::Result<PathBuf, PathBuf> {
-    if program.components().count() > 1 {
-        return if launchable(program) {
-            Ok(program.to_path_buf())
-        } else {
-            Err(program.to_path_buf())
-        };
-    }
-    std::env::var_os("PATH")
-        .and_then(|paths| search_path(program, &paths))
-        .ok_or_else(|| program.to_path_buf())
-}
-
-fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(paths).find_map(|dir| {
-        path_candidates(&dir, program)
-            .into_iter()
-            .find(|candidate| launchable(candidate))
-    })
-}
-
-#[cfg(unix)]
-fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
-    vec![dir.join(program)]
-}
-
-#[cfg(windows)]
-fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if program.extension().is_none() {
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
-        for extension in pathext.split(';').filter(|part| !part.is_empty()) {
-            let mut name = program.as_os_str().to_owned();
-            name.push(extension);
-            candidates.push(dir.join(name));
-        }
-    }
-    candidates.push(dir.join(program));
-    candidates
-}
-
-#[cfg(unix)]
-fn launchable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.is_file()
-        && std::fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-}
-
-#[cfg(windows)]
-fn launchable(path: &Path) -> bool {
-    path.is_file()
 }
 
 struct CheckConnection {
@@ -1492,41 +1441,6 @@ mod tests {
 
     fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption::new(id.to_owned(), id, kind)
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn path_search_prefers_pathext_shims_over_extensionless_scripts() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::write(dir.path().join("tool"), "#!/bin/sh\n").expect("write shim");
-        std::fs::write(dir.path().join("tool.cmd"), "@echo off\r\n").expect("write cmd");
-        let paths = std::env::join_paths([dir.path()]).expect("join paths");
-
-        let resolved =
-            super::search_path(std::path::Path::new("tool"), &paths).expect("tool resolves");
-
-        assert_eq!(resolved.parent(), Some(dir.path()));
-        assert!(
-            resolved
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("tool.cmd")),
-            "resolved {}",
-            resolved.display()
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn path_search_falls_back_to_the_bare_name() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::write(dir.path().join("tool"), "").expect("write tool");
-        let paths = std::env::join_paths([dir.path()]).expect("join paths");
-
-        let resolved =
-            super::search_path(std::path::Path::new("tool"), &paths).expect("tool resolves");
-
-        assert_eq!(resolved, dir.path().join("tool"));
     }
 
     #[test]

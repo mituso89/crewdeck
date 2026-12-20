@@ -21,7 +21,7 @@ const noop = () => {};
 const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, createdAtMs: 1 };
 
 const statuses: AgentStatusView[] = [
-  { agent: "devin", status: "signedIn", detail: null, models: [], signInCommand: null },
+  { agent: "devin", status: "signedIn", detail: null, models: [], signInCommand: null, programPath: "/home/u/.local/bin/devin" },
   {
     agent: "claude",
     status: "checkFailed",
@@ -29,7 +29,7 @@ const statuses: AgentStatusView[] = [
     models: [],
     signInCommand: null,
   },
-  { agent: "codex", status: "notInstalled", detail: "npx (Node.js) is not on PATH", models: [], signInCommand: null },
+  { agent: "codex", status: "notInstalled", detail: "npx/node (Node.js) was not found", models: [], signInCommand: null, installCommand: "sudo apt install nodejs npm" },
 ];
 
 function decode(text: string): string {
@@ -120,7 +120,9 @@ describe("find a setting", () => {
   it("matches visible words and not hidden wording", () => {
     const specs = specsFor("apiKey");
     expect(matchingIds(specs, "approve")).toEqual(["crew-actions"]);
-    expect(matchingIds(specs, "PATH")).toContain("agent-codex");
+    expect(matchingIds(specs, "Node")).toContain("agent-codex");
+    expect(matchingIds(specs, ".local/bin")).toContain("agent-devin");
+    expect(matchingIds(specs, "apt install")).toContain("agent-codex");
     expect(matchingIds(specs, "proves")).toEqual([]);
   });
 });
@@ -152,6 +154,40 @@ describe("agent row while checking", () => {
     const checking = renderRow(true);
     expect(checking).toContain("Checking sign-in and models...");
     expect(checking).not.toContain("devin auth login");
+  });
+
+  it("shows the program path and the install command after checks", () => {
+    const signedIn = renderToStaticMarkup(
+      <AgentRow
+        agent="devin"
+        status={{ ...needsSignIn, status: "signedIn", detail: null, signInCommand: null, programPath: "/home/u/.local/bin/devin" }}
+        checking={false}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+    expect(signedIn).toContain("/home/u/.local/bin/devin");
+
+    const missing = renderToStaticMarkup(
+      <AgentRow
+        agent="codex"
+        status={{
+          agent: "codex",
+          status: "notInstalled",
+          detail: "npx/node (Node.js) was not found",
+          models: [],
+          signInCommand: null,
+          installCommand: "sudo apt install nodejs npm",
+        }}
+        checking={false}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+    expect(missing).toContain("Install with:");
+    expect(missing).toContain("sudo apt install nodejs npm");
   });
 });
 

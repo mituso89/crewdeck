@@ -40,6 +40,8 @@ export interface AgentStatusView {
   detail?: string | null;
   models: AgentModelOption[];
   signInCommand?: string | null;
+  programPath?: string | null;
+  installCommand?: string | null;
 }
 
 export interface AnswerCard {

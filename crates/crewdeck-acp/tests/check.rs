@@ -252,6 +252,23 @@ async fn auth_status_method_not_found_with_models_leaves_sign_in_unconfirmed() {
 }
 
 #[tokio::test]
+async fn the_agent_launch_path_starts_with_the_program_directory() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime()
+        .check(check_request(&fixture, Credentials::AgentLogin))
+        .await
+        .unwrap();
+
+    let lines = fixture.log_lines();
+    let path = lines[0]["env"]["PATH"].as_str().unwrap_or_default();
+    let first = std::env::split_paths(std::ffi::OsStr::new(path)).next();
+    let program_dir = std::path::Path::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent")).parent();
+    assert_eq!(first.as_deref(), program_dir, "{path}");
+}
+
+#[tokio::test]
 async fn a_missing_program_is_not_installed() {
     let fixture = FakeFixture::new(&base_script(&json!([])));
     let mut profile = AgentProfile::devin();

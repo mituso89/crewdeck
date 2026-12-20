@@ -34,51 +34,28 @@ Open Settings with Ctrl+, on Linux or Windows, or Cmd+, on macOS.
 You can also use the gear button at the top right.
 Open the Agents section.
 crewdeck checks Devin, Claude, and Codex there.
-For Devin, `Unknown` with the detail `Unknown - open a session to check` is the normal state after a terminal sign-in.
-crewdeck cannot confirm Devin's sign-in state there in v0.1.
-Do not wait for the row to say `Signed in`.
-Go ahead and send the first task.
 
-If Devin is not signed in, that first session cannot start.
+The Devin row shows the exact `devin` program crewdeck will launch.
+It checks sign-in with `devin auth status` and shows `Signed in` or `Not signed in`.
+When Devin is not signed in, the row shows the `devin auth login` command with a copy button.
+When `devin` is missing, the row says it was not found and shows the install command with a copy button.
+
+If Devin is not signed in, the first session cannot start.
 Your message comes back as a note card with a `devin sign-in required` reason.
-Run this command in a terminal:
-
-```sh
-devin auth login
-```
-
-When the sign-in finishes, send the task again.
+Run the sign-in command in a terminal, finish the browser sign-in, and send the task again.
 
 If the first mate still cannot start, the note card gives the reason.
-Another usual cause is that the `devin` program is missing.
 After fixing that cause, send the task again or restart crewdeck.
 
-### If crewdeck cannot find Devin
+### How crewdeck finds agent programs
 
-Apps opened from Finder or the Dock on macOS can receive a different `PATH` from the one in your terminal.
-The same can happen with a Linux desktop launcher.
-In that case `devin auth login` can work in the terminal while crewdeck still reports that `devin` is missing.
+crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
+On Linux and macOS, it then asks the user's login shell for its `PATH` once and caches that answer while crewdeck stays open.
+It then checks the usual install folders, including `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` when those folders exist.
+The same lookup covers `devin` and the `npx` and `node` programs used by the Claude and Codex adapters.
 
-On macOS, close crewdeck and start it from a terminal:
-
-```sh
-/Applications/crewdeck.app/Contents/MacOS/crewdeck
-```
-
-If you put the app somewhere other than Applications, replace `/Applications` with that folder.
-Starting crewdeck this way gives it the terminal's `PATH`, so it can find the same `devin` command as the terminal.
-Keep the terminal open while crewdeck is running.
-
-On Linux, start the app from a terminal in the same way.
-Use `crewdeck` for the Debian package.
-For the AppImage, go to the folder that contains it and run:
-
-```sh
-./crewdeck_<version>_amd64.AppImage
-```
-
-Keep the terminal open while crewdeck is running.
-Then open the Agents section in Settings and choose `Check again`.
+This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
+The Agents section shows the resolved program path, so you can see exactly which binary crewdeck will start.
 
 ### Claude and Codex
 

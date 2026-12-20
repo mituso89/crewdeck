@@ -20,10 +20,9 @@ In v0.1, the first mate and crewmates run through the Devin CLI.
 7. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
 
-If crewdeck reports that `devin` is missing even though `devin auth login` works in a terminal, the app may not have the terminal's `PATH`.
-On macOS, close crewdeck and reopen it with `/Applications/crewdeck.app/Contents/MacOS/crewdeck`.
-Keep the terminal open while using crewdeck.
-[The user guide](docs/guide.md#if-crewdeck-cannot-find-devin) covers the same recovery for Linux desktop launchers.
+crewdeck looks for `devin` on the app's `PATH`, then in the login shell's `PATH` on Linux and macOS, and then in the usual install folders.
+Settings > Agents shows the exact program it will launch, or the install command when the program is missing.
+The Devin row also shows whether `devin auth status` reports a signed-in user.
 
 Read [the user guide](docs/guide.md) for the full first run, card shortcuts, review, landing, crash recovery, and known limits.
 

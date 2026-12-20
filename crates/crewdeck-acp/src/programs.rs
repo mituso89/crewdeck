@@ -1,0 +1,580 @@
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use tokio::sync::OnceCell;
+
+use crate::AgentProfile;
+
+#[cfg(unix)]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(unix)]
+static LOGIN_SHELL_PATH: OnceCell<Option<OsString>> = OnceCell::const_new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchResolution {
+    pub program: PathBuf,
+    pub path_env: String,
+}
+
+pub async fn resolve_launch(profile: &AgentProfile) -> Result<LaunchResolution, PathBuf> {
+    let companions = companion_programs(&profile.launch.program);
+    resolve_programs(&profile.launch.program, &companions).await
+}
+
+fn companion_programs(program: &Path) -> Vec<PathBuf> {
+    let is_npx = program
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name == "npx" || name == "npx.cmd" || name == "npx.exe"
+        });
+    if is_npx {
+        vec![PathBuf::from("node")]
+    } else {
+        Vec::new()
+    }
+}
+
+async fn resolve_programs(
+    main_program: &Path,
+    companion_programs: &[PathBuf],
+) -> Result<LaunchResolution, PathBuf> {
+    let inherited = std::env::var_os("PATH");
+    let programs = std::iter::once(main_program)
+        .chain(companion_programs.iter().map(|program| program.as_path()));
+    let missing = needs_fallback_lookup(programs, inherited.as_deref());
+    let login = if missing {
+        cached_login_shell_path().await
+    } else {
+        None
+    };
+    let install_dirs = if missing {
+        known_install_dirs()
+    } else {
+        Vec::new()
+    };
+    resolve_programs_from(
+        main_program,
+        companion_programs,
+        inherited.as_deref(),
+        login.as_deref(),
+        &install_dirs,
+    )
+}
+
+fn needs_fallback_lookup<P, I>(programs: I, inherited: Option<&OsStr>) -> bool
+where
+    P: AsRef<Path>,
+    I: IntoIterator<Item = P>,
+{
+    programs.into_iter().any(|program| {
+        let program = program.as_ref();
+        program.components().count() == 1
+            && inherited
+                .and_then(|paths| search_path(program, paths))
+                .is_none()
+    })
+}
+
+fn resolve_programs_from(
+    main_program: &Path,
+    companion_programs: &[PathBuf],
+    inherited: Option<&OsStr>,
+    login: Option<&OsStr>,
+    install_dirs: &[PathBuf],
+) -> Result<LaunchResolution, PathBuf> {
+    let main = resolve_one(main_program, inherited, login, install_dirs)?;
+    let mut resolved = vec![main.clone()];
+    for program in companion_programs {
+        resolved.push(resolve_one(program, inherited, login, install_dirs)?);
+    }
+    let path = launch_path(&resolved, login, inherited)
+        .to_string_lossy()
+        .into_owned();
+    Ok(LaunchResolution {
+        program: main,
+        path_env: path,
+    })
+}
+
+fn resolve_one(
+    program: &Path,
+    inherited: Option<&OsStr>,
+    login: Option<&OsStr>,
+    install_dirs: &[PathBuf],
+) -> Result<PathBuf, PathBuf> {
+    if program.components().count() > 1 {
+        return if launchable(program) {
+            Ok(absolutize(program))
+        } else {
+            Err(program.to_path_buf())
+        };
+    }
+    inherited
+        .and_then(|paths| search_path(program, paths))
+        .or_else(|| login.and_then(|paths| search_path(program, paths)))
+        .or_else(|| {
+            install_dirs.iter().find_map(|dir| {
+                path_candidates(dir, program)
+                    .into_iter()
+                    .find(|candidate| launchable(candidate))
+            })
+        })
+        .map(|path| absolutize(&path))
+        .ok_or_else(|| program.to_path_buf())
+}
+
+fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(paths).find_map(|dir| {
+        path_candidates(&dir, program)
+            .into_iter()
+            .find(|candidate| launchable(candidate))
+    })
+}
+
+#[cfg(unix)]
+fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
+    vec![dir.join(program)]
+}
+
+#[cfg(windows)]
+fn path_candidates(dir: &Path, program: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if program.extension().is_none() {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+        for extension in pathext.split(';').filter(|part| !part.is_empty()) {
+            let mut name = program.as_os_str().to_owned();
+            name.push(extension);
+            candidates.push(dir.join(name));
+        }
+    }
+    candidates.push(dir.join(program));
+    candidates
+}
+
+#[cfg(unix)]
+fn launchable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn launchable(path: &Path) -> bool {
+    path.is_file()
+}
+
+fn absolutize(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn push_unique(entries: &mut Vec<OsString>, entry: OsString) {
+    if !entry.is_empty() && !entries.contains(&entry) {
+        entries.push(entry);
+    }
+}
+
+fn launch_path(programs: &[PathBuf], login: Option<&OsStr>, inherited: Option<&OsStr>) -> OsString {
+    let mut entries = Vec::new();
+    for program in programs {
+        if let Some(parent) = program.parent() {
+            push_unique(&mut entries, parent.as_os_str().to_os_string());
+        }
+    }
+    for paths in [login, inherited].into_iter().flatten() {
+        for dir in std::env::split_paths(paths) {
+            push_unique(&mut entries, dir.into_os_string());
+        }
+    }
+    std::env::join_paths(entries)
+        .unwrap_or_else(|_| inherited.map_or_else(OsString::new, |paths| paths.to_os_string()))
+}
+
+#[cfg(unix)]
+fn known_install_dirs() -> Vec<PathBuf> {
+    known_unix_install_dirs(std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+#[cfg(unix)]
+fn known_unix_install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local").join("bin"));
+    }
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+        PathBuf::from("/snap/bin"),
+    ]);
+    dirs
+}
+
+#[cfg(windows)]
+fn known_install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        dirs.extend([
+            local.join("devin").join("cli").join("bin"),
+            local.join("Programs").join("Devin").join("bin"),
+            local.join("Programs").join("nodejs"),
+        ]);
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        dirs.push(program_files.join("nodejs"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        dirs.push(home.join(".local").join("bin"));
+    }
+    dirs
+}
+
+#[cfg(unix)]
+fn default_login_shell() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/bin/zsh")
+    } else {
+        PathBuf::from("/bin/sh")
+    }
+}
+
+#[cfg(unix)]
+async fn cached_login_shell_path() -> Option<OsString> {
+    LOGIN_SHELL_PATH
+        .get_or_init(|| async {
+            let shell = std::env::var_os("SHELL")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_login_shell);
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let inherited = std::env::var_os("PATH");
+            read_login_shell_path(&shell, home.as_deref(), inherited.as_deref()).await
+        })
+        .await
+        .clone()
+}
+
+#[cfg(windows)]
+async fn cached_login_shell_path() -> Option<OsString> {
+    None
+}
+
+#[cfg(unix)]
+async fn read_login_shell_path(
+    shell: &Path,
+    home: Option<&Path>,
+    inherited: Option<&OsStr>,
+) -> Option<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut command = tokio::process::Command::new(shell);
+    command
+        .arg("-lc")
+        .arg("printf %s \"$PATH\"")
+        .kill_on_drop(true);
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    if let Some(inherited) = inherited {
+        command.env("PATH", inherited);
+    }
+    let output = tokio::time::timeout(LOGIN_SHELL_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return None;
+    }
+    Some(OsString::from_vec(output.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    use super::known_unix_install_dirs;
+    #[cfg(windows)]
+    use super::search_path;
+    use super::{launch_path, resolve_programs_from};
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "#!/bin/sh\n").expect("write executable");
+        let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("chmod executable");
+    }
+
+    #[cfg(windows)]
+    fn write_executable(path: &Path) {
+        std::fs::write(path, "").expect("write executable");
+    }
+
+    fn joined(dirs: &[&Path]) -> OsString {
+        std::env::join_paths(dirs).expect("join test paths")
+    }
+
+    #[test]
+    fn only_a_missing_bare_program_requests_fallback_lookup() {
+        let present_dir = tempfile::tempdir().expect("present dir");
+        write_executable(&present_dir.path().join("devin"));
+        let inherited = joined(&[present_dir.path()]);
+
+        assert!(!super::needs_fallback_lookup(
+            &[PathBuf::from("devin")],
+            Some(&inherited)
+        ));
+        assert!(super::needs_fallback_lookup(
+            &[PathBuf::from("npx")],
+            Some(&inherited)
+        ));
+        assert!(!super::needs_fallback_lookup(
+            &[present_dir.path().join("missing-devin")],
+            Some(&inherited)
+        ));
+    }
+
+    #[test]
+    fn lookup_falls_back_to_the_login_shell_path() {
+        let inherited_dir = tempfile::tempdir().expect("inherited dir");
+        let login_dir = tempfile::tempdir().expect("login dir");
+        write_executable(&login_dir.path().join("devin"));
+        let inherited = joined(&[inherited_dir.path()]);
+        let login = joined(&[login_dir.path()]);
+
+        let resolved = resolve_programs_from(
+            &PathBuf::from("devin"),
+            &[],
+            Some(&inherited),
+            Some(&login),
+            &[],
+        )
+        .expect("devin resolves");
+
+        assert_eq!(resolved.program, login_dir.path().join("devin"));
+        assert!(
+            std::env::split_paths(std::ffi::OsStr::new(&resolved.path_env))
+                .any(|dir| dir == login_dir.path()),
+            "{}",
+            resolved.path_env
+        );
+    }
+
+    #[test]
+    fn lookup_prefers_inherited_then_login_then_known_dirs() {
+        let inherited_dir = tempfile::tempdir().expect("inherited dir");
+        let login_dir = tempfile::tempdir().expect("login dir");
+        let known_dir = tempfile::tempdir().expect("known dir");
+        let inherited_devin = inherited_dir.path().join("devin");
+        let login_devin = login_dir.path().join("devin");
+        let known_devin = known_dir.path().join("devin");
+        write_executable(&inherited_devin);
+        write_executable(&login_devin);
+        write_executable(&known_devin);
+        let inherited = joined(&[inherited_dir.path()]);
+        let login = joined(&[login_dir.path()]);
+        let install_dirs = vec![known_dir.path().to_path_buf()];
+        let programs = [PathBuf::from("devin")];
+
+        let first = resolve_programs_from(
+            &programs[0],
+            &[],
+            Some(&inherited),
+            Some(&login),
+            &install_dirs,
+        )
+        .expect("inherited devin resolves");
+        assert_eq!(first.program, inherited_devin);
+
+        std::fs::remove_file(&inherited_devin).expect("remove inherited devin");
+        let second = resolve_programs_from(
+            &programs[0],
+            &[],
+            Some(&inherited),
+            Some(&login),
+            &install_dirs,
+        )
+        .expect("login devin resolves");
+        assert_eq!(second.program, login_devin);
+
+        std::fs::remove_file(&login_devin).expect("remove login devin");
+        let third = resolve_programs_from(
+            &programs[0],
+            &[],
+            Some(&inherited),
+            Some(&login),
+            &install_dirs,
+        )
+        .expect("known devin resolves");
+        assert_eq!(third.program, known_devin);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookup_falls_back_to_known_dirs_with_a_fake_home() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join(".local").join("bin");
+        std::fs::create_dir_all(&bin).expect("create fake bin");
+        write_executable(&bin.join("devin"));
+        let inherited_dir = tempfile::tempdir().expect("inherited dir");
+        let inherited = joined(&[inherited_dir.path()]);
+        let dirs = known_unix_install_dirs(Some(home.path()));
+
+        let resolved =
+            resolve_programs_from(&PathBuf::from("devin"), &[], Some(&inherited), None, &dirs)
+                .expect("devin resolves");
+
+        assert_eq!(resolved.program, bin.join("devin"));
+    }
+
+    #[test]
+    fn launch_path_puts_the_program_directory_before_the_search_paths() {
+        let program_dir = tempfile::tempdir().expect("program dir");
+        let login_dir = tempfile::tempdir().expect("login dir");
+        let inherited_dir = tempfile::tempdir().expect("inherited dir");
+        let program = program_dir.path().join("devin");
+        let login = joined(&[login_dir.path()]);
+        let inherited = joined(&[inherited_dir.path()]);
+
+        let path = launch_path(&[program], Some(&login), Some(&inherited));
+        let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+
+        assert_eq!(entries[0], program_dir.path());
+        assert!(entries.contains(&login_dir.path().to_path_buf()));
+        assert!(entries.contains(&inherited_dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn npx_resolution_also_requires_node() {
+        let npx_dir = tempfile::tempdir().expect("npx dir");
+        let node_dir = tempfile::tempdir().expect("node dir");
+        write_executable(
+            &npx_dir
+                .path()
+                .join(if cfg!(windows) { "npx.cmd" } else { "npx" }),
+        );
+        write_executable(
+            &node_dir
+                .path()
+                .join(if cfg!(windows) { "node.exe" } else { "node" }),
+        );
+        let search = joined(&[node_dir.path()]);
+        let install_dirs = vec![npx_dir.path().to_path_buf()];
+        let programs = [PathBuf::from("npx"), PathBuf::from("node")];
+
+        let resolved = resolve_programs_from(
+            &programs[0],
+            &programs[1..],
+            None,
+            Some(&search),
+            &install_dirs,
+        )
+        .expect("npx and node resolve");
+        let entries =
+            std::env::split_paths(std::ffi::OsStr::new(&resolved.path_env)).collect::<Vec<_>>();
+
+        assert!(entries.contains(&npx_dir.path().to_path_buf()));
+        assert!(entries.contains(&node_dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn npx_resolution_fails_when_node_is_missing() {
+        let npx_dir = tempfile::tempdir().expect("npx dir");
+        write_executable(
+            &npx_dir
+                .path()
+                .join(if cfg!(windows) { "npx.cmd" } else { "npx" }),
+        );
+        let empty_dir = tempfile::tempdir().expect("empty dir");
+        let search = joined(&[empty_dir.path()]);
+        let install_dirs = vec![npx_dir.path().to_path_buf()];
+        let programs = [PathBuf::from("npx"), PathBuf::from("node")];
+
+        let missing = resolve_programs_from(
+            &programs[0],
+            &programs[1..],
+            None,
+            Some(&search),
+            &install_dirs,
+        )
+        .expect_err("node is required");
+
+        assert_eq!(missing, PathBuf::from("node"));
+    }
+
+    #[test]
+    fn the_claude_and_codex_launcher_requires_node_as_the_npx_companion() {
+        assert_eq!(
+            super::companion_programs(Path::new("npx")),
+            vec![PathBuf::from("node")]
+        );
+        assert_eq!(
+            super::companion_programs(Path::new("npx.cmd")),
+            vec![PathBuf::from("node")]
+        );
+        assert!(super::companion_programs(Path::new("devin")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_login_shell_command_reads_the_login_profile_path() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::write(
+            home.path().join(".profile"),
+            format!("export PATH=\"{}:$PATH\"\n", bin.display()),
+        )
+        .expect("profile");
+        let inherited = OsString::from("/usr/bin:/bin");
+
+        let path =
+            super::read_login_shell_path(Path::new("/bin/sh"), Some(home.path()), Some(&inherited))
+                .await
+                .expect("login shell path");
+
+        assert!(std::env::split_paths(&path).any(|dir| dir == bin));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_search_prefers_pathext_shims_over_extensionless_scripts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("tool"), "#!/bin/sh\n").expect("write shim");
+        std::fs::write(dir.path().join("tool.cmd"), "@echo off\r\n").expect("write cmd");
+        let paths = std::env::join_paths([dir.path()]).expect("join paths");
+
+        let resolved = search_path(Path::new("tool"), &paths).expect("tool resolves");
+
+        assert_eq!(resolved.parent(), Some(dir.path()));
+        assert!(
+            resolved
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("tool.cmd")),
+            "resolved {}",
+            resolved.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_search_falls_back_to_the_bare_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("tool"), "").expect("write tool");
+        let paths = std::env::join_paths([dir.path()]).expect("join paths");
+
+        let resolved = search_path(Path::new("tool"), &paths).expect("tool resolves");
+
+        assert_eq!(resolved, dir.path().join("tool"));
+    }
+}

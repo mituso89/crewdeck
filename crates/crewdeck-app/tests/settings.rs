@@ -83,6 +83,13 @@ fn model_select() -> Value {
     }])
 }
 
+fn signed_in_auth() -> Value {
+    json!({
+        "exitCode": 0,
+        "stdout": "Logged in (via Devin).\n\nUser:\n  Name: Example User\n  Email: user@example.com\n"
+    })
+}
+
 fn script(auth_state: Option<&str>, config_options: Value) -> Value {
     let mut script = json!({
         "initialize": {
@@ -91,7 +98,8 @@ fn script(auth_state: Option<&str>, config_options: Value) -> Value {
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
         "sessionNew": {"sessionId":"fake-session"},
-        "turns": []
+        "turns": [],
+        "devinAuth": signed_in_auth()
     });
     if let Some(state) = auth_state {
         script["initialize"]["authStatus"] = json!(true);
@@ -105,9 +113,9 @@ fn write_json(path: &Path, value: &Value) {
     std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
 }
 
-fn fake_profile(agent: AgentKind, script: &Path, log: &Path) -> AgentProfile {
+fn fake_profile(agent: AgentKind, program: PathBuf, script: &Path, log: &Path) -> AgentProfile {
     let mut profile = AgentProfile::for_agent(agent);
-    let mut launch = Launch::new(fake_agent_binary());
+    let mut launch = Launch::new(program);
     launch.args = vec![
         "--script".to_owned(),
         script.to_string_lossy().into_owned(),
@@ -118,6 +126,24 @@ fn fake_profile(agent: AgentKind, script: &Path, log: &Path) -> AgentProfile {
     profile
 }
 
+fn copy_fake_devin(dir: &Path, auth: &Value) -> PathBuf {
+    let bin_dir = dir.join("devin-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let program = bin_dir.join(if cfg!(windows) { "devin.exe" } else { "devin" });
+    if std::fs::hard_link(fake_agent_binary(), &program).is_err() {
+        std::fs::copy(fake_agent_binary(), &program).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&program, permissions).unwrap();
+    }
+    write_json(&program.with_extension("auth"), auth);
+    program
+}
+
 fn fake_profiles(dir: &Path, scripts: &[(AgentKind, Value)]) -> HashMap<AgentKind, AgentProfile> {
     scripts
         .iter()
@@ -125,7 +151,12 @@ fn fake_profiles(dir: &Path, scripts: &[(AgentKind, Value)]) -> HashMap<AgentKin
             let script = dir.join(format!("{}-script.json", agent.as_str()));
             let log = dir.join(format!("{}-log.jsonl", agent.as_str()));
             write_json(&script, value);
-            (*agent, fake_profile(*agent, &script, &log))
+            let program = if *agent == AgentKind::Devin {
+                copy_fake_devin(dir, &value["devinAuth"])
+            } else {
+                fake_agent_binary()
+            };
+            (*agent, fake_profile(*agent, program, &script, &log))
         })
         .collect()
 }
@@ -406,11 +437,73 @@ async fn check_agents_maps_signed_in_needs_sign_in_failed_and_unknown() {
             .is_some_and(|detail| !detail.contains('\n'))
     );
 
-    let unknown = checked_status(&script(None, json!([])), AgentKind::Devin).await;
+    let unknown = checked_status(&script(None, json!([])), AgentKind::Claude).await;
     assert_eq!(unknown.status, AgentStatus::Unknown);
     assert_eq!(
         unknown.detail.as_deref(),
         Some("Unknown - open a session to check")
+    );
+}
+
+#[tokio::test]
+async fn devin_auth_status_confirms_sign_in_even_when_acp_auth_is_empty() {
+    let devin = checked_status(&script(None, json!([])), AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::SignedIn, "{devin:?}");
+    assert_eq!(devin.detail, None);
+    let program = devin.program_path.as_deref().unwrap_or_default();
+    assert!(
+        program.ends_with(if cfg!(windows) { "devin.exe" } else { "devin" }),
+        "{program}"
+    );
+    assert_eq!(devin.install_command, None);
+}
+
+#[tokio::test]
+async fn devin_auth_status_reports_not_signed_in() {
+    let mut script = script(None, model_select());
+    script["devinAuth"] = json!({
+        "exitCode": 1,
+        "stderr": "Not logged in. Run devin auth login."
+    });
+
+    let devin = checked_status(&script, AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::NeedsSignIn, "{devin:?}");
+    assert_eq!(devin.detail.as_deref(), Some("Devin is not signed in."));
+    assert_eq!(devin.sign_in_command.as_deref(), Some("devin auth login"));
+    assert!(
+        devin
+            .program_path
+            .as_deref()
+            .is_some_and(|program| program.ends_with(if cfg!(windows) {
+                "devin.exe"
+            } else {
+                "devin"
+            })),
+        "{devin:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_devin_auth_status_never_echoes_its_output() {
+    let mut script = script(None, model_select());
+    script["devinAuth"] = json!({
+        "exitCode": 1,
+        "stderr": "daemon failed with token-shaped-private-output"
+    });
+
+    let devin = checked_status(&script, AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::CheckFailed, "{devin:?}");
+    assert_eq!(
+        devin.detail.as_deref(),
+        Some("devin auth status did not finish successfully.")
+    );
+    let serialized = serde_json::to_string(&devin).unwrap();
+    assert!(
+        !serialized.contains("token-shaped-private-output"),
+        "{serialized}"
     );
 }
 
@@ -431,10 +524,14 @@ async fn check_agents_maps_not_installed() {
         .unwrap();
 
     assert_eq!(devin.status, AgentStatus::NotInstalled);
-    assert_eq!(
-        devin.detail.as_deref(),
-        Some("missing-devin is not on PATH")
-    );
+    assert_eq!(devin.detail.as_deref(), Some("devin was not found"));
+    let expected_install = if cfg!(windows) {
+        "irm https://static.devin.ai/cli/setup.ps1 | iex"
+    } else {
+        "curl -fsSL https://cli.devin.ai/install.sh | bash"
+    };
+    assert_eq!(devin.install_command.as_deref(), Some(expected_install));
+    assert_eq!(devin.program_path, None);
 }
 
 #[tokio::test]

@@ -902,6 +902,14 @@ button:focus-visible, input:focus-visible {
 .status-chip.danger { color: var(--danger); }
 .status-chip.muted { color: var(--muted); }
 
+.agent-path {
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .signin-help {
   display: flex;
   align-items: center;
@@ -916,7 +924,9 @@ button:focus-visible, input:focus-visible {
   border-radius: 7px;
   background: var(--high);
   color: var(--text);
+  min-width: 0;
   padding: 2px 7px;
+  overflow-wrap: anywhere;
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;
 }
 .copy-btn {
