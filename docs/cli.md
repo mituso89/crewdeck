@@ -238,6 +238,7 @@ Stored merge answers are carried out once even when the stop came in the middle 
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
 If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
+Quitting crewdeck while a reviewer is still starting can leave its review checkout and diff file behind.
 
 ## Live Devin smoke run
 
