@@ -71,8 +71,29 @@ function cargoBuild(target) {
   ]);
 }
 
+function cargoTargetDirectory() {
+  const result = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps', '--locked'], {
+    cwd: root,
+    env: cargoEnv,
+    encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) {
+    fail('could not determine the Cargo target directory');
+  }
+  let metadata;
+  try {
+    metadata = JSON.parse(result.stdout);
+  } catch {
+    fail('could not parse cargo metadata');
+  }
+  if (typeof metadata.target_directory !== 'string' || metadata.target_directory.length === 0) {
+    fail('cargo metadata did not report a target directory');
+  }
+  return metadata.target_directory;
+}
+
 function builtBinary(target) {
-  return path.join(root, 'target', target, 'release', binaryName(target));
+  return path.join(targetDirectory, target, 'release', binaryName(target));
 }
 
 function sidecarBinary(target) {
@@ -84,14 +105,14 @@ if (!/^[A-Za-z0-9_-]+$/.test(target)) {
   fail(`invalid target triple ${target}`);
 }
 
+const targetDirectory = cargoTargetDirectory();
+
 mkdirSync(path.join(root, 'target', 'release'), { recursive: true });
 
 if (target === 'universal-apple-darwin') {
   const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin'];
   for (const archTarget of targets) {
     cargoBuild(archTarget);
-    copyFileSync(builtBinary(archTarget), sidecarBinary(archTarget));
-    chmodSync(sidecarBinary(archTarget), 0o755);
   }
   run('lipo', [
     '-create',
