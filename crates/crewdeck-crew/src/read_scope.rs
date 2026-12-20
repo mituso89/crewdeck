@@ -128,14 +128,6 @@ impl ReadScope {
         })
     }
 
-    fn resolve_in(&self, base: &Path, raw: &Path) -> Option<PathBuf> {
-        let candidate = self.absolutize_in(base, raw);
-        if let Ok(canonical) = candidate.canonicalize() {
-            return Some(canonical);
-        }
-        canonicalize_lenient(&candidate)
-    }
-
     pub(crate) fn classify(&self, raw: &Path) -> (Access, PathBuf) {
         self.classify_in(&self.worktree, raw)
     }
@@ -156,16 +148,17 @@ impl ReadScope {
 
     fn classify_in(&self, base: &Path, raw: &Path) -> (Access, PathBuf) {
         let unresolvable = self.has_unresolvable_tilde(raw);
-        let resolved = (!unresolvable)
-            .then(|| self.resolve_in(base, raw))
-            .flatten();
-        let shown = if unresolvable {
-            raw.to_path_buf()
-        } else {
-            resolved
-                .clone()
-                .unwrap_or_else(|| self.absolutize_in(base, raw))
-        };
+        if unresolvable {
+            let access = if crewdeck_git::is_env_file_name(raw) {
+                Access::Secret
+            } else {
+                Access::Outside
+            };
+            return (access, raw.to_path_buf());
+        }
+        let candidate = self.absolutize_in(base, raw);
+        let resolved = resolve_path(&candidate);
+        let shown = resolved.clone().unwrap_or(candidate);
         if crewdeck_git::is_env_file_name(raw)
             || resolved
                 .as_deref()
@@ -320,7 +313,7 @@ impl ReadScope {
         if access == Access::Secret {
             return Some(path);
         }
-        let next = if path.is_absolute() {
+        let next = if path.is_absolute() || is_network_path(&path) {
             path
         } else {
             self.absolutize_in(&directories.current, &target)
@@ -344,7 +337,7 @@ impl ReadScope {
 
     fn absolutize_in(&self, base: &Path, raw: &Path) -> PathBuf {
         let expanded = expand_home(raw, self.home.as_deref(), self.user.as_deref());
-        if expanded.is_absolute() {
+        if expanded.is_absolute() || is_network_path(&expanded) {
             expanded
         } else {
             base.join(expanded)
@@ -695,6 +688,81 @@ fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {
     expanded
 }
 
+fn resolve_path(candidate: &Path) -> Option<PathBuf> {
+    if is_network_path(candidate) {
+        return None;
+    }
+    if let Ok(canonical) = candidate.canonicalize() {
+        return Some(canonical);
+    }
+    canonicalize_lenient(candidate)
+}
+
+pub(crate) fn is_network_path(path: &Path) -> bool {
+    let path = path.as_os_str().to_string_lossy();
+    is_unc_path(&path) || is_automount_path(&path)
+}
+
+fn is_unc_path(path: &str) -> bool {
+    let mut chars = path.chars();
+    if !chars.next().is_some_and(is_network_separator)
+        || !chars.next().is_some_and(is_network_separator)
+    {
+        return false;
+    }
+    let mut parts = chars.as_str().split(is_network_separator);
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first.is_empty() {
+        return false;
+    }
+    if first != "?" && first != "." {
+        return true;
+    }
+    let Some(namespace) = parts.next() else {
+        return false;
+    };
+    if !namespace.eq_ignore_ascii_case("UNC") {
+        return false;
+    }
+    parts.next().is_some_and(|host| !host.is_empty())
+}
+
+fn is_network_separator(ch: char) -> bool {
+    matches!(ch, '/' | '\\')
+}
+
+fn is_automount_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut first: Option<&str> = None;
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    first = None;
+                }
+            }
+            continue;
+        }
+        if depth == 1 && first.is_some_and(|first| first.eq_ignore_ascii_case("net")) {
+            return true;
+        }
+        if depth == 0 {
+            first = Some(part);
+        }
+        depth += 1;
+    }
+    false
+}
+
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut missing = Vec::new();
@@ -768,7 +836,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::{Access, ReadScope};
+    use super::{Access, ReadScope, is_network_path};
 
     struct Fixture {
         _temp: tempfile::TempDir,
@@ -891,6 +959,63 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn network_paths_are_recognized_lexically() {
+        for path in [
+            "\\\\evil\\share\\file",
+            "//evil/share/file",
+            "\\\\?\\UNC\\evil\\share\\file",
+            "//?/UNC/evil/share/file",
+            "\\/evil/share/file",
+            "/net/fileserver/notes.txt",
+            "/Net/fileserver/notes.txt",
+            "/tmp/../net/fileserver/notes.txt",
+            "/net/../net/fileserver/notes.txt",
+            "/net/fileserver/..",
+            "/tmp/../net/fileserver/..",
+        ] {
+            assert!(is_network_path(Path::new(path)), "{path}");
+        }
+
+        for path in [
+            "net/fileserver/notes.txt",
+            "/net",
+            "/net/",
+            "\\net\\fileserver\\notes.txt",
+            "\\\\?\\C:\\inside.txt",
+            "\\\\?\\UNC\\",
+            "notes.txt",
+            "/network/fileserver/notes.txt",
+            "/tmp/../network/fileserver/notes.txt",
+            "/net/../tmp/notes.txt",
+        ] {
+            assert!(!is_network_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn network_reads_are_outside_without_joining_the_worktree() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for raw in [
+            "\\\\evil\\share\\file",
+            "//evil/share/file",
+            "\\\\?\\UNC\\evil\\share\\file",
+            "/net/fileserver/notes.txt",
+        ] {
+            assert_eq!(
+                scope.classify(Path::new(raw)),
+                (Access::Outside, PathBuf::from(raw)),
+                "{raw}"
+            );
+        }
+        assert!(matches!(
+            scope.classify(Path::new("//evil/share/.env")),
+            (Access::Secret, _)
+        ));
     }
 
     #[test]

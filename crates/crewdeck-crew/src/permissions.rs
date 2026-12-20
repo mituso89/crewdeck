@@ -10,7 +10,7 @@ use crewdeck_acp::{
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
 
-use crate::read_scope::{Access, ReadScope, canonicalize_lenient};
+use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
 
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
@@ -100,6 +100,9 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
     } else {
         workspace.join(path)
     };
+    if is_network_path(path) || is_network_path(&candidate) {
+        return false;
+    }
     if let Ok(candidate) = candidate.canonicalize() {
         return candidate.starts_with(checkout) || candidate == diff;
     }
@@ -1175,6 +1178,24 @@ mod reviewer_tests {
             decision(&permissions, ToolKind::Read, None).await,
             PermissionDecision::RejectOnce,
             "a read without a location cannot be proven confined"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn windows_unc_names_are_rejected_even_when_they_name_a_local_file() {
+        let fixture = checkout();
+        let local_unc = fixture.root.join("\\\\evil\\share");
+        std::fs::write(&local_unc, "local\n").expect("local UNC-named file");
+        let permissions = reviewer(&fixture.root);
+        let read = locate(
+            request(ToolKind::Read, None),
+            PathBuf::from("\\\\evil\\share"),
+        );
+
+        assert_eq!(
+            permissions.decide(read).await,
+            PermissionDecision::RejectOnce
         );
     }
 
