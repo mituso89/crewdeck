@@ -34,12 +34,24 @@ Open Settings with Ctrl+, on Linux or Windows, or Cmd+, on macOS.
 You can also use the gear button at the top right.
 Open the Agents section.
 crewdeck checks Devin, Claude, and Codex there.
-The Devin row should say `Signed in`.
-If it does not, copy the shown sign-in command, run it in a terminal, and choose `Check again`.
+For Devin, `Unknown` with the detail `Unknown - open a session to check` is the normal state after a terminal sign-in.
+crewdeck cannot confirm Devin's sign-in state there in v0.1.
+Do not wait for the row to say `Signed in`.
+Go ahead and send the first task.
 
-If the first mate cannot start, a message you type comes back as a note card with the reason.
-The usual causes are that the `devin` program is missing or signed out.
-After fixing the cause, choose `Check again` in the Agents section or restart crewdeck.
+If Devin is not signed in, that first session cannot start.
+Your message comes back as a note card with a `devin sign-in required` reason.
+Run this command in a terminal:
+
+```sh
+devin auth login
+```
+
+When the sign-in finishes, send the task again.
+
+If the first mate still cannot start, the note card gives the reason.
+Another usual cause is that the `devin` program is missing.
+After fixing that cause, send the task again or restart crewdeck.
 
 ### If crewdeck cannot find Devin
 

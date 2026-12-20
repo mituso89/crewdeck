@@ -566,13 +566,6 @@ async fn check_connected(
     }
     connection.stop().await;
     if profile.agent == AgentKind::Devin
-        && !auth_status_applies
-        && select_present
-        && !models.is_empty()
-    {
-        sign_in_confirmed = true;
-    }
-    if profile.agent == AgentKind::Devin
         && !sign_in_confirmed
         && select_present
         && models.is_empty()
