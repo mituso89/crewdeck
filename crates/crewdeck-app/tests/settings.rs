@@ -383,6 +383,14 @@ async fn check_agents_maps_signed_in_needs_sign_in_failed_and_unknown() {
         Some("First model")
     );
 
+    let devin_signed_in = checked_status(&script(None, model_select()), AgentKind::Devin).await;
+    assert_eq!(
+        devin_signed_in.status,
+        AgentStatus::SignedIn,
+        "{devin_signed_in:?}"
+    );
+    assert_eq!(devin_signed_in.detail, None);
+
     let needs_sign_in = checked_status(
         &script(Some("unauthenticated"), model_select()),
         AgentKind::Codex,

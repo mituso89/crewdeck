@@ -190,7 +190,7 @@ async fn an_empty_claude_or_codex_model_list_leaves_sign_in_unconfirmed() {
 }
 
 #[tokio::test]
-async fn models_without_auth_status_leave_sign_in_unconfirmed() {
+async fn models_without_auth_status_confirm_devin_sign_in() {
     let mut script = base_script(&json!([]));
     script["configOptions"] = ungrouped_models();
     let fixture = FakeFixture::new(&script);
@@ -201,7 +201,7 @@ async fn models_without_auth_status_leave_sign_in_unconfirmed() {
         .await
         .unwrap();
 
-    assert_eq!(report.signed_in, SignInState::Unconfirmed);
+    assert_eq!(report.signed_in, SignInState::Confirmed);
     assert_eq!(report.models.len(), 2);
 }
 
