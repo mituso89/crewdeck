@@ -29,7 +29,7 @@ const statuses: AgentStatusView[] = [
     models: [],
     signInCommand: null,
   },
-  { agent: "codex", status: "notInstalled", detail: "npx/node (Node.js) was not found", models: [], signInCommand: null, installCommand: "sudo apt install nodejs npm" },
+  { agent: "codex", status: "notInstalled", detail: "Node.js not found - install it from https://nodejs.org", models: [], signInCommand: null },
 ];
 
 function decode(text: string): string {
@@ -122,8 +122,24 @@ describe("find a setting", () => {
     expect(matchingIds(specs, "approve")).toEqual(["crew-actions"]);
     expect(matchingIds(specs, "Node")).toContain("agent-codex");
     expect(matchingIds(specs, ".local/bin")).toContain("agent-devin");
-    expect(matchingIds(specs, "apt install")).toContain("agent-codex");
+    expect(matchingIds(specs, "nodejs.org")).toContain("agent-codex");
     expect(matchingIds(specs, "proves")).toEqual([]);
+
+    const missingDevin: AgentStatusView = {
+      agent: "devin",
+      status: "notInstalled",
+      detail: "devin was not found",
+      models: [],
+      signInCommand: null,
+      installCommand: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+    };
+    const devinSpecs = settingRowSpecs({
+      projects: [project],
+      claudeSignIn: "apiKey",
+      statuses: [missingDevin],
+      checking: false,
+    });
+    expect(matchingIds(devinSpecs, "curl -fsSL")).toContain("agent-devin");
   });
 });
 
@@ -171,14 +187,14 @@ describe("agent row while checking", () => {
 
     const missing = renderToStaticMarkup(
       <AgentRow
-        agent="codex"
+        agent="devin"
         status={{
-          agent: "codex",
+          agent: "devin",
           status: "notInstalled",
-          detail: "npx/node (Node.js) was not found",
+          detail: "devin was not found",
           models: [],
           signInCommand: null,
-          installCommand: "sudo apt install nodejs npm",
+          installCommand: "curl -fsSL https://cli.devin.ai/install.sh | bash",
         }}
         checking={false}
         savedModel={null}
@@ -187,7 +203,27 @@ describe("agent row while checking", () => {
       />,
     );
     expect(missing).toContain("Install with:");
-    expect(missing).toContain("sudo apt install nodejs npm");
+    expect(missing).toContain("curl -fsSL https://cli.devin.ai/install.sh | bash");
+
+    const missingNode = renderToStaticMarkup(
+      <AgentRow
+        agent="codex"
+        status={{
+          agent: "codex",
+          status: "notInstalled",
+          detail: "Node.js not found - install it from https://nodejs.org",
+          models: [],
+          signInCommand: null,
+          installCommand: null,
+        }}
+        checking={false}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+    expect(missingNode).toContain("Node.js not found - install it from https://nodejs.org");
+    expect(missingNode).not.toContain("Install with:");
   });
 });
 

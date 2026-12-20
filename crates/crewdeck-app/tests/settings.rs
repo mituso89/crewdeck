@@ -515,6 +515,9 @@ async fn check_agents_maps_not_installed() {
     let mut missing = AgentProfile::devin();
     missing.launch = Launch::new(dir.path().join("missing-devin"));
     profiles.insert(AgentKind::Devin, missing);
+    let mut missing_node = AgentProfile::claude();
+    missing_node.launch = Launch::new(dir.path().join("npx"));
+    profiles.insert(AgentKind::Claude, missing_node);
     let (_memory, state) = memory_and_state(&dir, profiles);
 
     let statuses = check_agents(&state).await;
@@ -532,6 +535,17 @@ async fn check_agents_maps_not_installed() {
     };
     assert_eq!(devin.install_command.as_deref(), Some(expected_install));
     assert_eq!(devin.program_path, None);
+
+    let claude = statuses
+        .iter()
+        .find(|status| status.agent == AgentKind::Claude)
+        .unwrap();
+    assert_eq!(claude.status, AgentStatus::NotInstalled);
+    assert_eq!(
+        claude.detail.as_deref(),
+        Some("Node.js not found - install it from https://nodejs.org")
+    );
+    assert_eq!(claude.install_command, None);
 }
 
 #[tokio::test]

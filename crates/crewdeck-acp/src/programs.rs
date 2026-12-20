@@ -183,14 +183,14 @@ fn push_unique(entries: &mut Vec<OsString>, entry: OsString) {
 
 fn launch_path(programs: &[PathBuf], login: Option<&OsStr>, inherited: Option<&OsStr>) -> OsString {
     let mut entries = Vec::new();
+    for paths in [inherited, login].into_iter().flatten() {
+        for dir in std::env::split_paths(paths) {
+            push_unique(&mut entries, dir.into_os_string());
+        }
+    }
     for program in programs {
         if let Some(parent) = program.parent() {
             push_unique(&mut entries, parent.as_os_str().to_os_string());
-        }
-    }
-    for paths in [login, inherited].into_iter().flatten() {
-        for dir in std::env::split_paths(paths) {
-            push_unique(&mut entries, dir.into_os_string());
         }
     }
     std::env::join_paths(entries)
@@ -437,20 +437,51 @@ mod tests {
     }
 
     #[test]
-    fn launch_path_puts_the_program_directory_before_the_search_paths() {
-        let program_dir = tempfile::tempdir().expect("program dir");
-        let login_dir = tempfile::tempdir().expect("login dir");
+    fn launch_path_preserves_inherited_order_when_the_program_is_already_there() {
+        let custom_dir = tempfile::tempdir().expect("custom dir");
+        let system_dir = tempfile::tempdir().expect("system dir");
+        let program = system_dir.path().join("devin");
+        let inherited = joined(&[custom_dir.path(), system_dir.path()]);
+
+        let path = launch_path(&[program], None, Some(&inherited));
+        let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+
+        assert_eq!(
+            entries,
+            vec![
+                custom_dir.path().to_path_buf(),
+                system_dir.path().to_path_buf()
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_path_appends_missing_fallback_directories_after_inherited_entries() {
         let inherited_dir = tempfile::tempdir().expect("inherited dir");
+        let login_dir = tempfile::tempdir().expect("login dir");
+        let program_dir = tempfile::tempdir().expect("program dir");
         let program = program_dir.path().join("devin");
         let login = joined(&[login_dir.path()]);
         let inherited = joined(&[inherited_dir.path()]);
 
         let path = launch_path(&[program], Some(&login), Some(&inherited));
         let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+        let inherited_position = entries
+            .iter()
+            .position(|dir| dir == inherited_dir.path())
+            .expect("inherited dir is present");
+        let login_position = entries
+            .iter()
+            .position(|dir| dir == login_dir.path())
+            .expect("login dir is present");
+        let program_position = entries
+            .iter()
+            .position(|dir| dir == program_dir.path())
+            .expect("program dir is present");
 
-        assert_eq!(entries[0], program_dir.path());
-        assert!(entries.contains(&login_dir.path().to_path_buf()));
-        assert!(entries.contains(&inherited_dir.path().to_path_buf()));
+        assert_eq!(inherited_position, 0, "{entries:?}");
+        assert!(login_position > inherited_position, "{entries:?}");
+        assert!(program_position > inherited_position, "{entries:?}");
     }
 
     #[test]

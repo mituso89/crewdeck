@@ -252,7 +252,7 @@ async fn auth_status_method_not_found_with_models_leaves_sign_in_unconfirmed() {
 }
 
 #[tokio::test]
-async fn the_agent_launch_path_starts_with_the_program_directory() {
+async fn the_agent_launch_path_preserves_the_inherited_path_order() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 
     fixture
@@ -263,9 +263,42 @@ async fn the_agent_launch_path_starts_with_the_program_directory() {
 
     let lines = fixture.log_lines();
     let path = lines[0]["env"]["PATH"].as_str().unwrap_or_default();
-    let first = std::env::split_paths(std::ffi::OsStr::new(path)).next();
-    let program_dir = std::path::Path::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent")).parent();
-    assert_eq!(first.as_deref(), program_dir, "{path}");
+    let child_entries = std::env::split_paths(std::ffi::OsStr::new(path)).collect::<Vec<_>>();
+    let program_dir = std::path::Path::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent"))
+        .parent()
+        .expect("program directory")
+        .to_path_buf();
+    let program_position = child_entries
+        .iter()
+        .position(|dir| *dir == program_dir)
+        .expect("program directory is present");
+    let mut inherited_entries = Vec::new();
+    if let Some(inherited) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&inherited) {
+            if !dir.as_os_str().is_empty() && !inherited_entries.contains(&dir) {
+                inherited_entries.push(dir);
+            }
+        }
+    }
+    let positions = inherited_entries
+        .iter()
+        .map(|inherited_dir| {
+            child_entries
+                .iter()
+                .position(|dir| dir == inherited_dir)
+                .expect("inherited directory is preserved")
+        })
+        .collect::<Vec<_>>();
+
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{path}");
+    if !inherited_entries.contains(&program_dir) {
+        assert!(
+            positions
+                .iter()
+                .all(|position| *position < program_position),
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -290,19 +290,19 @@ fn not_installed_detail(agent: AgentKind, program: &Path) -> String {
         .or_else(|| lowercase.strip_suffix(".exe"))
         .unwrap_or(&lowercase);
     if normalized == "npx" || normalized == "node" {
-        "npx/node (Node.js) was not found".to_owned()
+        "Node.js not found - install it from https://nodejs.org".to_owned()
     } else {
         format!("{program} was not found")
     }
 }
 
-fn install_command(agent: AgentKind) -> &'static str {
+fn install_command(agent: AgentKind) -> Option<&'static str> {
     match agent {
-        AgentKind::Devin if cfg!(windows) => "irm https://static.devin.ai/cli/setup.ps1 | iex",
-        AgentKind::Devin => "curl -fsSL https://cli.devin.ai/install.sh | bash",
-        _ if cfg!(windows) => "winget install OpenJS.NodeJS.LTS",
-        _ if cfg!(target_os = "macos") => "brew install node",
-        _ => "sudo apt install nodejs npm",
+        AgentKind::Devin if cfg!(windows) => {
+            Some("irm https://static.devin.ai/cli/setup.ps1 | iex")
+        }
+        AgentKind::Devin => Some("curl -fsSL https://cli.devin.ai/install.sh | bash"),
+        _ => None,
     }
 }
 
@@ -314,7 +314,7 @@ fn not_installed_view(agent: AgentKind, program: &Path) -> AgentStatusView {
         Vec::new(),
         None,
     );
-    view.install_command = Some(install_command(agent).to_owned());
+    view.install_command = install_command(agent).map(|command| command.to_owned());
     view
 }
 
