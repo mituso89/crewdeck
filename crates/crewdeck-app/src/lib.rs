@@ -26,7 +26,6 @@ const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
 const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
 const DEVIN_NOT_SIGNED_IN_DETAIL: &str = "Devin is not signed in.";
-const DEVIN_AUTH_CHECK_FAILED_DETAIL: &str = "devin auth status did not finish successfully.";
 
 pub struct AppState {
     pub store: Arc<Store>,
@@ -328,16 +327,6 @@ fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
     )
 }
 
-fn devin_auth_check_failed_view(agent: AgentKind) -> AgentStatusView {
-    status_view(
-        agent,
-        AgentStatus::CheckFailed,
-        Some(DEVIN_AUTH_CHECK_FAILED_DETAIL.to_owned()),
-        Vec::new(),
-        None,
-    )
-}
-
 async fn check_one_agent(
     state: &AppState,
     claude_sign_in: ClaudeSignIn,
@@ -417,18 +406,21 @@ async fn check_resolved_agent(
         state_dir,
         credentials,
     };
-    let checked = if agent == AgentKind::Devin {
+    let (checked, devin_cli_signed_in) = if agent == AgentKind::Devin {
         let (auth, checked) = tokio::join!(
             devin_auth_status(&resolution.program, &resolution.path_env),
             tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request))
         );
         match auth {
             DevinAuthStatus::SignedOut => return devin_needs_sign_in_view(agent),
-            DevinAuthStatus::CheckFailed => return devin_auth_check_failed_view(agent),
-            DevinAuthStatus::SignedIn => checked,
+            DevinAuthStatus::CheckFailed => (checked, false),
+            DevinAuthStatus::SignedIn => (checked, true),
         }
     } else {
-        tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request)).await
+        (
+            tokio::time::timeout(AGENT_CHECK_TIMEOUT, runtime.check(request)).await,
+            false,
+        )
     };
     match checked {
         Err(_) => status_view(
@@ -471,7 +463,7 @@ async fn check_resolved_agent(
                     Vec::new(),
                     None,
                 )
-            } else if agent == AgentKind::Devin {
+            } else if agent == AgentKind::Devin && devin_cli_signed_in {
                 status_view(
                     agent,
                     AgentStatus::CheckFailed,

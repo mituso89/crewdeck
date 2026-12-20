@@ -518,7 +518,7 @@ async fn devin_auth_status_reports_not_signed_in() {
 }
 
 #[tokio::test]
-async fn a_failed_devin_auth_status_never_echoes_its_output() {
+async fn an_inconclusive_devin_auth_status_does_not_hide_a_successful_acp_check() {
     let mut script = script(None, model_select());
     script["devinAuth"] = json!({
         "exitCode": 1,
@@ -527,11 +527,30 @@ async fn a_failed_devin_auth_status_never_echoes_its_output() {
 
     let devin = checked_status(&script, AgentKind::Devin).await;
 
-    assert_eq!(devin.status, AgentStatus::CheckFailed, "{devin:?}");
-    assert_eq!(
-        devin.detail.as_deref(),
-        Some("devin auth status did not finish successfully.")
+    assert_eq!(devin.status, AgentStatus::SignedIn, "{devin:?}");
+    assert_eq!(devin.detail, None);
+    assert_eq!(devin.models.len(), 2);
+    let serialized = serde_json::to_string(&devin).unwrap();
+    assert!(
+        !serialized.contains("token-shaped-private-output"),
+        "{serialized}"
     );
+}
+
+#[tokio::test]
+async fn an_inconclusive_devin_auth_status_does_not_hide_acp_sign_in_evidence() {
+    let mut script = script(None, model_select());
+    script["devinAuth"] = json!({
+        "exitCode": 1,
+        "stderr": "daemon failed with token-shaped-private-output"
+    });
+    script["sessionNew"] = json!({"error":{"code":-32000,"message":"Please log in"}});
+
+    let devin = checked_status(&script, AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::NeedsSignIn, "{devin:?}");
+    assert_eq!(devin.detail.as_deref(), Some("Please log in"));
+    assert_eq!(devin.sign_in_command.as_deref(), Some("devin auth login"));
     let serialized = serde_json::to_string(&devin).unwrap();
     assert!(
         !serialized.contains("token-shaped-private-output"),

@@ -12,7 +12,7 @@ use crate::AgentProfile;
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(unix)]
-static LOGIN_SHELL_PATH: OnceCell<Option<OsString>> = OnceCell::const_new();
+static LOGIN_SHELL_PATH: OnceCell<OsString> = OnceCell::const_new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchResolution {
@@ -247,18 +247,29 @@ fn default_login_shell() -> PathBuf {
 }
 
 #[cfg(unix)]
+async fn cache_successful_probe(
+    cell: &OnceCell<OsString>,
+    probe: impl Future<Output = Option<OsString>>,
+) -> Option<OsString> {
+    if let Some(path) = cell.get() {
+        return Some(path.clone());
+    }
+    let path = probe.await?;
+    let _ = cell.set(path);
+    cell.get().cloned()
+}
+
+#[cfg(unix)]
 async fn cached_login_shell_path() -> Option<OsString> {
-    LOGIN_SHELL_PATH
-        .get_or_init(|| async {
-            let shell = std::env::var_os("SHELL")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_login_shell);
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let inherited = std::env::var_os("PATH");
-            read_login_shell_path(&shell, home.as_deref(), inherited.as_deref()).await
-        })
-        .await
-        .clone()
+    cache_successful_probe(&LOGIN_SHELL_PATH, async {
+        let shell = std::env::var_os("SHELL")
+            .map(PathBuf::from)
+            .unwrap_or_else(default_login_shell);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let inherited = std::env::var_os("PATH");
+        read_login_shell_path(&shell, home.as_deref(), inherited.as_deref()).await
+    })
+    .await
 }
 
 #[cfg(windows)]
@@ -576,6 +587,27 @@ mod tests {
             vec![PathBuf::from("node")]
         );
         assert!(super::companion_programs(Path::new("devin")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_login_shell_probes_are_retried_until_one_succeeds() {
+        let cell = tokio::sync::OnceCell::const_new();
+        let first = OsString::from("first");
+        let second = OsString::from("second");
+
+        assert_eq!(
+            super::cache_successful_probe(&cell, async { None }).await,
+            None
+        );
+        assert_eq!(
+            super::cache_successful_probe(&cell, async { Some(first.clone()) }).await,
+            Some(first.clone())
+        );
+        assert_eq!(
+            super::cache_successful_probe(&cell, async { Some(second) }).await,
+            Some(first)
+        );
     }
 
     #[cfg(unix)]
