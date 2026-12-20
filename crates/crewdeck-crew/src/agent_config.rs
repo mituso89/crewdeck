@@ -2,8 +2,9 @@ use std::path::Path;
 
 pub(crate) async fn project_configures_agent_approval(worktree: &Path) -> bool {
     devin_hook_file(worktree).await
+        || devin_config_has_hooks(worktree).await
         || devin_skill_allows_tools(worktree).await
-        || claude_settings_allow_tools(worktree).await
+        || claude_settings_configure_approval(worktree).await
 }
 
 async fn devin_hook_file(worktree: &Path) -> bool {
@@ -20,6 +21,22 @@ async fn devin_hook_file(worktree: &Path) -> bool {
             .await
             .is_ok_and(|metadata| metadata.is_file())
         {
+            return true;
+        }
+    }
+    false
+}
+
+async fn devin_config_has_hooks(worktree: &Path) -> bool {
+    for name in ["config.json", "config.local.json"] {
+        let path = worktree.join(".devin").join(name);
+        let Ok(text) = tokio::fs::read_to_string(path).await else {
+            continue;
+        };
+        let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if config.get("hooks").is_some() {
             return true;
         }
     }
@@ -48,7 +65,7 @@ async fn devin_skill_allows_tools(worktree: &Path) -> bool {
     false
 }
 
-async fn claude_settings_allow_tools(worktree: &Path) -> bool {
+async fn claude_settings_configure_approval(worktree: &Path) -> bool {
     let mut entries = match tokio::fs::read_dir(worktree.join(".claude")).await {
         Ok(entries) => entries,
         Err(_) => return false,
@@ -70,11 +87,12 @@ async fn claude_settings_allow_tools(worktree: &Path) -> bool {
         let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
-        if settings
-            .get("permissions")
-            .and_then(|permissions| permissions.get("allow"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|allow| !allow.is_empty())
+        if settings.get("hooks").is_some()
+            || settings
+                .get("permissions")
+                .and_then(|permissions| permissions.get("allow"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|allow| !allow.is_empty())
         {
             return true;
         }
@@ -137,6 +155,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn devin_config_file_hooks_configure_agent_approval() {
+        for name in ["config.json", "config.local.json"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let devin = temp.path().join(".devin");
+            std::fs::create_dir_all(&devin).expect("devin");
+            std::fs::write(devin.join(name), r#"{"hooks":{}}"#).expect("config");
+
+            assert!(
+                project_configures_agent_approval(temp.path()).await,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_devin_skill_with_allowed_tools_configures_agent_approval() {
         let temp = tempfile::tempdir().expect("tempdir");
         let skill = temp.path().join(".devin/skills/review");
@@ -176,6 +209,21 @@ mod tests {
         .expect("settings");
 
         assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn claude_settings_hooks_configure_agent_approval() {
+        for name in ["settings.json", "settings.local.json"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let claude = temp.path().join(".claude");
+            std::fs::create_dir_all(&claude).expect("claude");
+            std::fs::write(claude.join(name), r#"{"hooks":{}}"#).expect("settings");
+
+            assert!(
+                project_configures_agent_approval(temp.path()).await,
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]

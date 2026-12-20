@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_profile_leaves_mode_to_project_trust_and_prefers_a_model() {
+    fn codex_profile_leaves_mode_unset_and_prefers_a_model() {
         let codex = AgentProfile::codex();
         assert_eq!(codex.ask_mode, None);
         assert_eq!(codex.model_selection, ModelSelection::ConfigOption);

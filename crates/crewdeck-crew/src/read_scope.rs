@@ -98,8 +98,22 @@ impl ReadScope {
         self.classify_in(&self.worktree, raw)
     }
 
+    pub(crate) fn has_unresolvable_tilde(&self, raw: &Path) -> bool {
+        let Some(Component::Normal(first)) = raw.components().next() else {
+            return false;
+        };
+        let first = first.to_string_lossy();
+        let Some(name) = first.strip_prefix('~') else {
+            return false;
+        };
+        if !name.is_empty() && Some(name) != self.user.as_deref() {
+            return true;
+        }
+        self.home.is_none()
+    }
+
     fn classify_in(&self, base: &Path, raw: &Path) -> (Access, PathBuf) {
-        let unresolvable = unresolvable_tilde_user(raw, self.user.as_deref());
+        let unresolvable = self.has_unresolvable_tilde(raw);
         let resolved = (!unresolvable)
             .then(|| self.resolve_in(base, raw))
             .flatten();
@@ -142,6 +156,8 @@ impl ReadScope {
             Some(dir) => self.absolutize_in(&self.worktree, dir),
             None => self.worktree.clone(),
         };
+        let mut base_secret =
+            matches!(self.classify_in(&self.worktree, &base), (Access::Secret, _));
         let expanded = expand_command_home(command, self.home.as_deref());
         for segment in shell_segments(&expanded) {
             let words = shell_words::split(&segment)
@@ -149,9 +165,11 @@ impl ReadScope {
             if words.is_empty() {
                 continue;
             }
+            let directory_change = shell_directory_change(&words, self.home.as_deref());
             for word in &words {
                 for fragment in command_path_fragments(word) {
-                    if !command_path_like(fragment) {
+                    if !command_path_like(fragment) && (!base_secret || directory_change.is_some())
+                    {
                         continue;
                     }
                     let (access, path) = self.classify_in(&base, Path::new(fragment));
@@ -160,8 +178,18 @@ impl ReadScope {
                     }
                 }
             }
-            if let Some(directory) = shell_directory_change(&words, self.home.as_deref()) {
-                base = self.absolutize_in(&base, &directory);
+            if let Some(directory) = directory_change {
+                let (access, path) = self.classify_in(&base, &directory);
+                if access == Access::Secret {
+                    return Some(path);
+                }
+                base = if path.is_absolute() {
+                    path
+                } else {
+                    self.absolutize_in(&base, &directory)
+                };
+                base_secret =
+                    matches!(self.classify_in(&self.worktree, &base), (Access::Secret, _));
             }
         }
         None
@@ -336,23 +364,31 @@ fn shell_directory_change(words: &[String], home: Option<&Path>) -> Option<PathB
         return None;
     }
     let arguments = &words[command_at + 1..];
-    if arguments.first() == Some(&"--") {
-        let directory = *arguments.get(1)?;
-        if arguments.len() != 2 || directory.starts_with('-') {
-            return None;
-        }
-        return Some(PathBuf::from(directory));
+    let mut index = 0;
+    while index < arguments.len() && shell_directory_option(arguments[index]) {
+        index += 1;
     }
-    let Some(&directory) = arguments.first() else {
+    if arguments.get(index) == Some(&"--") {
+        index += 1;
+    }
+    let remaining = &arguments[index..];
+    let Some(&directory) = remaining.first() else {
         if command != "cd" {
             return None;
         }
         return home.map(Path::to_path_buf);
     };
-    if arguments.len() != 1 || directory.starts_with('-') {
+    if remaining.len() != 1 || directory.starts_with('-') {
         return None;
     }
     Some(PathBuf::from(directory))
+}
+
+fn shell_directory_option(word: &str) -> bool {
+    let Some(options) = word.strip_prefix('-') else {
+        return false;
+    };
+    !options.is_empty() && options.chars().all(|ch| matches!(ch, 'P' | 'L'))
 }
 
 fn shell_command_words(words: &[String]) -> Vec<&str> {
@@ -393,17 +429,6 @@ fn shell_assignment(word: &str) -> bool {
         .next()
         .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-}
-
-fn unresolvable_tilde_user(raw: &Path, user: Option<&str>) -> bool {
-    let Some(Component::Normal(first)) = raw.components().next() else {
-        return false;
-    };
-    let first = first.to_string_lossy();
-    let Some(name) = first.strip_prefix('~') else {
-        return false;
-    };
-    !name.is_empty() && Some(name) != user
 }
 
 fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {
@@ -861,6 +886,51 @@ mod tests {
             scope
                 .secret_path_in_command("cat ~other/.ssh/id_rsa", None)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_tilde_path_without_a_home_is_outside_instead_of_worktree_relative() {
+        let fixture = Fixture::new();
+        let scope = ReadScope::new(&fixture.worktree, &fixture.data, None, |_| None);
+
+        assert!(matches!(
+            scope.classify(Path::new("~/.ssh/id_rsa")),
+            (Access::Outside, _)
+        ));
+    }
+
+    #[test]
+    fn shell_cd_option_forms_still_track_the_changed_directory() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for command in [
+            "cd -P ~; cat .ssh/id_rsa",
+            "cd -L -- ~; cat .ssh/id_rsa",
+            "pushd -P ~ && cat .ssh/id_rsa",
+        ] {
+            assert!(
+                scope.secret_path_in_command(command, None).is_some(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_command_in_a_secret_directory_sees_bare_file_names() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        assert!(
+            scope
+                .secret_path_in_command("cd ~; cd .ssh; cat id_rsa", None)
+                .is_some()
+        );
+        assert!(
+            scope
+                .secret_path_in_command("cat id_rsa", Some(&fixture.home.join(".ssh")))
+                .is_some()
         );
     }
 }

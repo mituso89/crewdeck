@@ -171,8 +171,7 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        let (mut env, api_key) =
-            prepare_environment(&self.env, &self.profile, &req.credentials, &req.cwd)?;
+        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -242,8 +241,7 @@ impl AgentRuntime for AcpRuntime {
                     agent: self.profile.agent,
                     program,
                 })?;
-        let (mut env, api_key) =
-            prepare_environment(&self.env, &self.profile, &req.credentials, &req.cwd)?;
+        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let scrub_key = api_key.clone();
         let mut args = self.profile.launch.args.clone();
@@ -281,14 +279,10 @@ fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
     credentials: &Credentials,
-    cwd: &Path,
 ) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
     let mut env = base.clone();
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
-    }
-    if profile.agent == AgentKind::Codex {
-        env.insert("CODEX_CONFIG".to_owned(), codex_config(cwd).to_string());
     }
     let key = match credentials {
         Credentials::AgentLogin => {
@@ -310,26 +304,6 @@ fn prepare_environment(
         }
     };
     Ok((env, key))
-}
-
-fn codex_config(cwd: &Path) -> Value {
-    let mut projects = serde_json::Map::new();
-    let mut roots = vec![cwd.to_path_buf()];
-    if let Ok(canonical) = cwd.canonicalize()
-        && canonical != cwd
-    {
-        roots.push(canonical);
-    }
-    for root in roots {
-        projects.insert(
-            root.to_string_lossy().into_owned(),
-            serde_json::json!({"trust_level":"untrusted"}),
-        );
-    }
-    serde_json::json!({
-        "sandbox_mode":"read-only",
-        "projects":projects,
-    })
 }
 
 struct CheckConnection {

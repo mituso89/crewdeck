@@ -229,7 +229,7 @@ describe("agent row while checking", () => {
 
 describe("agent shell confinement warning", () => {
   it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands for this agent are not confined.";
+    const shellWarning = "Shell commands for this agent are not confined by crewdeck.";
     const readsWarning = "Reads and shell commands for this agent are not confined.";
     for (const agent of ["devin", "claude", "codex"] as const) {
       const markup = renderToStaticMarkup(

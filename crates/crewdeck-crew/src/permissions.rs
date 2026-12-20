@@ -151,7 +151,7 @@ impl BuilderPermissions {
             }
             return self.cards.decide_inner(request).await;
         }
-        let Some(targets) = permission_targets(call, &self.scope.worktree) else {
+        let Some(targets) = permission_targets(call, &self.scope) else {
             return self.cards.decide_inner(request).await;
         };
         let classified = targets
@@ -242,11 +242,11 @@ struct SearchTargets {
 
 fn permission_targets(
     call: &crewdeck_acp::ToolCallInfo,
-    worktree: &Path,
+    scope: &ReadScope,
 ) -> Option<PermissionTargets> {
     match call.kind {
         ToolKind::Read => read_targets(call).map(PermissionTargets::Paths),
-        ToolKind::Search => search_targets(call, worktree).map(PermissionTargets::Search),
+        ToolKind::Search => search_targets(call, scope).map(PermissionTargets::Search),
         ToolKind::Fetch => fetch_target(call).map(|path| PermissionTargets::Paths(vec![path])),
         _ => None,
     }
@@ -259,20 +259,20 @@ fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
     raw_input_path(call, &["file_path", "path"]).map(|path| vec![path])
 }
 
-fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<SearchTargets> {
+fn search_targets(call: &crewdeck_acp::ToolCallInfo, scope: &ReadScope) -> Option<SearchTargets> {
     let content = search_content(call)?;
     let mut targets = if !call.locations.is_empty() {
         call.locations.clone()
     } else if let Some(path) = raw_input_path(call, &["path", "file_path"]) {
         vec![path]
     } else {
-        vec![worktree.to_path_buf()]
+        vec![scope.worktree.clone()]
     };
     let mut unproven = false;
     if !content {
         let query = raw_input_string(call, "query").or_else(|| raw_input_string(call, "pattern"));
         let query = query?;
-        match glob_query_target(query, &targets[0]) {
+        match glob_query_target(query, &targets[0], scope) {
             GlobTarget::Confined => {}
             GlobTarget::Target(target) => targets.push(target),
             GlobTarget::Unproven => unproven = true,
@@ -334,7 +334,7 @@ enum GlobTarget {
     Unproven,
 }
 
-fn glob_query_target(query: &str, base: &Path) -> GlobTarget {
+fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget {
     if query.chars().any(|ch| matches!(ch, '{' | '}'))
         || Path::new(query)
             .components()
@@ -360,11 +360,14 @@ fn glob_query_target(query: &str, base: &Path) -> GlobTarget {
         }
         return GlobTarget::Confined;
     }
-    let home_relative = prefix
+    if scope.has_unresolvable_tilde(&prefix) {
+        return GlobTarget::Unproven;
+    }
+    let tilde_relative = prefix
         .components()
         .next()
-        .is_some_and(|component| component == Component::Normal(std::ffi::OsStr::new("~")));
-    if home_relative || prefix.is_absolute() {
+        .is_some_and(|component| component.as_os_str().to_string_lossy().starts_with('~'));
+    if tilde_relative || prefix.is_absolute() {
         GlobTarget::Target(prefix)
     } else {
         GlobTarget::Target(base.join(prefix))
@@ -657,6 +660,59 @@ fn escape_html(input: &str) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod builder_glob_tests {
+    use std::ffi::OsString;
+
+    use crewdeck_acp::{ToolCallInfo, ToolKind, ToolStatus};
+
+    use super::{Access, search_targets};
+    use crate::read_scope::ReadScope;
+
+    fn scope(root: &std::path::Path, user: &str) -> ReadScope {
+        let home = root.join("home");
+        let data = root.join("data");
+        let worktree = data.join("worktrees/task");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        let user = OsString::from(user);
+        ReadScope::new(&worktree, &data, Some(home), move |key| {
+            (key == "USER").then(|| user.clone())
+        })
+    }
+
+    fn glob_call(query: &str) -> ToolCallInfo {
+        ToolCallInfo {
+            tool_call_id: "glob".to_owned(),
+            title: format!("Find files matching `{query}`"),
+            kind: ToolKind::Search,
+            status: ToolStatus::Pending,
+            raw_input: Some(serde_json::json!({"query":query})),
+            locations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_current_users_tilde_glob_prefix_reaches_home_secret_classification() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("~mitu/.ssh/*"), &scope).expect("targets");
+
+        assert!(!targets.unproven);
+        let target = targets.targets.last().expect("tilde target");
+        assert!(matches!(scope.classify(target), (Access::Secret, _)));
+    }
+
+    #[test]
+    fn another_users_tilde_glob_prefix_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("~other/.ssh/*"), &scope).expect("targets");
+
+        assert!(targets.unproven);
+    }
 }
 
 #[cfg(test)]

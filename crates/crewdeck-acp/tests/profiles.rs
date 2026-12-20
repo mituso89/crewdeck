@@ -52,7 +52,6 @@ fn listed_preferred_model() -> Value {
 struct Startup {
     lines: Vec<Value>,
     model: Option<String>,
-    cwd: std::path::PathBuf,
 }
 
 async fn startup_with(
@@ -80,7 +79,6 @@ async fn startup_with(
     Startup {
         lines: fixture.log_lines(),
         model: started.model,
-        cwd: fixture.cwd.clone(),
     }
 }
 
@@ -167,7 +165,7 @@ async fn claude_new_session_sets_model_config_after_mode() {
 }
 
 #[tokio::test]
-async fn codex_new_session_marks_the_worktree_untrusted_and_leaves_mode_unset() {
+async fn codex_new_session_leaves_mode_unset_without_a_trust_override() {
     let startup = startup_with(
         AgentProfile::codex(),
         None,
@@ -177,12 +175,7 @@ async fn codex_new_session_marks_the_worktree_untrusted_and_leaves_mode_unset() 
     )
     .await;
     assert!(method_messages(&startup.lines, "session/set_mode").is_empty());
-    let encoded = startup.lines[0]["env"]["CODEX_CONFIG"].as_str().unwrap();
-    let config: Value = serde_json::from_str(encoded).unwrap();
-    assert_eq!(config["sandbox_mode"], "read-only");
-    assert!(config.get("approval_policy").is_none());
-    let cwd = startup.cwd.to_string_lossy();
-    assert_eq!(config["projects"][cwd.as_ref()]["trust_level"], "untrusted");
+    assert!(startup.lines[0]["env"]["CODEX_CONFIG"].is_null());
 }
 
 #[tokio::test]

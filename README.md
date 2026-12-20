@@ -39,7 +39,7 @@ Any file named `.env` or matching `.env.*` is always refused without a card, eve
 A content search over a folder that contains such a file is refused too, because the search would show its contents.
 A file name search does not show file contents and can run inside the worktree.
 Any other read outside the worktree asks you with a card that shows the exact resolved path.
-Shell commands, edits and web fetches ask as before.
+Devin shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
 A shell command that names a secret path is refused when it reaches a permission card.
 Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
@@ -47,8 +47,7 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks, a project Devin skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user's Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
-Because those user settings can bypass the approval rule, shell commands for Codex builders are not confined.
+Codex shell commands are not confined by crewdeck.
 Claude builders load the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 Reads and shell commands for Claude builders are not confined.
 

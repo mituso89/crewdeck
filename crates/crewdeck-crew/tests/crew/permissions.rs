@@ -450,6 +450,14 @@ async fn a_glob_query_into_a_home_secret_is_rejected_without_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_users_tilde_glob_posts_a_card() {
+    let outcome = rejected_card_outcome(glob_script("~crewdeck-no-such-user-9f8e7d/.ssh/*")).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_glob_query_escaping_the_worktree_posts_a_card() {
     let script = glob_script("../**/*.rs");
     let fixture = crate::support::Fixture::new(&script).await;
