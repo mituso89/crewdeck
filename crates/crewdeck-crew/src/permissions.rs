@@ -467,6 +467,7 @@ enum GlobTarget {
 
 fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget {
     if query.chars().any(|ch| matches!(ch, '{' | '}'))
+        || glob_prefix_contains_backslash(query)
         || Path::new(query)
             .components()
             .any(|component| component == Component::ParentDir)
@@ -503,6 +504,19 @@ fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget 
     } else {
         GlobTarget::Target(base.join(prefix))
     }
+}
+
+#[cfg(not(windows))]
+fn glob_prefix_contains_backslash(query: &str) -> bool {
+    let wildcard = query
+        .find(|ch| matches!(ch, '*' | '?' | '['))
+        .unwrap_or(query.len());
+    query[..wildcard].contains('\\')
+}
+
+#[cfg(windows)]
+fn glob_prefix_contains_backslash(_query: &str) -> bool {
+    false
 }
 
 fn explicit_glob_root(query: &str) -> bool {
@@ -1306,6 +1320,16 @@ mod builder_glob_tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let scope = scope(temp.path(), "mitu");
         let targets = search_targets(&glob_call("~other/.ssh/*"), &scope).expect("targets");
+
+        assert!(targets.unproven);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_escaped_parent_glob_prefix_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("\\.\\./*"), &scope).expect("targets");
 
         assert!(targets.unproven);
     }

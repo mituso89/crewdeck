@@ -80,15 +80,7 @@ impl ReadScope {
             );
         }
         push_secret(&mut data_paths, data_dir.to_path_buf());
-        let env_path = |key: &str| {
-            env(key).map(PathBuf::from).map(|path| {
-                if path.is_absolute() {
-                    path
-                } else {
-                    worktree.join(path)
-                }
-            })
-        };
+        let env_path = |key: &str| env_configured_path(&env, key, &worktree);
         for key in [
             "GH_CONFIG_DIR",
             "CLOUDSDK_CONFIG",
@@ -128,7 +120,7 @@ impl ReadScope {
         for store in configured_stores {
             push_secret(&mut secrets, store);
         }
-        add_keychain_secrets(&mut secrets, home.as_deref(), &env);
+        add_keychain_secrets(&mut secrets, home.as_deref(), &env, &worktree);
         let user = ["USER", "LOGNAME", "USERNAME"].iter().find_map(|key| {
             env(key).and_then(|value| {
                 let value = value.to_string_lossy().into_owned();
@@ -391,6 +383,20 @@ enum DirectoryAction {
     Swap,
 }
 
+fn env_configured_path(
+    env: &impl Fn(&str) -> Option<OsString>,
+    key: &str,
+    worktree: &Path,
+) -> Option<PathBuf> {
+    env(key).map(PathBuf::from).map(|path| {
+        if path.is_absolute() {
+            path
+        } else {
+            worktree.join(path)
+        }
+    })
+}
+
 fn push_secret(secrets: &mut Vec<PathBuf>, path: PathBuf) {
     let canonical = path
         .canonicalize()
@@ -407,13 +413,14 @@ fn add_keychain_secrets(
     secrets: &mut Vec<PathBuf>,
     home: Option<&Path>,
     env: &impl Fn(&str) -> Option<OsString>,
+    worktree: &Path,
 ) {
     if let Some(home) = home {
         push_secret(secrets, home.join(".local/share/keyrings"));
         push_secret(secrets, home.join(".local/share/kwalletd"));
     }
-    if let Some(path) = env("XDG_DATA_HOME") {
-        push_secret(secrets, PathBuf::from(path).join("keyrings"));
+    if let Some(path) = env_configured_path(env, "XDG_DATA_HOME", worktree) {
+        push_secret(secrets, path.join("keyrings"));
     }
 }
 
@@ -422,6 +429,7 @@ fn add_keychain_secrets(
     secrets: &mut Vec<PathBuf>,
     home: Option<&Path>,
     _env: &impl Fn(&str) -> Option<OsString>,
+    _worktree: &Path,
 ) {
     if let Some(home) = home {
         push_secret(secrets, home.join("Library/Keychains"));
@@ -434,16 +442,15 @@ fn add_keychain_secrets(
     secrets: &mut Vec<PathBuf>,
     _home: Option<&Path>,
     env: &impl Fn(&str) -> Option<OsString>,
+    worktree: &Path,
 ) {
-    if let Some(appdata) = env("APPDATA") {
-        let appdata = PathBuf::from(appdata);
+    if let Some(appdata) = env_configured_path(env, "APPDATA", worktree) {
         push_secret(secrets, appdata.join("Microsoft/Credentials"));
         push_secret(secrets, appdata.join("Microsoft/Protect"));
         push_secret(secrets, appdata.join("GitHub CLI"));
         push_secret(secrets, appdata.join("gcloud"));
     }
-    if let Some(local) = env("LOCALAPPDATA") {
-        let local = PathBuf::from(local);
+    if let Some(local) = env_configured_path(env, "LOCALAPPDATA", worktree) {
         push_secret(secrets, local.join("Microsoft/Credentials"));
         push_secret(secrets, local.join("Microsoft/Vault"));
     }
@@ -454,6 +461,7 @@ fn add_keychain_secrets(
     _secrets: &mut Vec<PathBuf>,
     _home: Option<&Path>,
     _env: &impl Fn(&str) -> Option<OsString>,
+    _worktree: &Path,
 ) {
 }
 
@@ -1446,6 +1454,19 @@ mod tests {
                 .secret_store_within(&canonical(&fixture.worktree))
                 .is_some()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relative_xdg_keychain_store_resolves_against_the_worktree() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.worktree.join("xdg/keyrings")).expect("keyrings");
+        let scope = fixture.scope_with_env("XDG_DATA_HOME", Path::new("xdg"));
+
+        assert!(matches!(
+            scope.classify(Path::new("xdg/keyrings/login.keyring")),
+            (Access::Secret, _)
+        ));
     }
 
     #[test]
