@@ -112,6 +112,7 @@ impl Fixture {
             CrewConfig {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),
+                data_dir: self.dir.path().to_path_buf(),
             },
         )
     }

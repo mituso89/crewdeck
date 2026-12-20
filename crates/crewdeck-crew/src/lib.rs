@@ -1,6 +1,7 @@
 mod driver;
 mod error;
 mod permissions;
+mod read_scope;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,10 @@ use tokio_util::sync::CancellationToken;
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result};
 use permissions::{
-    CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE, ReviewerPermissions,
+    BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
+    ReviewerPermissions,
 };
+use read_scope::ReadScope;
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
@@ -45,6 +48,7 @@ const REVIEW_TIMEOUT_REPORT: &str =
 pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -1366,12 +1370,9 @@ where
         mode: Option<String>,
         grant: &SessionGrant,
     ) -> StartRequest {
-        StartRequest {
-            cwd,
-            state_dir: self.inner.config.state_dir.join(session_id.to_string()),
-            model: Some(model),
-            mode,
-            permissions: Arc::new(CardPermissions::new(
+        let permissions = Arc::new(BuilderPermissions::new(
+            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
                 self.inner
@@ -1388,7 +1389,14 @@ where
                     .clone(),
                 MCP_SERVER_NAME,
                 Arc::clone(&self.inner.shutting_down),
-            )),
+            ),
+        ));
+        StartRequest {
+            cwd,
+            state_dir: self.inner.config.state_dir.join(session_id.to_string()),
+            model: Some(model),
+            mode,
+            permissions,
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
@@ -1396,7 +1404,7 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         }
     }
 
@@ -1426,7 +1434,7 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: true,
+            review_only: true,
         }
     }
 
@@ -1567,7 +1575,7 @@ where
             credentials: Credentials::default(),
             mcp_servers: Vec::new(),
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: true,
+            review_only: true,
         };
         let close = async {
             let started = match self.inner.runtime.load_session(start, acp_session_id).await {

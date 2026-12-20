@@ -104,6 +104,17 @@ async fn launch_uses_devin_config_model_and_exact_ask_rules() {
     );
     assert_eq!(
         permissions["ask"],
-        json!(["exec", "write", "edit", "Write(/**)", "Write(**)"])
+        json!([
+            "read",
+            "grep",
+            "glob",
+            "exec",
+            "write",
+            "edit",
+            "Read(/**)",
+            "Read(**)",
+            "Write(/**)",
+            "Write(**)"
+        ])
     );
 }

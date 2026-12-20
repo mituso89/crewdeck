@@ -71,7 +71,7 @@ impl FakeFixture {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         }
     }
 

@@ -156,7 +156,18 @@ async fn spawn_starts_the_agent_with_ask_before_acting_config() {
         serde_json::from_str(start["config"].as_str().expect("config")).expect("config json");
     assert_eq!(
         config["permissions"]["ask"],
-        json!(["exec", "write", "edit", "Write(/**)", "Write(**)"])
+        json!([
+            "read",
+            "grep",
+            "glob",
+            "exec",
+            "write",
+            "edit",
+            "Read(/**)",
+            "Read(**)",
+            "Write(/**)",
+            "Write(**)"
+        ])
     );
     assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
     fixture.stop(supervisor).await;

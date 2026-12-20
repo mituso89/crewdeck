@@ -60,7 +60,7 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await
         .unwrap();
@@ -99,7 +99,7 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await
         .unwrap();
@@ -135,7 +135,7 @@ async fn live_claude_fake_api_key_never_leaks() {
             credentials: Credentials::AnthropicApiKey(ApiKey::new(key)),
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await;
     match started {

@@ -969,6 +969,7 @@ dependencies = [
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
  "reqwest",
  "rmcp",
  "rusqlite",
@@ -978,6 +979,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
 ]
 
 [[package]]

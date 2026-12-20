@@ -60,7 +60,7 @@ async fn live_codex_prompt_returns_end_turn_and_token_usage() {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await
         .unwrap();
@@ -101,7 +101,7 @@ async fn live_codex_workspace_write_sandbox_blocks_an_outside_workspace_write() 
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await
         .unwrap();
@@ -147,7 +147,7 @@ async fn live_codex_default_mode_writes_a_workspace_file_only_after_approval() {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         })
         .await
         .unwrap();

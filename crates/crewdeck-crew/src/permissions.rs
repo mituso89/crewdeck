@@ -10,6 +10,8 @@ use crewdeck_acp::{
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
 
+use crate::read_scope::{Access, ReadScope, canonicalize_lenient};
+
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
@@ -113,21 +115,188 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
     candidate.starts_with(checkout) || candidate == diff
 }
 
-fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
-    let mut existing = path.to_path_buf();
-    let mut missing = Vec::new();
-    loop {
-        if let Ok(mut canonical) = existing.canonicalize() {
-            for part in missing.iter().rev() {
-                canonical.push(part);
-            }
-            return Some(canonical);
+pub(crate) struct BuilderPermissions {
+    scope: ReadScope,
+    cards: CardPermissions,
+}
+
+impl BuilderPermissions {
+    pub(crate) fn new(scope: ReadScope, cards: CardPermissions) -> Self {
+        Self { scope, cards }
+    }
+
+    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        let Some(call) = request.tool_call.as_ref() else {
+            return self.cards.decide_inner(request).await;
+        };
+        let Some(targets) = permission_targets(call, &self.scope.worktree) else {
+            return self.cards.decide_inner(request).await;
+        };
+        let classified = targets
+            .iter()
+            .map(|target| self.scope.classify(target))
+            .collect::<Vec<_>>();
+        let shown = classified
+            .iter()
+            .map(|(_, path)| path.clone())
+            .collect::<Vec<_>>();
+        let rewritten = rewritten_request(&request, &shown);
+        if let Some((_, path)) = classified
+            .iter()
+            .find(|(access, _)| *access == Access::Secret)
+        {
+            tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder secret read rejected");
+            return PermissionDecision::RejectOnce;
         }
-        missing.push(existing.file_name()?.to_os_string());
-        if !existing.pop() {
-            return None;
+        if classified
+            .iter()
+            .any(|(access, _)| *access == Access::Outside)
+        {
+            return self.cards.decide_inner(rewritten).await;
+        }
+        let content_search =
+            call.kind == ToolKind::Search && !call.title.starts_with("Find files matching");
+        if content_search {
+            let mut env_files = Vec::new();
+            for (_, path) in &classified {
+                if !path.is_dir() {
+                    continue;
+                }
+                match crewdeck_git::env_files(path).await {
+                    Ok(files) => env_files.extend(files),
+                    Err(_) => return self.cards.decide_inner(rewritten).await,
+                }
+            }
+            if !env_files.is_empty() {
+                let paths = env_files
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
+                return PermissionDecision::RejectOnce;
+            }
+        }
+        if self.cards.offered_allow(&request) {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::RejectOnce
         }
     }
+}
+
+impl PermissionHandler for BuilderPermissions {
+    fn decide<'a>(
+        &'a self,
+        request: PermissionRequest,
+    ) -> Pin<Box<dyn Future<Output = PermissionDecision> + Send + 'a>> {
+        Box::pin(self.decide_inner(request))
+    }
+}
+
+fn permission_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<Vec<PathBuf>> {
+    match call.kind {
+        ToolKind::Read => read_targets(call),
+        ToolKind::Search => Some(search_targets(call, worktree)),
+        ToolKind::Fetch => fetch_target(call).map(|path| vec![path]),
+        _ => None,
+    }
+}
+
+fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
+    if !call.locations.is_empty() {
+        return Some(call.locations.clone());
+    }
+    raw_input_path(call, &["file_path", "path"]).map(|path| vec![path])
+}
+
+fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Vec<PathBuf> {
+    let mut targets = if !call.locations.is_empty() {
+        call.locations.clone()
+    } else if let Some(path) = raw_input_path(call, &["path"]) {
+        vec![path]
+    } else {
+        vec![worktree.to_path_buf()]
+    };
+    if let Some(query) = raw_input_string(call, "query")
+        && query_path_like(query)
+        && let Some(target) = query_path_target(query, &targets[0])
+    {
+        targets.push(target);
+    }
+    targets
+}
+
+fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
+    let url = raw_input_string(call, "url")?;
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "file" {
+        return None;
+    }
+    parsed.to_file_path().ok()
+}
+
+fn raw_input_path(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Option<PathBuf> {
+    keys.iter()
+        .find_map(|key| raw_input_string(call, key).map(PathBuf::from))
+}
+
+fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Option<&'a str> {
+    call.raw_input.as_ref()?.get(key)?.as_str()
+}
+
+fn query_path_like(query: &str) -> bool {
+    query.starts_with('/')
+        || query.starts_with('\\')
+        || query.starts_with('~')
+        || windows_drive_start(query)
+        || query.split(['/', '\\']).any(|part| part == "..")
+}
+
+fn windows_drive_start(query: &str) -> bool {
+    let mut chars = query.chars();
+    chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) && chars.next() == Some(':')
+}
+
+fn query_path_target(query: &str, base: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    for component in Path::new(query).components() {
+        if component
+            .as_os_str()
+            .to_string_lossy()
+            .chars()
+            .any(|ch| matches!(ch, '*' | '?' | '[' | '{'))
+        {
+            break;
+        }
+        prefix.push(component.as_os_str());
+    }
+    if prefix.as_os_str().is_empty() {
+        return None;
+    }
+    let home_relative = prefix
+        .components()
+        .next()
+        .is_some_and(|component| component == Component::Normal(std::ffi::OsStr::new("~")));
+    if home_relative {
+        Some(prefix)
+    } else {
+        Some(base.join(prefix))
+    }
+}
+
+fn rewritten_request(request: &PermissionRequest, shown: &[PathBuf]) -> PermissionRequest {
+    let mut rewritten = request.clone();
+    if let Some(call) = rewritten.tool_call.as_mut() {
+        call.locations = shown.to_vec();
+        let paths = shown
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        call.title = format!("{} {paths}", call.title);
+    }
+    rewritten
 }
 
 pub(crate) struct CardPermissions {
@@ -162,15 +331,19 @@ impl CardPermissions {
         }
     }
 
-    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
-        let offered_allow = request.options.iter().any(|option| {
+    pub(crate) fn offered_allow(&self, request: &PermissionRequest) -> bool {
+        request.options.iter().any(|option| {
             option.kind == PermissionOptionKind::AllowOnce
                 && self.allow_once.iter().any(|allowed| allowed == &option.id)
                 && !self
                     .forbidden
                     .iter()
                     .any(|forbidden| forbidden == &option.id)
-        });
+        })
+    }
+
+    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        let offered_allow = self.offered_allow(&request);
         let own_tool = request
             .rule
             .as_deref()
