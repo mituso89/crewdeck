@@ -51,15 +51,26 @@ function selectedTarget(args) {
       fail(`unsupported argument ${arg}; usage: npm run bundle -- [--target <triple>]`);
     }
   }
-  if (target !== undefined && !/^[A-Za-z0-9_-]+$/.test(target)) {
-    fail(`invalid target triple ${target}`);
-  }
   return target;
 }
 
-const target = selectedTarget(process.argv.slice(2));
-const targetArgs = target ? ['--target', target] : [];
-const isMacOS = target ? target.endsWith('-apple-darwin') : process.platform === 'darwin';
+function hostTarget() {
+  const result = spawnSync('rustc', ['--print', 'host-tuple'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) {
+    fail('could not determine the Rust host target');
+  }
+  return result.stdout.trim();
+}
+
+const target = selectedTarget(process.argv.slice(2)) ?? hostTarget();
+if (!/^[A-Za-z0-9_-]+$/.test(target)) {
+  fail(`invalid target triple ${target}`);
+}
+const targetArgs = ['--target', target];
+const isMacOS = target.endsWith('-apple-darwin');
 const signingArgs = isMacOS ? [] : ['--no-sign'];
 
 run([tauriCli, 'build', '--ci', '--no-bundle', ...targetArgs]);
