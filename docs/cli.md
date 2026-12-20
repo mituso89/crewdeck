@@ -3,6 +3,13 @@
 `crewdeck-cli` is the headless command line interface to the crewdeck core.
 It starts and controls the same store, inbox, MCP tool server, crew supervisor, and first mate seat as the desktop app, without Tauri, WebKit, or a display.
 
+## Installed packages
+
+When you use a desktop package, use the matching installed or extracted CLI rather than building it.
+The `.deb` package puts `crewdeck-cli` on `PATH`.
+For the AppImage, macOS, and Windows locations, use the exact invocation in [the install guide](install.md#headless-cli).
+The examples below write `crewdeck-cli`; replace it with that invocation when it is not on `PATH`.
+
 ## Build and run
 
 Build or run it through Cargo:

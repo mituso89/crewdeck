@@ -233,7 +233,16 @@ If automatic model selection cannot find a reviewer model different from the bui
 You can pin a different reviewer model or switch the project to Quick care.
 Replace `opus` in the example with a model from the [Devin model list](https://docs.devin.ai/cli/models) that is not `swe-2`.
 
-Care and reviewer model settings are command-line only in v0.1:
+Care and reviewer model settings are command-line only in v0.1.
+The examples use `crewdeck-cli` as the command name.
+That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
+Otherwise start the same commands with the program for your package:
+
+- Linux AppImage: `./squashfs-root/usr/bin/crewdeck-cli` after extracting the AppImage, while the terminal is in the folder that contains `squashfs-root`.
+- macOS: `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
+- Windows PowerShell: `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`, where the initial `&` is PowerShell's command operator.
+
+The exact install locations and setup steps are in [the install guide](install.md#headless-cli).
 
 ```sh
 crewdeck-cli care --project /path/to/repo quick
@@ -249,8 +258,10 @@ They do not work while the desktop app owns that folder.
 To change the settings used by the desktop app:
 
 1. Close crewdeck.
-2. Start `crewdeck-cli run` in one terminal.
-3. Run the setting command in a second terminal.
+2. Start the CLI core in one terminal.
+   Use `crewdeck-cli run` when the CLI is on `PATH`.
+   Otherwise add `run` after the platform-specific program shown above, for example `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli run` on macOS.
+3. Run the setting command in a second terminal with the same platform-specific program.
 4. Stop the CLI core with Ctrl-C and reopen crewdeck.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
@@ -418,7 +429,10 @@ A second `crewdeck-cli run` exits with an already-running error.
 crewdeck has a headless command line interface.
 It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, and pin the reviewer model.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
-Other packages carry it inside the application package, as [the install guide](install.md#headless-cli) explains.
+On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
+On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
+On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck-cli` from the folder that contains `squashfs-root`.
+[The install guide](install.md#headless-cli) gives the exact setup steps.
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
