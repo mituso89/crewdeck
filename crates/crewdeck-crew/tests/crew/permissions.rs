@@ -116,30 +116,34 @@ fn fetch_script(url: &str) -> serde_json::Value {
     )
 }
 
-fn search_script(glob: bool) -> serde_json::Value {
-    let (id, title, raw_input, locations) = if glob {
-        (
-            "glob-1",
-            "Find files matching `**/*.rs`",
-            json!({"query":"**/*.rs"}),
-            Some(serde_json::Value::Null),
-        )
-    } else {
-        (
-            "grep-1",
-            "Search for 'main'",
-            json!({"query":"main","path":"."}),
-            Some(path_locations(&["."])),
-        )
-    };
+fn grep_script(query: &str) -> serde_json::Value {
     tool_permission_script(
-        id,
-        title,
+        "grep-1",
+        &format!("Search for '{query}'"),
         "search",
-        &raw_input,
-        locations,
+        &json!({"query":query,"path":"."}),
+        Some(path_locations(&["."])),
         "Read(~/some/root)",
     )
+}
+
+fn glob_script(query: &str) -> serde_json::Value {
+    tool_permission_script(
+        "glob-1",
+        &format!("Find files matching `{query}`"),
+        "search",
+        &json!({"query":query}),
+        Some(serde_json::Value::Null),
+        "Read(~/some/root)",
+    )
+}
+
+fn search_script(glob: bool) -> serde_json::Value {
+    if glob {
+        glob_script("**/*.rs")
+    } else {
+        grep_script("main")
+    }
 }
 
 async fn prepare_worktree(fixture: &crate::support::Fixture) -> PathBuf {
@@ -364,6 +368,58 @@ async fn an_outside_read_posts_a_card_with_the_resolved_path() {
     let outcome = outcome(&lines);
     assert_eq!(outcome["outcome"], "selected");
     assert_eq!(outcome["optionId"], "allow_once");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grep_pattern_that_looks_like_a_path_is_allowed_inside_the_worktree() {
+    let script = grep_script("/api/users");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_query_into_a_home_secret_is_rejected_without_a_card() {
+    let home = dirs::home_dir().expect("home");
+    let query = format!("{}/.ssh/*", home.display());
+    let script = glob_script(&query);
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_query_escaping_the_worktree_posts_a_card() {
+    let script = glob_script("../**/*.rs");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let outside_worktrees = tempfile::tempdir().expect("outside worktrees");
+    let supervisor =
+        fixture.supervisor_with_worktrees_dir(outside_worktrees.path().join("worktrees"));
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let (card_id, _) = permission_message(&fixture).await;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    let outcome = outcome(&lines);
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
     fixture.stop(supervisor).await;
 }
 

@@ -129,7 +129,9 @@ impl BuilderPermissions {
         let Some(call) = request.tool_call.as_ref() else {
             return self.cards.decide_inner(request).await;
         };
-        let Some(targets) = permission_targets(call, &self.scope.worktree) else {
+        let (known_grep, known_glob) = search_title_flags(&call.title);
+        let query_as_path = call.kind == ToolKind::Search && !known_grep;
+        let Some(targets) = permission_targets(call, &self.scope.worktree, query_as_path) else {
             return self.cards.decide_inner(request).await;
         };
         let classified = targets
@@ -154,8 +156,7 @@ impl BuilderPermissions {
         {
             return self.cards.decide_inner(rewritten).await;
         }
-        let content_search =
-            call.kind == ToolKind::Search && !call.title.starts_with("Find files matching");
+        let content_search = call.kind == ToolKind::Search && !known_glob;
         if content_search {
             let mut env_files = Vec::new();
             for (_, path) in &classified {
@@ -194,10 +195,21 @@ impl PermissionHandler for BuilderPermissions {
     }
 }
 
-fn permission_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<Vec<PathBuf>> {
+fn search_title_flags(title: &str) -> (bool, bool) {
+    (
+        title.starts_with("Search for "),
+        title.starts_with("Find files matching"),
+    )
+}
+
+fn permission_targets(
+    call: &crewdeck_acp::ToolCallInfo,
+    worktree: &Path,
+    query_as_path: bool,
+) -> Option<Vec<PathBuf>> {
     match call.kind {
         ToolKind::Read => read_targets(call),
-        ToolKind::Search => Some(search_targets(call, worktree)),
+        ToolKind::Search => Some(search_targets(call, worktree, query_as_path)),
         ToolKind::Fetch => fetch_target(call).map(|path| vec![path]),
         _ => None,
     }
@@ -210,7 +222,11 @@ fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
     raw_input_path(call, &["file_path", "path"]).map(|path| vec![path])
 }
 
-fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Vec<PathBuf> {
+fn search_targets(
+    call: &crewdeck_acp::ToolCallInfo,
+    worktree: &Path,
+    query_as_path: bool,
+) -> Vec<PathBuf> {
     let mut targets = if !call.locations.is_empty() {
         call.locations.clone()
     } else if let Some(path) = raw_input_path(call, &["path"]) {
@@ -218,7 +234,8 @@ fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Vec<Pat
     } else {
         vec![worktree.to_path_buf()]
     };
-    if let Some(query) = raw_input_string(call, "query")
+    if query_as_path
+        && let Some(query) = raw_input_string(call, "query")
         && query_path_like(query)
         && let Some(target) = query_path_target(query, &targets[0])
     {
