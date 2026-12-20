@@ -268,7 +268,6 @@ impl BuilderPermissions {
                     .env_files
                     .iter()
                     .chain(scan.secret_stores.iter())
-                    .chain(scan.credential_files.iter())
                     .map(|path| path.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join(", ");

@@ -509,6 +509,51 @@ async fn a_content_search_over_a_folder_with_an_npmrc_posts_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowed_outside_content_search_over_an_npmrc_is_allowed() {
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    std::fs::write(
+        outside_dir.path().join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+    let root = outside_dir
+        .path()
+        .canonicalize()
+        .expect("canonical outside")
+        .to_string_lossy()
+        .into_owned();
+    let script = tool_permission_script(
+        "grep-1",
+        "Search for 'TOKEN'",
+        "search",
+        Some("grep"),
+        &json!({"pattern":"TOKEN","path":root.as_str()}),
+        Some(path_locations(&[root.as_str()])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (card_id, _) = permission_message(&fixture).await;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "allow", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    let outcome = outcome(&lines);
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_grep_pattern_that_looks_like_a_path_is_allowed_inside_the_worktree() {
     let script = grep_script("/api/users");
     let fixture = crate::support::Fixture::new(&script).await;
