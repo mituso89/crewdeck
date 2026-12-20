@@ -78,8 +78,8 @@ impl ReadScope {
         })
     }
 
-    pub(crate) fn resolve(&self, raw: &Path) -> Option<PathBuf> {
-        let candidate = self.absolutize(raw);
+    fn resolve_in(&self, base: &Path, raw: &Path) -> Option<PathBuf> {
+        let candidate = self.absolutize_in(base, raw);
         if let Ok(canonical) = candidate.canonicalize() {
             return Some(canonical);
         }
@@ -87,8 +87,14 @@ impl ReadScope {
     }
 
     pub(crate) fn classify(&self, raw: &Path) -> (Access, PathBuf) {
-        let resolved = self.resolve(raw);
-        let shown = resolved.clone().unwrap_or_else(|| self.absolutize(raw));
+        self.classify_in(&self.worktree, raw)
+    }
+
+    fn classify_in(&self, base: &Path, raw: &Path) -> (Access, PathBuf) {
+        let resolved = self.resolve_in(base, raw);
+        let shown = resolved
+            .clone()
+            .unwrap_or_else(|| self.absolutize_in(base, raw));
         if crewdeck_git::is_env_file_name(raw)
             || resolved
                 .as_deref()
@@ -112,7 +118,15 @@ impl ReadScope {
         (Access::Outside, shown)
     }
 
-    pub(crate) fn secret_path_in_command(&self, command: &str) -> Option<PathBuf> {
+    pub(crate) fn secret_path_in_command(
+        &self,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let base = match workdir {
+            Some(dir) => self.absolutize_in(&self.worktree, dir),
+            None => self.worktree.clone(),
+        };
         let expanded = expand_command_home(command, self.home.as_deref());
         let mut tokens = shell_words::split(&expanded).unwrap_or_default();
         for token in expanded.split_whitespace() {
@@ -125,7 +139,7 @@ impl ReadScope {
                 if !command_path_like(fragment) {
                     continue;
                 }
-                let (access, path) = self.classify(Path::new(fragment));
+                let (access, path) = self.classify_in(&base, Path::new(fragment));
                 if access == Access::Secret {
                     return Some(path);
                 }
@@ -134,12 +148,12 @@ impl ReadScope {
         None
     }
 
-    fn absolutize(&self, raw: &Path) -> PathBuf {
+    fn absolutize_in(&self, base: &Path, raw: &Path) -> PathBuf {
         let expanded = expand_home(raw, self.home.as_deref());
         if expanded.is_absolute() {
             expanded
         } else {
-            self.worktree.join(expanded)
+            base.join(expanded)
         }
     }
 }

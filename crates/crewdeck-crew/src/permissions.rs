@@ -130,16 +130,21 @@ impl BuilderPermissions {
             return self.cards.decide_inner(request).await;
         };
         if call.kind == ToolKind::Execute {
+            let workdir = raw_input_path(call, &["workdir", "cwd"]);
             let secret = call
                 .locations
                 .iter()
-                .chain(raw_input_path(call, &["cwd"]).iter())
+                .chain(workdir.iter())
                 .map(|path| self.scope.classify(path))
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
             let command = raw_input_string(call, "command").or(request.command.as_deref());
-            let secret = secret
-                .or_else(|| command.and_then(|command| self.scope.secret_path_in_command(command)));
+            let secret = secret.or_else(|| {
+                command.and_then(|command| {
+                    self.scope
+                        .secret_path_in_command(command, workdir.as_deref())
+                })
+            });
             if let Some(path) = secret {
                 tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder shell secret path rejected");
                 return PermissionDecision::RejectOnce;
@@ -285,6 +290,9 @@ fn search_targets(call: &crewdeck_acp::ToolCallInfo, worktree: &Path) -> Option<
 fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
     let title = call.title.as_str();
     if raw_input_string(call, "pattern").is_some() {
+        if title.starts_with("Search for ") {
+            return Some(true);
+        }
         if title == "Find" || title.starts_with("Find ") {
             return Some(false);
         }

@@ -228,8 +228,9 @@ describe("agent row while checking", () => {
 });
 
 describe("agent shell confinement warning", () => {
-  it("shows the warning only on the Codex row", () => {
-    const warning = "Shell commands for this agent are not confined.";
+  it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
+    const shellWarning = "Shell commands for this agent are not confined.";
+    const readsWarning = "Reads and shell commands for this agent are not confined.";
     for (const agent of ["devin", "claude", "codex"] as const) {
       const markup = renderToStaticMarkup(
         <AgentRow
@@ -241,7 +242,8 @@ describe("agent shell confinement warning", () => {
           onCopyCommand={noop}
         />,
       );
-      expect(markup.includes(warning)).toBe(agent === "codex");
+      expect(markup.includes(shellWarning)).toBe(agent === "codex");
+      expect(markup.includes(readsWarning)).toBe(agent === "claude");
     }
   });
 });

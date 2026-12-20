@@ -171,12 +171,12 @@ fn command_permission_script(command: &str) -> serde_json::Value {
     )
 }
 
-fn command_in_cwd_script(command: &str, cwd: &str) -> serde_json::Value {
+fn command_in_workdir_script(command: &str, workdir: &str) -> serde_json::Value {
     tool_permission_script(
         "exec-1",
         command,
         "execute",
-        &json!({"command":command,"cwd":cwd}),
+        &json!({"command":command,"workdir":workdir}),
         None,
         "Exec(cat)",
     )
@@ -489,6 +489,42 @@ async fn a_glob_query_escaping_the_worktree_posts_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_grep_with_the_pattern_spelling_is_allowed_inside_the_worktree() {
+    let script = tool_permission_script(
+        "grep-1",
+        "Search for 'TOKEN'",
+        "search",
+        &json!({"pattern":"TOKEN","path":"."}),
+        Some(path_locations(&["."])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_glob_with_the_pattern_spelling_is_allowed_inside_the_worktree() {
+    let script = tool_permission_script(
+        "glob-1",
+        "Find files matching `**/*.rs`",
+        "search",
+        &json!({"pattern":"**/*.rs"}),
+        Some(serde_json::Value::Null),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_grep_rooted_in_a_home_secret_is_rejected_without_a_card() {
     let root = dirs::home_dir().expect("home").join(".ssh");
     let script = claude_grep_script("TOKEN", &root.to_string_lossy());
@@ -570,10 +606,28 @@ async fn a_shell_command_naming_a_home_secret_is_rejected_without_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shell_command_in_a_home_secret_cwd_is_rejected_without_a_card() {
-    let cwd = dirs::home_dir().expect("home").join(".ssh");
-    let script = command_in_cwd_script("cat id_rsa", &cwd.to_string_lossy());
+async fn a_shell_command_in_a_home_secret_workdir_is_rejected_without_a_card() {
+    let workdir = dirs::home_dir().expect("home").join(".ssh");
+    let script = command_in_workdir_script("cat id_rsa", &workdir.to_string_lossy());
     let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_escaping_through_its_workdir_is_rejected_without_a_card() {
+    let initial = command_permission_script("true");
+    let fixture = crate::support::Fixture::new(&initial).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let nested = worktree.join("nested");
+    std::fs::create_dir_all(&nested).expect("nested");
+    let relative = relative_path(&nested, fixture.dir.path());
+    let command = format!("cat {}/crewdeck.db", relative.display());
+    let script = command_in_workdir_script(&command, &nested.to_string_lossy());
+    fixture.rewrite_script(&base_script(&script));
 
     let outcome = outcome_without_card(fixture).await;
 

@@ -41,8 +41,10 @@ Any other read outside the worktree asks you with a card that shows the exact re
 Shell commands, edits and web fetches ask as before.
 Review crewmates keep their own stricter read rule.
 A shell command that names a secret path is refused when it reaches a permission card.
-Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
+Codex builders start with their task worktree marked untrusted, so every shell command needs approval unless the user's Codex configuration explicitly sets an approval policy or an execution-policy allow rule.
 Because those user settings can bypass the approval rule, shell commands for Codex builders are not confined.
+Claude builders load the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
+Reads and shell commands for Claude builders are not confined.
 
 ## Project status and safety
 
