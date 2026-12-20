@@ -67,6 +67,10 @@ export function eventWords(event: TaskEvent): string {
       return "Discarded";
     case "sessionRecorded":
       return "Crewmate joined";
+    case "sessionResumed":
+      return "Crewmate resumed";
+    case "firstMateSessionStartedFresh":
+      return "First mate started a fresh session";
     case "sessionSettingsChanged":
       return `Switched to ${kind.model}`;
     case "statusReported":

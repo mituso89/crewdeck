@@ -181,9 +181,17 @@ async fn a_message_in_flight_at_shutdown_is_redelivered_after_resume() {
         crew_acknowledgements(&fixture.dir.path().join("crewdeck.db"), session.id);
     assert_eq!(acknowledgements, vec![Some(TEST_START_MS + 6_000)]);
     let prompts = received_prompts(&fixture.log_lines());
-    assert_eq!(
-        prompts.iter().filter(|text| *text == "in flight").count(),
-        2
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0], "in flight");
+    assert!(
+        prompts[1].starts_with("An earlier attempt to deliver this message did not finish."),
+        "redelivery context: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[1].ends_with("\n\nin flight"),
+        "the original prompt survives the note: {}",
+        prompts[1]
     );
     assert!(fixture.crew_messages(session.id).is_empty());
     fixture.stop(supervisor).await;

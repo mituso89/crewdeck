@@ -36,6 +36,7 @@ pub struct FirstMate {
     task: tokio::task::JoinHandle<()>,
     terminal: Arc<Mutex<Option<Error>>>,
     down: Arc<AtomicBool>,
+    initial_resumed: Option<bool>,
 }
 
 impl FirstMate {
@@ -59,7 +60,13 @@ impl FirstMate {
             task: parts.task,
             terminal: parts.terminal,
             down: parts.down,
+            initial_resumed: parts.initial_resumed,
         })
+    }
+
+    #[must_use]
+    pub fn initial_session_resumed(&self) -> Option<bool> {
+        self.initial_resumed
     }
 
     #[must_use]
@@ -79,6 +86,7 @@ impl FirstMate {
             task,
             terminal,
             down: Arc::new(AtomicBool::new(true)),
+            initial_resumed: None,
         }
     }
 
@@ -104,6 +112,9 @@ impl FirstMate {
 #[derive(Debug, Clone)]
 pub enum MateEvent {
     Session(crewdeck_acp::SessionEvent),
+    SessionOpened {
+        resumed: bool,
+    },
     TurnStarted {
         message_id: InboxMessageId,
     },

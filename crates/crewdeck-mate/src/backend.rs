@@ -7,10 +7,11 @@ use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, SpawnRequest};
 use crewdeck_git::Git;
 use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
-use crewdeck_store::{Reader, Store};
+use crewdeck_store::{FirstMateAction, Reader, Store};
 use crewdeck_types::{
     AgentSession, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId, TaskState,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::finish::{LocalFinish, LocalMergeAnswer, PrepareLocalMerge, dirty_file_list};
@@ -23,13 +24,20 @@ pub(crate) struct CurrentTurn {
     pub(crate) actions: Vec<TurnAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct TurnAction {
     pub(crate) task_id: TaskId,
     pub(crate) kind: ActionKind,
+    pub(crate) confirmed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum ActionKind {
     CreatedTask { title: String },
     SpawnedCrewmate,
@@ -140,11 +148,33 @@ where
         {
             let kind = match kind {
                 ActionKind::SettledTask { .. } if value.get("waitingFor").is_some() => {
-                    ActionKind::WaitingOnLocalMerge
+                    Some(ActionKind::WaitingOnLocalMerge)
                 }
-                kind => kind,
+                ActionKind::SettledTask { .. }
+                    if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
+                        || value.get("alreadySettled").and_then(Value::as_bool) == Some(true) =>
+                {
+                    None
+                }
+                ActionKind::SpawnedCrewmate
+                    if value.get("alreadyRunning").and_then(Value::as_bool) == Some(true) =>
+                {
+                    None
+                }
+                ActionKind::SteeredCrewmate { .. }
+                    if value.get("alreadyQueued").and_then(Value::as_bool) == Some(true) =>
+                {
+                    None
+                }
+                kind => Some(kind),
             };
-            self.record(TurnAction { task_id, kind });
+            if let Some(kind) = kind {
+                self.record(TurnAction {
+                    task_id,
+                    kind,
+                    confirmed: true,
+                });
+            }
         }
         result
     }
@@ -155,6 +185,53 @@ where
         {
             turn.actions.push(action);
         }
+    }
+
+    fn journal_action(&self, task_id: TaskId, kind: &ActionKind) -> Option<FirstMateAction> {
+        self.journal_action_with_confirmation(task_id, kind, true)
+    }
+
+    fn journal_action_with_confirmation(
+        &self,
+        task_id: TaskId,
+        kind: &ActionKind,
+        confirmed: bool,
+    ) -> Option<FirstMateAction> {
+        let turn = lock(&self.current_turn);
+        let message_id = turn.as_ref()?.message_id;
+        serde_json::to_value(kind)
+            .ok()
+            .map(|action| FirstMateAction {
+                message_id,
+                task_id,
+                action,
+                confirmed,
+            })
+    }
+
+    async fn journal_standalone(
+        &self,
+        task_id: TaskId,
+        kind: &ActionKind,
+    ) -> Result<(), MateToolError> {
+        self.journal_standalone_with_confirmation(task_id, kind, true)
+            .await
+    }
+
+    async fn journal_standalone_with_confirmation(
+        &self,
+        task_id: TaskId,
+        kind: &ActionKind,
+        confirmed: bool,
+    ) -> Result<(), MateToolError> {
+        if let Some(action) = self.journal_action_with_confirmation(task_id, kind, confirmed) {
+            self.store
+                .writer()
+                .record_first_mate_action(action)
+                .await
+                .map_err(map_store_error)?;
+        }
+        Ok(())
     }
 
     async fn run(&self, call: MateCall) -> Result<Value, MateToolError> {
@@ -222,6 +299,7 @@ where
             kind: ActionKind::CreatedTask {
                 title: task.title.clone(),
             },
+            confirmed: true,
         });
         Ok(json!({"task": task, "created": created}))
     }
@@ -254,15 +332,19 @@ where
                 .await
                 .map_err(|error| MateToolError::Refused(error_chain(&error)))?,
         };
+        let mate_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
-            .spawn(SpawnRequest {
-                task_id,
-                base,
-                model: self.crew_model.clone(),
-                mode: self.crew_mode.clone(),
-                prompt: crewmate_brief(&task, &prompt),
-            })
+            .spawn_with_action(
+                SpawnRequest {
+                    task_id,
+                    base,
+                    model: self.crew_model.clone(),
+                    mode: self.crew_mode.clone(),
+                    prompt: crewmate_brief(&task, &prompt),
+                },
+                mate_action,
+            )
             .await
             .map_err(map_crew_error)?;
         Ok(json!({"session": session, "alreadyRunning": false}))
@@ -270,9 +352,11 @@ where
 
     async fn steer_crewmate(&self, task_id: TaskId, text: String) -> Result<Value, MateToolError> {
         let session = self.required_open_session(task_id).await?;
+        let mate_action =
+            self.journal_action(task_id, &ActionKind::SteeredCrewmate { text: text.clone() });
         let message = self
             .crew
-            .steer(session.id, text)
+            .steer_with_action(session.id, text, mate_action)
             .await
             .map_err(map_crew_error)?;
         Ok(json!({"message": message}))
@@ -280,20 +364,29 @@ where
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
         let session = self.required_open_session(task_id).await?;
+        self.journal_standalone_with_confirmation(task_id, &ActionKind::InterruptedCrewmate, false)
+            .await?;
         self.crew
             .interrupt(session.id)
             .await
             .map_err(map_crew_error)?;
+        crewdeck_types::crash_point("mate.interrupt.before-confirm");
+        self.journal_standalone(task_id, &ActionKind::InterruptedCrewmate)
+            .await?;
         Ok(json!({"interrupted": true}))
     }
 
     async fn recover_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
         let session = self.required_open_session(task_id).await?;
+        self.journal_standalone_with_confirmation(task_id, &ActionKind::RecoveredCrewmate, false)
+            .await?;
         let recovered = self
             .crew
             .recover(session.id)
             .await
             .map_err(map_crew_error)?;
+        self.journal_standalone(task_id, &ActionKind::RecoveredCrewmate)
+            .await?;
         Ok(json!({"session": recovered}))
     }
 
@@ -344,10 +437,16 @@ where
         body_html: String,
         shape: crewdeck_types::CardShape,
     ) -> Result<Value, MateToolError> {
+        let mate_action = self.journal_action(
+            task_id,
+            &ActionKind::PostedCard {
+                title: title.clone(),
+            },
+        );
         let card = self
             .store
             .writer()
-            .post_first_mate_card(task_id, title, body_html, shape)
+            .post_first_mate_card_with_action(task_id, title, body_html, shape, mate_action)
             .await
             .map_err(map_store_error)?;
         serde_json::to_value(card).map_err(|error| MateToolError::Internal(error.to_string()))
@@ -381,7 +480,8 @@ where
         }
         if outcome == SettleOutcome::Done && !is_finished(task.state) {
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
-            match finish.prepare_done(task_id).await? {
+            let merge_action = self.journal_action(task_id, &ActionKind::WaitingOnLocalMerge);
+            match finish.prepare_done(task_id, merge_action).await? {
                 PrepareLocalMerge::Ready => {}
                 PrepareLocalMerge::Waiting {
                     task,
@@ -389,6 +489,10 @@ where
                     posted,
                     rebase_needed,
                 } => {
+                    if !posted {
+                        self.journal_standalone(task_id, &ActionKind::WaitingOnLocalMerge)
+                            .await?;
+                    }
                     let mut result = json!({
                         "task": task,
                         "localMergeCard": card,
@@ -434,7 +538,14 @@ where
             let (settled, receipt) = self
                 .store
                 .writer()
-                .settle_task(task_id, to, reason, receipt_title, receipt_body)
+                .settle_task_with_action(
+                    task_id,
+                    to,
+                    reason,
+                    receipt_title,
+                    receipt_body,
+                    self.journal_action(task_id, &ActionKind::SettledTask { state: to }),
+                )
                 .await
                 .map_err(map_store_error)?;
             let mut result = json!({"task": settled, "receipt": receipt});
@@ -577,7 +688,9 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
             MateToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
-        crewdeck_crew::Error::Agent { .. } => MateToolError::Refused(error_chain(&error)),
+        crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
+            MateToolError::Refused(error_chain(&error))
+        }
         crewdeck_crew::Error::Inbox(_)
         | crewdeck_crew::Error::Mcp(_)
         | crewdeck_crew::Error::Join(_) => MateToolError::Internal(error_chain(&error)),

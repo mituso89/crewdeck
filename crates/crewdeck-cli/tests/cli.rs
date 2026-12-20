@@ -371,3 +371,42 @@ fn a_run_that_fails_on_a_bad_agent_command_leaves_no_control_file() {
     assert!(!data.join("cli-control.json").exists());
     assert!(!data.join("cli-control.json.tmp").exists());
 }
+
+#[test]
+fn a_damaged_database_is_a_one_line_error_and_the_file_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let db = data.join(crewdeck_core::DB_FILE);
+    {
+        let store = Store::open(&db).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let writer = store.writer();
+            let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+            for index in 0..5 {
+                writer
+                    .create_task(project.id, format!("task {index}"), "brief")
+                    .await
+                    .unwrap();
+            }
+            store.close().await;
+        });
+    }
+    let length = std::fs::metadata(&db).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db)
+        .unwrap()
+        .set_len(length / 2)
+        .unwrap();
+    let before = std::fs::read(&db).unwrap();
+
+    let output = run_cli(&data, &["run"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("crewdeck-cli: "), "{stderr}");
+    assert!(stderr.contains("damaged"), "{stderr}");
+    assert_eq!(std::fs::read(&db).unwrap(), before, "file was modified");
+}

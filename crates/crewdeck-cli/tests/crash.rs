@@ -1,0 +1,1714 @@
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
+mod support;
+
+use std::path::Path;
+
+use crewdeck_store::Reader;
+use crewdeck_types::{SessionState, TaskEventKind};
+use serde_json::{Value, json};
+use support::{
+    git_output, immediate_turn, init_repo, read_log_lines, received_prompts, run_cli, run_git,
+    start_core, wait_for,
+};
+
+fn script_json(session_id: &str, turns: &Value) -> Value {
+    json!({
+        "initialize": {
+            "loadSession": true,
+            "close": true,
+            "authMethods": [],
+            "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
+        },
+        "sessionNew": {"sessionId":session_id},
+        "sessionLoad": {"requirePrompt": true},
+        "turns": turns
+    })
+}
+
+fn write_script_value(path: &Path, script: &Value) {
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(script).expect("script json"),
+    )
+    .expect("write script");
+}
+
+fn start_core_with(dir: &Path, data_dir: &Path, extra_env: &[(&str, &str)]) -> support::CoreRun {
+    let mate_script = dir.join("mate-script.json");
+    let crew_script = dir.join("crew-script.json");
+    let mate_log = dir.join("mate.jsonl");
+    let crew_log = dir.join("crew.jsonl");
+    let fake = support::fake_agent_path();
+    let mate_command = serde_json::to_string(&json!([
+        fake.to_string_lossy(),
+        "--script",
+        mate_script.to_string_lossy(),
+        "--log",
+        mate_log.to_string_lossy()
+    ]))
+    .expect("mate command json");
+    let crew_command = serde_json::to_string(&json!([
+        fake.to_string_lossy(),
+        "--script",
+        crew_script.to_string_lossy(),
+        "--log",
+        crew_log.to_string_lossy()
+    ]))
+    .expect("crew command json");
+    let stdout_path = dir.join("core.stdout");
+    let stderr_path = dir.join("core.stderr");
+    let stdout = std::fs::File::create(&stdout_path).expect("core stdout file");
+    let stderr = std::fs::File::create(&stderr_path).expect("core stderr file");
+    let mut command = support::cli_command(data_dir);
+    command
+        .arg("run")
+        .env("CREWDECK_FIRST_MATE_COMMAND", mate_command)
+        .env("CREWDECK_CREW_COMMAND", crew_command);
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .expect("start core");
+    let core = support::CoreRun {
+        child,
+        stdout_path,
+        stderr_path,
+    };
+    support::wait_for_ready(&core);
+    core
+}
+
+fn wait_for_file(path: &Path, description: &str) {
+    wait_for(|| path.exists(), description);
+}
+
+fn agent_pids(dir: &Path) -> Vec<u64> {
+    let mut pids = Vec::new();
+    for log in ["mate.jsonl", "crew.jsonl"] {
+        for line in read_log_lines(&dir.join(log)) {
+            if line["type"] == "start"
+                && let Some(pid) = line["pid"].as_u64()
+                && !pids.contains(&pid)
+            {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+fn process_running(pid: u64) -> bool {
+    let pid_text = pid.to_string();
+    if cfg!(windows) {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid_text}"), "/NH"])
+            .output()
+            .expect("run tasklist");
+        String::from_utf8_lossy(&output.stdout).contains(&pid_text)
+    } else {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid_text])
+            .output()
+            .expect("run ps");
+        let stat = String::from_utf8_lossy(&output.stdout);
+        output.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    }
+}
+
+fn kill_core(core: &mut support::CoreRun, dir: &Path) {
+    core.child.kill().expect("kill the core");
+    core.child.wait().expect("wait for the core");
+    let deadline = std::time::Instant::now() + support::DEADLINE;
+    let pids = agent_pids(dir);
+    loop {
+        let running: Vec<u64> = pids
+            .iter()
+            .copied()
+            .filter(|pid| process_running(*pid))
+            .collect();
+        if running.is_empty() {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            for pid in &running {
+                let pid_text = pid.to_string();
+                if cfg!(windows) {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/PID", &pid_text])
+                        .status();
+                } else {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid_text])
+                        .status();
+                }
+            }
+            panic!("fake agent processes still running after the core died: {running:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn start_scripted(dir: &Path, data_dir: &Path) -> support::CoreRun {
+    start_core_with(dir, data_dir, &[])
+}
+
+fn create_spawn_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt",
+                "brief":"add hello.txt to the repository"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"create hello.txt and commit it"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn settle_done_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"hello.txt was committed"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn settle_done_turn_for(task_id: &str) -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":task_id,
+                "outcome":"done",
+                "reason":"hello.txt was committed"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn crew_commit_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"writeFile","path":"hello.txt","contents":"hello\n"},
+            {"type":"run","program":"git","args":["add","hello.txt"]},
+            {"type":"run","program":"git","args":[
+                "-c","user.name=crewdeck-test",
+                "-c","user.email=test@example.invalid",
+                "commit","-m","Add hello.txt"
+            ]},
+            {"type":"update","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"committed hello.txt"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn say(data: &Path, repo: &Path, text: &str) -> String {
+    let repo = repo.to_string_lossy().into_owned();
+    let output = run_cli(data, &["say", text, "--project", &repo]);
+    assert!(
+        output.status.success(),
+        "say failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .split_whitespace()
+        .nth(2)
+        .expect("message id in say output")
+        .to_owned()
+}
+
+fn answer(data: &Path, card_id: &str, choice: &str) {
+    let output = run_cli(data, &["answer", card_id, choice]);
+    assert!(
+        output.status.success(),
+        "answer failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn tasks_json(data: &Path) -> Vec<Value> {
+    let output = run_cli(data, &["tasks", "--json"]);
+    assert!(
+        output.status.success(),
+        "tasks failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("tasks json")
+}
+
+fn cards_json(data: &Path) -> Vec<Value> {
+    let output = run_cli(data, &["cards", "--json"]);
+    assert!(
+        output.status.success(),
+        "cards failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("cards json")
+}
+
+fn reader(data: &Path) -> Reader {
+    Reader::open(data.join(crewdeck_core::DB_FILE)).expect("read-only store")
+}
+
+fn task_id(data: &Path) -> String {
+    tasks_json(data)
+        .first()
+        .and_then(|task| task["id"].as_str())
+        .expect("a task")
+        .to_owned()
+}
+
+fn events_json(data: &Path, task: &str) -> Vec<crewdeck_types::TaskEvent> {
+    reader(data)
+        .events(task.parse().expect("task id"))
+        .expect("events")
+}
+
+struct CrashFixture {
+    dir: tempfile::TempDir,
+    data: std::path::PathBuf,
+    repo: std::path::PathBuf,
+    marker: std::path::PathBuf,
+}
+
+impl CrashFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let repo = dir.path().join("repo");
+        init_repo(&repo);
+        let marker = dir.path().join("crash.marker");
+        Self {
+            dir,
+            data,
+            repo,
+            marker,
+        }
+    }
+
+    fn start_crashing(
+        &self,
+        point: &str,
+        mate_turns: &Value,
+        crew_turns: &Value,
+    ) -> support::CoreRun {
+        write_script_value(
+            &self.dir.path().join("mate-script.json"),
+            &script_json("mate-session", mate_turns),
+        );
+        write_script_value(
+            &self.dir.path().join("crew-script.json"),
+            &script_json("crew-session", crew_turns),
+        );
+        start_core_with(
+            self.dir.path(),
+            &self.data,
+            &[
+                ("CREWDECK_CRASH_POINT", point),
+                (
+                    "CREWDECK_CRASH_MARKER",
+                    self.marker.to_str().expect("marker path"),
+                ),
+            ],
+        )
+    }
+
+    fn restart(&self, mate_script: &Value, crew_script: &Value) -> support::CoreRun {
+        write_script_value(&self.dir.path().join("mate-script.json"), mate_script);
+        write_script_value(&self.dir.path().join("crew-script.json"), crew_script);
+        start_scripted(self.dir.path(), &self.data)
+    }
+
+    fn restart_crashing(
+        &self,
+        point: &str,
+        mate_script: &Value,
+        crew_script: &Value,
+    ) -> support::CoreRun {
+        write_script_value(&self.dir.path().join("mate-script.json"), mate_script);
+        write_script_value(&self.dir.path().join("crew-script.json"), crew_script);
+        start_core_with(
+            self.dir.path(),
+            &self.data,
+            &[
+                ("CREWDECK_CRASH_POINT", point),
+                (
+                    "CREWDECK_CRASH_MARKER",
+                    self.marker.to_str().expect("marker path"),
+                ),
+            ],
+        )
+    }
+
+    fn wait_crash_and_kill(&self, core: &mut support::CoreRun) {
+        wait_for_file(&self.marker, "the crash point marker");
+        kill_core(core, self.dir.path());
+    }
+
+    fn mate_script(&self, turns: &Value) -> Value {
+        script_json("mate-session", turns)
+    }
+
+    fn crew_script(&self, turns: &Value) -> Value {
+        script_json("crew-session", turns)
+    }
+}
+
+fn wait_for_merge_card(data: &Path) -> Value {
+    wait_for(|| !cards_json(data).is_empty(), "the merge card");
+    let cards = cards_json(data);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    cards.into_iter().next().expect("card")
+}
+
+fn task_commit_count(repo: &Path) -> usize {
+    git_output(repo, &["log", "--format=%s", "main"])
+        .lines()
+        .filter(|line| *line == "Add hello.txt")
+        .count()
+}
+
+fn local_merged_events(data: &Path, task: &str) -> usize {
+    events_json(data, task)
+        .iter()
+        .filter(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+        .count()
+}
+
+#[test]
+fn crash_mid_spawn_before_record_recovers_exactly_once() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("crew.spawn.before-record", &mate_turns, &crew_turns);
+    let message_id = say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
+    );
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["purpose"], "merge", "{card:?}");
+
+    let tasks = tasks_json(&fixture.data);
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let worktrees = std::fs::read_dir(fixture.data.join("worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 1, "exactly one worktree");
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let prompts = received_prompts(&crew_lines);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the opening prompt exactly once: {prompts:?}"
+    );
+    assert!(prompts[0].contains("create hello.txt"), "{}", prompts[0]);
+    let mate_lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let creations = support::mcp_results(&mate_lines, "create_task");
+    assert_eq!(
+        creations.len(),
+        2,
+        "create_task ran once per process: {creations:?}"
+    );
+    assert_eq!(creations[0]["result"]["structuredContent"]["created"], true);
+    assert_eq!(
+        creations[1]["result"]["structuredContent"]["created"],
+        false
+    );
+
+    drop(store_reader);
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
+    let (ack, attempts, reply): (Option<i64>, i64, Option<String>) = connection
+        .query_row(
+            "SELECT acknowledged_at_ms, delivery_attempts, reply FROM inbox_messages WHERE id = ?1",
+            [message_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("user message row");
+    assert!(ack.is_some(), "the user message is acknowledged once");
+    assert_eq!(
+        attempts, 2,
+        "delivered once before and once after the crash"
+    );
+    assert!(reply.is_some(), "the acknowledgement carries a reply");
+    drop(connection);
+    drop(core);
+}
+
+#[test]
+fn a_crash_mid_worktree_creation_recreates_the_clean_partial_worktree() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("git.worktree.before-marker", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let partial = fixture.data.join("worktrees").join(&id);
+    assert!(partial.is_dir(), "the crash left a partial worktree");
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
+    );
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["purpose"], "merge", "{card:?}");
+
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let partial = std::fs::canonicalize(partial).expect("canonical worktree path");
+    assert_eq!(
+        sessions[0].worktree_path.as_deref(),
+        Some(partial.to_string_lossy().as_ref())
+    );
+    let worktrees = std::fs::read_dir(fixture.data.join("worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 1, "exactly one worktree");
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let prompts = received_prompts(&crew_lines);
+    assert_eq!(
+        prompts.len(),
+        1,
+        "the opening prompt exactly once: {prompts:?}"
+    );
+    drop(store_reader);
+    drop(core);
+}
+
+#[test]
+fn a_crash_mid_worktree_creation_leaves_changed_work_and_tells_the_first_mate() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("git.worktree.before-marker", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let partial = fixture.data.join("worktrees").join(&id);
+    assert!(partial.is_dir(), "the crash left a partial worktree");
+    std::fs::write(partial.join("keep-me.txt"), "not crewdeck work\n").expect("write kept file");
+    run_git(&partial, &["add", "keep-me.txt"]);
+    run_git(
+        &partial,
+        &[
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "Keep this work",
+        ],
+    );
+    let kept_head = git_output(&partial, &["rev-parse", "HEAD"]);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([crew_commit_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+            post_restart_mcp_results(&lines, "spawn_crewmate").len() == 1
+        },
+        "the retried spawn tool result",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let spawns = post_restart_mcp_results(&lines, "spawn_crewmate");
+    let result = serde_json::to_string(&spawns[0]["result"]).expect("spawn result json");
+    assert!(
+        result.contains("stopped partway"),
+        "the first mate is told why creation stopped: {result}"
+    );
+    assert!(
+        result.contains("commits beyond the recorded base"),
+        "the first mate is told why cleanup was refused: {result}"
+    );
+    assert!(
+        result.contains("everything was left untouched"),
+        "the first mate is told the artifact was preserved: {result}"
+    );
+
+    assert_eq!(git_output(&partial, &["rev-parse", "HEAD"]), kept_head);
+    assert_eq!(
+        std::fs::read_to_string(partial.join("keep-me.txt")).expect("kept file"),
+        "not crewdeck work\n"
+    );
+    let store_reader = reader(&fixture.data);
+    assert!(
+        store_reader
+            .sessions(id.parse().expect("task id"))
+            .expect("sessions")
+            .is_empty(),
+        "no crewmate session was created"
+    );
+    let worktrees = std::fs::read_dir(fixture.data.join("worktrees"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(worktrees, 1, "the partial worktree is the only worktree");
+    drop(store_reader);
+    drop(core);
+}
+
+#[test]
+fn a_first_mate_crash_before_ack_redelivers_with_the_completed_steer_listed() {
+    let fixture = CrashFixture::new();
+    let steer_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Fix the login page",
+                "brief":"make login work"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"fix the login page"
+            }},
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "text":"use the new login API"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mate_turns = json!([steer_turn, immediate_turn()]);
+    let crew_turns = json!([immediate_turn(), immediate_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("mate.turn.before-ack", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "fix the login page please");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages
+                     WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count acknowledged first mate messages")
+                >= 1
+        },
+        "the redelivered first mate prompt to be acknowledged",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let prompts = post_restart_prompts(&lines);
+    assert!(!prompts.is_empty(), "the original message is redelivered");
+    assert!(
+        prompts[0].contains("steered the crewmate"),
+        "the redelivery lists the completed steer: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("use the new login API"),
+        "the steer text is listed: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("started a crewmate"),
+        "the spawn is listed too: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Do not repeat these actions."),
+        "the actions are protected: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("No actions were recorded."),
+        "the durable journal survived the process restart: {}",
+        prompts[0]
+    );
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "the crewmate was not spawned again");
+    drop(store_reader);
+    drop(core);
+}
+
+#[test]
+fn a_first_mate_crash_before_interrupt_confirmation_reports_it_as_uncertain() {
+    let fixture = CrashFixture::new();
+    let interrupt_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Fix the login page",
+                "brief":"make login work"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "prompt":"fix the login page"
+            }},
+            {"type":"mcpCall","tool":"interrupt_crewmate","arguments":{
+                "taskId":"{{created.task.id}}"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let waiting_crew_turn = json!({
+        "steps":[{"type":"waitForCancel"}],
+        "response":{"stopReason":"cancelled","usage":null}
+    });
+    let mate_turns = json!([interrupt_turn, immediate_turn()]);
+    let crew_turns = json!([waiting_crew_turn, immediate_turn()]);
+    let mut core =
+        fixture.start_crashing("mate.interrupt.before-confirm", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "fix the login page please");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let complete_interrupt_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"interrupt_crewmate","arguments":{
+                "taskId":id
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            complete_interrupt_turn,
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages
+                     WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count acknowledged first mate messages")
+                >= 1
+        },
+        "the redelivered first mate prompt to be acknowledged",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let prompts = post_restart_prompts(&lines);
+    assert!(!prompts.is_empty(), "the original message is redelivered");
+    assert!(
+        prompts[0].contains("interrupt requested"),
+        "the redelivery lists the write-ahead request: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("may have happened"),
+        "the unconfirmed interrupt is described as uncertain: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("interrupted the crewmate on task"),
+        "the unconfirmed interrupt is not reported as completed: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0]
+            .contains("complete the requested interrupt or recovery only if it did not happen"),
+        "the uncertain interrupt must be completed when it did not happen: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("Do not repeat these actions."),
+        "uncertain actions must not be protected against repeating: {}",
+        prompts[0]
+    );
+    let post = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("restart");
+    let interrupts = support::mcp_results(&lines[post..], "interrupt_crewmate");
+    assert_eq!(
+        interrupts.len(),
+        1,
+        "the first mate completed the interrupt exactly once: {interrupts:?}"
+    );
+    assert!(
+        interrupts[0]["result"]["structuredContent"]["interrupted"] == json!(true),
+        "the interrupt succeeded: {interrupts:?}"
+    );
+    fn post_restart_cancels(dir: &Path) -> usize {
+        let crew_lines = read_log_lines(&dir.join("crew.jsonl"));
+        let Some(crew_post) = crew_lines.iter().rposition(|line| line["type"] == "start") else {
+            return 0;
+        };
+        crew_lines[crew_post..]
+            .iter()
+            .filter(|line| {
+                line["type"] == "received" && line["message"]["method"] == "session/cancel"
+            })
+            .count()
+    }
+    wait_for(
+        || post_restart_cancels(fixture.dir.path()) >= 1,
+        "the interrupt to reach the recovered crewmate",
+    );
+    assert_eq!(
+        post_restart_cancels(fixture.dir.path()),
+        1,
+        "the recovered crewmate was actually interrupted exactly once"
+    );
+    drop(core);
+}
+
+#[test]
+fn a_crew_prompt_crash_before_ack_is_redelivered_with_context_once() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("crew.turn.before-ack", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages
+                     WHERE recipient_kind = 'crew_session' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count acknowledged crew messages")
+                == 1
+        },
+        "the redelivered crew prompt to be acknowledged",
+    );
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let prompts = post_restart_prompts(&crew_lines);
+    assert_eq!(prompts.len(), 1, "redelivered once: {prompts:?}");
+    assert!(
+        prompts[0].starts_with("An earlier attempt to deliver this message did not finish."),
+        "redelivery context: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Check the worktree for work already done before repeating anything."),
+        "worktree check instruction: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("create hello.txt and commit it"),
+        "the original prompt survives the note: {}",
+        prompts[0]
+    );
+    let id = task_id(&fixture.data);
+    let branch_commits = git_output(
+        &fixture.repo,
+        &["log", "--format=%s", &format!("crewdeck/task/{id}")],
+    );
+    assert_eq!(
+        branch_commits
+            .lines()
+            .filter(|line| *line == "Add hello.txt")
+            .count(),
+        1,
+        "the redelivery neither lost nor duplicated the task commit"
+    );
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
+    let attempts: i64 = connection
+        .query_row(
+            "SELECT delivery_attempts FROM inbox_messages WHERE recipient_kind = 'crew_session'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("crew delivery attempts");
+    assert_eq!(
+        attempts, 2,
+        "the original and restarted deliveries are counted"
+    );
+    drop(connection);
+    drop(core);
+}
+
+#[test]
+fn a_crew_prompt_that_never_finishes_stops_the_crewmate_instead_of_looping() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("crew.turn.before-ack", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(&fixture.marker);
+        let mut core = fixture.restart_crashing(
+            "crew.turn.before-ack",
+            &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+            &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+        );
+        fixture.wait_crash_and_kill(&mut core);
+        drop(core);
+    }
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("was stopped"),
+        "the delivery-limited crewmate stopped line",
+    );
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Dead);
+    drop(store_reader);
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let starts = crew_lines
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .count();
+    assert_eq!(
+        starts, 3,
+        "the fourth delivery does not start a replacement agent"
+    );
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
+    let (attempts, acknowledged): (i64, Option<i64>) = connection
+        .query_row(
+            "SELECT delivery_attempts, acknowledged_at_ms FROM inbox_messages
+             WHERE recipient_kind = 'crew_session'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("crew delivery attempts");
+    assert_eq!(attempts, 3);
+    assert_eq!(acknowledged, None);
+    let died: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM inbox_messages
+             WHERE recipient_kind = 'first_mate'
+               AND json_extract(body, '$.type') = 'sessionDied'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count session death messages");
+    assert_eq!(died, 1, "the first mate is told once");
+    drop(connection);
+    drop(core);
+}
+
+#[test]
+fn crash_mid_spawn_after_record_is_reported_stopped_after_restart() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("crew.spawn.after-record", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("was stopped"),
+        "the stopped crewmate line",
+    );
+    assert!(
+        !core.stdout().contains("resumed crewmate"),
+        "a session that never reached the agent must not be reported as resumed"
+    );
+
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "no replacement session: {sessions:?}");
+    assert_eq!(sessions[0].state, SessionState::Dead);
+    let acp_session_id = sessions[0].acp_session_id.clone();
+    drop(store_reader);
+    assert_eq!(acp_session_id, "crew-session");
+    assert!(
+        events_json(&fixture.data, &id)
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "no SessionResumed event for a stopped crewmate"
+    );
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let restart = crew_lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted crew agent");
+    let methods: Vec<_> = crew_lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .filter_map(|line| line["message"]["method"].as_str())
+        .collect();
+    assert!(
+        methods.contains(&"session/load"),
+        "recovery tries to load the recorded session: {methods:?}"
+    );
+    assert!(
+        !methods.contains(&"session/new"),
+        "no fresh crew session: {methods:?}"
+    );
+    assert!(
+        post_restart_prompts(&crew_lines).is_empty(),
+        "the opening prompt is not sent by a replacement session"
+    );
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
+    let died: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM inbox_messages
+             WHERE recipient_kind = 'first_mate'
+               AND json_extract(body, '$.type') = 'sessionDied'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count session death messages");
+    assert_eq!(died, 1, "the first mate is told that the crewmate stopped");
+    drop(connection);
+    drop(core);
+}
+
+fn drive_to_merge_card(fixture: &CrashFixture, crash_point: Option<&str>) -> support::CoreRun {
+    let mate_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let core = match crash_point {
+        Some(point) => fixture.start_crashing(point, &mate_turns, &crew_turns),
+        None => start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns),
+    };
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    core
+}
+
+#[test]
+fn crash_mid_settle_leaves_one_answerable_merge_card() {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some("mate.settle.after-card"));
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            settle_done_turn_for(&id),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["purpose"], "merge", "{card:?}");
+    assert_eq!(card["shape"]["kind"], "decision");
+    let tasks = tasks_json(&fixture.data);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["state"], "waiting", "{tasks:?}");
+
+    let card_id = card["id"].as_str().expect("card id").to_owned();
+    answer(&fixture.data, &card_id, "land");
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to finish",
+    );
+    assert_eq!(local_merged_events(&fixture.data, &id), 1);
+    drop(core);
+}
+
+#[test]
+fn crash_mid_land_finishes_exactly_once_after_restart() {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some("mate.land.after-merge"));
+    let card = wait_for_merge_card(&fixture.data);
+    let card_id = card["id"].as_str().expect("card id").to_owned();
+    answer(&fixture.data, &card_id, "land");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    let id = task_id(&fixture.data);
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to finish after the restart",
+    );
+    assert_eq!(
+        task_commit_count(&fixture.repo),
+        1,
+        "main contains the task commit exactly once"
+    );
+    assert_eq!(
+        local_merged_events(&fixture.data, &id),
+        1,
+        "one LocalMerged event"
+    );
+    let branch = format!("crewdeck/task/{id}");
+    let branch_ref = std::process::Command::new("git")
+        .current_dir(&fixture.repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()
+        .expect("show-ref");
+    assert!(!branch_ref.success(), "the task branch is gone");
+    assert!(
+        !fixture.data.join("worktrees").join(&id).exists()
+            && std::fs::read_dir(fixture.data.join("worktrees"))
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(true),
+        "the worktree is gone"
+    );
+    let kept = git_output(
+        &fixture.repo,
+        &["rev-parse", &format!("refs/crewdeck/kept/{id}")],
+    );
+    assert!(!kept.is_empty(), "the kept ref is present");
+    drop(core);
+}
+
+#[test]
+fn crash_mid_card_answer_acts_on_the_stored_answer_exactly_once() {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some("mate.answer.before-act"));
+    let card = wait_for_merge_card(&fixture.data);
+    let card_id = card["id"].as_str().expect("card id").to_owned();
+    answer(&fixture.data, &card_id, "land");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    let id = task_id(&fixture.data);
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to finish after the restart",
+    );
+    assert_eq!(
+        local_merged_events(&fixture.data, &id),
+        1,
+        "one LocalMerged event"
+    );
+    assert_eq!(task_commit_count(&fixture.repo), 1);
+    drop(core);
+}
+
+#[test]
+fn crash_mid_inbox_delivery_redelivers_once_in_order() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([immediate_turn(), immediate_turn()]);
+    let mut core = fixture.start_crashing("mate.turn.before-ack", &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for_file(&fixture.marker, "the crash point marker");
+    say(&fixture.data, &fixture.repo, "and a second note");
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+            let starts = lines.iter().filter(|line| line["type"] == "start").count();
+            starts >= 2 && received_prompts_after_restart(&lines) >= 2
+        },
+        "both messages to be prompted after the restart",
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            let unacked: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NULL AND json_extract(body, '$.type') = 'userMessage'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count unacked");
+            unacked == 0
+        },
+        "both user messages to be acknowledged",
+    );
+
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let prompts: Vec<String> = post_restart_prompts(&lines)
+        .into_iter()
+        .filter(|prompt| prompt.contains("The user sent this message"))
+        .collect();
+    assert_eq!(
+        prompts.len(),
+        2,
+        "one post-restart prompt per user message: {prompts:?}"
+    );
+    assert!(
+        prompts[0].contains("add hello.txt"),
+        "the first message is handled first: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("An earlier attempt to handle this message did not finish"),
+        "the redelivery wording: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains("and a second note"),
+        "the second message second: {}",
+        prompts[1]
+    );
+    assert!(
+        !prompts[1].contains("An earlier attempt to handle this message did not finish"),
+        "the second message was never attempted before: {}",
+        prompts[1]
+    );
+    let tasks = tasks_json(&fixture.data);
+    assert_eq!(tasks.len(), 1, "no duplicate tasks: {tasks:?}");
+    drop(core);
+}
+
+fn received_prompts_after_restart(lines: &[Value]) -> usize {
+    post_restart_prompts(lines).len()
+}
+
+fn post_restart_mcp_results(lines: &[Value], tool: &str) -> Vec<Value> {
+    let restart = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted agent");
+    lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "mcpResult" && line["tool"] == tool)
+        .cloned()
+        .collect()
+}
+
+fn post_restart_prompts(lines: &[Value]) -> Vec<String> {
+    let restart = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted agent");
+    lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/prompt")
+        .filter_map(|line| {
+            line["message"]["params"]["prompt"]
+                .as_array()
+                .and_then(|prompt| prompt.first())
+                .and_then(|part| part["text"].as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[test]
+fn an_unloadable_crewmate_is_reported_stopped_after_restart() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+            !received_prompts(&lines).is_empty()
+                && tasks_json(&fixture.data)
+                    .first()
+                    .is_some_and(|task| task["state"] == "running")
+        },
+        "the crewmate to finish its first turn",
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            let acked: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'crew_session' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count acknowledged crew messages");
+            acked >= 1
+        },
+        "the crewmate opening prompt to be acknowledged",
+    );
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+
+    let mut crew_script = fixture.crew_script(&json!([immediate_turn(), immediate_turn()]));
+    crew_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &crew_script,
+    );
+    wait_for(
+        || core.stdout().contains("was stopped"),
+        "the crewmate stopped line",
+    );
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Dead);
+    let tasks = tasks_json(&fixture.data);
+    assert_eq!(
+        tasks[0]["state"], "running",
+        "task state unchanged: {tasks:?}"
+    );
+    drop(store_reader);
+    let connection =
+        rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("open db");
+    let mut statement = connection
+        .prepare(
+            "SELECT body FROM inbox_messages WHERE recipient_kind = 'first_mate' AND json_extract(body, '$.type') = 'sessionDied'",
+        )
+        .expect("prepare session died query");
+    let bodies: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("query session died")
+        .collect::<Result<_, _>>()
+        .expect("session died rows");
+    assert_eq!(bodies.len(), 1, "exactly one SessionDied: {bodies:?}");
+    assert!(bodies[0].contains("restarted"), "{}", bodies[0]);
+    drop(statement);
+    drop(connection);
+    drop(core);
+}
+
+#[test]
+fn the_first_mate_resumes_its_session_after_a_crash() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([immediate_turn(), immediate_turn()]);
+    let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+            !received_prompts(&lines).is_empty()
+        },
+        "the first prompt",
+    );
+    wait_for(
+        || !tasks_json(&fixture.data).is_empty(),
+        "the task to be created",
+    );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            let acked: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count acknowledged first mate messages");
+            acked >= 1
+        },
+        "the first mate turn to be acknowledged",
+    );
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("first mate resumed its session"),
+        "the first mate resume line",
+    );
+    say(&fixture.data, &fixture.repo, "one more thing");
+    wait_for(
+        || {
+            !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl")))
+                .is_empty()
+        },
+        "the post-restart prompt",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let post = lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("restart");
+    let methods: Vec<_> = lines[post..]
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .filter_map(|line| line["message"]["method"].as_str())
+        .collect();
+    assert!(
+        methods.contains(&"session/load"),
+        "the new process loads the session: {methods:?}"
+    );
+    assert!(
+        !methods.contains(&"session/new"),
+        "no fresh session: {methods:?}"
+    );
+    let loads: Vec<_> = lines[post..]
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+        .collect();
+    assert_eq!(
+        loads[0]["message"]["params"]["sessionId"],
+        json!("mate-session")
+    );
+    let prompts = post_restart_prompts(&lines);
+    assert!(
+        !prompts[0].starts_with("You are the first mate in crewdeck"),
+        "no first-turn preamble on a resumed session: {}",
+        prompts[0]
+    );
+    drop(core);
+}
+
+#[test]
+fn a_first_mate_that_cannot_load_starts_fresh_with_a_summary() {
+    let fixture = CrashFixture::new();
+    let post_card_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt",
+                "brief":"add hello.txt to the repository"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "taskId":"{{created.task.id}}",
+                "title":"Pick a color",
+                "bodyHtml":"<p>which one</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"red","label":"Red"},
+                    {"id":"blue","label":"Blue"}
+                ]}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mate_turns = json!([post_card_turn, immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([immediate_turn()]);
+    let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for(
+        || !cards_json(&fixture.data).is_empty(),
+        "the decision card",
+    );
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+
+    let mut mate_script = fixture.mate_script(&json!([immediate_turn(), immediate_turn()]));
+    mate_script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
+    let core = fixture.restart(
+        &mate_script,
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("first mate started a fresh session"),
+        "the fresh session line",
+    );
+    say(&fixture.data, &fixture.repo, "where were we");
+    wait_for(
+        || {
+            !post_restart_prompts(&read_log_lines(&fixture.dir.path().join("mate.jsonl")))
+                .is_empty()
+        },
+        "the post-restart prompt",
+    );
+    let lines = read_log_lines(&fixture.dir.path().join("mate.jsonl"));
+    let prompts = post_restart_prompts(&lines);
+    assert!(
+        prompts[0].starts_with("You are the first mate in crewdeck"),
+        "the fresh session gets the preamble: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Add hello.txt"),
+        "open task in summary: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Pick a color"),
+        "open card in summary: {}",
+        prompts[0]
+    );
+    let loads = lines
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+        .count();
+    assert_eq!(loads, 3, "transient load failure retries: {lines:?}");
+    let activity = reader(&fixture.data).snapshot().expect("snapshot").activity;
+    assert!(
+        activity.iter().any(|event| {
+            event.task_id.is_none()
+                && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
+        }),
+        "the fresh first mate session is durable activity"
+    );
+    drop(core);
+}
+
+#[test]
+fn an_open_decision_card_survives_a_crash_and_stays_answerable() {
+    let fixture = CrashFixture::new();
+    let post_card_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt",
+                "brief":"add hello.txt to the repository"
+            },"saveAs":"created"},
+            {"type":"mcpCall","tool":"post_card","arguments":{
+                "taskId":"{{created.task.id}}",
+                "title":"Pick a color",
+                "bodyHtml":"<p>which one</p>",
+                "shape":{"kind":"decision","options":[
+                    {"id":"red","label":"Red"},
+                    {"id":"blue","label":"Blue"}
+                ]}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mate_turns = json!([post_card_turn, immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([immediate_turn()]);
+    let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for(
+        || !cards_json(&fixture.data).is_empty(),
+        "the decision card",
+    );
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("press Ctrl-C to stop"),
+        "the restarted core",
+    );
+    let cards = cards_json(&fixture.data);
+    assert_eq!(cards.len(), 1, "the card is still open: {cards:?}");
+    let card_id = cards[0]["id"].as_str().expect("card id").to_owned();
+    answer(&fixture.data, &card_id, "red");
+    wait_for(
+        || cards_json(&fixture.data).is_empty(),
+        "the answered card to resolve",
+    );
+    drop(core);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_graceful_stop_and_restart_resumes_the_crewmate() {
+    let fixture = CrashFixture::new();
+    let mate_turns = json!([create_spawn_turn(), immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let mut core = start_core(fixture.dir.path(), &fixture.data, &mate_turns, &crew_turns);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    wait_for(
+        || {
+            !tasks_json(&fixture.data).is_empty()
+                && read_log_lines(&fixture.dir.path().join("crew.jsonl"))
+                    .iter()
+                    .any(|line| line["type"] == "start")
+        },
+        "the crewmate to be running",
+    );
+    let status = std::process::Command::new("kill")
+        .arg("-INT")
+        .arg(core.child.id().to_string())
+        .status()
+        .expect("send SIGINT");
+    assert!(status.success());
+    let deadline = std::time::Instant::now() + support::DEADLINE;
+    loop {
+        if core.child.try_wait().expect("poll core").is_some() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "core did not stop");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(core);
+
+    let core = fixture.restart(
+        &fixture.mate_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    wait_for(
+        || core.stdout().contains("resumed crewmate"),
+        "the resumed crewmate line",
+    );
+    let id = task_id(&fixture.data);
+    let store_reader = reader(&fixture.data);
+    let sessions = store_reader
+        .sessions(id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, SessionState::Active);
+    drop(store_reader);
+    let events = events_json(&fixture.data, &id);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "a SessionResumed event exists"
+    );
+    let crew_lines = read_log_lines(&fixture.dir.path().join("crew.jsonl"));
+    let restart = crew_lines
+        .iter()
+        .rposition(|line| line["type"] == "start")
+        .expect("a restarted crew agent");
+    let methods: Vec<_> = crew_lines[restart..]
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .filter_map(|line| line["message"]["method"].as_str())
+        .collect();
+    assert!(
+        methods.contains(&"session/load"),
+        "the restarted crew agent loads its session: {methods:?}"
+    );
+    assert!(
+        !methods.contains(&"session/new"),
+        "no fresh crew session: {methods:?}"
+    );
+    drop(core);
+}

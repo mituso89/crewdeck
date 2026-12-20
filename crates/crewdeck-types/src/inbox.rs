@@ -12,6 +12,7 @@ pub struct InboxMessage {
     pub body: InboxMessageBody,
     pub created_at_ms: i64,
     pub acknowledged_at_ms: Option<i64>,
+    pub delivery_attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

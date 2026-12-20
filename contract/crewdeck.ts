@@ -94,6 +94,7 @@ export interface InboxMessage {
   body: InboxMessageBody;
   createdAtMs: number;
   acknowledgedAtMs?: number | null;
+  deliveryAttempts: number;
 }
 
 export type InboxMessageBody =
@@ -179,7 +180,7 @@ export interface Task {
 
 export interface TaskEvent {
   seq: number;
-  taskId: TaskId;
+  taskId?: TaskId | null;
   atMs: number;
   kind: TaskEventKind;
 }
@@ -202,6 +203,8 @@ export type TaskEventKind =
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
   | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
+  | { type: "sessionResumed"; sessionId: AgentSessionId }
+  | { type: "firstMateSessionStartedFresh" }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }
   | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string };

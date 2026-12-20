@@ -2345,6 +2345,9 @@ async fn a_partially_cleaned_discard_with_a_moved_branch_refuses_accurately() {
             events(fixture, started.task.id)
                 .iter()
                 .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+                && cards(fixture, started.task.id)
+                    .iter()
+                    .any(|card| card.title == format!("Could not discard {}", started.task.title))
         },
         "the moved-branch refusal",
     )

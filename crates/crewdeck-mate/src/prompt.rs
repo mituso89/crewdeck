@@ -17,7 +17,12 @@ pub(crate) struct RenderContext {
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
     pub(crate) prior_tasks: Vec<Task>,
     pub(crate) earlier_actions: Vec<TurnAction>,
+    pub(crate) redelivered: bool,
+    pub(crate) open_tasks: Vec<(Task, Option<crewdeck_types::AgentSession>)>,
+    pub(crate) open_cards: Vec<(Card, String)>,
 }
+
+const MAX_LISTED_OPEN_ITEMS: usize = 20;
 
 pub(crate) fn system_preamble() -> &'static str {
     "You are the first mate in crewdeck, the user's trusted deputy for software work.\n\
@@ -159,6 +164,11 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             text
         }
     };
+    if context.redelivered {
+        text.push_str(
+            "\n\nAn earlier attempt to handle this message did not finish; crewdeck may have stopped in the middle of it. Check what was already done before repeating anything; tasks created from it and actions recorded for it are listed below.",
+        );
+    }
     if !context.prior_tasks.is_empty() {
         text.push_str(
             "\n\nThis message was already being handled when the first mate was interrupted. These tasks were created from it:\n",
@@ -171,14 +181,78 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
         }
         text.push_str("Do not create those tasks again.");
     }
-    if !context.earlier_actions.is_empty() {
+    if context.redelivered {
         text.push_str(
-            "\n\nThe first mate stopped before it finished this message. It had already taken these actions for it:\n",
+            "\n\nThe first mate stopped before it finished this message. Actions already recorded for it:\n",
         );
-        for action in &context.earlier_actions {
-            text.push_str(&format!("- {}\n", describe_action(action)));
+        if context.earlier_actions.is_empty() {
+            text.push_str("- No actions were recorded.\n");
+        } else {
+            for action in &context.earlier_actions {
+                text.push_str(&format!("- {}\n", describe_action(action)));
+            }
+            let uncertain = context.earlier_actions.iter().any(|action| {
+                !action.confirmed
+                    && matches!(
+                        action.kind,
+                        ActionKind::InterruptedCrewmate | ActionKind::RecoveredCrewmate
+                    )
+            });
+            if uncertain {
+                text.push_str(
+                    "Do not repeat the actions recorded as done. For each interrupt or recover request that may have happened, use read_state to check the current crewmate session state on that task and complete the requested interrupt or recovery only if it did not happen.",
+                );
+            } else {
+                text.push_str("Do not repeat these actions.");
+            }
         }
-        text.push_str("Do not repeat these actions.");
+    }
+    text.push_str(&where_things_stand(context));
+    text
+}
+
+fn where_things_stand(context: &RenderContext) -> String {
+    if context.open_tasks.is_empty() && context.open_cards.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("\n\nWhere things stand right now:\n");
+    if !context.open_tasks.is_empty() {
+        text.push_str("Open tasks:\n");
+        for (task, session) in context.open_tasks.iter().take(MAX_LISTED_OPEN_ITEMS) {
+            let session_text = session
+                .as_ref()
+                .map(|session| format!(", crewmate session {}", session.state))
+                .unwrap_or_default();
+            text.push_str(&format!(
+                "- #{} \"{}\" ({}), {}{}\n",
+                task.number, task.title, task.id, task.state, session_text
+            ));
+        }
+        if context.open_tasks.len() > MAX_LISTED_OPEN_ITEMS {
+            text.push_str(&format!(
+                "- and {} more\n",
+                context.open_tasks.len() - MAX_LISTED_OPEN_ITEMS
+            ));
+        }
+    }
+    if !context.open_cards.is_empty() {
+        text.push_str("Open cards:\n");
+        for (card, task_title) in context.open_cards.iter().take(MAX_LISTED_OPEN_ITEMS) {
+            let kind = match &card.shape {
+                CardShape::Note => "note",
+                CardShape::Decision { .. } => "decision",
+            };
+            text.push_str(&format!(
+                "- \"{}\" ({}) on task \"{}\", {}\n",
+                card.title, card.id, task_title, kind
+            ));
+        }
+        if context.open_cards.len() > MAX_LISTED_OPEN_ITEMS {
+            text.push_str(&format!(
+                "- and {} more\n",
+                context.open_cards.len() - MAX_LISTED_OPEN_ITEMS
+            ));
+        }
     }
     text
 }
@@ -191,7 +265,13 @@ fn describe_action(action: &TurnAction) -> String {
         ActionKind::SteeredCrewmate { text } => {
             format!("steered the crewmate on task {task} with: {text}")
         }
+        ActionKind::InterruptedCrewmate if !action.confirmed => {
+            format!("interrupt requested on task {task}; the interrupt may have happened")
+        }
         ActionKind::InterruptedCrewmate => format!("interrupted the crewmate on task {task}"),
+        ActionKind::RecoveredCrewmate if !action.confirmed => {
+            format!("recover requested on task {task}; the recover may have happened")
+        }
         ActionKind::RecoveredCrewmate => format!("recovered the crewmate on task {task}"),
         ActionKind::PostedCard { title } => format!("posted the card \"{title}\" on task {task}"),
         ActionKind::SettledTask { state } => format!("settled task {task} as {state}"),
@@ -272,6 +352,7 @@ mod tests {
             body,
             created_at_ms: 1,
             acknowledged_at_ms: None,
+            delivery_attempts: 0,
         }
     }
 
@@ -286,6 +367,9 @@ mod tests {
             local_merge_outcome: None,
             prior_tasks: Vec::new(),
             earlier_actions: Vec::new(),
+            redelivered: false,
+            open_tasks: Vec::new(),
+            open_cards: Vec::new(),
         }
     }
 
@@ -406,6 +490,88 @@ mod tests {
         assert!(rendered.contains("#7 \"Fix the build\""));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("Do not create those tasks again"));
+    }
+
+    #[test]
+    fn redelivery_with_only_confirmed_actions_forbids_repeating_them() {
+        let project = project();
+        let task = task(project.id);
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        context.earlier_actions = vec![TurnAction {
+            task_id: task.id,
+            kind: ActionKind::InterruptedCrewmate,
+            confirmed: true,
+        }];
+        let rendered = render_message(&context);
+        assert!(
+            rendered.contains("Do not repeat these actions."),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("only if it did not happen"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("interrupted the crewmate on task"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn redelivery_with_an_unconfirmed_interrupt_asks_to_complete_it_when_missing() {
+        let project = project();
+        let task = task(project.id);
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        context.earlier_actions = vec![
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::CreatedTask {
+                    title: "Fix the build".to_owned(),
+                },
+                confirmed: true,
+            },
+            TurnAction {
+                task_id: task.id,
+                kind: ActionKind::InterruptedCrewmate,
+                confirmed: false,
+            },
+        ];
+        let rendered = render_message(&context);
+        assert!(
+            rendered
+                .contains("complete the requested interrupt or recovery only if it did not happen"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("Do not repeat these actions."),
+            "{rendered}"
+        );
+        assert!(rendered.contains("interrupt requested"), "{rendered}");
+        assert!(rendered.contains("may have happened"), "{rendered}");
+    }
+
+    #[test]
+    fn redelivery_without_recorded_actions_says_none_were_recorded() {
+        let project = project();
+        let mut context = context(message(InboxMessageBody::UserMessage {
+            project_id: project.id,
+            text: "work".to_owned(),
+        }));
+        context.redelivered = true;
+        let rendered = render_message(&context);
+        assert!(rendered.contains("No actions were recorded."), "{rendered}");
+        assert!(
+            !rendered.contains("completed actions are listed below"),
+            "{rendered}"
+        );
     }
 
     #[test]

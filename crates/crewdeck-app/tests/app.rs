@@ -297,15 +297,23 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
         .unwrap();
     assert_eq!(task.title, "fix the login page");
     assert_eq!(task.state, TaskState::Cancelled);
-    assert!(
-        state
-            .store
-            .reader()
-            .unwrap()
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .unwrap()
-            .is_empty()
-    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if state
+                .store
+                .reader()
+                .unwrap()
+                .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+                .unwrap()
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     seat.shutdown().await;
     state.store.close().await;
 }
@@ -588,15 +596,18 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
         .await
         .unwrap();
     let permission_session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "permission-session".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "permission-session".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let (permission, _) = writer
@@ -1020,14 +1031,16 @@ async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
     assert!(
         snap.activity
             .iter()
-            .any(|event| event.task_id == task.id
+            .any(|event| event.task_id == Some(task.id)
                 && matches!(event.kind, TaskEventKind::Created { .. })),
         "{:?}",
         snap.activity
     );
     assert!(
-        snap.activity.iter().any(|event| event.task_id == task.id
-            && matches!(event.kind, TaskEventKind::CardEmitted { .. })),
+        snap.activity
+            .iter()
+            .any(|event| event.task_id == Some(task.id)
+                && matches!(event.kind, TaskEventKind::CardEmitted { .. })),
         "{:?}",
         snap.activity
     );

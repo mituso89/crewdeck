@@ -4,7 +4,7 @@ use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::MateToolError;
-use crewdeck_store::{LocalMergeCardDetails, LocalMergeDetails, Store};
+use crewdeck_store::{FirstMateAction, LocalMergeCardDetails, LocalMergeDetails, Store};
 use crewdeck_types::{
     AgentSession, Card, CardId, CardShape, DecisionOption, LocalMergeAction, Project, Task,
     TaskEvent, TaskEventKind, TaskId, TaskState,
@@ -130,6 +130,7 @@ where
     pub(crate) async fn prepare_done(
         &self,
         task_id: TaskId,
+        mate_action: Option<FirstMateAction>,
     ) -> Result<PrepareLocalMerge, MateToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
@@ -236,7 +237,7 @@ where
         let card = self
             .store
             .writer()
-            .emit_local_merge_card(
+            .emit_local_merge_card_with_action(
                 task_id,
                 format!("Merge \"{}\"?", state.task.title),
                 merge_card_body(
@@ -253,9 +254,11 @@ where
                     base_head: inspection.base_head.clone(),
                     head: inspection.head.clone(),
                 },
+                mate_action,
             )
             .await
             .map_err(map_store_error)?;
+        crewdeck_types::crash_point("mate.settle.after-card");
         let task = self.ensure_waiting(state.task.id).await?;
         Ok(PrepareLocalMerge::Waiting {
             task,
@@ -457,6 +460,7 @@ where
                         .await;
                 }
             }
+            crewdeck_types::crash_point("mate.land.after-merge");
             git.keep(state.task.id, &record.head)
                 .await
                 .map_err(|error| {

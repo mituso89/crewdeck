@@ -7,7 +7,9 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::{Error, Result, SCHEMA_VERSION, StoredSettings, queries};
+use crate::{
+    Error, FirstMateAction, Result, SCHEMA_VERSION, StoredFirstMateSession, StoredSettings, queries,
+};
 
 #[derive(Debug)]
 pub struct Reader {
@@ -59,6 +61,10 @@ impl Reader {
         queries::tasks_from_message(&self.conn, origin)
     }
 
+    pub fn first_mate_actions(&self, message_id: InboxMessageId) -> Result<Vec<FirstMateAction>> {
+        queries::first_mate_actions(&self.conn, message_id)
+    }
+
     pub fn events(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
         queries::events(&self.conn, task_id)
     }
@@ -75,6 +81,10 @@ impl Reader {
         queries::open_decisions(&self.conn, task_id)
     }
 
+    pub fn open_cards(&self) -> Result<Vec<Card>> {
+        queries::open_cards(&self.conn)
+    }
+
     pub fn session(&self, id: AgentSessionId) -> Result<Option<AgentSession>> {
         queries::session(&self.conn, id)
     }
@@ -85,6 +95,10 @@ impl Reader {
 
     pub fn open_sessions(&self) -> Result<Vec<AgentSession>> {
         queries::open_sessions(&self.conn)
+    }
+
+    pub fn first_mate_session(&self) -> Result<Option<StoredFirstMateSession>> {
+        queries::first_mate_session(&self.conn)
     }
 
     pub fn oldest_unacknowledged_inbox_message(
@@ -99,10 +113,6 @@ impl Reader {
         recipient: &InboxRecipient,
     ) -> Result<Vec<InboxMessage>> {
         queries::unacknowledged_inbox_messages(&self.conn, recipient)
-    }
-
-    pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
-        queries::has_acknowledged_inbox_message(&self.conn, recipient)
     }
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {

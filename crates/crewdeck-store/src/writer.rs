@@ -12,9 +12,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::queries::CardOrigin;
-use crate::{Error, Result, queries};
+use crate::{Error, FirstMateAction, Result, queries};
 
 const QUEUE_DEPTH: usize = 256;
+const SESSION_PERMISSION_ENDED: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -332,6 +333,7 @@ impl Writer {
             CardOrigin::App,
             None,
             true,
+            None,
         )
         .await
     }
@@ -353,6 +355,7 @@ impl Writer {
             CardOrigin::App,
             None,
             false,
+            None,
         )
         .await
     }
@@ -364,6 +367,18 @@ impl Writer {
         body_html: impl Into<String>,
         shape: CardShape,
     ) -> Result<Card> {
+        self.post_first_mate_card_with_action(task_id, title, body_html, shape, None)
+            .await
+    }
+
+    pub async fn post_first_mate_card_with_action(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<Card> {
         self.insert_task_card(
             task_id,
             CardContent {
@@ -374,6 +389,7 @@ impl Writer {
             CardOrigin::FirstMate,
             None,
             true,
+            mate_action,
         )
         .await
     }
@@ -399,6 +415,7 @@ impl Writer {
             CardOrigin::App,
             Some(MergeCardRecord::PullRequest { url, head }),
             true,
+            None,
         )
         .await
     }
@@ -410,6 +427,19 @@ impl Writer {
         body_html: impl Into<String>,
         shape: CardShape,
         merge: LocalMergeCardDetails,
+    ) -> Result<Card> {
+        self.emit_local_merge_card_with_action(task_id, title, body_html, shape, merge, None)
+            .await
+    }
+
+    pub async fn emit_local_merge_card_with_action(
+        &self,
+        task_id: TaskId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        merge: LocalMergeCardDetails,
+        mate_action: Option<FirstMateAction>,
     ) -> Result<Card> {
         let branch = required("local merge branch", merge.branch)?;
         let base = required("local merge base", merge.base)?;
@@ -430,6 +460,7 @@ impl Writer {
                 head,
             }),
             false,
+            mate_action,
         )
         .await
     }
@@ -441,6 +472,7 @@ impl Writer {
         posted_by: CardOrigin,
         merge_record: Option<MergeCardRecord>,
         resume_on_resolve: bool,
+        mate_action: Option<FirstMateAction>,
     ) -> Result<Card> {
         let CardContent {
             title,
@@ -494,6 +526,7 @@ impl Writer {
                     };
                     queries::append_event(tx, task_id, now, kind)?;
                 }
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task_id, now)?;
                 Ok(card)
             },
             move |_| {
@@ -984,41 +1017,7 @@ impl Writer {
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
-            move |tx, now| {
-                queries::require_agent_session(tx, session_id)?;
-                let card_ids = {
-                    let mut statement = tx.prepare(
-                        "SELECT DISTINCT cards.id FROM cards
-                         JOIN inbox_messages
-                           ON json_extract(inbox_messages.body, '$.cardId') = cards.id
-                         WHERE inbox_messages.recipient_kind = 'first_mate'
-                           AND json_extract(inbox_messages.body, '$.type') = 'permissionRequested'
-                           AND json_extract(inbox_messages.body, '$.sessionId') = ?1
-                           AND cards.kind = 'decision'
-                           AND cards.answer IS NULL
-                           AND cards.expired_at_ms IS NULL
-                         ORDER BY cards.created_at_ms, cards.id",
-                    )?;
-                    let rows = statement
-                        .query_map([session_id.to_string()], |row| row.get::<_, String>(0))?;
-                    let mut ids = Vec::new();
-                    for row in rows {
-                        let id = row?;
-                        ids.push(id.parse::<CardId>().map_err(|error| {
-                            Error::Corrupt(format!("permission card id {id}: {error}"))
-                        })?);
-                    }
-                    ids
-                };
-                let mut expired = Vec::with_capacity(card_ids.len());
-                for card_id in card_ids {
-                    let (card, changed) = expire_decision_in_tx(tx, card_id, &reason, now)?;
-                    if changed {
-                        expired.push(card);
-                    }
-                }
-                Ok(expired)
-            },
+            move |tx, now| expire_session_permission_cards_in_tx(tx, session_id, &reason, now),
             move |expired| {
                 if !expired.is_empty() {
                     cards_version.send_modify(|version| *version += 1);
@@ -1029,11 +1028,27 @@ impl Writer {
         .await
     }
 
-    pub async fn record_session(&self, new: NewAgentSession) -> Result<AgentSession> {
+    pub async fn record_session(
+        &self,
+        new: NewAgentSession,
+        opening_prompt: String,
+    ) -> Result<AgentSession> {
+        self.record_session_with_action(new, opening_prompt, None)
+            .await
+    }
+
+    pub async fn record_session_with_action(
+        &self,
+        new: NewAgentSession,
+        opening_prompt: String,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<AgentSession> {
+        let opening_prompt = required("opening prompt", opening_prompt)?;
         let model = required("model", new.model)?;
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
-        self.write(move |tx, now| {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(move |tx, now| {
             let task = queries::require_task(tx, new.task_id)?;
             if matches!(
                 task.state,
@@ -1099,7 +1114,156 @@ impl Writer {
                     now,
                 )?;
             }
+            queries::insert_inbox_message(
+                tx,
+                &InboxRecipient::CrewSession {
+                    session_id: session.id,
+                },
+                InboxMessageBody::UserText {
+                    text: opening_prompt,
+                },
+                now,
+            )?;
+            insert_mate_action_in_tx(tx, mate_action.as_ref(), session.task_id, now)?;
             Ok(session)
+        },
+        move |_| {
+            inbox_version.send_modify(|version| *version += 1);
+        },
+        )
+        .await
+    }
+
+    pub async fn record_session_resumed(&self, session_id: AgentSessionId) -> Result<AgentSession> {
+        self.write(move |tx, now| {
+            let session = queries::require_agent_session(tx, session_id)?;
+            if session.state != SessionState::Active {
+                return Err(Error::Invalid(format!(
+                    "session {session_id} is {}; only an active session can be recorded as resumed",
+                    session.state
+                )));
+            }
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::SessionResumed { session_id },
+            )?;
+            Ok(session)
+        })
+        .await
+    }
+
+    pub async fn start_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
+        self.write(move |tx, _now| {
+            let mut message = queries::require_inbox_message(tx, message_id)?;
+            if message.acknowledged_at_ms.is_some() {
+                return Ok(message);
+            }
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1 WHERE id = ?1",
+                [message_id.to_string()],
+            )?;
+            message.delivery_attempts = message.delivery_attempts.saturating_add(1);
+            Ok(message)
+        })
+        .await
+    }
+
+    pub async fn report_unhandled_first_mate_message(
+        &self,
+        message_id: InboxMessageId,
+        card_title: impl Into<String>,
+        card_body_html: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Result<Vec<Card>> {
+        let card_title = required("card title", card_title.into())?;
+        let card_body_html = card_body_html.into();
+        let reason = required("failure reason", reason.into())?;
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let message = queries::require_inbox_message(tx, message_id)?;
+                if message.acknowledged_at_ms.is_some() {
+                    return Ok(Vec::new());
+                }
+                let tasks = unhandled_failure_tasks_in_tx(tx, &message, &reason, now)?;
+                let cards =
+                    insert_failure_notes_in_tx(tx, &tasks, &card_title, &card_body_html, now)?;
+                acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                Ok(cards)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn report_interrupted_first_mate_message(
+        &self,
+        message_id: InboxMessageId,
+        tasks: Vec<TaskId>,
+        card_title: impl Into<String>,
+        card_body_html: impl Into<String>,
+    ) -> Result<Vec<Card>> {
+        let card_title = required("card title", card_title.into())?;
+        let card_body_html = card_body_html.into();
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let message = queries::require_inbox_message(tx, message_id)?;
+                if message.acknowledged_at_ms.is_some() {
+                    return Ok(Vec::new());
+                }
+                let tasks = with_mate_action_tasks_in_tx(tx, &message, tasks)?;
+                let cards =
+                    insert_failure_notes_in_tx(tx, &tasks, &card_title, &card_body_html, now)?;
+                acknowledge_inbox_message_in_tx(tx, message_id, now)?;
+                Ok(cards)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn record_first_mate_action(&self, action: FirstMateAction) -> Result<()> {
+        self.write(move |tx, now| insert_mate_action_in_tx(tx, Some(&action), action.task_id, now))
+            .await
+    }
+
+    pub async fn record_first_mate_session(
+        &self,
+        agent: AgentKind,
+        acp_session_id: String,
+    ) -> Result<()> {
+        let acp_session_id = required("ACP session id", acp_session_id)?;
+        self.write(move |tx, now| {
+            tx.execute(
+                "INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms, first_prompt_done)
+                 VALUES (1, ?1, ?2, ?3, 0)
+                 ON CONFLICT (id) DO UPDATE SET agent = ?1, acp_session_id = ?2, updated_at_ms = ?3, first_prompt_done = 0",
+                params![agent.as_str(), acp_session_id, now],
+            )?;
+            queries::append_global_event(tx, now, TaskEventKind::FirstMateSessionStartedFresh)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn record_first_mate_prompt_done(&self) -> Result<()> {
+        self.write(|tx, now| {
+            tx.execute(
+                "UPDATE first_mate_session SET first_prompt_done = 1, updated_at_ms = ?1 WHERE id = 1",
+                params![now],
+            )?;
+            Ok(())
         })
         .await
     }
@@ -1141,83 +1305,81 @@ impl Writer {
         .await
     }
 
-    pub async fn replace_acp_session(
-        &self,
-        session_id: AgentSessionId,
-        acp_session_id: impl Into<String>,
-    ) -> Result<AgentSession> {
-        let acp_session_id = required("ACP session id", acp_session_id.into())?;
-        self.write(move |tx, now| {
-            let mut session = queries::require_agent_session(tx, session_id)?;
-            if session.state == SessionState::Closed {
-                return Err(Error::Invalid(format!("session {session_id} is closed")));
-            }
-            tx.execute(
-                "UPDATE agent_sessions SET acp_session_id = ?1 WHERE id = ?2",
-                params![acp_session_id, session_id.to_string()],
-            )?;
-            session.acp_session_id = acp_session_id;
-            queries::append_event(
-                tx,
-                session.task_id,
-                now,
-                TaskEventKind::SessionRecorded { session_id },
-            )?;
-            Ok(session)
-        })
-        .await
-    }
-
     pub async fn set_session_state(
         &self,
         session_id: AgentSessionId,
         to: SessionState,
         reason: Option<String>,
     ) -> Result<AgentSession> {
+        self.set_session_state_with_permission_expiry(session_id, to, reason, None)
+            .await
+    }
+
+    pub async fn set_session_state_with_permission_expiry(
+        &self,
+        session_id: AgentSessionId,
+        to: SessionState,
+        reason: Option<String>,
+        permission_reason: Option<String>,
+    ) -> Result<AgentSession> {
+        let stopping = matches!(to, SessionState::Closed | SessionState::Dead);
+        let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
                 let mut session = queries::require_agent_session(tx, session_id)?;
                 let from = session.state;
-                if from == to {
-                    return Ok(session);
-                }
-                if !from.can_transition_to(to) {
-                    return Err(Error::Invalid(format!(
-                        "session {session_id}: transition {from} -> {to} is not allowed"
-                    )));
-                }
-                tx.execute(
-                    "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
-                    params![to.as_str(), session_id.to_string()],
-                )?;
-                queries::append_event(
-                    tx,
-                    session.task_id,
-                    now,
-                    TaskEventKind::SessionStateChanged {
-                        session_id,
-                        from,
-                        to,
-                        reason: reason.clone(),
-                    },
-                )?;
-                session.state = to;
-                if to == SessionState::Dead {
-                    queries::insert_inbox_message(
+                if from != to {
+                    if !from.can_transition_to(to) {
+                        return Err(Error::Invalid(format!(
+                            "session {session_id}: transition {from} -> {to} is not allowed"
+                        )));
+                    }
+                    tx.execute(
+                        "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
+                        params![to.as_str(), session_id.to_string()],
+                    )?;
+                    queries::append_event(
                         tx,
-                        &InboxRecipient::FirstMate,
-                        InboxMessageBody::SessionDied {
+                        session.task_id,
+                        now,
+                        TaskEventKind::SessionStateChanged {
                             session_id,
-                            reason: reason.unwrap_or_else(|| "the agent stopped".to_owned()),
+                            from,
+                            to,
+                            reason: reason.clone(),
                         },
+                    )?;
+                    session.state = to;
+                    if to == SessionState::Dead {
+                        queries::insert_inbox_message(
+                            tx,
+                            &InboxRecipient::FirstMate,
+                            InboxMessageBody::SessionDied {
+                                session_id,
+                                reason: reason
+                                    .clone()
+                                    .unwrap_or_else(|| "the agent stopped".to_owned()),
+                            },
+                            now,
+                        )?;
+                    }
+                }
+                if stopping {
+                    expire_session_permission_cards_in_tx(
+                        tx,
+                        session_id,
+                        permission_reason
+                            .as_deref()
+                            .unwrap_or(SESSION_PERMISSION_ENDED),
                         now,
                     )?;
                 }
                 Ok(session)
             },
-            move |session| {
-                if session.state == SessionState::Dead {
+            move |_| {
+                if stopping {
+                    cards_version.send_modify(|version| *version += 1);
                     inbox_version.send_modify(|version| *version += 1);
                 }
             },
@@ -1269,6 +1431,15 @@ impl Writer {
         session_id: AgentSessionId,
         text: impl Into<String>,
     ) -> Result<InboxMessage> {
+        self.steer_session_with_action(session_id, text, None).await
+    }
+
+    pub async fn steer_session_with_action(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<InboxMessage> {
         let text = required("steer text", text.into())?;
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
@@ -1292,6 +1463,7 @@ impl Writer {
                         now,
                     )?;
                 }
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task.id, now)?;
                 Ok(message)
             },
             move |_| {
@@ -1347,6 +1519,19 @@ impl Writer {
         receipt_title: String,
         receipt_body_html: String,
     ) -> Result<(Task, Card)> {
+        self.settle_task_with_action(task_id, to, reason, receipt_title, receipt_body_html, None)
+            .await
+    }
+
+    pub async fn settle_task_with_action(
+        &self,
+        task_id: TaskId,
+        to: TaskState,
+        reason: String,
+        receipt_title: String,
+        receipt_body_html: String,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<(Task, Card)> {
         if !matches!(
             to,
             TaskState::Done | TaskState::Failed | TaskState::Cancelled
@@ -1393,6 +1578,7 @@ impl Writer {
                     },
                     now,
                 )?;
+                insert_mate_action_in_tx(tx, mate_action.as_ref(), task_id, now)?;
                 Ok((task, receipt))
             },
             move |_| {
@@ -1643,6 +1829,55 @@ fn transition_task_in_tx(
     Ok(task)
 }
 
+fn escape_html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn expire_session_permission_cards_in_tx(
+    tx: &Transaction<'_>,
+    session_id: AgentSessionId,
+    reason: &str,
+    now: i64,
+) -> Result<Vec<Card>> {
+    queries::require_agent_session(tx, session_id)?;
+    let card_ids = {
+        let mut statement = tx.prepare(
+            "SELECT DISTINCT cards.id FROM cards
+             JOIN inbox_messages
+               ON json_extract(inbox_messages.body, '$.cardId') = cards.id
+             WHERE inbox_messages.recipient_kind = 'first_mate'
+               AND json_extract(inbox_messages.body, '$.type') = 'permissionRequested'
+               AND json_extract(inbox_messages.body, '$.sessionId') = ?1
+               AND cards.kind = 'decision'
+               AND cards.answer IS NULL
+               AND cards.expired_at_ms IS NULL
+             ORDER BY cards.created_at_ms, cards.id",
+        )?;
+        let rows = statement.query_map([session_id.to_string()], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let id = row?;
+            ids.push(
+                id.parse::<CardId>()
+                    .map_err(|error| Error::Corrupt(format!("permission card id {id}: {error}")))?,
+            );
+        }
+        ids
+    };
+    let mut expired = Vec::with_capacity(card_ids.len());
+    for card_id in card_ids {
+        let (card, changed) = expire_decision_in_tx(tx, card_id, reason, now)?;
+        if changed {
+            expired.push(card);
+        }
+    }
+    Ok(expired)
+}
+
 fn expire_decision_in_tx(
     tx: &Transaction<'_>,
     card_id: CardId,
@@ -1666,9 +1901,12 @@ fn expire_decision_in_tx(
     if answer.is_some() || expired_at_ms.is_some() {
         return Ok((card, false));
     }
+    card.body_html.push_str("<p>");
+    card.body_html.push_str(&escape_html_text(reason));
+    card.body_html.push_str("</p>");
     tx.execute(
-        "UPDATE cards SET expired_at_ms = ?1, resolved_at_ms = ?1 WHERE id = ?2",
-        params![now, card_id.to_string()],
+        "UPDATE cards SET expired_at_ms = ?1, resolved_at_ms = ?1, body_html = ?3 WHERE id = ?2",
+        params![now, card_id.to_string(), card.body_html],
     )?;
     *expired_at_ms = Some(now);
     card.resolved_at_ms = Some(now);
@@ -1714,6 +1952,12 @@ fn insert_session_card_in_tx(
     message_body: impl FnOnce(CardId) -> InboxMessageBody,
 ) -> Result<(Card, InboxMessage)> {
     let session = require_live_session(tx, session_id)?;
+    if draft.posted_by == CardOrigin::Permission && session.state != SessionState::Active {
+        return Err(Error::Invalid(format!(
+            "session {session_id} is {}; it cannot wait on a permission answer",
+            session.state
+        )));
+    }
     let card = insert_card(
         tx,
         CardDraft {
@@ -1852,6 +2096,134 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         }
     }
     Ok(card)
+}
+
+fn with_mate_action_tasks_in_tx(
+    tx: &Transaction<'_>,
+    message: &InboxMessage,
+    mut tasks: Vec<TaskId>,
+) -> Result<Vec<TaskId>> {
+    for action in queries::first_mate_actions(tx, message.id)? {
+        if !tasks.contains(&action.task_id) {
+            tasks.push(action.task_id);
+        }
+    }
+    Ok(tasks)
+}
+
+fn unhandled_failure_tasks_in_tx(
+    tx: &Transaction<'_>,
+    message: &InboxMessage,
+    reason: &str,
+    now: i64,
+) -> Result<Vec<TaskId>> {
+    match &message.body {
+        InboxMessageBody::UserMessage { project_id, text } => {
+            let existing = queries::tasks_from_message(tx, message.id)?
+                .into_iter()
+                .map(|task| task.id)
+                .collect();
+            let existing = with_mate_action_tasks_in_tx(tx, message, existing)?;
+            if !existing.is_empty() {
+                return Ok(existing);
+            }
+            let task = insert_task_in_tx(
+                tx,
+                *project_id,
+                failure_task_title(text),
+                text.clone(),
+                Some(message.id),
+                now,
+            )?;
+            if task.state == TaskState::Queued {
+                transition_task_in_tx(
+                    tx,
+                    task.id,
+                    TaskState::Cancelled,
+                    Some(reason.to_owned()),
+                    now,
+                )?;
+            }
+            Ok(vec![task.id])
+        }
+        InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            with_mate_action_tasks_in_tx(tx, message, vec![*task_id])
+        }
+        InboxMessageBody::CrewReport { session_id, .. }
+        | InboxMessageBody::CardPosted { session_id, .. }
+        | InboxMessageBody::StatusReported { session_id, .. }
+        | InboxMessageBody::PermissionRequested { session_id, .. }
+        | InboxMessageBody::SessionDied { session_id, .. } => {
+            let tasks = queries::session(tx, *session_id)?
+                .map(|session| session.task_id)
+                .into_iter()
+                .collect();
+            with_mate_action_tasks_in_tx(tx, message, tasks)
+        }
+        InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {
+            with_mate_action_tasks_in_tx(tx, message, Vec::new())
+        }
+    }
+}
+
+fn insert_failure_notes_in_tx(
+    tx: &Transaction<'_>,
+    tasks: &[TaskId],
+    title: &str,
+    body_html: &str,
+    now: i64,
+) -> Result<Vec<Card>> {
+    let mut cards = Vec::with_capacity(tasks.len());
+    for task_id in tasks {
+        cards.push(insert_card(
+            tx,
+            CardDraft {
+                id: CardId::new(),
+                task_id: *task_id,
+                title: title.to_owned(),
+                body_html: body_html.to_owned(),
+                shape: CardShape::Note,
+                kind: "note",
+                options: None,
+                posted_by: CardOrigin::App,
+                purpose: CardPurpose::Note,
+                resume_on_resolve: true,
+            },
+            now,
+        )?);
+    }
+    Ok(cards)
+}
+
+fn failure_task_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("A request");
+    let mut title: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        title.push_str("...");
+    }
+    title
+}
+
+fn insert_mate_action_in_tx(
+    tx: &Transaction<'_>,
+    action: Option<&FirstMateAction>,
+    task_id: TaskId,
+    now: i64,
+) -> Result<()> {
+    let Some(action) = action else {
+        return Ok(());
+    };
+    if action.task_id != task_id {
+        return Err(Error::Invalid(format!(
+            "first mate action task {} does not match write task {task_id}",
+            action.task_id
+        )));
+    }
+    queries::insert_first_mate_action(tx, action, now)
 }
 
 fn require_live_session(tx: &Transaction<'_>, session_id: AgentSessionId) -> Result<AgentSession> {

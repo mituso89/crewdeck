@@ -41,6 +41,8 @@ pub enum Error {
     ShuttingDown,
     #[error("session {0} is closed")]
     SessionClosed(AgentSessionId),
+    #[error("{0}")]
+    DeliveryExhausted(String),
     #[error("session {session_id} belongs to agent {agent}, not this runtime")]
     WrongAgent {
         session_id: AgentSessionId,

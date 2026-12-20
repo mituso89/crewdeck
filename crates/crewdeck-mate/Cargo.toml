@@ -13,6 +13,7 @@ crewdeck-inbox.workspace = true
 crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

@@ -29,15 +29,18 @@ async fn crew_recipient(store: &Store) -> InboxRecipient {
         .await
         .unwrap();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "swe".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "swe".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     InboxRecipient::CrewSession {
@@ -139,6 +142,9 @@ async fn messages_are_delivered_per_recipient_in_fifo_order_with_explicit_ack() 
     assert_eq!(user_text(&second), "two");
     assert!(second.seq > first.seq);
 
+    let opening = inbox.oldest_unacknowledged(&crew).await.unwrap().unwrap();
+    assert_eq!(user_text(&opening), "opening prompt");
+    inbox.acknowledge(opening.id).await.unwrap();
     let crew_message = inbox.oldest_unacknowledged(&crew).await.unwrap().unwrap();
     assert_eq!(user_text(&crew_message), "crew");
 }

@@ -38,7 +38,9 @@ It prints one ready line after the first mate seat has started or reported why i
 crewdeck core running with data folder ./data; press Ctrl-C to stop
 ```
 
-It then prints one line for each first mate turn start, turn end, turn failure, restart, or stop.
+Before the ready line it prints one line for each crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when a session that was live at the last stop is running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be resumed.
+It also prints `first mate resumed its session` or `first mate started a fresh session` for the first mate itself.
+It then prints one line for each first mate session open, turn start, turn end, turn failure, restart, or stop.
 On Ctrl-C it removes the control file, stops the control server, shuts down the first mate and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
@@ -174,10 +176,28 @@ CREWDECK_FIRST_MATE_COMMAND='["/path/to/crewdeck-fake-acp-agent","--script","/tm
 These hooks exist for tests and development.
 Invalid JSON is a one-line startup error.
 
-## Known limits
+`CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
+They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
+The named points are `git.worktree.before-marker`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `mate.interrupt.before-confirm`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
+Release builds do not contain the hook.
 
-Crewmate sessions are not automatically resumed after a core restart.
-A restart can finish a first mate turn that was in progress, but crew work that was already running needs the follow-up resume path.
+## Restart recovery
+
+A core that is restarted on the same data folder picks up where it stopped.
+Crewmates that were live are resumed through ACP session loading when the agent supports it.
+Session loading is retried a few times for transient failures; a crewmate that still cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
+It is never silently restarted as a fresh session.
+The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
+Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
+If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the first mate.
+A first mate interrupt or recovery request is recorded before it runs.
+When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the first mate to inspect the current session state and complete the request if it did not happen.
+For the first mate, a message that never finishes after several attempts is reported as unhandled instead of looping.
+For a crewmate, the session is marked stopped and the first mate is told instead of looping.
+Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
+Stored merge answers are carried out once even when the stop came in the middle of the merge.
+Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
+A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
 
 ## Live Devin smoke run
 

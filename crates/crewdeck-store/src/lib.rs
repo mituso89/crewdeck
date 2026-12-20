@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{AgentModel, ClaudeSignIn, Clock, SystemClock};
+use crewdeck_types::{
+    AgentKind, AgentModel, ClaudeSignIn, Clock, InboxMessageId, SystemClock, TaskId,
+};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -26,6 +28,21 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct StoredSettings {
     pub claude_sign_in: ClaudeSignIn,
     pub agent_models: Vec<AgentModel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FirstMateAction {
+    pub message_id: InboxMessageId,
+    pub task_id: TaskId,
+    pub action: serde_json::Value,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFirstMateSession {
+    pub agent: AgentKind,
+    pub acp_session_id: String,
+    pub first_prompt_done: bool,
 }
 
 #[derive(Debug)]
@@ -47,11 +64,13 @@ impl Store {
 
     pub fn open_with_clock(path: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let mut conn = Connection::open(&path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        enable_wal(&conn)?;
-        conn.pragma_update(None, "synchronous", "normal")?;
+        let mut conn = open_connection(&path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|error| corrupt_or(&path, error.into()))?;
+        enable_wal(&conn).map_err(|error| corrupt_or(&path, error))?;
+        conn.pragma_update(None, "synchronous", "full")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        quick_check(&conn, &path)?;
         migrations::apply(&mut conn)?;
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
@@ -126,6 +145,44 @@ fn open_read_only(path: &Path) -> Result<Connection> {
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     Ok(conn)
+}
+
+fn open_connection(path: &Path) -> Result<Connection> {
+    Connection::open(path).map_err(|error| corrupt_or(path, error.into()))
+}
+
+fn corrupt_or(path: &Path, error: Error) -> Error {
+    if let Error::Sqlite(source) = &error
+        && is_corruption(source)
+    {
+        return corrupt_error(path, &source.to_string());
+    }
+    error
+}
+
+fn is_corruption(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt) | Some(ErrorCode::NotADatabase)
+    )
+}
+
+fn corrupt_error(path: &Path, detail: &str) -> Error {
+    Error::Corrupt(format!(
+        "the crewdeck database at {} is damaged ({detail}); crewdeck did not change it",
+        path.display()
+    ))
+}
+
+fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
+    let result: String = conn
+        .pragma_query_value(None, "quick_check", |row| row.get(0))
+        .map_err(|error| corrupt_or(path, error.into()))?;
+    if result == "ok" {
+        Ok(())
+    } else {
+        Err(corrupt_error(path, &result))
+    }
 }
 
 fn enable_wal(conn: &Connection) -> Result<()> {

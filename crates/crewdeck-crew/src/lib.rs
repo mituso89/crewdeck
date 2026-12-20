@@ -2,9 +2,9 @@ mod driver;
 mod error;
 mod permissions;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_acp::{
@@ -13,7 +13,7 @@ use crewdeck_acp::{
 use crewdeck_git::Git;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{McpServer, SessionGrant};
-use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_store::{FirstMateAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project, SessionState, Task,
     TaskId, TaskState,
@@ -22,10 +22,13 @@ use tokio::sync::{broadcast, mpsc};
 
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result};
-use permissions::{CardPermissions, PERMISSION_WITHDRAWN};
+use permissions::{CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE};
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
+const SESSION_LOAD_ATTEMPTS: u32 = 3;
+const SESSION_LOAD_RETRY_DELAY: Duration = Duration::from_millis(100);
+pub(crate) const MAX_DELIVERY_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct CrewConfig {
@@ -41,6 +44,8 @@ pub struct SpawnRequest {
     pub mode: Option<String>,
     pub prompt: String,
 }
+
+pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 
 #[derive(Debug)]
 pub enum ResumeOutcome {
@@ -96,6 +101,7 @@ struct Inner<R: AgentRuntime> {
     config: CrewConfig,
     events: broadcast::Sender<CrewEvent>,
     live: LiveMap<R::Session>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl<R> CrewSupervisor<R>
@@ -114,6 +120,7 @@ where
                 config,
                 events,
                 live: Arc::new(Registry::new()),
+                shutting_down: Arc::new(AtomicBool::new(false)),
             }),
         }
     }
@@ -123,11 +130,19 @@ where
     }
 
     #[must_use]
-    pub fn worktrees_dir(&self) -> &std::path::Path {
+    pub fn worktrees_dir(&self) -> &Path {
         &self.inner.config.worktrees_dir
     }
 
     pub async fn spawn(&self, request: SpawnRequest) -> Result<crewdeck_types::AgentSession> {
+        self.spawn_with_action(request, None).await
+    }
+
+    pub async fn spawn_with_action(
+        &self,
+        request: SpawnRequest,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<crewdeck_types::AgentSession> {
         if request.prompt.trim().is_empty() {
             return Err(
                 crewdeck_store::Error::Invalid("prompt must not be empty".to_owned()).into(),
@@ -141,19 +156,32 @@ where
                 state: task.state,
             });
         }
-        if let Some(existing) = self.open_session_for_task(task_id).await? {
+        let sessions = self.sessions_for_task(task_id).await?;
+        if let Some(existing) = sessions
+            .iter()
+            .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead))
+        {
             return Err(Error::TaskHasOpenSession {
                 task_id,
                 session_id: existing.id,
             });
         }
+        let session_was_started = !sessions.is_empty();
         let git = Git::new(
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
-            Err(crewdeck_git::Error::NotFound(_)) => {
+            Err(source) => {
+                if session_was_started
+                    || !matches!(
+                        source,
+                        crewdeck_git::Error::NotFound(_) | crewdeck_git::Error::NotOwned { .. }
+                    )
+                {
+                    return Err(Error::Worktree { task_id, source });
+                }
                 match git.create_worktree(task_id, request.base).await {
                     Ok(worktree) => worktree,
                     Err(crewdeck_git::Error::AlreadyExists(_)) => git
@@ -163,8 +191,8 @@ where
                     Err(source) => return Err(Error::Worktree { task_id, source }),
                 }
             }
-            Err(source) => return Err(Error::Worktree { task_id, source }),
         };
+        let worktree_path = canonical_worktree_path(&worktree.path);
         let session_id = AgentSessionId::new();
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -176,7 +204,7 @@ where
         let mode = request.mode.clone();
         let start = self.start_request(
             session_id,
-            worktree.path.clone(),
+            worktree_path.clone(),
             request.model,
             request.mode,
             &grant,
@@ -188,19 +216,24 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
+        crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
             .store
             .writer()
-            .record_session(NewAgentSession {
-                id: session_id,
-                task_id,
-                agent: self.inner.runtime.profile().agent,
-                model,
-                mode,
-                acp_session_id: started.session.acp_session_id().to_owned(),
-                worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
-            })
+            .record_session_with_action(
+                NewAgentSession {
+                    id: session_id,
+                    task_id,
+                    agent: self.inner.runtime.profile().agent,
+                    model,
+                    mode,
+                    acp_session_id: started.session.acp_session_id().to_owned(),
+                    worktree_path: Some(worktree_path.to_string_lossy().into_owned()),
+                },
+                request.prompt,
+                mate_action,
+            )
             .await;
         let row = match row {
             Ok(row) => row,
@@ -222,21 +255,7 @@ where
                 return Err(error.into());
             }
         };
-        if let Err(error) = self
-            .inner
-            .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, request.prompt)
-            .await
-        {
-            self.abort_started_session(
-                session_id,
-                started.session,
-                grant.id,
-                format!("opening prompt could not be posted: {error}"),
-            )
-            .await;
-            return Err(error.into());
-        }
+        crewdeck_types::crash_point("crew.spawn.after-record");
         self.start_driver(
             reservation,
             started,
@@ -254,6 +273,15 @@ where
         session_id: AgentSessionId,
         text: impl Into<String>,
     ) -> Result<InboxMessage> {
+        self.steer_with_action(session_id, text, None).await
+    }
+
+    pub async fn steer_with_action(
+        &self,
+        session_id: AgentSessionId,
+        text: impl Into<String>,
+        mate_action: Option<FirstMateAction>,
+    ) -> Result<InboxMessage> {
         let session = self.session_row(session_id).await?;
         if session.state == SessionState::Closed {
             return Err(Error::SessionClosed(session_id));
@@ -261,7 +289,7 @@ where
         Ok(self
             .inner
             .inbox
-            .steer_crew_session(session_id, text)
+            .steer_crew_session_with_action(session_id, text, mate_action)
             .await?)
     }
 
@@ -311,9 +339,70 @@ where
         Ok(results)
     }
 
+    pub async fn recover_after_restart(&self) -> Result<Vec<CrewRecovery>> {
+        let store = Arc::clone(&self.inner.store);
+        let rows = match tokio::task::spawn_blocking(move || store.reader()?.open_sessions()).await
+        {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut results = Vec::new();
+        for row in rows {
+            if row.state != SessionState::Active {
+                if row.state == SessionState::Dead
+                    && let Err(error) = self
+                        .expire_permission_cards(row.id, PERMISSION_ENDED_AT_STOP)
+                        .await
+                {
+                    tracing::warn!(%error, session_id = %row.id, "dead session permission sweep failed");
+                }
+                continue;
+            }
+            if driver::lock(&self.inner.live)
+                .sessions
+                .contains_key(&row.id)
+            {
+                continue;
+            }
+            if row.agent != self.inner.runtime.profile().agent {
+                let reason = format!("crewdeck restarted without a {} crew runtime", row.agent);
+                self.mark_dead(row.id, reason.clone(), PERMISSION_ENDED_AT_STOP)
+                    .await;
+                results.push((
+                    row.id,
+                    row.task_id,
+                    ResumeOutcome::Failed(Error::WrongAgent {
+                        session_id: row.id,
+                        agent: row.agent,
+                    }),
+                ));
+                continue;
+            }
+            let outcome = match self.recover_impl(row.id, true).await {
+                Ok(session) => ResumeOutcome::Resumed(session),
+                Err(Error::SessionStarting(_)) => continue,
+                Err(Error::TaskFinished { task_id, state }) => {
+                    ResumeOutcome::ClosedTaskFinished { task_id, state }
+                }
+                Err(error) => ResumeOutcome::Failed(error),
+            };
+            results.push((row.id, row.task_id, outcome));
+        }
+        Ok(results)
+    }
+
     pub async fn recover(
         &self,
         session_id: AgentSessionId,
+    ) -> Result<crewdeck_types::AgentSession> {
+        self.recover_impl(session_id, false).await
+    }
+
+    async fn recover_impl(
+        &self,
+        session_id: AgentSessionId,
+        restart: bool,
     ) -> Result<crewdeck_types::AgentSession> {
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -331,10 +420,20 @@ where
                 agent: row.agent,
             });
         }
+        let permission_reason = if restart {
+            PERMISSION_ENDED_AT_STOP
+        } else {
+            PERMISSION_ENDED_WITH_CREWMATE
+        };
         let (task, project) = match self.task_and_project(row.task_id).await {
             Ok(pair) => pair,
             Err(error) => {
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -352,23 +451,58 @@ where
                     task_id: row.task_id,
                     source,
                 };
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
-        let found = worktree.path.to_string_lossy().into_owned();
-        if row.worktree_path.as_deref() != Some(found.as_str()) {
+        let worktree_path = canonical_worktree_path(&worktree.path);
+        let found = worktree_path.to_string_lossy().into_owned();
+        let stored = row.worktree_path.as_deref().map(|path| {
+            canonical_worktree_path(Path::new(path))
+                .to_string_lossy()
+                .into_owned()
+        });
+        if stored.as_deref() != Some(found.as_str()) {
             let error = Error::WorktreeMismatch {
                 session_id,
                 stored: row.worktree_path.clone().unwrap_or_default(),
                 found,
             };
-            self.mark_dead(session_id, error.to_string()).await;
+            self.mark_dead(
+                session_id,
+                death_reason(restart, error.to_string()),
+                permission_reason,
+            )
+            .await;
             return Err(error);
         }
-        if let Err(error) = self.expire_permission_cards(session_id).await {
-            self.mark_dead(session_id, error.to_string()).await;
+        if let Err(error) = self
+            .expire_permission_cards(session_id, permission_reason)
+            .await
+        {
+            self.mark_dead(
+                session_id,
+                death_reason(restart, error.to_string()),
+                permission_reason,
+            )
+            .await;
             return Err(error);
+        }
+        let recipient = InboxRecipient::CrewSession { session_id };
+        let pending = self.inner.inbox.unacknowledged(&recipient).await?;
+        if let Some(message) = pending
+            .iter()
+            .find(|message| message.delivery_attempts >= MAX_DELIVERY_ATTEMPTS)
+        {
+            let reason = delivery_limit_reason(message);
+            self.mark_dead(session_id, reason.clone(), permission_reason)
+                .await;
+            return Err(Error::DeliveryExhausted(reason));
         }
         let grant = match self
             .inner
@@ -379,47 +513,43 @@ where
             Ok(grant) => grant,
             Err(error) => {
                 let error = Error::from(error);
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error);
             }
         };
         let start = self.start_request(
             session_id,
-            worktree.path.clone(),
+            worktree_path,
             row.model.clone(),
             row.mode.clone(),
             &grant,
         );
         let loaded = self
-            .inner
-            .runtime
-            .load_session(start, row.acp_session_id.clone())
+            .load_session_with_retries(start, row.acp_session_id.clone())
             .await;
-        let started = match loaded {
-            Err(source @ crewdeck_acp::Error::Rpc { .. }) => {
-                match self.finished_a_turn(session_id).await {
-                    Ok(false) => {
-                        self.start_fresh(session_id, &row, worktree.path, &grant)
-                            .await
-                    }
-                    Ok(true) => Err(Error::Agent { session_id, source }),
-                    Err(error) => Err(error),
-                }
-            }
-            other => other.map_err(|source| Error::Agent { session_id, source }),
-        };
-        let started = match started {
+        let loaded_ok = loaded.is_ok();
+        let started = loaded.map_err(|source| Error::Agent { session_id, source });
+        let mut started = match started {
             Ok(started) => started,
             Err(error) => {
                 self.inner.mcp.revoke(grant.id);
-                let reason = match &error {
+                let cause = match &error {
                     Error::Agent { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
-                self.mark_dead(session_id, reason).await;
+                self.mark_dead(session_id, death_reason(restart, cause), permission_reason)
+                    .await;
                 return Err(error);
             }
         };
+        if loaded_ok {
+            while started.events.try_recv().is_ok() {}
+        }
         let mut result = row.clone();
         started
             .session
@@ -437,10 +567,25 @@ where
                 if let Err(detach_error) = started.session.detach().await {
                     tracing::warn!(%detach_error, session_id = %session_id, "agent cleanup after resume failure failed");
                 }
-                self.mark_dead(session_id, error.to_string()).await;
+                self.mark_dead(
+                    session_id,
+                    death_reason(restart, error.to_string()),
+                    permission_reason,
+                )
+                .await;
                 return Err(error.into());
             }
             result.state = SessionState::Active;
+        }
+        if row.state == SessionState::Active
+            && let Err(error) = self
+                .inner
+                .store
+                .writer()
+                .record_session_resumed(session_id)
+                .await
+        {
+            tracing::warn!(%error, session_id = %session_id, "session resume event could not be recorded");
         }
         self.start_driver(reservation, started, &grant, Refusal::Detach)
             .await?;
@@ -464,10 +609,11 @@ where
                 .inner
                 .store
                 .writer()
-                .set_session_state(
+                .set_session_state_with_permission_expiry(
                     session_id,
                     SessionState::Closed,
                     Some("closed by the first mate".to_owned()),
+                    Some("This request ended when the crewmate was closed".to_owned()),
                 )
                 .await
                 .map_err(Error::from);
@@ -478,24 +624,33 @@ where
                 .map_err(|source| Error::Agent { session_id, source });
             self.inner.mcp.revoke(live.grant);
             let join_result = live.driver.await;
+            let sweep_result = self
+                .expire_permission_cards(
+                    session_id,
+                    "This request ended when the crewmate was closed",
+                )
+                .await;
             state_result?;
             close_result?;
             join_result?;
+            sweep_result?;
         } else {
             self.inner
                 .store
                 .writer()
-                .set_session_state(
+                .set_session_state_with_permission_expiry(
                     session_id,
                     SessionState::Closed,
                     Some("closed by the first mate".to_owned()),
+                    Some("This request ended when the crewmate was closed".to_owned()),
                 )
                 .await?;
         }
-        self.expire_permission_cards(session_id).await
+        Ok(())
     }
 
     pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
         let deadline = tokio::time::Instant::now() + SHUTDOWN_START_WAIT;
         loop {
             let mut changed = std::pin::pin!(self.inner.live.changed.notified());
@@ -525,47 +680,39 @@ where
         if let Err(error) = live.driver.await {
             tracing::warn!(%error, session_id = %session_id, "session driver join failed");
         }
-        if let Err(error) = self.expire_permission_cards(session_id).await {
+        if let Err(error) = self
+            .expire_permission_cards(session_id, PERMISSION_ENDED_AT_STOP)
+            .await
+        {
             tracing::warn!(%error, session_id = %session_id, "permission card expiry at shutdown failed");
         }
     }
 
-    async fn finished_a_turn(&self, session_id: AgentSessionId) -> Result<bool> {
-        let store = Arc::clone(&self.inner.store);
-        let recipient = InboxRecipient::CrewSession { session_id };
-        Ok(tokio::task::spawn_blocking(move || {
-            store.reader()?.has_acknowledged_inbox_message(&recipient)
-        })
-        .await??)
-    }
-
-    async fn start_fresh(
+    async fn load_session_with_retries(
         &self,
-        session_id: AgentSessionId,
-        row: &crewdeck_types::AgentSession,
-        cwd: PathBuf,
-        grant: &SessionGrant,
-    ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(session_id, cwd, row.model.clone(), row.mode.clone(), grant);
-        let started = self
-            .inner
-            .runtime
-            .new_session(start)
-            .await
-            .map_err(|source| Error::Agent { session_id, source })?;
-        if let Err(error) = self
-            .inner
-            .store
-            .writer()
-            .replace_acp_session(session_id, started.session.acp_session_id())
-            .await
-        {
-            if let Err(close_error) = started.session.close().await {
-                tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after session id update failure failed");
+        start: StartRequest,
+        acp_session_id: String,
+    ) -> crewdeck_acp::Result<crewdeck_acp::Started<R::Session>> {
+        let mut delay = SESSION_LOAD_RETRY_DELAY;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self
+                .inner
+                .runtime
+                .load_session(start.clone(), acp_session_id.clone())
+                .await
+            {
+                Err(error)
+                    if transient_session_load_error(&error) && attempt < SESSION_LOAD_ATTEMPTS =>
+                {
+                    tracing::warn!(%error, attempt, "crew session load failed; retrying");
+                    tokio::time::sleep(delay).await;
+                    delay = delay.saturating_mul(2);
+                }
+                result => return result,
             }
-            return Err(error.into());
         }
-        Ok(started)
     }
 
     async fn close_for_finished_task(&self, task: &Task, session_id: AgentSessionId) -> Error {
@@ -573,17 +720,15 @@ where
             .inner
             .store
             .writer()
-            .set_session_state(
+            .set_session_state_with_permission_expiry(
                 session_id,
                 SessionState::Closed,
                 Some(format!("the task is already {}", task.state)),
+                Some("This request ended because the task was already finished".to_owned()),
             )
             .await
         {
             return error.into();
-        }
-        if let Err(error) = self.expire_permission_cards(session_id).await {
-            return error;
         }
         Error::TaskFinished {
             task_id: task.id,
@@ -591,46 +736,33 @@ where
         }
     }
 
-    async fn expire_permission_cards(&self, session_id: AgentSessionId) -> Result<()> {
+    async fn expire_permission_cards(
+        &self,
+        session_id: AgentSessionId,
+        reason: &str,
+    ) -> Result<()> {
         self.inner
             .store
             .writer()
-            .expire_session_permission_cards(session_id, PERMISSION_WITHDRAWN.to_owned())
+            .expire_session_permission_cards(session_id, reason.to_owned())
             .await?;
         Ok(())
     }
 
-    async fn mark_dead(&self, session_id: AgentSessionId, reason: String) {
+    async fn mark_dead(&self, session_id: AgentSessionId, reason: String, permission_reason: &str) {
         if let Err(error) = self
             .inner
             .store
             .writer()
-            .set_session_state(session_id, SessionState::Dead, Some(reason))
+            .set_session_state_with_permission_expiry(
+                session_id,
+                SessionState::Dead,
+                Some(reason),
+                Some(permission_reason.to_owned()),
+            )
             .await
         {
             tracing::warn!(%error, session_id = %session_id, "session death marker failed");
-        }
-    }
-
-    async fn abort_started_session(
-        &self,
-        session_id: AgentSessionId,
-        session: R::Session,
-        grant: crewdeck_mcp::GrantId,
-        reason: String,
-    ) {
-        if let Err(error) = session.close().await {
-            tracing::warn!(%error, session_id = %session_id, "agent cleanup after spawn failure failed");
-        }
-        self.inner.mcp.revoke(grant);
-        if let Err(error) = self
-            .inner
-            .store
-            .writer()
-            .set_session_state(session_id, SessionState::Closed, Some(reason))
-            .await
-        {
-            tracing::warn!(%error, session_id = %session_id, "spawn failure state marker failed");
         }
     }
 
@@ -663,6 +795,7 @@ where
                     .forbidden
                     .clone(),
                 MCP_SERVER_NAME,
+                Arc::clone(&self.inner.shutting_down),
             )),
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
@@ -684,7 +817,7 @@ where
         let session_id = reservation.session_id();
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let session = started.session.clone();
         let parts = DriverParts {
             session_id,
@@ -714,7 +847,8 @@ where
             refused.session.stop.store(true, Ordering::SeqCst);
             self.detach_live(session_id, refused.session).await;
             if let Refusal::MarkDead(reason) = refusal {
-                self.mark_dead(session_id, reason).await;
+                self.mark_dead(session_id, reason, PERMISSION_ENDED_AT_STOP)
+                    .await;
             }
             drop(refused.reservation);
             return Err(Error::ShuttingDown);
@@ -725,16 +859,12 @@ where
         Ok(())
     }
 
-    async fn open_session_for_task(
+    async fn sessions_for_task(
         &self,
         task_id: TaskId,
-    ) -> Result<Option<crewdeck_types::AgentSession>> {
+    ) -> Result<Vec<crewdeck_types::AgentSession>> {
         let store = Arc::clone(&self.inner.store);
-        let sessions =
-            tokio::task::spawn_blocking(move || store.reader()?.sessions(task_id)).await??;
-        Ok(sessions
-            .into_iter()
-            .find(|session| matches!(session.state, SessionState::Active | SessionState::Dead)))
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.sessions(task_id)).await??)
     }
 
     async fn session_row(
@@ -776,4 +906,33 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+fn canonical_worktree_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) fn delivery_limit_reason(message: &InboxMessage) -> String {
+    format!(
+        "crewdeck tried to deliver inbox message {} {} times and never finished it; the crewmate was stopped",
+        message.id, message.delivery_attempts
+    )
+}
+
+fn transient_session_load_error(error: &crewdeck_acp::Error) -> bool {
+    matches!(
+        error,
+        crewdeck_acp::Error::Rpc { .. }
+            | crewdeck_acp::Error::Io(_)
+            | crewdeck_acp::Error::Spawn(_)
+            | crewdeck_acp::Error::Closed
+    )
+}
+
+fn death_reason(restart: bool, cause: String) -> String {
+    if restart {
+        format!("the crewmate could not be resumed after crewdeck restarted: {cause}")
+    } else {
+        cause
+    }
 }

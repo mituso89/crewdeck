@@ -14,7 +14,7 @@ pub enum LocalMergeAction {
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
     pub seq: i64,
-    pub task_id: TaskId,
+    pub task_id: Option<TaskId>,
     pub at_ms: i64,
     pub kind: TaskEventKind,
 }
@@ -115,6 +115,10 @@ pub enum TaskEventKind {
     SessionRecorded {
         session_id: AgentSessionId,
     },
+    SessionResumed {
+        session_id: AgentSessionId,
+    },
+    FirstMateSessionStartedFresh,
     SessionSettingsChanged {
         session_id: AgentSessionId,
         model: String,

@@ -382,6 +382,11 @@
             "null"
           ],
           "format": "int64"
+        },
+        "deliveryAttempts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
@@ -389,7 +394,8 @@
         "seq",
         "recipient",
         "body",
-        "createdAtMs"
+        "createdAtMs",
+        "deliveryAttempts"
       ]
     },
     "InboxMessageBody": {
@@ -899,7 +905,14 @@
           "format": "int64"
         },
         "taskId": {
-          "$ref": "#/$defs/TaskId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "atMs": {
           "type": "integer",
@@ -911,7 +924,6 @@
       },
       "required": [
         "seq",
-        "taskId",
         "atMs",
         "kind"
       ]
@@ -1349,6 +1361,34 @@
           "required": [
             "type",
             "sessionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sessionResumed"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "firstMateSessionStartedFresh"
+            }
+          },
+          "required": [
+            "type"
           ]
         },
         {

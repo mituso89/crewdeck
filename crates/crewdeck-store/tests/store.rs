@@ -6,7 +6,8 @@ use std::sync::Barrier;
 use std::thread;
 
 use crewdeck_store::{
-    Error, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store, Writer,
+    Error, FirstMateAction, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store,
+    Writer,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
@@ -129,6 +130,8 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "agent_settings",
             "app_settings",
             "cards",
+            "first_mate_actions",
+            "first_mate_session",
             "inbox_messages",
             "projects",
             "task_events",
@@ -492,28 +495,34 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let first = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
 
     let second = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-2".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-2".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -541,15 +550,18 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
         .await
         .unwrap();
     let after_death = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-3".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-3".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -567,15 +579,18 @@ async fn expired_decisions_leave_the_open_list_and_cannot_be_answered() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let (card, message) = writer
@@ -1058,15 +1073,18 @@ async fn agent_sessions_round_trip_for_every_agent() {
         let task = fixture.task_in(TaskState::Running).await;
         recorded.push(
             writer
-                .record_session(NewAgentSession {
-                    id: AgentSessionId::new(),
-                    task_id: task.id,
-                    agent,
-                    model: format!("{agent}-model"),
-                    mode: mode.map(str::to_owned),
-                    acp_session_id: format!("{agent}-acp-1"),
-                    worktree_path: None,
-                })
+                .record_session(
+                    NewAgentSession {
+                        id: AgentSessionId::new(),
+                        task_id: task.id,
+                        agent,
+                        model: format!("{agent}-model"),
+                        mode: mode.map(str::to_owned),
+                        acp_session_id: format!("{agent}-acp-1"),
+                        worktree_path: None,
+                    },
+                    "opening prompt".to_owned(),
+                )
                 .await
                 .unwrap(),
         );
@@ -1096,15 +1114,18 @@ async fn agent_sessions_round_trip_for_every_agent() {
 
     let duplicate_task = fixture.task_in(TaskState::Running).await;
     let duplicate = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: duplicate_task.id,
-            agent: AgentKind::Devin,
-            model: "m".to_owned(),
-            mode: None,
-            acp_session_id: "devin-acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: duplicate_task.id,
+                agent: AgentKind::Devin,
+                model: "m".to_owned(),
+                mode: None,
+                acp_session_id: "devin-acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(duplicate, Error::AlreadyExists(_)), "{duplicate}");
@@ -1163,15 +1184,18 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "old-model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "old-model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
 
@@ -1363,15 +1387,18 @@ async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() 
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let reader = fixture.store.reader().unwrap();
@@ -1398,15 +1425,18 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = writer
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: None,
-            acp_session_id: "acp-1".to_owned(),
-            worktree_path: None,
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "opening prompt".to_owned(),
+        )
         .await
         .unwrap();
     let error = writer
@@ -1668,20 +1698,36 @@ async fn snapshot_activity_is_capped_at_fifty_events() {
 }
 
 async fn recorded_session(fixture: &Fixture, task: &Task) -> crewdeck_types::AgentSession {
-    fixture
+    let session = fixture
         .store
         .writer()
-        .record_session(NewAgentSession {
-            id: AgentSessionId::new(),
-            task_id: task.id,
-            agent: AgentKind::Devin,
-            model: "model".to_owned(),
-            mode: Some("ask".to_owned()),
-            acp_session_id: format!("acp-{}", AgentSessionId::new()),
-            worktree_path: Some("/worktrees/task".to_owned()),
-        })
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: Some("ask".to_owned()),
+                acp_session_id: format!("acp-{}", AgentSessionId::new()),
+                worktree_path: Some("/worktrees/task".to_owned()),
+            },
+            "opening prompt".to_owned(),
+        )
         .await
-        .unwrap()
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let recipient = InboxRecipient::CrewSession {
+        session_id: session.id,
+    };
+    for message in reader.unacknowledged_inbox_messages(&recipient).unwrap() {
+        fixture
+            .store
+            .writer()
+            .acknowledge_inbox_message(message.id)
+            .await
+            .unwrap();
+    }
+    session
 }
 
 #[tokio::test]
@@ -3390,15 +3436,18 @@ async fn recording_a_session_for_a_finished_task_is_refused() {
     for state in [TaskState::Done, TaskState::Failed, TaskState::Cancelled] {
         let task = fixture.task_in(state).await;
         let err = writer
-            .record_session(NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id: task.id,
-                agent: AgentKind::Devin,
-                model: "model".to_owned(),
-                mode: None,
-                acp_session_id: format!("acp-{state}"),
-                worktree_path: None,
-            })
+            .record_session(
+                NewAgentSession {
+                    id: AgentSessionId::new(),
+                    task_id: task.id,
+                    agent: AgentKind::Devin,
+                    model: "model".to_owned(),
+                    mode: None,
+                    acp_session_id: format!("acp-{state}"),
+                    worktree_path: None,
+                },
+                "opening prompt".to_owned(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -3671,4 +3720,527 @@ async fn migration_from_version_11_backfills_card_purposes() {
             "{id}"
         );
     }
+}
+
+#[tokio::test]
+async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "do the work".to_owned(),
+        )
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let messages = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+            session_id: session.id,
+        })
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        matches!(&messages[0].body, InboxMessageBody::UserText { text } if text == "do the work"),
+        "{:?}",
+        messages[0].body
+    );
+    assert_eq!(messages[0].delivery_attempts, 0);
+    assert!(
+        reader
+            .events(task.id)
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionRecorded { .. }))
+    );
+}
+
+#[tokio::test]
+async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+    let session = writer
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: "acp-1".to_owned(),
+                worktree_path: None,
+            },
+            "do the work".to_owned(),
+        )
+        .await
+        .unwrap();
+    writer.record_session_resumed(session.id).await.unwrap();
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::SessionResumed { .. })),
+        "{events:?}"
+    );
+    writer
+        .set_session_state(session.id, SessionState::Dead, None)
+        .await
+        .unwrap();
+    let error = writer.record_session_resumed(session.id).await.unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+}
+
+#[tokio::test]
+async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer.post_user_message(project, "hello").await.unwrap();
+    let first = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(first.delivery_attempts, 1);
+    let second = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(second.delivery_attempts, 2);
+    writer.acknowledge_inbox_message(message.id).await.unwrap();
+    let after_ack = writer.start_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(after_ack.delivery_attempts, 2);
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .unwrap();
+    assert!(stored.is_none());
+}
+
+#[tokio::test]
+async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(project, "build the impossible".to_owned())
+        .await
+        .unwrap();
+    let cards = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cards.len(), 1);
+    let reader = fixture.store.reader().unwrap();
+    let tasks = reader.tasks_from_message(message.id).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, TaskState::Cancelled);
+    assert_eq!(tasks[0].title, "build the impossible");
+    let acknowledged: Option<i64> = fixture
+        .raw()
+        .query_row(
+            "SELECT acknowledged_at_ms FROM inbox_messages WHERE id = ?1",
+            [message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(acknowledged.is_some());
+
+    let again = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(reader.cards(tasks[0].id).unwrap().len(), 1);
+
+    let interrupted_message = writer
+        .post_user_message(project, "try again".to_owned())
+        .await
+        .unwrap();
+    let other = fixture.task_in(TaskState::Running).await;
+    let first = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            vec![other.id],
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let second = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            vec![other.id],
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+    assert!(second.is_empty());
+    assert_eq!(
+        reader
+            .cards(other.id)
+            .unwrap()
+            .iter()
+            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(task.project_id, "steer the existing work".to_owned())
+        .await
+        .unwrap();
+    let action = FirstMateAction {
+        message_id: message.id,
+        task_id: task.id,
+        action: serde_json::json!({
+            "type": "steeredCrewmate"
+        }),
+        confirmed: true,
+    };
+    writer
+        .record_first_mate_action(action.clone())
+        .await
+        .unwrap();
+
+    let cards = writer
+        .report_unhandled_first_mate_message(
+            message.id,
+            "The first mate could not handle this request",
+            "<p>failed</p>",
+            "never finished",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].task_id, task.id);
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.tasks_from_message(message.id).unwrap().is_empty());
+    assert_eq!(reader.tasks(task.project_id).unwrap().len(), 1);
+
+    let interrupted_message = writer
+        .post_user_message(task.project_id, "continue the existing work".to_owned())
+        .await
+        .unwrap();
+    let mut interrupted_action = action.clone();
+    interrupted_action.message_id = interrupted_message.id;
+    writer
+        .record_first_mate_action(interrupted_action)
+        .await
+        .unwrap();
+
+    let cards = writer
+        .report_interrupted_first_mate_message(
+            interrupted_message.id,
+            Vec::new(),
+            "The first mate stopped after starting this work",
+            "<p>interrupted</p>",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].task_id, task.id);
+    assert_eq!(
+        reader
+            .cards(task.id)
+            .unwrap()
+            .iter()
+            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_session_stop_expires_its_permission_cards_in_the_same_write() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let session = recorded_session(&fixture, &task).await;
+    let writer = fixture.store.writer();
+    let (card, permission_message) = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Allow the command?",
+            "<p>?</p>",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+    writer
+        .set_session_state(session.id, SessionState::Dead, Some("stopped".to_owned()))
+        .await
+        .unwrap();
+
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .card(card.id)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        stored.shape,
+        CardShape::Decision {
+            expired_at_ms: Some(_),
+            ..
+        }
+    ));
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert!(events.iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::DecisionExpired { card_id, reason }
+            if *card_id == card.id && reason.contains("crewmate stopped")
+    )));
+    let acknowledged: Option<i64> = fixture
+        .raw()
+        .query_row(
+            "SELECT acknowledged_at_ms FROM inbox_messages WHERE id = ?1",
+            [permission_message.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(acknowledged.is_some());
+    let error = writer
+        .request_permission_card(
+            session.id,
+            CardId::new(),
+            "Allow another command?",
+            "<p>?</p>",
+            vec![DecisionOption {
+                id: "allow".to_owned(),
+                label: "Allow".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .expect_err("a dead session cannot open a permission wait");
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+}
+
+#[tokio::test]
+async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message(task.project_id, "fix it".to_owned())
+        .await
+        .unwrap();
+    let action = FirstMateAction {
+        message_id: message.id,
+        task_id: task.id,
+        action: serde_json::json!({
+            "type": "postedCard",
+            "title": "Pick a color"
+        }),
+        confirmed: true,
+    };
+    let card = writer
+        .post_first_mate_card_with_action(
+            task.id,
+            "Pick a color",
+            "<p>which one</p>",
+            CardShape::Note,
+            Some(action.clone()),
+        )
+        .await
+        .unwrap();
+
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions, vec![action.clone()]);
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .card(card.id)
+            .unwrap()
+            .is_some()
+    );
+
+    let other = fixture.task_in(TaskState::Running).await;
+    let mismatched = FirstMateAction {
+        message_id: message.id,
+        task_id: other.id,
+        action: serde_json::json!({
+            "type": "postedCard",
+            "title": "Must not appear"
+        }),
+        confirmed: true,
+    };
+    let error = writer
+        .post_first_mate_card_with_action(
+            task.id,
+            "Must not appear",
+            "<p>no</p>",
+            CardShape::Note,
+            Some(mismatched),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .cards(task.id)
+            .unwrap()
+            .iter()
+            .all(|card| card.title != "Must not appear"),
+        "the card write rolled back with the action journal"
+    );
+
+    let mut uncertain = action.clone();
+    uncertain.confirmed = false;
+    writer.record_first_mate_action(uncertain).await.unwrap();
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions.len(), 1);
+    assert!(!actions[0].confirmed);
+    writer
+        .record_first_mate_action(action.clone())
+        .await
+        .unwrap();
+    let actions = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_actions(message.id)
+        .unwrap();
+    assert_eq!(actions, vec![action]);
+}
+
+#[tokio::test]
+async fn first_mate_session_roundtrips_and_updates() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .first_mate_session()
+            .unwrap()
+            .is_none()
+    );
+    writer
+        .record_first_mate_session(AgentKind::Devin, "acp-mate-1".to_owned())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.agent, AgentKind::Devin);
+    assert_eq!(stored.acp_session_id, "acp-mate-1");
+    assert!(!stored.first_prompt_done);
+    let activity = fixture.store.reader().unwrap().snapshot().unwrap().activity;
+    assert!(activity.iter().any(|event| {
+        event.task_id.is_none() && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
+    }));
+    writer.record_first_mate_prompt_done().await.unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert!(stored.first_prompt_done);
+    writer
+        .record_first_mate_session(AgentKind::Devin, "acp-mate-2".to_owned())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .reader()
+        .unwrap()
+        .first_mate_session()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.agent, AgentKind::Devin);
+    assert_eq!(stored.acp_session_id, "acp-mate-2");
+    assert!(!stored.first_prompt_done);
+}
+
+#[tokio::test]
+async fn a_damaged_database_is_reported_at_open_and_left_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let store = Store::open(&path).unwrap();
+        let writer = store.writer();
+        let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+        for index in 0..5 {
+            writer
+                .create_task(project.id, format!("task {index}"), "brief")
+                .await
+                .unwrap();
+        }
+        store.close().await;
+    }
+    assert!(
+        !dir.path().join("crewdeck.db-wal").exists(),
+        "wal file should be checkpointed away"
+    );
+    let length = std::fs::metadata(&path).unwrap().len();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(length / 2).unwrap();
+    drop(file);
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open(&path).unwrap_err();
+    let message = match error {
+        Error::Corrupt(message) => message,
+        other => panic!("expected Error::Corrupt, got {other}"),
+    };
+    assert!(
+        message.contains(&path.display().to_string()),
+        "message should name the database path: {message}"
+    );
+    assert!(message.contains("damaged"), "{message}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "file was modified");
 }
