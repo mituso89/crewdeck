@@ -277,10 +277,10 @@ async fn env_files_in_a_subdirectory_only_lists_files_below_it() {
 }
 
 #[tokio::test]
-async fn env_files_skips_dependency_and_build_directories() {
+async fn env_files_finds_env_files_in_dependency_and_build_directories() {
     let fixture = Fixture::new();
+    let mut expected = Vec::new();
     for directory in [
-        ".git",
         "target",
         "node_modules",
         ".venv",
@@ -296,19 +296,15 @@ async fn env_files_skips_dependency_and_build_directories() {
             &format!("{directory}/.env"),
             "TOKEN=secret\n",
         );
+        expected.push(fixture.repo.join(directory).join(".env"));
     }
-    write_file(&fixture.repo, ".gitx/keep/.env", "TOKEN=secret\n");
     write_file(&fixture.repo, "src/.env", "TOKEN=secret\n");
+    expected.push(fixture.repo.join("src/.env"));
+    expected.sort();
 
     let scan = crewdeck_git::env_files(&fixture.repo).await.unwrap();
 
-    assert_eq!(
-        scan.files,
-        vec![
-            fixture.repo.join(".gitx/keep/.env"),
-            fixture.repo.join("src/.env")
-        ]
-    );
+    assert_eq!(scan.files, expected);
     assert!(!scan.truncated);
 }
 

@@ -675,6 +675,21 @@ async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_c
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_build_folder_with_an_env_file_is_rejected_without_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let build = worktree.join("build");
+    std::fs::create_dir_all(&build).expect("build");
+    std::fs::write(build.join(".env"), "TOKEN=secret\n").expect("env");
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
     let script = search_script(false);
     let fixture = crate::support::Fixture::new(&script).await;

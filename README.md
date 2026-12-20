@@ -45,7 +45,7 @@ A shell command that names a secret path is refused when it reaches a permission
 Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
 An agent's own user or project configuration can approve tools without asking crewdeck.
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
-When a task worktree contains project Devin hooks, a project Devin skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
+When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
 Codex shell commands are not confined by crewdeck.
 Claude builders ask crewdeck before reads, searches and shell commands.

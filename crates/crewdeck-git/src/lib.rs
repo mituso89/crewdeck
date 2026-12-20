@@ -88,7 +88,7 @@ pub async fn env_files(dir: &Path) -> Result<EnvFileScan> {
             if is_env_file_name(&path) {
                 files.push(path.clone());
             }
-            if entry.file_type().await?.is_dir() && !env_scan_skips_directory(&path) {
+            if entry.file_type().await?.is_dir() {
                 pending.push(path);
             }
             if entries_seen >= ENV_FILE_SCAN_ENTRY_BUDGET {
@@ -99,25 +99,6 @@ pub async fn env_files(dir: &Path) -> Result<EnvFileScan> {
     }
     files.sort();
     Ok(EnvFileScan { files, truncated })
-}
-
-fn env_scan_skips_directory(path: &Path) -> bool {
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    matches!(
-        name.to_string_lossy().to_lowercase().as_str(),
-        ".git"
-            | "target"
-            | "node_modules"
-            | ".venv"
-            | "venv"
-            | "__pycache__"
-            | "dist"
-            | "build"
-            | ".next"
-            | "vendor"
-    )
 }
 
 #[derive(Debug, Clone)]
