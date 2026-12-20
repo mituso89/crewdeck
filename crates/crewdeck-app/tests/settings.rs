@@ -460,6 +460,38 @@ async fn devin_auth_status_confirms_sign_in_even_when_acp_auth_is_empty() {
 }
 
 #[tokio::test]
+async fn a_signed_in_devin_with_an_empty_policy_model_list_is_not_signed_out() {
+    let empty_select = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"",
+        "options":[]
+    }]);
+
+    let devin = checked_status(&script(None, empty_select), AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::SignedIn, "{devin:?}");
+    assert!(devin.models.is_empty());
+}
+
+#[tokio::test]
+async fn a_signed_in_devin_session_auth_error_is_a_check_failure_not_sign_out() {
+    let mut script = script(None, model_select());
+    script["sessionNew"] =
+        json!({"error":{"code":-32000,"message":"session backend rejected the request"}});
+
+    let devin = checked_status(&script, AgentKind::Devin).await;
+
+    assert_eq!(devin.status, AgentStatus::CheckFailed, "{devin:?}");
+    assert_eq!(
+        devin.detail.as_deref(),
+        Some("session backend rejected the request")
+    );
+    assert_eq!(devin.sign_in_command, None);
+}
+
+#[tokio::test]
 async fn devin_auth_status_reports_not_signed_in() {
     let mut script = script(None, model_select());
     script["devinAuth"] = json!({

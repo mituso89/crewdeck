@@ -472,7 +472,13 @@ async fn check_resolved_agent(
                     None,
                 )
             } else if agent == AgentKind::Devin {
-                devin_needs_sign_in_view(agent)
+                status_view(
+                    agent,
+                    AgentStatus::CheckFailed,
+                    Some(one_line(&message)),
+                    Vec::new(),
+                    None,
+                )
             } else {
                 status_view(
                     agent,

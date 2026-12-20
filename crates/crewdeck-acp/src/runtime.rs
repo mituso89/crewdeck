@@ -488,7 +488,6 @@ async fn check_connected(
     };
     let session_id = response.session_id.to_string();
     let config_options = response.config_options.unwrap_or_default();
-    let select_present = model_select(&config_options).is_some();
     let models = model_options(&config_options);
     let current_model = current_model(&config_options).filter(|model| !model.is_empty());
     if initialize
@@ -514,17 +513,6 @@ async fn check_connected(
         let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
     }
     connection.stop().await;
-    if profile.agent == AgentKind::Devin
-        && !sign_in_confirmed
-        && select_present
-        && models.is_empty()
-    {
-        return Err(Error::SignInRequired {
-            agent: profile.agent,
-            message: "the agent offers no models, so it is not signed in".to_owned(),
-            auth_methods,
-        });
-    }
     let agent_info = initialize
         .agent_info
         .unwrap_or_else(|| Implementation::new("unknown", "unknown"));

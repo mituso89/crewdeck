@@ -154,21 +154,19 @@ async fn not_required_auth_status_confirms_sign_in() {
 }
 
 #[tokio::test]
-async fn an_empty_devin_model_list_is_sign_in_required() {
+async fn an_empty_devin_model_list_leaves_sign_in_unconfirmed() {
     let mut script = base_script(&json!([]));
     script["configOptions"] = empty_model_select();
     let fixture = FakeFixture::new(&script);
 
-    let error = fixture
+    let report = fixture
         .runtime()
         .check(check_request(&fixture, Credentials::AgentLogin))
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert!(
-        matches!(error, Error::SignInRequired { ref message, .. } if message.contains("offers no models")),
-        "{error}"
-    );
+    assert_eq!(report.signed_in, SignInState::Unconfirmed);
+    assert!(report.models.is_empty());
 }
 
 #[tokio::test]

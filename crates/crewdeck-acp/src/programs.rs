@@ -267,16 +267,39 @@ async fn cached_login_shell_path() -> Option<OsString> {
 }
 
 #[cfg(unix)]
+const LOGIN_PATH_BEGIN: &str = "__crewdeck_login_path_begin__";
+#[cfg(unix)]
+const LOGIN_PATH_END: &str = "__crewdeck_login_path_end__";
+
+#[cfg(unix)]
+fn extract_marked_path(stdout: &[u8]) -> Option<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let begin = LOGIN_PATH_BEGIN.as_bytes();
+    let end = LOGIN_PATH_END.as_bytes();
+    let start = stdout
+        .windows(begin.len())
+        .position(|window| window == begin)?
+        + begin.len();
+    let stop = start
+        + stdout
+            .get(start..)?
+            .windows(end.len())
+            .position(|window| window == end)?;
+    Some(OsString::from_vec(stdout[start..stop].to_vec()))
+}
+
+#[cfg(unix)]
 async fn read_login_shell_path(
     shell: &Path,
     home: Option<&Path>,
     inherited: Option<&OsStr>,
 ) -> Option<OsString> {
-    use std::os::unix::ffi::OsStringExt;
     let mut command = tokio::process::Command::new(shell);
     command
-        .arg("-lc")
-        .arg("printf %s \"$PATH\"")
+        .arg("-lic")
+        .arg(format!(
+            "printf '{LOGIN_PATH_BEGIN}%s{LOGIN_PATH_END}' \"$PATH\""
+        ))
         .kill_on_drop(true);
     if let Some(home) = home {
         command.env("HOME", home);
@@ -288,10 +311,10 @@ async fn read_login_shell_path(
         .await
         .ok()?
         .ok()?;
-    if !output.status.success() || output.stdout.is_empty() {
+    if !output.status.success() {
         return None;
     }
-    Some(OsString::from_vec(output.stdout))
+    extract_marked_path(&output.stdout)
 }
 
 #[cfg(test)]
@@ -574,6 +597,73 @@ mod tests {
                 .expect("login shell path");
 
         assert!(std::env::split_paths(&path).any(|dir| dir == bin));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_noise_around_the_probe_output_is_not_part_of_the_path() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::write(
+            home.path().join(".profile"),
+            format!(
+                "echo welcome noise\necho more noise\nexport PATH=\"{}:$PATH\"\n",
+                bin.display()
+            ),
+        )
+        .expect("profile");
+        let inherited = OsString::from("/usr/bin:/bin");
+
+        let path =
+            super::read_login_shell_path(Path::new("/bin/sh"), Some(home.path()), Some(&inherited))
+                .await
+                .expect("login shell path");
+        let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+
+        assert!(entries.contains(&bin), "{entries:?}");
+        assert!(
+            entries
+                .iter()
+                .all(|dir| !dir.as_os_str().to_string_lossy().contains("noise")),
+            "{entries:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_probe_reads_interactive_startup_files_like_a_terminal_shell() {
+        let home = tempfile::tempdir().expect("home");
+        let interactive_bin = home.path().join("interactive-bin");
+        std::fs::create_dir_all(&interactive_bin).expect("interactive bin");
+        std::fs::write(
+            home.path().join(".zshrc"),
+            format!("export PATH=\"{}:$PATH\"\n", interactive_bin.display()),
+        )
+        .expect("zshrc");
+        let shell = home.path().join("fake-zsh");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nflags=\"$1\"\nshift\ncase \"$flags\" in\n*i*) [ -f \"$HOME/.zshrc\" ] && . \"$HOME/.zshrc\" ;;\nesac\neval \"$1\"\n",
+        )
+        .expect("fake shell");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&shell).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&shell, permissions).expect("chmod fake shell");
+        }
+        let inherited = OsString::from("/usr/bin:/bin");
+
+        let path = super::read_login_shell_path(&shell, Some(home.path()), Some(&inherited))
+            .await
+            .expect("login shell path");
+
+        assert!(
+            std::env::split_paths(&path).any(|dir| dir == interactive_bin),
+            "{}",
+            path.to_string_lossy()
+        );
     }
 
     #[cfg(windows)]

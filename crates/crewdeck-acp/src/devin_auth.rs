@@ -34,6 +34,7 @@ fn parse_devin_auth_status(success: bool, stdout: &str, stderr: &str) -> DevinAu
         "authentication required",
         "invalid token",
         "try logging out and logging in again",
+        "devin auth login",
     ]
     .iter()
     .any(|marker| text.contains(marker));
@@ -120,6 +121,16 @@ mod tests {
         assert_eq!(
             parse_devin_auth_status(true, "Logged in\nUser:\n", ""),
             DevinAuthStatus::CheckFailed
+        );
+    }
+
+    #[test]
+    fn a_relogin_directive_is_signed_out_even_with_a_zero_exit() {
+        let stdout = "Failed to load credentials: unknown field `token`\nRun `devin auth login` to (re-)authenticate.\n";
+
+        assert_eq!(
+            parse_devin_auth_status(true, stdout, ""),
+            DevinAuthStatus::SignedOut
         );
     }
 
