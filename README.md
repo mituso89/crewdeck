@@ -34,9 +34,12 @@ See [the CLI reference](docs/cli.md).
 
 crewdeck can only mediate reads that the agent asks it about.
 A builder crewmate can read, grep and glob inside its own task worktree without asking.
-Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, netrc files, git credentials, npm and PyPI configuration, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
+The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
-A content search over a folder that contains such a file is refused too, because the search would show its contents.
+A content search over a folder that contains such an env file is refused too, because the search would show its contents.
+A content search over a folder that contains one of these package-manager credential files asks you with a card instead.
 A file name search does not show file contents and can run inside the worktree.
 Any other read outside the worktree asks you with a card that shows the exact resolved path.
 Devin shell commands, edits and web fetches ask as before.
@@ -51,6 +54,10 @@ Run `devin skills list` to check your skills; the `/hooks` command in a Devin se
 Codex shell commands are not confined by crewdeck.
 Claude builders ask crewdeck before reads, searches and shell commands.
 Claude builders load the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
+
+Known limits:
+
+- Other files that might hold secrets, beyond the listed secret stores, `.env` files and package-manager credential files, are not specially protected inside the worktree.
 
 ## Project status and safety
 

@@ -430,6 +430,58 @@ async fn an_outside_read_posts_a_card_with_the_resolved_path() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_npmrc_read_posts_a_card() {
+    let script = read_script(".npmrc");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(
+        worktree.join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yarnrc_in_a_worktree_subfolder_read_posts_a_card() {
+    let script = read_script("sub/.yarnrc.yml");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::create_dir_all(worktree.join("sub")).expect("sub");
+    std::fs::write(
+        worktree.join("sub/.yarnrc.yml"),
+        "npmRegistryServer: example\n",
+    )
+    .expect("yarnrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_folder_with_an_npmrc_posts_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(
+        worktree.join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_grep_pattern_that_looks_like_a_path_is_allowed_inside_the_worktree() {
     let script = grep_script("/api/users");
     let fixture = crate::support::Fixture::new(&script).await;

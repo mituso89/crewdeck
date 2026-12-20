@@ -203,27 +203,33 @@ fn git_status(dir: &Path, args: &[OsString]) -> bool {
 }
 
 #[tokio::test]
-async fn env_files_finds_a_tracked_env_example_at_the_root() {
+async fn sensitive_files_finds_a_tracked_env_example_at_the_root() {
     let fixture = Fixture::new();
     fixture.commit_file(&fixture.repo, ".env.example", "TOKEN=\n", "env example");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join(".env.example")]);
 }
 
 #[tokio::test]
-async fn env_files_finds_a_nested_untracked_env_file() {
+async fn sensitive_files_finds_a_nested_untracked_env_file() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join("sub/.env")]);
 }
 
 #[tokio::test]
-async fn env_files_finds_a_gitignored_env_file() {
+async fn sensitive_files_finds_a_gitignored_env_file() {
     let fixture = Fixture::new();
     fixture.commit_file(
         &fixture.repo,
@@ -233,13 +239,16 @@ async fn env_files_finds_a_gitignored_env_file() {
     );
     write_file(&fixture.repo, ".env.local", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join(".env.local")]);
 }
 
 #[tokio::test]
-async fn env_files_finds_an_env_file_inside_a_nested_git_repository() {
+async fn sensitive_files_finds_an_env_file_inside_a_nested_git_repository() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, "nested/.env", "TOKEN=secret\n");
     git(
@@ -247,7 +256,10 @@ async fn env_files_finds_an_env_file_inside_a_nested_git_repository() {
         &[OsString::from("init"), OsString::from("-q")],
     );
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join("nested/.env")]);
 }
@@ -270,6 +282,53 @@ fn is_env_file_name_matches_env_names_behind_a_stream_suffix() {
 }
 
 #[test]
+fn package_credential_file_names_match_behind_a_stream_suffix() {
+    for name in [
+        ".npmrc",
+        "sub/.yarnrc.yml",
+        ".pypirc",
+        ".netrc",
+        ".git-credentials",
+        "sub/.NPMRC:stream",
+    ] {
+        assert!(
+            crewdeck_git::is_package_credential_file_name(Path::new(name)),
+            "{name}"
+        );
+    }
+    for name in ["npmrc", ".yarnrc", ".netrc.txt", "notes.txt:stream"] {
+        assert!(
+            !crewdeck_git::is_package_credential_file_name(Path::new(name)),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sensitive_files_finds_package_credential_files() {
+    let fixture = Fixture::new();
+    write_file(
+        &fixture.repo,
+        ".npmrc",
+        "registry=https://example.invalid\n",
+    );
+    write_file(&fixture.repo, "sub/.yarnrc.yml", "npmRegistryServer: x\n");
+    write_file(&fixture.repo, "sub/notes.txt", "notes\n");
+    let mut expected = vec![
+        fixture.repo.join(".npmrc"),
+        fixture.repo.join("sub/.yarnrc.yml"),
+    ];
+    expected.sort();
+
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
+
+    assert_eq!(files, expected);
+}
+
+#[test]
 fn has_stream_suffix_only_looks_at_the_final_component() {
     assert!(crewdeck_git::has_stream_suffix(Path::new(".env::$DATA")));
     assert!(crewdeck_git::has_stream_suffix(Path::new(
@@ -283,22 +342,25 @@ fn has_stream_suffix_only_looks_at_the_final_component() {
 }
 
 #[tokio::test]
-async fn env_files_matches_env_names_case_insensitively() {
+async fn sensitive_files_matches_env_names_case_insensitively() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, ".ENV", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo).await.unwrap().files;
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
 
     assert_eq!(files, vec![fixture.repo.join(".ENV")]);
 }
 
 #[tokio::test]
-async fn env_files_in_a_subdirectory_only_lists_files_below_it() {
+async fn sensitive_files_in_a_subdirectory_only_lists_files_below_it() {
     let fixture = Fixture::new();
     write_file(&fixture.repo, ".env.example", "TOKEN=\n");
     write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
 
-    let files = crewdeck_git::env_files(&fixture.repo.join("sub"))
+    let files = crewdeck_git::sensitive_files(&fixture.repo.join("sub"))
         .await
         .unwrap()
         .files;
@@ -307,7 +369,7 @@ async fn env_files_in_a_subdirectory_only_lists_files_below_it() {
 }
 
 #[tokio::test]
-async fn env_files_finds_env_files_in_dependency_and_build_directories() {
+async fn sensitive_files_finds_sensitive_files_in_dependency_and_build_directories() {
     let fixture = Fixture::new();
     let mut expected = Vec::new();
     for directory in [
@@ -332,14 +394,14 @@ async fn env_files_finds_env_files_in_dependency_and_build_directories() {
     expected.push(fixture.repo.join("src/.env"));
     expected.sort();
 
-    let scan = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let scan = crewdeck_git::sensitive_files(&fixture.repo).await.unwrap();
 
     assert_eq!(scan.files, expected);
     assert!(!scan.truncated);
 }
 
 #[tokio::test]
-async fn env_files_reports_truncation_at_the_entry_budget() {
+async fn sensitive_files_reports_truncation_at_the_entry_budget() {
     let fixture = Fixture::new();
     let seed = fixture.repo.join("seed");
     fs::write(&seed, "").unwrap();
@@ -350,7 +412,7 @@ async fn env_files_reports_truncation_at_the_entry_budget() {
         }
     }
 
-    let scan = crewdeck_git::env_files(&fixture.repo).await.unwrap();
+    let scan = crewdeck_git::sensitive_files(&fixture.repo).await.unwrap();
 
     assert!(scan.truncated);
 }

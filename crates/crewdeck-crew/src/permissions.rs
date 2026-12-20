@@ -183,16 +183,27 @@ impl BuilderPermissions {
             }
             if search.content {
                 let mut env_files = Vec::new();
+                let mut credential_files = Vec::new();
+                let mut scan_unproven = false;
                 for (_, path) in &classified {
                     if !path.is_dir() {
                         continue;
                     }
-                    match crewdeck_git::env_files(path).await {
-                        Ok(scan) if scan.truncated => {
-                            return self.cards.decide_inner(rewritten).await;
+                    if let Some(configured) = self.scope.configured_credential_within(path) {
+                        credential_files.push(configured);
+                    }
+                    match crewdeck_git::sensitive_files(path).await {
+                        Ok(scan) => {
+                            scan_unproven |= scan.truncated;
+                            for file in scan.files {
+                                if crewdeck_git::is_env_file_name(&file) {
+                                    env_files.push(file);
+                                } else {
+                                    credential_files.push(file);
+                                }
+                            }
                         }
-                        Ok(scan) => env_files.extend(scan.files),
-                        Err(_) => return self.cards.decide_inner(rewritten).await,
+                        Err(_) => scan_unproven = true,
                     }
                 }
                 if !env_files.is_empty() {
@@ -203,6 +214,18 @@ impl BuilderPermissions {
                         .join(", ");
                     tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
                     return PermissionDecision::RejectOnce;
+                }
+                if scan_unproven {
+                    return self.cards.decide_inner(rewritten).await;
+                }
+                if !credential_files.is_empty() {
+                    let paths = credential_files
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search asked over package credential files");
+                    return self.cards.decide_inner(rewritten).await;
                 }
             }
         }
@@ -663,6 +686,262 @@ fn escape_html(input: &str) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod builder_credential_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use crewdeck_acp::{
+        OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
+        PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
+    };
+    use crewdeck_store::{NewAgentSession, Store};
+    use crewdeck_types::{AgentKind, AgentSessionId, CardPurpose, SessionRole, TaskId};
+
+    use super::{BuilderPermissions, CardPermissions};
+    use crate::read_scope::ReadScope;
+
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        store: Arc<Store>,
+        task_id: TaskId,
+        worktree: PathBuf,
+        permissions: BuilderPermissions,
+    }
+
+    impl Fixture {
+        async fn new(npm_config_name: Option<&str>) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let repo = temp.path().join("repo");
+            let home = temp.path().join("home");
+            let data = temp.path().join("data");
+            let worktree = data.join("worktrees/task");
+            std::fs::create_dir_all(&repo).expect("repo");
+            std::fs::create_dir_all(&home).expect("home");
+            std::fs::create_dir_all(&worktree).expect("worktree");
+            let npm_config = npm_config_name.map(|name| worktree.join(name));
+            let configured = npm_config.as_ref().map(|path| path.as_os_str().to_owned());
+            let scope = ReadScope::new(&worktree, &data, Some(home), move |key| {
+                if key == "NPM_CONFIG_USERCONFIG" {
+                    configured.clone()
+                } else {
+                    None
+                }
+            });
+            let store = Arc::new(Store::open(data.join("crewdeck.db")).expect("store"));
+            let project = store
+                .writer()
+                .create_project("demo", repo.to_string_lossy().into_owned())
+                .await
+                .expect("project");
+            let task = store
+                .writer()
+                .create_task(project.id, "work", "brief")
+                .await
+                .expect("task");
+            let session_id = AgentSessionId::new();
+            store
+                .writer()
+                .record_session(
+                    NewAgentSession {
+                        id: session_id,
+                        task_id: task.id,
+                        agent: AgentKind::Devin,
+                        model: "test-model".to_owned(),
+                        mode: Some("ask".to_owned()),
+                        acp_session_id: format!("acp-{session_id}"),
+                        worktree_path: Some(worktree.to_string_lossy().into_owned()),
+                        role: SessionRole::Builder,
+                    },
+                    "work".to_owned(),
+                )
+                .await
+                .expect("session");
+            let cards = CardPermissions::new(
+                Arc::clone(&store),
+                session_id,
+                vec!["allow_once".to_owned()],
+                Vec::new(),
+                "crewdeck",
+                Arc::new(AtomicBool::new(false)),
+            );
+            Self {
+                _temp: temp,
+                store,
+                task_id: task.id,
+                worktree,
+                permissions: BuilderPermissions::new(scope, cards),
+            }
+        }
+    }
+
+    fn offered_options() -> Vec<OfferedOption> {
+        vec![
+            OfferedOption {
+                id: "allow_once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: PermissionOptionKind::AllowOnce,
+            },
+            OfferedOption {
+                id: "reject_once".to_owned(),
+                name: "Reject once".to_owned(),
+                kind: PermissionOptionKind::RejectOnce,
+            },
+        ]
+    }
+
+    fn read_request(path: &str) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "read-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "read-1".to_owned(),
+                title: "Read file".to_owned(),
+                kind: ToolKind::Read,
+                status: ToolStatus::Pending,
+                raw_input: Some(serde_json::json!({"file_path": path})),
+                locations: vec![PathBuf::from(path)],
+            }),
+            command: None,
+            rule: Some("Read(~/some/root)".to_owned()),
+            options: offered_options(),
+        }
+    }
+
+    fn content_search_request() -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "search-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "search-1".to_owned(),
+                title: "Search for 'TOKEN'".to_owned(),
+                kind: ToolKind::Search,
+                status: ToolStatus::Pending,
+                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":"."})),
+                locations: vec![PathBuf::from(".")],
+            }),
+            command: None,
+            rule: Some("Read(~/some/root)".to_owned()),
+            options: offered_options(),
+        }
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        path.canonicalize().expect("canonical path")
+    }
+
+    async fn assert_posts_card(fixture: &Fixture, request: PermissionRequest, shown: &Path) {
+        let deciding = fixture.permissions.decide(request);
+        tokio::pin!(deciding);
+        let mut changes = fixture.store.subscribe_cards();
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let cards = fixture
+                    .store
+                    .reader()
+                    .expect("reader")
+                    .cards(fixture.task_id)
+                    .expect("cards");
+                if let Some(card) = cards
+                    .into_iter()
+                    .find(|card| card.purpose == CardPurpose::Permission)
+                {
+                    return card;
+                }
+                tokio::select! {
+                    changed = changes.changed() => changed.expect("card watch closed"),
+                    outcome = &mut deciding => {
+                        panic!("permission decision finished without a card: {outcome:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for permission card");
+        let shown = shown.to_string_lossy();
+        assert!(card.title.contains(shown.as_ref()), "{}", card.title);
+        assert!(
+            card.body_html.contains(shown.as_ref()),
+            "{}",
+            card.body_html
+        );
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, "reject", None)
+            .await
+            .expect("answer");
+        assert_eq!(deciding.await, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worktree_npmrc_read_posts_a_card_with_the_resolved_path() {
+        let fixture = Fixture::new(None).await;
+        let config = fixture.worktree.join(".npmrc");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npmrc");
+
+        assert_posts_card(&fixture, read_request(".npmrc"), &canonical(&config)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yarnrc_in_a_subfolder_read_posts_a_card_with_the_resolved_path() {
+        let fixture = Fixture::new(None).await;
+        let sub = fixture.worktree.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let config = sub.join(".yarnrc.yml");
+        std::fs::write(&config, "npmRegistryServer: example\n").expect("yarnrc");
+
+        assert_posts_card(
+            &fixture,
+            read_request("sub/.yarnrc.yml"),
+            &canonical(&config),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn npm_config_userconfig_inside_the_worktree_posts_a_card() {
+        let fixture = Fixture::new(Some("company-npm-config")).await;
+        let config = fixture.worktree.join("company-npm-config");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npm config");
+
+        assert_posts_card(
+            &fixture,
+            read_request("company-npm-config"),
+            &canonical(&config),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_an_npmrc_posts_a_card() {
+        let fixture = Fixture::new(None).await;
+        let config = fixture.worktree.join(".npmrc");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npmrc");
+
+        assert_posts_card(
+            &fixture,
+            content_search_request(),
+            &canonical(&fixture.worktree),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_npm_config_userconfig_posts_a_card() {
+        let fixture = Fixture::new(Some("company-npm-config")).await;
+        let config = fixture.worktree.join("company-npm-config");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npm config");
+
+        assert_posts_card(
+            &fixture,
+            content_search_request(),
+            &canonical(&fixture.worktree),
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]

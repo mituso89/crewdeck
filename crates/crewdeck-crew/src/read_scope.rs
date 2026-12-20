@@ -36,6 +36,7 @@ pub(crate) struct ReadScope {
     home: Option<PathBuf>,
     user: Option<String>,
     secrets: Vec<PathBuf>,
+    credential_files: Vec<PathBuf>,
 }
 
 impl ReadScope {
@@ -45,7 +46,11 @@ impl ReadScope {
         home: Option<PathBuf>,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Self {
+        let worktree = worktree
+            .canonicalize()
+            .unwrap_or_else(|_| worktree.to_path_buf());
         let mut secrets = Vec::new();
+        let mut credential_files = Vec::new();
         if let Some(home) = &home {
             for relative in [
                 ".ssh",
@@ -71,11 +76,19 @@ impl ReadScope {
             "AWS_SHARED_CREDENTIALS_FILE",
             "AZURE_CONFIG_DIR",
             "NETRC",
-            "NPM_CONFIG_USERCONFIG",
         ] {
             if let Some(path) = env(key) {
                 push_secret(&mut secrets, PathBuf::from(path));
             }
+        }
+        if let Some(path) = env("NPM_CONFIG_USERCONFIG") {
+            let path = PathBuf::from(path);
+            let path = if path.is_absolute() {
+                path
+            } else {
+                worktree.join(path)
+            };
+            credential_files.push(path);
         }
         if let Some(path) = env("DOCKER_CONFIG") {
             push_secret(&mut secrets, PathBuf::from(path).join("config.json"));
@@ -92,14 +105,12 @@ impl ReadScope {
                 (!value.is_empty()).then_some(value)
             })
         });
-        let worktree = worktree
-            .canonicalize()
-            .unwrap_or_else(|_| worktree.to_path_buf());
         Self {
             worktree,
             home,
             user,
             secrets,
+            credential_files,
         }
     }
 
@@ -158,8 +169,10 @@ impl ReadScope {
             return (Access::Outside, shown);
         };
         if resolved.starts_with(&self.worktree) {
-            if crewdeck_git::has_stream_suffix(raw) || crewdeck_git::has_stream_suffix(&resolved)
-            {
+            if self.is_package_credential_file(raw, &resolved) {
+                return (Access::Outside, shown);
+            }
+            if crewdeck_git::has_stream_suffix(raw) || crewdeck_git::has_stream_suffix(&resolved) {
                 return (Access::Outside, shown);
             }
             return (Access::Inside, shown);
@@ -172,6 +185,22 @@ impl ReadScope {
             return (Access::Secret, shown);
         }
         (Access::Outside, shown)
+    }
+
+    fn is_package_credential_file(&self, raw: &Path, resolved: &Path) -> bool {
+        crewdeck_git::is_package_credential_file_name(raw)
+            || crewdeck_git::is_package_credential_file_name(resolved)
+            || self
+                .credential_files
+                .iter()
+                .any(|configured| configured_file_matches(configured, resolved))
+    }
+
+    pub(crate) fn configured_credential_within(&self, dir: &Path) -> Option<PathBuf> {
+        self.credential_files
+            .iter()
+            .find(|configured| configured_file_within(configured, dir))
+            .cloned()
     }
 
     pub(crate) fn secret_path_in_command(
@@ -565,6 +594,42 @@ pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn configured_file_within(configured: &Path, dir: &Path) -> bool {
+    if within_secret(configured, dir) {
+        return true;
+    }
+    let normalized = configured
+        .canonicalize()
+        .ok()
+        .or_else(|| canonicalize_lenient(configured));
+    normalized
+        .as_deref()
+        .is_some_and(|normalized| within_secret(normalized, dir))
+}
+
+fn configured_file_matches(configured: &Path, resolved: &Path) -> bool {
+    if same_configured_file(resolved, configured) {
+        return true;
+    }
+    let normalized = configured
+        .canonicalize()
+        .ok()
+        .or_else(|| canonicalize_lenient(configured));
+    normalized
+        .as_deref()
+        .is_some_and(|normalized| same_configured_file(resolved, normalized))
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn same_configured_file(path: &Path, configured: &Path) -> bool {
+    path.to_string_lossy().to_lowercase() == configured.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn same_configured_file(path: &Path, configured: &Path) -> bool {
+    path == configured
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn within_secret(path: &Path, root: &Path) -> bool {
     let path = path.to_string_lossy().to_lowercase();
@@ -705,6 +770,62 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn package_credential_files_inside_the_worktree_are_outside() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for name in [
+            ".npmrc",
+            "sub/.yarnrc.yml",
+            ".pypirc",
+            ".netrc",
+            ".git-credentials",
+        ] {
+            let path = fixture.worktree.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            std::fs::write(&path, "registry = example\n").expect("credential file");
+            assert!(
+                matches!(scope.classify(Path::new(name)), (Access::Outside, _)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn home_package_config_reads_are_secret() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+
+        for name in [".npmrc", ".pypirc"] {
+            std::fs::write(fixture.home.join(name), "registry = example\n").expect("config");
+            assert!(
+                matches!(
+                    scope.classify(&fixture.home.join(name)),
+                    (Access::Secret, _)
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn npm_config_userconfig_inside_the_worktree_is_outside_with_a_custom_name() {
+        let fixture = Fixture::new();
+        let config = fixture.worktree.join("company-npm-config");
+        std::fs::write(&config, "registry = example\n").expect("npm config");
+        let scope = fixture.scope_with_env("NPM_CONFIG_USERCONFIG", &config);
+
+        assert_eq!(
+            scope.classify(Path::new("company-npm-config")),
+            (Access::Outside, canonical(&config))
+        );
+        assert_eq!(
+            scope.configured_credential_within(&canonical(&fixture.worktree)),
+            Some(canonical(&config))
+        );
     }
 
     #[test]
