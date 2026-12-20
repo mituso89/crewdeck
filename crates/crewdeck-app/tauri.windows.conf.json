@@ -3,6 +3,9 @@
   "bundle": {
     "targets": [
       "nsis"
-    ]
+    ],
+    "windows": {
+      "bundleVCRuntime": true
+    }
   }
 }

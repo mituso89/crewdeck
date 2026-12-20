@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -59,7 +59,54 @@ function binaryName(target) {
   return target.includes('windows') ? 'crewdeck-cli.exe' : 'crewdeck-cli';
 }
 
+function highestVersion(left, right) {
+  const leftParts = left.split('.').map(Number);
+  const rightParts = right.split('.').map(Number);
+  if ([...leftParts, ...rightParts].some(Number.isNaN)) {
+    fail(`invalid macOS deployment target ${left}`);
+  }
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+    const leftPart = leftParts[index] || 0;
+    const rightPart = rightParts[index] || 0;
+    if (leftPart !== rightPart) {
+      return leftPart > rightPart ? left : right;
+    }
+  }
+  return left;
+}
+
+function configuredMacosDeploymentTarget() {
+  const configPath = path.join(root, 'crates', 'crewdeck-app', 'tauri.macos.conf.json');
+  let config;
+  try {
+    config = JSON.parse(readFileSync(configPath, 'utf8'));
+  } catch {
+    fail('could not parse the macOS Tauri configuration');
+  }
+  const version = config.bundle?.macOS?.minimumSystemVersion;
+  if (typeof version !== 'string' || version.length === 0) {
+    fail('the macOS Tauri configuration must declare minimumSystemVersion');
+  }
+  return version;
+}
+
+function macosDeploymentTarget(target) {
+  if (!target.endsWith('-apple-darwin')) {
+    return undefined;
+  }
+  const configured = configuredMacosDeploymentTarget();
+  if (target.startsWith('aarch64-')) {
+    return highestVersion(configured, '11.0');
+  }
+  return configured;
+}
+
 function cargoBuild(target) {
+  const env = { ...cargoEnv };
+  const deploymentTarget = macosDeploymentTarget(target);
+  if (deploymentTarget !== undefined) {
+    env.MACOSX_DEPLOYMENT_TARGET = deploymentTarget;
+  }
   run('cargo', [
     'build',
     '--locked',
@@ -68,7 +115,7 @@ function cargoBuild(target) {
     'crewdeck-cli',
     '--target',
     target,
-  ]);
+  ], { env });
 }
 
 function cargoTargetDirectory() {
