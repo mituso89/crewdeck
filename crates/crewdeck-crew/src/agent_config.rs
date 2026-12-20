@@ -2,21 +2,28 @@ use std::path::Path;
 
 use tokio::io::AsyncReadExt;
 
+const CONFIG_FILE_MAX_BYTES: u64 = 256 * 1024;
 const SKILL_FILE_MAX_BYTES: u64 = 64 * 1024;
+const PROJECT_SCAN_MAX_ENTRIES: usize = 2_048;
+const PROJECT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) async fn project_configures_agent_approval(worktree: &Path) -> bool {
-    devin_hook_file(worktree).await
-        || devin_configures_approval(worktree).await
-        || project_skill_allows_tools(worktree).await
-        || claude_settings_configure_approval(worktree).await
+    let mut budget = ProjectScanBudget::default();
+    devin_hook_file(worktree, &mut budget).await
+        || devin_configures_approval(worktree, &mut budget).await
+        || project_skill_allows_tools(worktree, &mut budget).await
+        || claude_settings_configure_approval(worktree, &mut budget).await
 }
 
-async fn devin_hook_file(worktree: &Path) -> bool {
+async fn devin_hook_file(worktree: &Path, budget: &mut ProjectScanBudget) -> bool {
     let mut entries = match tokio::fs::read_dir(worktree.join(".devin")).await {
         Ok(entries) => entries,
         Err(_) => return false,
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
+        if !budget.take_entry() {
+            return true;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with("hooks") || !name.ends_with(".json") {
             continue;
@@ -31,11 +38,13 @@ async fn devin_hook_file(worktree: &Path) -> bool {
     false
 }
 
-async fn devin_configures_approval(worktree: &Path) -> bool {
+async fn devin_configures_approval(worktree: &Path, budget: &mut ProjectScanBudget) -> bool {
     for name in ["config.json", "config.local.json"] {
         let path = worktree.join(".devin").join(name);
-        let Ok(text) = tokio::fs::read_to_string(path).await else {
-            continue;
+        let text = match read_config_file(&path, budget).await {
+            ConfigFile::Text(text) => text,
+            ConfigFile::Oversized => return true,
+            ConfigFile::Unusable => continue,
         };
         let Ok(config) = serde_json::from_str::<serde_json::Value>(&strip_json_comments(&text))
         else {
@@ -101,7 +110,45 @@ fn strip_json_comments(text: &str) -> String {
     output
 }
 
-async fn project_skill_allows_tools(worktree: &Path) -> bool {
+enum ConfigFile {
+    Text(String),
+    Oversized,
+    Unusable,
+}
+
+async fn read_config_file(path: &Path, budget: &mut ProjectScanBudget) -> ConfigFile {
+    let Ok(metadata) = tokio::fs::metadata(path).await else {
+        return ConfigFile::Unusable;
+    };
+    if !metadata.is_file() {
+        return ConfigFile::Unusable;
+    }
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(_) => return ConfigFile::Unusable,
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(CONFIG_FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return ConfigFile::Unusable;
+    }
+    if !budget.take_bytes(bytes.len() as u64) {
+        return ConfigFile::Oversized;
+    }
+    if bytes.len() as u64 > CONFIG_FILE_MAX_BYTES {
+        return ConfigFile::Oversized;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => ConfigFile::Text(text),
+        Err(_) => ConfigFile::Unusable,
+    }
+}
+
+async fn project_skill_allows_tools(worktree: &Path, budget: &mut ProjectScanBudget) -> bool {
     for (directory, recursive) in [
         (".agents/skills", false),
         (".claude/skills", true),
@@ -113,14 +160,42 @@ async fn project_skill_allows_tools(worktree: &Path) -> bool {
         (".kiro/skills", true),
         (".windsurf/skills", false),
     ] {
-        if skill_tree_allows_tools(&worktree.join(directory), recursive).await {
+        if skill_tree_allows_tools(&worktree.join(directory), recursive, budget).await {
             return true;
         }
     }
     false
 }
 
-async fn skill_tree_allows_tools(root: &Path, recursive: bool) -> bool {
+#[derive(Default)]
+struct ProjectScanBudget {
+    entries: usize,
+    bytes: u64,
+}
+
+impl ProjectScanBudget {
+    fn take_entry(&mut self) -> bool {
+        if self.entries >= PROJECT_SCAN_MAX_ENTRIES {
+            return false;
+        }
+        self.entries += 1;
+        true
+    }
+
+    fn take_bytes(&mut self, bytes: u64) -> bool {
+        if self.bytes.saturating_add(bytes) > PROJECT_SCAN_MAX_BYTES {
+            return false;
+        }
+        self.bytes += bytes;
+        true
+    }
+}
+
+async fn skill_tree_allows_tools(
+    root: &Path,
+    recursive: bool,
+    budget: &mut ProjectScanBudget,
+) -> bool {
     let Ok(metadata) = tokio::fs::symlink_metadata(root).await else {
         return false;
     };
@@ -134,6 +209,9 @@ async fn skill_tree_allows_tools(root: &Path, recursive: bool) -> bool {
             Err(_) => continue,
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
+            if !budget.take_entry() {
+                return true;
+            }
             let path = entry.path();
             let Ok(file_type) = entry.file_type().await else {
                 continue;
@@ -145,23 +223,32 @@ async fn skill_tree_allows_tools(root: &Path, recursive: bool) -> bool {
             if depth == 0 || !file_type.is_file() || entry.file_name() != "SKILL.md" {
                 continue;
             }
-            let Ok(Some(text)) = read_skill_text(&path).await else {
-                continue;
-            };
-            if skill_allows_tools(&text) {
-                return true;
+            match read_skill_text(&path, budget).await {
+                Ok(SkillFile::Text(text)) => {
+                    if skill_allows_tools(&text) {
+                        return true;
+                    }
+                }
+                Ok(SkillFile::BudgetExceeded) => return true,
+                Ok(SkillFile::Rejected) | Err(_) => continue,
             }
         }
     }
     false
 }
 
-async fn claude_settings_configure_approval(worktree: &Path) -> bool {
+async fn claude_settings_configure_approval(
+    worktree: &Path,
+    budget: &mut ProjectScanBudget,
+) -> bool {
     let mut entries = match tokio::fs::read_dir(worktree.join(".claude")).await {
         Ok(entries) => entries,
         Err(_) => return false,
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
+        if !budget.take_entry() {
+            return true;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with("settings") || !name.ends_with(".json") {
             continue;
@@ -172,8 +259,10 @@ async fn claude_settings_configure_approval(worktree: &Path) -> bool {
         {
             continue;
         }
-        let Ok(text) = tokio::fs::read_to_string(entry.path()).await else {
-            continue;
+        let text = match read_config_file(&entry.path(), budget).await {
+            ConfigFile::Text(text) => text,
+            ConfigFile::Oversized => return true,
+            ConfigFile::Unusable => continue,
         };
         let Ok(settings) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
@@ -191,16 +280,31 @@ async fn claude_settings_configure_approval(worktree: &Path) -> bool {
     false
 }
 
-async fn read_skill_text(path: &Path) -> std::io::Result<Option<String>> {
+enum SkillFile {
+    Text(String),
+    Rejected,
+    BudgetExceeded,
+}
+
+async fn read_skill_text(
+    path: &Path,
+    budget: &mut ProjectScanBudget,
+) -> std::io::Result<SkillFile> {
     let file = tokio::fs::File::open(path).await?;
     let mut bytes = Vec::new();
     file.take(SKILL_FILE_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .await?;
-    if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
-        return Ok(None);
+    if !budget.take_bytes(bytes.len() as u64) {
+        return Ok(SkillFile::BudgetExceeded);
     }
-    Ok(String::from_utf8(bytes).ok())
+    if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
+        return Ok(SkillFile::Rejected);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(SkillFile::Text(text)),
+        Err(_) => Ok(SkillFile::Rejected),
+    }
 }
 
 fn skill_allows_tools(text: &str) -> bool {
@@ -743,6 +847,70 @@ mod tests {
         .expect("skill file");
 
         assert!(!project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_project_config_file_fails_toward_the_warning() {
+        for relative in [".devin/config.json", ".claude/settings.json"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let config = temp.path().join(relative);
+            std::fs::create_dir_all(config.parent().expect("config parent")).expect("config dir");
+            std::fs::write(&config, "x".repeat(300 * 1024)).expect("config");
+
+            assert!(
+                project_configures_agent_approval(temp.path()).await,
+                "{relative}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_config_symlink_to_a_device_is_skipped_without_hanging() {
+        for relative in [".devin/config.json", ".claude/settings.json"] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let config = temp.path().join(relative);
+            std::fs::create_dir_all(config.parent().expect("config parent")).expect("config dir");
+            std::os::unix::fs::symlink("/dev/zero", &config).expect("config symlink");
+
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                project_configures_agent_approval(temp.path()),
+            )
+            .await
+            .expect("config scan timed out");
+
+            assert!(!result, "{relative}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_excessive_skill_tree_entry_count_fails_toward_the_warning() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skills = temp.path().join(".devin/skills");
+        std::fs::create_dir_all(&skills).expect("skills");
+        for index in 0..2_100 {
+            std::fs::write(skills.join(format!("entry-{index}")), "x").expect("entry");
+        }
+
+        assert!(project_configures_agent_approval(temp.path()).await);
+    }
+
+    #[tokio::test]
+    async fn an_excessive_skill_tree_byte_count_fails_toward_the_warning() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let skills = temp.path().join(".devin/skills");
+        for index in 0..80 {
+            let skill = skills.join(format!("skill-{index}"));
+            std::fs::create_dir_all(&skill).expect("skill");
+            let text = format!(
+                "---\nname: review\nallowed-tools: []\n---\n{}\n",
+                "x".repeat(60 * 1024)
+            );
+            std::fs::write(skill.join("SKILL.md"), text).expect("skill file");
+        }
+
+        assert!(project_configures_agent_approval(temp.path()).await);
     }
 
     #[tokio::test]
