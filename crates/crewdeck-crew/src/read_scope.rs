@@ -68,9 +68,16 @@ impl ReadScope {
                 ".git-credentials",
                 ".npmrc",
                 ".pypirc",
+                ".codex/auth.json",
+                ".claude/.credentials.json",
             ] {
                 push_secret(&mut secrets, home.join(relative));
             }
+            #[cfg(unix)]
+            push_secret(
+                &mut secrets,
+                home.join(".local/share/devin/credentials.toml"),
+            );
         }
         push_secret(&mut data_paths, data_dir.to_path_buf());
         let env_path = |key: &str| {
@@ -103,6 +110,20 @@ impl ReadScope {
         if let Some(path) = env_path("XDG_CONFIG_HOME") {
             push_secret(&mut configured_stores, path.join("gh"));
             push_secret(&mut configured_stores, path.join("gcloud"));
+        }
+        if let Some(path) = env_path("CODEX_HOME") {
+            push_secret(&mut configured_stores, path.join("auth.json"));
+        }
+        if let Some(path) = env_path("CLAUDE_CONFIG_DIR") {
+            push_secret(&mut configured_stores, path.join(".credentials.json"));
+        }
+        #[cfg(unix)]
+        if let Some(path) = env_path("XDG_DATA_HOME") {
+            push_secret(&mut configured_stores, path.join("devin/credentials.toml"));
+        }
+        #[cfg(windows)]
+        if let Some(path) = env_path("APPDATA") {
+            push_secret(&mut configured_stores, path.join("devin/credentials.toml"));
         }
         for store in configured_stores {
             push_secret(&mut secrets, store);
@@ -1325,6 +1346,60 @@ mod tests {
             scope.classify(Path::new("xdg/gh/hosts.yml")),
             (Access::Secret, _)
         ));
+    }
+
+    #[test]
+    fn home_agent_credential_stores_are_secret() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+        let mut stores = vec![
+            fixture.home.join(".codex/auth.json"),
+            fixture.home.join(".claude/.credentials.json"),
+        ];
+        #[cfg(unix)]
+        stores.push(fixture.home.join(".local/share/devin/credentials.toml"));
+
+        for store in stores {
+            assert!(
+                matches!(scope.classify(&store), (Access::Secret, _)),
+                "{}",
+                store.display()
+            );
+        }
+    }
+
+    #[test]
+    fn agent_credential_stores_configured_inside_the_worktree_are_secret() {
+        let fixture = Fixture::new();
+        let cases: &[(&str, &str)] = &[
+            ("CODEX_HOME", "auth.json"),
+            ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+            #[cfg(unix)]
+            ("XDG_DATA_HOME", "devin/credentials.toml"),
+        ];
+        for (key, file) in cases {
+            let store = fixture.worktree.join(format!("{key}-config"));
+            let credentials = store.join(file);
+            std::fs::create_dir_all(credentials.parent().expect("parent")).expect("store");
+            std::fs::write(&credentials, "token\n").expect("credentials");
+            let scope = fixture.scope_with_env(key, &store);
+            let relative = Path::new(&format!("{key}-config")).join(file);
+
+            assert!(
+                matches!(scope.classify(&relative), (Access::Secret, _)),
+                "{key} relative"
+            );
+            assert!(
+                matches!(scope.classify(&credentials), (Access::Secret, _)),
+                "{key} absolute"
+            );
+            assert!(
+                scope
+                    .secret_store_within(&canonical(&fixture.worktree))
+                    .is_some(),
+                "{key} content search"
+            );
+        }
     }
 
     #[test]
