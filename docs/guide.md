@@ -35,9 +35,11 @@ You can also use the gear button at the top right.
 Open the Agents section.
 crewdeck checks Devin, Claude, and Codex there.
 
-The Devin row shows the exact `devin` program crewdeck will launch.
-It checks sign-in with `devin auth status` and shows `Signed in` or `Not signed in`.
-When Devin is not signed in, the row shows the `devin auth login` command with a copy button.
+The Devin row shows the exact `devin` program crewdeck will launch when the program is found.
+crewdeck uses `devin auth status` and the result of its agent startup check.
+It shows `Signed in` or `Not signed in` when those checks give a clear answer.
+If they do not, the row shows `Unknown` or `Couldn't check` instead of guessing.
+When the row reports `Not signed in`, it shows the `devin auth login` command with a copy button.
 When `devin` is missing, the row says it was not found and shows the install command with a copy button.
 
 If Devin is not signed in, the first session cannot start.
@@ -50,12 +52,15 @@ After fixing that cause, send the task again or restart crewdeck.
 ### How crewdeck finds agent programs
 
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
-On Linux and macOS, it then asks the user's login shell for its `PATH` once and caches that answer while crewdeck stays open.
-It then checks the usual install folders, including `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` when those folders exist.
+On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
+A successful answer is cached while crewdeck stays open.
+If a program is still missing, crewdeck checks the usual install folders.
+On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
+On Windows these are the usual user and system install folders for Devin and Node.js.
 The same lookup covers `devin` and the `npx` and `node` programs used by the Claude and Codex adapters.
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
-The Agents section shows the resolved program path, so you can see exactly which binary crewdeck will start.
+When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
 
 ### Claude and Codex
 

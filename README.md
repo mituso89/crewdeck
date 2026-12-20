@@ -20,9 +20,8 @@ In v0.1, the first mate and crewmates run through the Devin CLI.
 7. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
 
-crewdeck looks for `devin` on the app's `PATH`, then in the login shell's `PATH` on Linux and macOS, and then in the usual install folders.
-Settings > Agents shows the exact program it will launch, or the install command when the program is missing.
-The Devin row also shows whether `devin auth status` reports a signed-in user.
+For Devin, Settings > Agents can show the program crewdeck will launch and the install or sign-in command needed.
+[The user guide](docs/guide.md#first-start-and-signing-in-devin) explains how crewdeck finds the Devin CLI and checks sign-in.
 
 Read [the user guide](docs/guide.md) for the full first run, card shortcuts, review, landing, crash recovery, and known limits.
 
