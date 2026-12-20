@@ -1429,6 +1429,21 @@ fn the_first_mate_resumes_its_session_after_a_crash() {
         || !tasks_json(&fixture.data).is_empty(),
         "the task to be created",
     );
+    wait_for(
+        || {
+            let connection = rusqlite::Connection::open(fixture.data.join(crewdeck_core::DB_FILE))
+                .expect("open db");
+            let acked: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM inbox_messages WHERE recipient_kind = 'first_mate' AND acknowledged_at_ms IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count acknowledged first mate messages");
+            acked >= 1
+        },
+        "the first mate turn to be acknowledged",
+    );
     kill_core(&mut core, fixture.dir.path());
     drop(core);
 
