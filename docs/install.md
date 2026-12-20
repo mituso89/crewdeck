@@ -16,6 +16,24 @@ GitHub artifact downloads require a signed-in GitHub account with access to the 
 Workflow artifacts download as zip files, so unzip the artifact first to reach the installer or AppImage.
 If no artifact is available, build the packages locally with the instructions at the end of this page.
 
+## Other software needed
+
+crewdeck uses the system `git` command when it adds a project, creates task worktrees, reviews work, and lands or discards it.
+Install Git and make sure this command works in a terminal:
+
+```sh
+git --version
+```
+
+On Debian or Ubuntu, install it with `sudo apt install git`.
+On macOS, running `git --version` offers to install Apple's command line developer tools when Git is missing.
+On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
+Open a new terminal after installing Git before checking the command.
+
+crewdeck v0.1 also needs the [Devin CLI](https://docs.devin.ai/cli) for the first mate and crewmates.
+You can install it before or after installing crewdeck.
+The sign-in steps are in [the user guide](guide.md#first-start-and-signing-in-devin).
+
 ## Linux
 
 The packages require Ubuntu 22.04, Debian 12, or a newer distribution with equivalent system libraries.

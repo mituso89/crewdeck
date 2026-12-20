@@ -9,7 +9,10 @@ Install crewdeck with [the install guide](install.md).
 It covers Linux, macOS, and Windows packages.
 It also explains the unsigned-package warnings on each platform.
 
-crewdeck needs the Devin CLI for the first mate and crewmates in v0.1.
+crewdeck needs the system `git` command for project work.
+Install Git and make sure `git --version` works in a terminal, as described in [the install guide](install.md#other-software-needed).
+
+crewdeck also needs the Devin CLI for the first mate and crewmates in v0.1.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
 
 ## First start and signing in Devin
@@ -37,6 +40,33 @@ If it does not, copy the shown sign-in command, run it in a terminal, and choose
 If the first mate cannot start, a message you type comes back as a note card with the reason.
 The usual causes are that the `devin` program is missing or signed out.
 After fixing the cause, choose `Check again` in the Agents section or restart crewdeck.
+
+### If crewdeck cannot find Devin
+
+Apps opened from Finder or the Dock on macOS can receive a different `PATH` from the one in your terminal.
+The same can happen with a Linux desktop launcher.
+In that case `devin auth login` can work in the terminal while crewdeck still reports that `devin` is missing.
+
+On macOS, close crewdeck and start it from a terminal:
+
+```sh
+/Applications/crewdeck.app/Contents/MacOS/crewdeck
+```
+
+If you put the app somewhere other than Applications, replace `/Applications` with that folder.
+Starting crewdeck this way gives it the terminal's `PATH`, so it can find the same `devin` command as the terminal.
+Keep the terminal open while crewdeck is running.
+
+On Linux, start the app from a terminal in the same way.
+Use `crewdeck` for the Debian package.
+For the AppImage, go to the folder that contains it and run:
+
+```sh
+./crewdeck_<version>_amd64.AppImage
+```
+
+Keep the terminal open while crewdeck is running.
+Then open the Agents section in Settings and choose `Check again`.
 
 ### Claude and Codex
 
