@@ -229,8 +229,8 @@ async fn skill_tree_allows_tools(
                         return true;
                     }
                 }
-                Ok(SkillFile::BudgetExceeded) => return true,
-                Ok(SkillFile::Rejected) | Err(_) => continue,
+                Ok(SkillFile::Unusable) => return true,
+                Err(_) => continue,
             }
         }
     }
@@ -282,8 +282,7 @@ async fn claude_settings_configure_approval(
 
 enum SkillFile {
     Text(String),
-    Rejected,
-    BudgetExceeded,
+    Unusable,
 }
 
 async fn read_skill_text(
@@ -296,23 +295,26 @@ async fn read_skill_text(
         .read_to_end(&mut bytes)
         .await?;
     if !budget.take_bytes(bytes.len() as u64) {
-        return Ok(SkillFile::BudgetExceeded);
+        return Ok(SkillFile::Unusable);
     }
     if bytes.len() as u64 > SKILL_FILE_MAX_BYTES {
-        return Ok(SkillFile::Rejected);
+        return Ok(SkillFile::Unusable);
     }
     match String::from_utf8(bytes) {
         Ok(text) => Ok(SkillFile::Text(text)),
-        Err(_) => Ok(SkillFile::Rejected),
+        Err(_) => Ok(SkillFile::Unusable),
     }
 }
 
 fn skill_allows_tools(text: &str) -> bool {
-    let Some(lines) = frontmatter_lines(text) else {
+    if text.lines().next().is_none_or(|line| line.trim() != "---") {
         return false;
+    }
+    let Some(lines) = frontmatter_lines(text) else {
+        return true;
     };
     if lines.iter().any(|line| yaml_anchor_or_alias(line)) {
-        return false;
+        return true;
     }
     let lines = structured_frontmatter_lines(&lines);
     top_level_key_has_entries(&lines, "allowed-tools") || permissions_allow_has_entries(&lines)
@@ -801,7 +803,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skill_frontmatter_with_an_alias_chain_is_rejected_promptly() {
+    async fn skill_frontmatter_with_an_alias_chain_fails_toward_the_warning_promptly() {
         let temp = tempfile::tempdir().expect("tempdir");
         let skill = temp.path().join(".devin/skills/review");
         std::fs::create_dir_all(&skill).expect("skill");
@@ -829,11 +831,11 @@ mod tests {
         .await
         .expect("skill scan timed out");
 
-        assert!(!result);
+        assert!(result);
     }
 
     #[tokio::test]
-    async fn skill_frontmatter_beyond_the_input_cap_is_rejected() {
+    async fn skill_frontmatter_beyond_the_input_cap_fails_toward_the_warning() {
         let temp = tempfile::tempdir().expect("tempdir");
         let skill = temp.path().join(".devin/skills/review");
         std::fs::create_dir_all(&skill).expect("skill");
@@ -846,7 +848,7 @@ mod tests {
         )
         .expect("skill file");
 
-        assert!(!project_configures_agent_approval(temp.path()).await);
+        assert!(project_configures_agent_approval(temp.path()).await);
     }
 
     #[tokio::test]

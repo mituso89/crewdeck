@@ -184,6 +184,7 @@ impl BuilderPermissions {
             if search.content {
                 let mut env_files = Vec::new();
                 let mut credential_files = Vec::new();
+                let mut secret_stores = Vec::new();
                 let mut scan_unproven = false;
                 for (_, path) in &classified {
                     if !path.is_dir() {
@@ -191,6 +192,9 @@ impl BuilderPermissions {
                     }
                     if let Some(configured) = self.scope.configured_credential_within(path) {
                         credential_files.push(configured);
+                    }
+                    if let Some(store) = self.scope.configured_store_within(path) {
+                        secret_stores.push(store);
                     }
                     match crewdeck_git::sensitive_files(path).await {
                         Ok(scan) => {
@@ -213,6 +217,15 @@ impl BuilderPermissions {
                         .collect::<Vec<_>>()
                         .join(", ");
                     tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
+                    return PermissionDecision::RejectOnce;
+                }
+                if !secret_stores.is_empty() {
+                    let paths = secret_stores
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over configured secret stores");
                     return PermissionDecision::RejectOnce;
                 }
                 if scan_unproven {
@@ -715,6 +728,16 @@ mod builder_credential_tests {
 
     impl Fixture {
         async fn new(npm_config_name: Option<&str>) -> Self {
+            Self::with_env(move |worktree| {
+                npm_config_name
+                    .map(|name| ("NPM_CONFIG_USERCONFIG", worktree.join(name)))
+                    .into_iter()
+                    .collect()
+            })
+            .await
+        }
+
+        async fn with_env(env: impl Fn(&Path) -> Vec<(&'static str, PathBuf)>) -> Self {
             let temp = tempfile::tempdir().expect("tempdir");
             let repo = temp.path().join("repo");
             let home = temp.path().join("home");
@@ -723,14 +746,12 @@ mod builder_credential_tests {
             std::fs::create_dir_all(&repo).expect("repo");
             std::fs::create_dir_all(&home).expect("home");
             std::fs::create_dir_all(&worktree).expect("worktree");
-            let npm_config = npm_config_name.map(|name| worktree.join(name));
-            let configured = npm_config.as_ref().map(|path| path.as_os_str().to_owned());
+            let pairs = env(&worktree);
             let scope = ReadScope::new(&worktree, &data, Some(home), move |key| {
-                if key == "NPM_CONFIG_USERCONFIG" {
-                    configured.clone()
-                } else {
-                    None
-                }
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.as_os_str().to_owned())
             });
             let store = Arc::new(Store::open(data.join("crewdeck.db")).expect("store"));
             let project = store
@@ -941,6 +962,45 @@ mod builder_credential_tests {
             &canonical(&fixture.worktree),
         )
         .await;
+    }
+
+    async fn assert_rejected_without_card(fixture: &Fixture, request: PermissionRequest) {
+        let decision =
+            tokio::time::timeout(Duration::from_secs(5), fixture.permissions.decide(request))
+                .await
+                .expect("permission decision timed out waiting for a card answer");
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_secret_store_inside_the_worktree_is_rejected_without_a_card() {
+        let fixture = Fixture::with_env(|worktree| {
+            vec![(
+                "AWS_SHARED_CREDENTIALS_FILE",
+                worktree.join("aws-credentials"),
+            )]
+        })
+        .await;
+        let credentials = fixture.worktree.join("aws-credentials");
+        std::fs::write(&credentials, "key=secret\n").expect("credentials");
+
+        assert_rejected_without_card(&fixture, read_request("aws-credentials")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_a_configured_secret_store_is_rejected_without_a_card()
+     {
+        let fixture = Fixture::with_env(|worktree| {
+            vec![(
+                "AWS_SHARED_CREDENTIALS_FILE",
+                worktree.join("aws-credentials"),
+            )]
+        })
+        .await;
+        let credentials = fixture.worktree.join("aws-credentials");
+        std::fs::write(&credentials, "key=secret\n").expect("credentials");
+
+        assert_rejected_without_card(&fixture, content_search_request()).await;
     }
 }
 
