@@ -254,7 +254,7 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];
-  crewModel: string;
+  crewModels: AgentModel[];
 }
 
 export interface Snapshot {

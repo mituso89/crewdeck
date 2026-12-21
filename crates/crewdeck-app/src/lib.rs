@@ -1,4 +1,3 @@
-mod secrets;
 mod window;
 
 use std::collections::HashMap;
@@ -11,19 +10,19 @@ use crewdeck_acp::{
     Error as AcpError, LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node,
     resolve_launch,
 };
-use crewdeck_core::{DataDirLock, command_error, read};
+use crewdeck_core::{DataDirLock, StoreCredentials, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     ClaudeSignIn, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectAgent,
+    SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot,
     StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use crewdeck_core::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
@@ -155,7 +154,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         agent_models: stored.agent_models,
         projects,
-        crew_model: crewdeck_core::CREW_MODEL.to_owned(),
+        crew_models: crewdeck_core::crew_models(),
     })
 }
 
@@ -318,14 +317,14 @@ pub async fn set_project_reviewer_model(
     settings(state).await
 }
 
-pub async fn set_project_worker_location(
+pub async fn set_project_agent(
     state: &AppState,
-    input: SetWorkerLocation,
+    input: SetProjectAgent,
 ) -> Result<SettingsView, CommandError> {
     state
         .store
         .writer()
-        .set_project_worker_location(input.project_id, input.worker_location)
+        .set_project_crew_agent(input.project_id, input.agent)
         .await
         .map_err(|error| command_error(&error))?;
     settings(state).await
@@ -683,7 +682,7 @@ struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
 struct AssistantProfiles {
     assistant: AgentProfile,
-    crew: AgentProfile,
+    crew: Vec<AgentProfile>,
 }
 
 #[tauri::command(rename = "snapshot")]
@@ -867,12 +866,12 @@ async fn set_project_reviewer_model_command(
     set_project_reviewer_model(&state, input).await
 }
 
-#[tauri::command(rename = "set_project_worker_location")]
-async fn set_project_worker_location_command(
+#[tauri::command(rename = "set_project_agent")]
+async fn set_project_agent_command(
     state: tauri::State<'_, AppState>,
-    input: SetWorkerLocation,
+    input: SetProjectAgent,
 ) -> Result<SettingsView, CommandError> {
-    set_project_worker_location(&state, input).await
+    set_project_agent(&state, input).await
 }
 
 #[tauri::command(rename = "choose_project_folder")]
@@ -887,15 +886,23 @@ async fn check_agents_command(
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
     let store = Arc::clone(&state.store);
+    let secrets = Arc::clone(&state.secrets);
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     tauri::async_runtime::spawn(async move {
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
+            let credentials: Arc<dyn crewdeck_core::CredentialSource> =
+                Arc::new(StoreCredentials::new(Arc::clone(&store), secrets));
             *slot = Some(
-                seat.retry_if_down(store, AcpRuntime::new(assistant), AcpRuntime::new(crew))
-                    .await,
+                seat.retry_if_down(
+                    store,
+                    AcpRuntime::new(assistant),
+                    crewdeck_core::crew_runtimes(crew),
+                    credentials,
+                )
+                .await,
             );
         }
     });
@@ -948,6 +955,9 @@ fn install_ready_state(
     forward_store_changes(app.clone(), Arc::clone(&store));
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
+    let secrets = Arc::clone(&app.state::<AppState>().secrets);
+    let credentials: Arc<dyn crewdeck_core::CredentialSource> =
+        Arc::new(StoreCredentials::new(Arc::clone(&store), secrets));
     let handle = app.clone();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
@@ -956,7 +966,8 @@ fn install_ready_state(
             store,
             &data_dir,
             AcpRuntime::new(assistant),
-            AcpRuntime::new(crew),
+            crewdeck_core::crew_runtimes(crew),
+            credentials,
             async {
                 let _ = quit_requested.await;
             },
@@ -1081,11 +1092,7 @@ pub fn run() -> Result<(), StartupError> {
             crewdeck_core::ASSISTANT_COMMAND_VAR,
         )
         .map_err(StartupError::App)?,
-        crew: crewdeck_core::profile_from_env(
-            AgentProfile::devin(),
-            crewdeck_core::CREW_COMMAND_VAR,
-        )
-        .map_err(StartupError::App)?,
+        crew: crewdeck_core::crew_profiles_from_env().map_err(StartupError::App)?,
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1142,7 +1149,7 @@ pub fn run() -> Result<(), StartupError> {
             remove_project_command,
             set_project_care_command,
             set_project_reviewer_model_command,
-            set_project_worker_location_command,
+            set_project_agent_command,
             choose_project_folder_command,
             check_agents_command
         ])

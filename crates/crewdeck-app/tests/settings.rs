@@ -9,13 +9,13 @@ use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
     mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, save_anthropic_key,
-    set_agent_model, set_claude_sign_in, set_key_bindings, set_project_care,
-    set_project_reviewer_model, set_project_worker_location, settings, snapshot, submit_text,
+    set_agent_model, set_claude_sign_in, set_key_bindings, set_project_agent, set_project_care,
+    set_project_reviewer_model, settings, snapshot, submit_text,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentStatus, CareLevel, ClaudeSignIn, KeyBinding, KeyState,
-    RemoveProject, SetAgentModel, SetKeyBindings, SetProjectCare, SetProjectReviewerModel,
-    SetWorkerLocation, SubmitText,
+    AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, ClaudeSignIn, KeyBinding, KeyState,
+    RemoveProject, SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SubmitText,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -388,7 +388,7 @@ async fn add_project_validates_git_folders_and_remove_hides_it() {
 }
 
 #[tokio::test]
-async fn set_project_worker_location_round_trips_through_settings() {
+async fn set_project_agent_updates_the_project_settings_view() {
     let dir = tempfile::tempdir().unwrap();
     let signed_in = script(Some("authenticated"), model_select());
     let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
@@ -401,42 +401,19 @@ async fn set_project_worker_location_round_trips_through_settings() {
     )
     .await
     .unwrap();
-    let project = added.projects[0].clone();
-    assert_eq!(
-        project.worker_location,
-        crewdeck_types::WorkerLocation::Local
-    );
+    assert_eq!(added.projects[0].crew_agent, AgentKind::Devin);
 
-    let updated = set_project_worker_location(
+    let updated = set_project_agent(
         &state,
-        SetWorkerLocation {
-            project_id: project.id,
-            worker_location: crewdeck_types::WorkerLocation::Cloud,
+        SetProjectAgent {
+            project_id: added.projects[0].id,
+            agent: AgentKind::Codex,
         },
     )
     .await
     .unwrap();
-    assert_eq!(
-        updated.projects[0].worker_location,
-        crewdeck_types::WorkerLocation::Cloud
-    );
 
-    let reopened_settings = settings(&state).await.unwrap();
-    assert_eq!(
-        reopened_settings.projects[0].worker_location,
-        crewdeck_types::WorkerLocation::Cloud
-    );
-
-    let missing = set_project_worker_location(
-        &state,
-        SetWorkerLocation {
-            project_id: crewdeck_types::ProjectId::new(),
-            worker_location: crewdeck_types::WorkerLocation::Cloud,
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(missing.message.contains("not found"), "{}", missing.message);
+    assert_eq!(updated.projects[0].crew_agent, AgentKind::Codex);
     state.store.close().await;
 }
 
@@ -1081,6 +1058,18 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .unwrap();
     let project_id = view.projects[0].id;
     assert_eq!(view.projects[0].care, CareLevel::Default);
+    assert_eq!(
+        view.crew_models,
+        [
+            (AgentKind::Devin, Some("swe-2")),
+            (AgentKind::Claude, Some("opus")),
+            (AgentKind::Codex, None),
+        ]
+        .map(|(agent, model)| AgentModel {
+            agent,
+            model: model.map(str::to_owned),
+        })
+    );
 
     let view = set_project_care(
         &state,
@@ -1107,7 +1096,7 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
         &state,
         SetProjectReviewerModel {
             project_id,
-            model: Some(view.crew_model.clone()),
+            model: Some("swe-2".to_owned()),
         },
     )
     .await

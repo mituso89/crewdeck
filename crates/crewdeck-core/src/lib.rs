@@ -13,7 +13,7 @@ pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AgentKind, AnswerCard, Card, CardShape, ClaudeSignIn, CommandError, Conversation,
+    AgentKind, AgentModel, AnswerCard, Card, CardShape, ClaudeSignIn, CommandError, Conversation,
     CreateSchedule, InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState,
     SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
@@ -87,6 +87,17 @@ pub fn crew_model(agent: AgentKind) -> Option<&'static str> {
         AgentKind::Claude => Some("opus"),
         AgentKind::Codex => None,
     }
+}
+
+#[must_use]
+pub fn crew_models() -> Vec<AgentModel> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| AgentModel {
+            agent,
+            model: crew_model(agent).map(str::to_owned),
+        })
+        .collect()
 }
 
 pub fn crew_runtimes(profiles: Vec<AgentProfile>) -> CrewRuntimes<AcpRuntime> {

@@ -64,7 +64,7 @@ pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
-    pub crew_model: String,
+    pub crew_models: Vec<AgentModel>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

@@ -1172,15 +1172,18 @@
             "$ref": "#/$defs/Project"
           }
         },
-        "crewModel": {
-          "type": "string"
+        "crewModels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          }
         }
       },
       "required": [
         "claudeSignIn",
         "agentModels",
         "projects",
-        "crewModel"
+        "crewModels"
       ]
     },
     "Snapshot": {

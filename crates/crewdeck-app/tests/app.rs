@@ -7,6 +7,7 @@ use crewdeck_app::{
     AppState, StartupAttempt, answer_card, attempt_startup, conversation, snapshot,
     start_assistant, steer_task, submit_text, task_record,
 };
+use crewdeck_core::{CrewRuntime, CrewRuntimes};
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
     AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
@@ -65,6 +66,17 @@ async fn running_task_with_card(fixture: &Fixture, title: &str, shape: CardShape
         .await
         .unwrap();
     (task, card)
+}
+
+fn single_crew_runtime(runtime: AcpRuntime) -> CrewRuntimes<AcpRuntime> {
+    CrewRuntimes::new([CrewRuntime {
+        runtime,
+        builder_model: Some("swe-2".to_owned()),
+    }])
+}
+
+fn test_credentials() -> Arc<dyn crewdeck_core::CredentialSource> {
+    Arc::new(crewdeck_core::AgentLoginCredentials)
 }
 
 fn decision_shape(ids: &[&str]) -> CardShape {
@@ -384,7 +396,8 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
         Arc::clone(&state.store),
         &dir.path().join("data"),
         AcpRuntime::new(missing.clone()),
-        AcpRuntime::new(missing),
+        single_crew_runtime(AcpRuntime::new(missing)),
+        test_credentials(),
     )
     .await;
 
@@ -685,7 +698,8 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
         Arc::clone(&state.store),
         &dir.path().join("data"),
         dying_assistant,
-        crew_runtime,
+        single_crew_runtime(crew_runtime),
+        test_credentials(),
     )
     .await;
     assert!(!seat.is_down());
@@ -902,7 +916,12 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_assistan
     );
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), new_assistant, unused_crew)
+        .retry_if_down(
+            Arc::clone(&state.store),
+            new_assistant,
+            single_crew_runtime(unused_crew),
+            test_credentials(),
+        )
         .await;
     assert!(!seat.is_down());
     let sessions = reader.sessions(task.id).unwrap();
@@ -1012,7 +1031,12 @@ async fn crew_reports_sent_while_the_assistant_is_down_reach_the_next_assistant(
     );
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), new_assistant, unused_crew)
+        .retry_if_down(
+            Arc::clone(&state.store),
+            new_assistant,
+            single_crew_runtime(unused_crew),
+            test_credentials(),
+        )
         .await;
     assert!(!seat.is_down());
     wait_for(|| reader.task(task.id).unwrap().unwrap().state == TaskState::Done).await;
@@ -1046,7 +1070,8 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
         Arc::clone(&state.store),
         &data,
         AcpRuntime::new(missing.clone()),
-        AcpRuntime::new(missing.clone()),
+        single_crew_runtime(AcpRuntime::new(missing.clone())),
+        test_credentials(),
     )
     .await;
     assert!(seat.is_down());
@@ -1054,7 +1079,8 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
         .retry_if_down(
             Arc::clone(&state.store),
             AcpRuntime::new(missing.clone()),
-            AcpRuntime::new(missing),
+            single_crew_runtime(AcpRuntime::new(missing)),
+            test_credentials(),
         )
         .await;
     assert!(seat.is_down());
@@ -1062,7 +1088,12 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     let (assistant_runtime, log) = fake_devin(dir.path());
     let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), assistant_runtime, crew_runtime)
+        .retry_if_down(
+            Arc::clone(&state.store),
+            assistant_runtime,
+            single_crew_runtime(crew_runtime),
+            test_credentials(),
+        )
         .await;
     assert!(!seat.is_down());
     submit_text(
@@ -1140,7 +1171,8 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
         Arc::clone(&state.store),
         &dir.path().join("data"),
         assistant_runtime,
-        crew_runtime,
+        single_crew_runtime(crew_runtime),
+        test_credentials(),
     )
     .await;
     assert!(!seat.is_down());

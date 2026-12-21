@@ -26,7 +26,6 @@ crewdeck-core.workspace = true
 crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
-keyring = { version = "4.2", default-features = false, features = ["v1"] }
 tauri-plugin-dialog = "2.9"
 thiserror.workspace = true
 serde.workspace = true

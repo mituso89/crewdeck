@@ -889,7 +889,6 @@ dependencies = [
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
- "keyring",
  "serde",
  "serde_json",
  "tauri",
