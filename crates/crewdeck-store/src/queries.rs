@@ -3,7 +3,8 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer,
+    KeyBinding, KeyboardView, Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId,
+    TaskState, Timer,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -627,6 +628,23 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
             .map_err(|error| Error::Corrupt(format!("claude_sign_in: {error}")))?,
         agent_models,
     })
+}
+
+pub fn keyboard(conn: &Connection) -> Result<KeyboardView> {
+    let mut statement = conn.prepare("SELECT command, keys FROM key_bindings ORDER BY command")?;
+    let bindings = statement
+        .query_map([], |row| {
+            Ok(KeyBinding {
+                command: row.get(0)?,
+                keys: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut statement = conn.prepare("SELECT command FROM key_hints ORDER BY command")?;
+    let learned = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(KeyboardView { bindings, learned })
 }
 
 pub fn last_event_seq(conn: &Connection) -> Result<i64> {

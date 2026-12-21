@@ -4,6 +4,7 @@ mod event;
 mod ids;
 mod inbox;
 mod ipc;
+mod keyboard;
 mod project;
 mod review;
 mod session;
@@ -19,6 +20,7 @@ pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, Snapshot, StartupView, SteerTask,
     StoreChanged, SubmitText, TaskRecord,
 };
+pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project};
 pub use review::{
     Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, latest_review,

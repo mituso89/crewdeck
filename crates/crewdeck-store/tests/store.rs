@@ -11,8 +11,8 @@ use crewdeck_store::{
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
-    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
+    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -133,6 +133,8 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "assistant_session",
             "cards",
             "inbox_messages",
+            "key_bindings",
+            "key_hints",
             "projects",
             "task_events",
             "tasks",
@@ -2433,6 +2435,147 @@ async fn clearing_an_agent_model_with_none_or_whitespace_removes_it() {
             .iter()
             .all(|model| model.model.is_none())
     );
+}
+
+fn binding(command: &str, keys: Option<&str>) -> KeyBinding {
+    KeyBinding {
+        command: command.to_owned(),
+        keys: keys.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn key_bindings_and_learned_keys_persist_across_reopen() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    assert!(
+        fixture
+            .store
+            .reader()
+            .unwrap()
+            .keyboard()
+            .unwrap()
+            .bindings
+            .is_empty()
+    );
+    writer
+        .set_key_bindings(
+            vec![
+                binding("board.toggle", Some("Mod+Shift+B")),
+                binding("card.putAside", None),
+            ],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    writer
+        .mark_key_learned("board.toggle".to_owned())
+        .await
+        .unwrap();
+    writer
+        .mark_key_learned("board.toggle".to_owned())
+        .await
+        .unwrap();
+    let path = fixture.db_path();
+    fixture.store.close().await;
+
+    let reopened = Store::open(path).unwrap();
+    let keyboard = reopened.reader().unwrap().keyboard().unwrap();
+
+    assert_eq!(
+        keyboard.bindings,
+        vec![
+            binding("board.toggle", Some("Mod+Shift+B")),
+            binding("card.putAside", None),
+        ]
+    );
+    assert_eq!(keyboard.learned, vec!["board.toggle".to_owned()]);
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn key_bindings_swap_in_one_write_and_reset_removes_the_override() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    writer
+        .set_key_bindings(
+            vec![
+                binding("board.toggle", Some("Mod+1")),
+                binding("deck.list", Some("Mod+2")),
+            ],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    writer
+        .set_key_bindings(
+            vec![
+                binding("board.toggle", Some("Mod+2")),
+                binding("deck.list", Some("Mod+1")),
+            ],
+            vec!["card.next".to_owned()],
+        )
+        .await
+        .unwrap();
+    writer
+        .set_key_bindings(Vec::new(), vec!["deck.list".to_owned()])
+        .await
+        .unwrap();
+
+    let keyboard = fixture.store.reader().unwrap().keyboard().unwrap();
+
+    assert_eq!(
+        keyboard.bindings,
+        vec![binding("board.toggle", Some("Mod+2"))]
+    );
+}
+
+#[tokio::test]
+async fn a_key_bound_twice_or_malformed_is_refused_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    writer
+        .set_key_bindings(vec![binding("board.toggle", Some("Mod+B"))], Vec::new())
+        .await
+        .unwrap();
+
+    let taken = writer
+        .set_key_bindings(
+            vec![
+                binding("card.putAside", None),
+                binding("deck.list", Some("Mod+B")),
+            ],
+            Vec::new(),
+        )
+        .await;
+    let blank = writer
+        .set_key_bindings(vec![binding("deck.list", Some("  "))], Vec::new())
+        .await;
+    let spaced = writer
+        .set_key_bindings(vec![binding("deck.list", Some("Mod+ B"))], Vec::new())
+        .await;
+    let repeated = writer
+        .set_key_bindings(
+            vec![
+                binding("deck.list", Some("Mod+D")),
+                binding("deck.list", Some("Mod+E")),
+            ],
+            Vec::new(),
+        )
+        .await;
+    let unnamed = writer.mark_key_learned(String::new()).await;
+
+    assert!(matches!(taken, Err(Error::Invalid(_))));
+    assert!(matches!(blank, Err(Error::Invalid(_))));
+    assert!(matches!(spaced, Err(Error::Invalid(_))));
+    assert!(matches!(repeated, Err(Error::Invalid(_))));
+    assert!(matches!(unnamed, Err(Error::Invalid(_))));
+    let keyboard = fixture.store.reader().unwrap().keyboard().unwrap();
+    assert_eq!(
+        keyboard.bindings,
+        vec![binding("board.toggle", Some("Mod+B"))]
+    );
+    assert!(keyboard.learned.is_empty());
 }
 
 #[tokio::test]

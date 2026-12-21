@@ -125,7 +125,17 @@ export type InboxRecipient =
   | { type: "assistant" }
   | { type: "crewSession"; sessionId: AgentSessionId };
 
+export interface KeyBinding {
+  command: string;
+  keys?: string | null;
+}
+
 export type KeyState = "saved" | "missing" | "unavailable";
+
+export interface KeyboardView {
+  bindings: KeyBinding[];
+  learned: string[];
+}
 
 export type LocalMergeAction = "land" | "discard";
 
@@ -174,6 +184,11 @@ export type SessionState = "active" | "dead" | "closed";
 export interface SetAgentModel {
   agent: AgentKind;
   model?: string | null;
+}
+
+export interface SetKeyBindings {
+  bindings: KeyBinding[];
+  reset: string[];
 }
 
 export interface SettingsView {

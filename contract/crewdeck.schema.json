@@ -696,12 +696,50 @@
         }
       ]
     },
+    "KeyBinding": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "keys": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
     "KeyState": {
       "type": "string",
       "enum": [
         "saved",
         "missing",
         "unavailable"
+      ]
+    },
+    "KeyboardView": {
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyBinding"
+          }
+        },
+        "learned": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "bindings",
+        "learned"
       ]
     },
     "LocalMergeAction": {
@@ -873,6 +911,27 @@
       },
       "required": [
         "agent"
+      ]
+    },
+    "SetKeyBindings": {
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeyBinding"
+          }
+        },
+        "reset": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "bindings",
+        "reset"
       ]
     },
     "SettingsView": {

@@ -1,6 +1,7 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
-    InboxRecipient, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId, TaskRecord,
+    InboxRecipient, KeyboardView, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
+    TaskRecord,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -43,6 +44,10 @@ impl Reader {
 
     pub fn settings(&self) -> Result<StoredSettings> {
         queries::settings(&self.conn)
+    }
+
+    pub fn keyboard(&self) -> Result<KeyboardView> {
+        queries::keyboard(&self.conn)
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
