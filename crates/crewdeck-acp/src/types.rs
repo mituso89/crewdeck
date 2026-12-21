@@ -175,6 +175,17 @@ pub enum SessionEvent {
     Usage(UsageSnapshot),
 }
 
+pub(crate) fn message_chunks_continue(
+    last_id: Option<&str>,
+    message_id: Option<&str>,
+    interrupted: bool,
+) -> bool {
+    match (last_id, message_id) {
+        (Some(last), Some(id)) => last == id,
+        _ => !interrupted,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct MessageText {
     text: String,
@@ -196,10 +207,8 @@ impl MessageText {
     }
 
     pub fn push_chunk(&mut self, text: &str, message_id: Option<&str>) {
-        let boundary = match (self.last_id.as_deref(), message_id) {
-            (Some(last), Some(id)) => last != id,
-            _ => self.interrupted,
-        };
+        let boundary =
+            !message_chunks_continue(self.last_id.as_deref(), message_id, self.interrupted);
         if boundary && !self.text.is_empty() && !self.text.ends_with("\n\n") {
             if self.text.ends_with('\n') {
                 self.text.push('\n');

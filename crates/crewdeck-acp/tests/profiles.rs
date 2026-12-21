@@ -976,6 +976,18 @@ fn message_chunk(text: &str) -> Value {
     json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})
 }
 
+fn message_chunk_with_id(text: &str, message_id: &str) -> Value {
+    json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":message_id,"content":{"type":"text","text":text}}})
+}
+
+fn thought_chunk(text: &str) -> Value {
+    json!({"type":"update","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}})
+}
+
+fn usage_update() -> Value {
+    json!({"type":"update","update":{"sessionUpdate":"usage_update","used":1,"size":100}})
+}
+
 async fn streamed_events(steps: Value) -> Vec<SessionEvent> {
     let script = base_script(&json!([
         {"steps":steps,"response":{"stopReason":"end_turn","usage":null}}
@@ -1026,6 +1038,57 @@ async fn api_key_split_across_three_message_chunks_is_redacted() {
 }
 
 #[tokio::test]
+async fn api_key_split_across_a_tool_in_one_message_is_redacted() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("token sk-ant-te", "m1"),
+        {"type":"update","update":update_tool_call("call-1")},
+        message_chunk_with_id("st-fake-0000 done", "m1")
+    ]))
+    .await;
+    assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
+async fn redaction_preserves_a_message_id_when_a_continuation_chunk_omits_it() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("token sk-ant-te", "m1"),
+        message_chunk("st-fake-0000 done")
+    ]))
+    .await;
+    let ids = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::AgentMessageChunk { message_id, .. } => Some(message_id.as_deref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some("m1"), Some("m1")]);
+    assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
+async fn api_key_split_across_usage_without_message_ids_is_redacted() {
+    let events = streamed_events(json!([
+        message_chunk("token sk-ant-te"),
+        usage_update(),
+        message_chunk("st-fake-0000 done")
+    ]))
+    .await;
+    assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
+async fn api_key_split_across_a_thought_in_one_message_is_redacted() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("token sk-ant-te", "m1"),
+        thought_chunk("checking"),
+        message_chunk_with_id("st-fake-0000 done", "m1")
+    ]))
+    .await;
+    assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
 async fn held_back_text_that_is_not_the_api_key_is_delivered_intact_and_in_order() {
     let events = streamed_events(json!([
         message_chunk("alpha sk-ant-te"),
@@ -1036,7 +1099,7 @@ async fn held_back_text_that_is_not_the_api_key_is_delivered_intact_and_in_order
 }
 
 #[tokio::test]
-async fn held_back_text_is_delivered_before_a_different_event_kind() {
+async fn held_back_text_is_delivered_before_a_tool_breaks_an_unidentified_message() {
     let events = streamed_events(json!([
         message_chunk("alpha sk-ant"),
         {"type":"update","update":update_tool_call("call-1")}

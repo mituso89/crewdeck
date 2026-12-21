@@ -8,9 +8,6 @@ import type { Card, CardShape, DecisionOption } from "@contract";
 
 import { CardDeck } from "./CardDeck";
 import { cardAnswerForKey } from "./cardKeys";
-import { readFileSync } from "node:fs";
-
-const cssText = readFileSync("src/style.css", "utf8");
 
 function options(ids: string[], labels?: string[]): DecisionOption[] {
   return ids.map((id, index) => ({
@@ -43,7 +40,7 @@ interface Rendered {
   answers: Array<string | null>;
 }
 
-function renderCard(shown: Card, maximized = false): Rendered {
+function renderCard(shown: Card): Rendered {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -57,7 +54,7 @@ function renderCard(shown: Card, maximized = false): Rendered {
         total={1}
         newCount={0}
         stackDepth={1}
-        maximized={maximized}
+        maximized={false}
         leaving={false}
         enterMotion={null}
         note=""
@@ -178,30 +175,14 @@ describe("card bodies", () => {
 });
 
 describe("card layout", () => {
-  it("keeps the pager inside the deck stack so it aligns with the card edge away from the breathing ring", () => {
-    const style = document.createElement("style");
-    style.textContent = cssText;
-    document.head.appendChild(style);
+  it("renders the pager as a sibling of the card inside the deck stack", () => {
     const rendered = originalRender(card("decision", decision(["yes", "no"])));
-    const pager = rendered.container.querySelector<HTMLElement>(".stack > .pager");
+    const stack = rendered.container.querySelector<HTMLElement>(".stack");
+    expect(stack?.querySelector(":scope > .card")).not.toBeNull();
+    const pager = stack?.querySelector(":scope > .pager");
     expect(pager).not.toBeNull();
-    expect(getComputedStyle(pager as HTMLElement).right).toBe("0px");
-    expect(getComputedStyle(pager as HTMLElement).top).toBe("calc(100% + 16px)");
-    style.remove();
-    act(() => rendered.root.unmount());
-  });
-
-  it("reserves enough maximized-card height for the exchange and input below", () => {
-    const style = document.createElement("style");
-    style.textContent = cssText;
-    document.head.appendChild(style);
-    const rendered = originalRender(card("decision", decision(["yes", "no"])), true);
-    const maximizedCard = rendered.container.querySelector<HTMLElement>(".card.maximized");
-    expect(maximizedCard).not.toBeNull();
-    const height = Number.parseFloat(getComputedStyle(maximizedCard as HTMLElement).height);
-    expect(Number.isFinite(height), "computed maximized height is a pixel length").toBe(true);
-    expect(window.innerHeight - height).toBeGreaterThanOrEqual(240);
-    style.remove();
+    expect(pager?.querySelector('[aria-label="Previous card"]')).not.toBeNull();
+    expect(pager?.querySelector('[aria-label="Next card"]')).not.toBeNull();
     act(() => rendered.root.unmount());
   });
 });

@@ -624,7 +624,7 @@ impl Shared {
 
     fn flush_text(&self) {
         let mut redactor = mutex_lock(&self.redactor);
-        if let Some(event) = redactor.flush() {
+        for event in redactor.flush() {
             let _ = self.events.send(event);
         }
     }

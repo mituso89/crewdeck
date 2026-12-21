@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::types::message_chunks_continue;
 use crate::{
     AgentInfo, AuthMethodInfo, CheckReport, CostSnapshot, Error, ModelOption, OfferedOption,
     PermissionRequest, SessionEvent, ToolCallInfo, ToolCallUpdateInfo, UsageSnapshot,
@@ -81,62 +82,111 @@ impl TextStream {
 }
 
 #[derive(Debug)]
+struct HeldText {
+    stream: TextStream,
+    message_id: Option<String>,
+    text: String,
+    interrupted: bool,
+}
+
+impl HeldText {
+    fn continues(&self, stream: TextStream, message_id: Option<&str>) -> bool {
+        self.stream == stream
+            && message_chunks_continue(self.message_id.as_deref(), message_id, self.interrupted)
+    }
+
+    fn into_event(self, key: &ApiKey) -> SessionEvent {
+        self.stream
+            .event(redact_text(&self.text, key), self.message_id)
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct StreamRedactor {
     key: Option<ApiKey>,
-    held: Option<(TextStream, Option<String>, String)>,
+    held: Vec<HeldText>,
 }
 
 impl StreamRedactor {
     pub(crate) fn new(key: Option<ApiKey>) -> Self {
         Self {
             key: key.filter(|key| !key.expose().is_empty()),
-            held: None,
+            held: Vec::new(),
         }
     }
 
     pub(crate) fn push(&mut self, event: SessionEvent) -> Vec<SessionEvent> {
-        let Some(key) = self.key.clone() else {
+        let Some(key) = self.key.as_ref() else {
             return vec![event];
         };
         let mut ready = Vec::new();
         match TextStream::of(&event) {
             Some((stream, text, id)) => {
-                let mut pending = match self.held.take() {
-                    Some((held_stream, held_id, held))
-                        if held_stream == stream && held_id.as_deref() == id =>
-                    {
-                        held
+                let continuation = self.held.iter().position(|held| held.continues(stream, id));
+                let (mut pending, position, held_id) = match continuation {
+                    Some(position) => {
+                        let held = self.held.remove(position);
+                        (held.text, position, held.message_id)
                     }
-                    Some((held_stream, held_id, held)) => {
-                        ready.push(held_stream.event(redact_text(&held, &key), held_id));
-                        String::new()
+                    None => {
+                        let mut index = 0;
+                        while index < self.held.len() {
+                            if self.held[index].stream == stream {
+                                let held = self.held.remove(index);
+                                ready.push(held.into_event(key));
+                            } else {
+                                index += 1;
+                            }
+                        }
+                        (String::new(), self.held.len(), None)
                     }
-                    None => String::new(),
                 };
                 pending.push_str(text);
+                let event_id = id.map(str::to_owned).or(held_id);
                 let (safe, held) = redact_settled(&pending, key.expose());
                 if !safe.is_empty() {
-                    ready.push(stream.event(safe, id.map(str::to_owned)));
+                    ready.push(stream.event(safe, event_id.clone()));
                 }
                 if !held.is_empty() {
-                    self.held = Some((stream, id.map(str::to_owned), held));
+                    self.held.insert(
+                        position,
+                        HeldText {
+                            stream,
+                            message_id: event_id,
+                            text: held,
+                            interrupted: false,
+                        },
+                    );
                 }
             }
             None => {
-                ready.extend(self.flush());
-                ready.push(event.redact(&key));
+                if matches!(
+                    event,
+                    SessionEvent::ToolCall(_) | SessionEvent::ToolCallUpdate(_)
+                ) {
+                    let mut index = 0;
+                    while index < self.held.len() {
+                        if self.held[index].message_id.is_none() {
+                            let held = self.held.remove(index);
+                            ready.push(held.into_event(key));
+                        } else {
+                            self.held[index].interrupted = true;
+                            index += 1;
+                        }
+                    }
+                }
+                ready.push(event.redact(key));
             }
         }
         ready
     }
 
-    pub(crate) fn flush(&mut self) -> Option<SessionEvent> {
-        let (stream, id, held) = self.held.take()?;
-        let text = match &self.key {
-            Some(key) => redact_text(&held, key),
-            None => held,
+    pub(crate) fn flush(&mut self) -> Vec<SessionEvent> {
+        let held = std::mem::take(&mut self.held);
+        let Some(key) = &self.key else {
+            return Vec::new();
         };
-        Some(stream.event(text, id))
+        held.into_iter().map(|held| held.into_event(key)).collect()
     }
 }
 
