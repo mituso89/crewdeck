@@ -4853,7 +4853,10 @@ async fn migration_from_version_16_renames_the_stored_assistant_values() {
              INSERT INTO timers (id, recipient_kind, wake_at_ms, payload, created_at_ms) VALUES
                 ('01960000-0000-7000-8000-000000000006', 'first_mate', 1001, '{}', 1000);
              INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms, posted_by) VALUES
-                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{"id":"yes","label":"Yes","recommended":false}]', 1000, 'first_mate');
+                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{"id":"yes","label":"Yes","recommended":false}]', 1000, 'first_mate'),
+                ('01960000-0000-7000-8000-000000000008', '01960000-0000-7000-8000-000000000002', 'The first mate could not handle this', '<p>The first mate could not handle this message.</p><p>provider down</p>', 'note', NULL, 1000, 'first_mate'),
+                ('01960000-0000-7000-8000-000000000009', '01960000-0000-7000-8000-000000000002', 'The first mate hit an error during this work', '<p>The first mate hit an error after starting this work, so it did not try this message again.</p><p>crashed</p>', 'note', NULL, 1000, 'first_mate'),
+                ('01960000-0000-7000-8000-000000000010', '01960000-0000-7000-8000-000000000002', 'first mate musings', '<p>The first mate could not handle this message.</p>', 'note', NULL, 1000, 'crewmate');
              INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms, first_prompt_done) VALUES
                 (1, 'devin', 'assistant-acp', 1000, 1);
              INSERT INTO first_mate_actions (message_id, task_id, action, confirmed, created_at_ms) VALUES
@@ -4893,15 +4896,61 @@ async fn migration_from_version_16_renames_the_stored_assistant_values() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(inbox_recipients, ["assistant", "crew_session"]);
+    assert_eq!(inbox_recipients, ["assistant", "crew_session", "crew_session"]);
+    let rebrief: (String, String) = conn
+        .query_row(
+            "SELECT recipient_session_id, body FROM inbox_messages ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rebrief.0, "01960000-0000-7000-8000-000000000003");
+    let rebrief_body: serde_json::Value = serde_json::from_str(&rebrief.1).unwrap();
+    assert_eq!(rebrief_body["type"], "userText");
+    let rebrief_text = rebrief_body["text"].as_str().unwrap();
+    assert!(rebrief_text.contains("assistant"));
+    assert!(rebrief_text.contains("hands you work"));
+    assert!(!rebrief_text.contains("first mate"));
     let timer_recipient: String = conn
         .query_row("SELECT recipient_kind FROM timers", [], |row| row.get(0))
         .unwrap();
     assert_eq!(timer_recipient, "assistant");
     let posted_by: String = conn
-        .query_row("SELECT posted_by FROM cards", [], |row| row.get(0))
+        .query_row(
+            "SELECT posted_by FROM cards WHERE id = '01960000-0000-7000-8000-000000000007'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(posted_by, "assistant");
+    let card_texts: Vec<(String, String)> = conn
+        .prepare("SELECT title, body_html FROM cards ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        card_texts,
+        [
+            (
+                "Pick".to_owned(),
+                "<p>?</p>".to_owned(),
+            ),
+            (
+                "The assistant could not handle this".to_owned(),
+                "<p>The assistant could not handle this message.</p><p>provider down</p>".to_owned(),
+            ),
+            (
+                "The assistant hit an error during this work".to_owned(),
+                "<p>The assistant hit an error after starting this work, so it did not try this message again.</p><p>crashed</p>".to_owned(),
+            ),
+            (
+                "first mate musings".to_owned(),
+                "<p>The assistant could not handle this message.</p>".to_owned(),
+            ),
+        ]
+    );
     let first_prompt_done: bool = conn
         .query_row(
             "SELECT first_prompt_done FROM assistant_session",

@@ -43,6 +43,23 @@ ALTER TABLE inbox_messages_assistant RENAME TO inbox_messages;
 CREATE INDEX inbox_messages_by_recipient ON inbox_messages (recipient_kind, recipient_session_id, seq)
 WHERE acknowledged_at_ms IS NULL;
 
+INSERT INTO inbox_messages (id, recipient_kind, recipient_session_id, body, created_at_ms)
+SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(6))),
+    'crew_session',
+    agent_sessions.id,
+    json_object(
+        'type',
+        'userText',
+        'text',
+        'Your earlier instructions may use an earlier name for the lead agent of crewdeck. The lead agent is the assistant: the assistant hands you work and reads what you report, and your final reply text is forwarded to the assistant. Continue your current work.'
+    ),
+    CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+FROM agent_sessions
+JOIN tasks ON tasks.id = agent_sessions.task_id
+WHERE agent_sessions.state = 'active'
+    AND agent_sessions.role = 'builder'
+    AND tasks.state NOT IN ('done', 'failed', 'cancelled');
+
 CREATE TABLE timers_assistant (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -143,6 +160,22 @@ DROP TABLE cards;
 ALTER TABLE cards_assistant RENAME TO cards;
 
 CREATE INDEX cards_by_task ON cards (task_id, created_at_ms);
+
+UPDATE cards
+SET title = 'The assistant could not handle this'
+WHERE title = 'The first mate could not handle this';
+
+UPDATE cards
+SET title = 'The assistant hit an error during this work'
+WHERE title = 'The first mate hit an error during this work';
+
+UPDATE cards
+SET body_html = '<p>The assistant could not handle this message.</p>' || substr(body_html, length('<p>The first mate could not handle this message.</p>') + 1)
+WHERE substr(body_html, 1, length('<p>The first mate could not handle this message.</p>')) = '<p>The first mate could not handle this message.</p>';
+
+UPDATE cards
+SET body_html = '<p>The assistant hit an error after starting this work, so it did not try this message again.</p>' || substr(body_html, length('<p>The first mate hit an error after starting this work, so it did not try this message again.</p>') + 1)
+WHERE substr(body_html, 1, length('<p>The first mate hit an error after starting this work, so it did not try this message again.</p>')) = '<p>The first mate hit an error after starting this work, so it did not try this message again.</p>';
 
 ALTER TABLE first_mate_session RENAME TO assistant_session;
 
