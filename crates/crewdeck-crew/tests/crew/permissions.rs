@@ -410,6 +410,8 @@ async fn an_outside_read_posts_a_card_with_the_resolved_path() {
     let worktree = fixture
         .dir
         .path()
+        .canonicalize()
+        .expect("canonical fixture")
         .join("worktrees")
         .join(fixture.task.id.to_string());
     let relative = relative_path(&worktree, &outside);
@@ -1480,4 +1482,180 @@ async fn other_tool_permission_requests_still_become_cards() {
         );
         fixture.stop(supervisor).await;
     }
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn turn_steps(script: &serde_json::Value) -> Vec<serde_json::Value> {
+    script[0]["steps"].as_array().expect("steps").clone()
+}
+
+fn file_url(path: &Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("file url")
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_in_one_of_two_linked_worktrees_resolve_to_the_assigned_tree() {
+    let fixture = crate::support::Fixture::new(&read_script("unused")).await;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::write(
+        repo.join("src/value.rs"),
+        "pub const VALUE: &str = \"base\";\n",
+    )
+    .expect("value");
+    git_in(&repo, &["add", "src/value.rs"]);
+    git_in(&repo, &["commit", "-q", "-m", "value"]);
+
+    let trees = fixture.dir.path().join("assigned trees");
+    let assigned = crewdeck_git::Git::new(repo.clone(), trees.clone())
+        .create_worktree(fixture.task.id, "main")
+        .await
+        .expect("assigned worktree")
+        .path;
+    let mut sibling_name = assigned.file_name().expect("tree name").to_os_string();
+    sibling_name.push(" other");
+    let sibling = trees.join(sibling_name);
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside = outside_dir.path().join("other tree");
+    for tree in [&sibling, &outside] {
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &tree.to_string_lossy(),
+                "main",
+            ],
+        );
+    }
+    let assigned_value = "pub const VALUE: &str = \"assigned\";\n";
+    std::fs::write(assigned.join("src/value.rs"), assigned_value).expect("assigned value");
+    std::fs::write(
+        sibling.join("src/value.rs"),
+        "pub const VALUE: &str = \"sibling\";\n",
+    )
+    .expect("sibling value");
+    std::fs::write(
+        outside.join("src/value.rs"),
+        "pub const VALUE: &str = \"outside\";\n",
+    )
+    .expect("outside value");
+    let assigned = assigned.canonicalize().expect("canonical assigned");
+    let sibling = sibling.canonicalize().expect("canonical sibling");
+    let outside_file = outside
+        .canonicalize()
+        .expect("canonical outside")
+        .join("src")
+        .join("value.rs");
+    assert!(assigned.to_string_lossy().contains(' '));
+    let mut sibling_relative = PathBuf::from("..");
+    sibling_relative.push(sibling.file_name().expect("sibling name"));
+    sibling_relative.push("src");
+    sibling_relative.push("value.rs");
+
+    let mut steps = turn_steps(&read_script("src/value.rs"));
+    steps.extend(turn_steps(&grep_script("VALUE")));
+    steps.extend(turn_steps(&fetch_script(&file_url(
+        &assigned.join("src").join("value.rs"),
+    ))));
+    steps.extend(turn_steps(&read_script(
+        &sibling_relative.to_string_lossy(),
+    )));
+    steps.extend(turn_steps(&fetch_script(&file_url(
+        &sibling.join("src").join("value.rs"),
+    ))));
+    steps.extend(turn_steps(&read_script(&outside_file.to_string_lossy())));
+    let script = json!([{"steps":steps,"response":{"stopReason":"end_turn","usage":null}}]);
+    fixture.rewrite_script(&base_script(&script));
+
+    let supervisor = fixture.supervisor_with_worktrees_dir(trees);
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let (card_id, _) = permission_message(&fixture).await;
+    let card = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row");
+    let shown = outside_file.to_string_lossy();
+    assert!(
+        card.body_html.contains(shown.as_ref()),
+        "{}",
+        card.body_html
+    );
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let cards = fixture
+        .assistant_messages()
+        .into_iter()
+        .filter(|message| matches!(message.body, InboxMessageBody::PermissionRequested { .. }))
+        .count();
+    let lines = fixture.log_lines();
+    let new_session = lines
+        .iter()
+        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .expect("session/new");
+    let cwd = PathBuf::from(
+        new_session["message"]["params"]["cwd"]
+            .as_str()
+            .expect("cwd"),
+    )
+    .canonicalize()
+    .expect("canonical cwd");
+    assert_eq!(cwd, assigned);
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("src").join("value.rs")).expect("read value"),
+        assigned_value
+    );
+    fixture.stop(supervisor).await;
+
+    assert_eq!(cards, 1);
+    let outcomes = lines
+        .iter()
+        .filter(|line| line["type"] == "permissionOutcome")
+        .map(|line| {
+            line["outcome"]["optionId"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outcomes,
+        [
+            "allow_once",
+            "allow_once",
+            "allow_once",
+            "reject_once",
+            "reject_once",
+            "reject_once"
+        ]
+    );
 }

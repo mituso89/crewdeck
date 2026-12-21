@@ -275,6 +275,7 @@ impl ReadScope {
             if words.is_empty() {
                 continue;
             }
+            let scan_words = shell_scan_words(&words, &segment);
             if let Some(nested) = nested_shell_command(&words) {
                 let nested_path = match nested {
                     NestedShellCommand::Subprocess(script) => {
@@ -295,7 +296,7 @@ impl ReadScope {
             }
             let directory_change = shell_directory_change(&words, self.home.as_deref());
             let base_secret = self.is_secret_path(&directories.current);
-            for word in &words {
+            for word in &scan_words {
                 for fragment in command_path_fragments(word) {
                     if !command_path_like(fragment) && (!base_secret || directory_change.is_some())
                     {
@@ -376,6 +377,22 @@ impl ReadScope {
 }
 
 const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
+
+#[cfg(not(windows))]
+fn shell_scan_words(words: &[String], _: &str) -> Vec<String> {
+    words.to_vec()
+}
+
+#[cfg(windows)]
+fn shell_scan_words(words: &[String], segment: &str) -> Vec<String> {
+    let mut scan_words = words.to_vec();
+    for token in segment.split_whitespace() {
+        if !scan_words.iter().any(|word| word == token) {
+            scan_words.push(token.to_owned());
+        }
+    }
+    scan_words
+}
 
 enum DirectoryAction {
     Enter { push: bool },
