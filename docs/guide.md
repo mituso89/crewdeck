@@ -267,6 +267,11 @@ The record shows the task's status, key, and title above five tabs:
 Escape or the close button closes the record.
 Worker dots fade out while a card is shown, so open the record from the board or the Tasks dock then.
 
+To glance at a task without opening it, rest the pointer on a row in the expanded Tasks dock or on a worker dot, or move keyboard focus to it.
+After a short pause a small summary opens beside it with the task's key, status, title, project, and what is happening on it now.
+A worker dot's summary also names the worker's agent and model, and the dots stop circling while it is open.
+Moving away, moving focus away, or pressing Escape closes the summary.
+
 ## Review
 
 Each project has a care level.

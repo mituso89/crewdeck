@@ -4,6 +4,7 @@ import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { InlineText } from "./InlineText";
 import { taskKey } from "./keys";
+import type { GlanceProps } from "./TaskGlance";
 
 export interface DockTaskInfo {
   key: string;
@@ -17,9 +18,10 @@ interface TasksDockProps {
   expanded: boolean;
   onToggle: () => void;
   onOpen: (task: Task) => void;
+  glance: (task: Task) => GlanceProps;
 }
 
-export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen }: TasksDockProps) {
+export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
   const groups = groupTasks(tasks);
   const waiting = groups.waiting.length;
   const working = groups.working.length;
@@ -47,7 +49,7 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen }: TasksDoc
                 </div>
                 {list.map((task) => (
                   <div className="dock-row" key={task.id} role="listitem">
-                    <button type="button" className="row-open" onClick={() => onOpen(task)}>
+                    <button type="button" className="row-open" onClick={() => onOpen(task)} {...glance(task)}>
                       <span
                         className={`mark ${task.state === "waiting" ? "waiting" : task.state === "running" ? "working" : "queued"}`}
                       />
