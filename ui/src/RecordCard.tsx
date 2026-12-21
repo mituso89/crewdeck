@@ -88,9 +88,14 @@ function InfoTab({ record, projectName, now }: { record: TaskRecord; projectName
       <dt>Opened</dt>
       <dd className="mono">{dateTime(task.createdAtMs)}</dd>
       <dt>Changed</dt>
-      <dd className="mono">{formatAge(now - task.updatedAtMs)} ago</dd>
+      <dd className="mono">{changedAgo(now - task.updatedAtMs)}</dd>
     </dl>
   );
+}
+
+function changedAgo(ageMs: number): string {
+  const age = formatAge(ageMs);
+  return age === "now" ? age : `${age} ago`;
 }
 
 function TimelineTab({ record, now }: { record: TaskRecord; now: number }) {

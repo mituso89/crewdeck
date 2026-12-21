@@ -165,6 +165,11 @@ function click(element: HTMLElement) {
   });
 }
 
+function changedValue(container: HTMLElement): string | null | undefined {
+  const terms = [...container.querySelectorAll(".record-grid dt")];
+  return terms.find((term) => term.textContent === "Changed")?.nextElementSibling?.textContent;
+}
+
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
@@ -190,6 +195,16 @@ describe("RecordCard", () => {
     expect(grid).toContain("devin · swe-1");
     expect(grid).toContain("/tmp/worktrees/task-1");
     expect(grid).toContain("2 sent · 1 open");
+  });
+
+  it("says a task changed under a minute ago changed now", () => {
+    const { container } = render(sample());
+    expect(changedValue(container)).toBe("now");
+  });
+
+  it("says how long ago an older change was", () => {
+    const { container } = render({ ...sample(), task: { ...sample().task, updatedAtMs: 25 * MIN } });
+    expect(changedValue(container)).toBe("5m ago");
   });
 
   it("draws one bar per lane on the timeline", () => {

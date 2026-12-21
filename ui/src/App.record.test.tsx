@@ -145,6 +145,16 @@ describe("App task record", () => {
     expect(container.querySelector('article[aria-label="Another question"]')).not.toBeNull();
   });
 
+  it("closes the record and shows the deck again when the record cannot be read", async () => {
+    vi.mocked(taskRecord).mockRejectedValue(new Error("unknown task"));
+    const container = await renderApp();
+    await click(container.querySelector('[aria-label="Open CR-4"]'));
+    expect(taskRecord).toHaveBeenCalledWith("task-1");
+    expect(recordDialog(container)).toBeNull();
+    expect(container.querySelector('article[aria-label="Another question"]')).not.toBeNull();
+    expect(container.textContent).toContain("unknown task");
+  });
+
   it("opens from the task board and from a worker on the stage", async () => {
     const container = await renderApp();
     await click(container.querySelector('button[aria-label="Task board"]'));

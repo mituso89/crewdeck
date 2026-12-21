@@ -176,6 +176,7 @@ export function App() {
             error: true,
             atMs: Date.now(),
           });
+          setOverlay("none");
         }
       });
     return () => {
