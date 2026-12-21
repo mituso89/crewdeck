@@ -111,9 +111,9 @@ pub struct RemoveProject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SetWorkerLocation {
+pub struct SetProjectAgent {
     pub project_id: ProjectId,
-    pub worker_location: WorkerLocation,
+    pub agent: AgentKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

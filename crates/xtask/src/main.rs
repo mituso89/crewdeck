@@ -7,9 +7,9 @@ use std::process::ExitCode;
 use crewdeck_types::{
     AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AnswerCard, Card,
     CommandError, Conversation, CreateSchedule, InboxMessage, KeyBinding, KeyboardView, Project,
-    RemoveProject, Schedule, SetAgentModel, SetKeyBindings, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
-    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, Timer,
+    RemoveProject, Schedule, SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot, StartupView, SteerTask,
+    StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, Timer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -112,6 +112,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<Schedule>();
     generator.subschema_for::<CreateSchedule>();
     generator.subschema_for::<SetSchedulePaused>();
+    generator.subschema_for::<SetProjectAgent>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

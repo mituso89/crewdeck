@@ -105,27 +105,8 @@ pub fn latest_review(events: &[TaskEvent]) -> Option<(AgentSessionId, &Review)> 
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuilderModel<'a> {
-    Known(&'a str),
-    UnknownInCloud,
-}
-
-impl<'a> BuilderModel<'a> {
-    #[must_use]
-    pub fn known(self) -> Option<&'a str> {
-        match self {
-            Self::Known(model) => Some(model),
-            Self::UnknownInCloud => None,
-        }
-    }
-}
-
-pub fn builder_model_identity<'a>(
-    sessions: &[AgentSession],
-    model_identities: &'a HashMap<AgentSessionId, String>,
-) -> Option<BuilderModel<'a>> {
-    let builder = sessions
+pub fn builder_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
+    sessions
         .iter()
         .rev()
         .find(|session| {
@@ -137,14 +118,15 @@ pub fn builder_model_identity<'a>(
                 .iter()
                 .rev()
                 .find(|session| session.role == SessionRole::Builder)
-        })?;
-    match model_identities.get(&builder.id) {
-        Some(model) => Some(BuilderModel::Known(model)),
-        None if builder.worker_location == WorkerLocation::Cloud => {
-            Some(BuilderModel::UnknownInCloud)
-        }
-        None => None,
-    }
+        })
+}
+
+pub fn builder_model_identity<'a>(
+    sessions: &[AgentSession],
+    model_identities: &'a HashMap<AgentSessionId, String>,
+) -> Option<&'a String> {
+    let builder = builder_session(sessions)?;
+    model_identities.get(&builder.id)
 }
 
 pub fn verified_review_at<'a>(

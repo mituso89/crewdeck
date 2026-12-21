@@ -155,6 +155,7 @@ export interface Project {
   care: CareLevel;
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
+  crewAgent: AgentKind;
   createdAtMs: number;
 }
 
@@ -221,6 +222,11 @@ export interface SetAgentModel {
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
+}
+
+export interface SetProjectAgent {
+  projectId: ProjectId;
+  agent: AgentKind;
 }
 
 export interface SetProjectCare {

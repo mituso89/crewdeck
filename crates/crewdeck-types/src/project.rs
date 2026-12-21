@@ -15,6 +15,7 @@ pub struct Project {
     pub care: CareLevel,
     pub worker_location: WorkerLocation,
     pub reviewer_model: Option<String>,
+    pub crew_agent: crate::AgentKind,
     pub created_at_ms: i64,
 }
 

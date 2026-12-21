@@ -807,6 +807,9 @@
             "null"
           ]
         },
+        "crewAgent": {
+          "$ref": "#/$defs/AgentKind"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -817,7 +820,7 @@
         "name",
         "repoPath",
         "care",
-        "workerLocation",
+        "crewAgent",
         "createdAtMs"
       ]
     },
@@ -1062,6 +1065,21 @@
       "required": [
         "bindings",
         "reset"
+      ]
+    },
+    "SetProjectAgent": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        }
+      },
+      "required": [
+        "projectId",
+        "agent"
       ]
     },
     "SetProjectCare": {
