@@ -339,8 +339,9 @@ export function App() {
 
   const openSearch = useCallback(() => {
     searchReturn.current = document.activeElement;
+    hideGlance();
     setSearchOpen(true);
-  }, []);
+  }, [hideGlance]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
