@@ -1566,6 +1566,7 @@ mod tests {
         assert!(matches!(scope.classify(&path), (access, _) if access == expected));
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn a_nonexistent_path_with_a_parent_component_tail_is_outside() {
         let fixture = Fixture::new();
@@ -1575,6 +1576,19 @@ mod tests {
             scope.classify(Path::new("missing/../file.txt")),
             (Access::Outside, _)
         ));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_nonexistent_path_with_a_parent_component_tail_collapses_lexically_inside() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+        let expected = canonical(&fixture.worktree).join("file.txt");
+
+        assert_eq!(
+            scope.classify(Path::new("missing/../file.txt")),
+            (Access::Inside, expected)
+        );
     }
 
     #[test]
