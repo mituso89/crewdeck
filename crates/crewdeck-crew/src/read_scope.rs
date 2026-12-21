@@ -389,23 +389,17 @@ fn env_configured_path(
     worktree: &Path,
 ) -> Option<PathBuf> {
     env(key).map(PathBuf::from).map(|path| {
-        if path.is_absolute() {
+        let path = if path.is_absolute() {
             path
         } else {
             worktree.join(path)
-        }
+        };
+        canonicalize_lenient(&path).unwrap_or(path)
     })
 }
 
 fn push_secret(secrets: &mut Vec<PathBuf>, path: PathBuf) {
-    let canonical = path
-        .canonicalize()
-        .ok()
-        .filter(|canonical| *canonical != path);
-    secrets.push(path);
-    if let Some(canonical) = canonical {
-        secrets.push(canonical);
-    }
+    secrets.push(canonicalize_lenient(&path).unwrap_or(path));
 }
 
 #[cfg(target_os = "linux")]
@@ -1355,12 +1349,12 @@ mod tests {
     fn home_agent_credential_stores_are_secret() {
         let fixture = Fixture::new();
         let scope = fixture.scope();
-        let mut stores = vec![
+        let stores = vec![
             fixture.home.join(".codex/auth.json"),
             fixture.home.join(".claude/.credentials.json"),
+            #[cfg(unix)]
+            fixture.home.join(".local/share/devin/credentials.toml"),
         ];
-        #[cfg(unix)]
-        stores.push(fixture.home.join(".local/share/devin/credentials.toml"));
 
         for store in stores {
             assert!(

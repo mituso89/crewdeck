@@ -838,6 +838,7 @@ mod builder_credential_tests {
         store: Arc<Store>,
         task_id: TaskId,
         worktree: PathBuf,
+        #[cfg(unix)]
         home: PathBuf,
         data_container: PathBuf,
         permissions: BuilderPermissions,
@@ -913,6 +914,7 @@ mod builder_credential_tests {
                 store,
                 task_id: task.id,
                 worktree,
+                #[cfg(unix)]
                 home,
                 data_container,
                 permissions: BuilderPermissions::new(scope, cards),
