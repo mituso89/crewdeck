@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
+import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 
 describe("deckReducer", () => {
   it("shows the first card on first sync and counts the rest as new", () => {
@@ -39,11 +39,82 @@ describe("deckReducer", () => {
     expect(state.index).toBe(-1);
   });
 
-  it("put aside moves the card to the end", () => {
+  it("put aside takes the shown card out of the deck unanswered and keeps it aside", () => {
     let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b", "c"] });
     state = deckReducer(state, { type: "putAside", id: "a" });
-    expect(state.order).toEqual(["b", "c", "a"]);
+    expect(state.order).toEqual(["b", "c"]);
+    expect(state.aside).toEqual(["a"]);
     expect(shownCardId(state)).toBe("b");
+    state = deckReducer(state, { type: "sync", ids: ["a", "b", "c"] });
+    expect(state.order).toEqual(["b", "c"]);
+    expect(state.aside).toEqual(["a"]);
+  });
+
+  it("putting aside the last card clamps to the one before it or empties the deck", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b"] });
+    state = deckReducer(state, { type: "next" });
+    state = deckReducer(state, { type: "putAside", id: "b" });
+    expect(shownCardId(state)).toBe("a");
+    state = deckReducer(state, { type: "putAside", id: "a" });
+    expect(state.order).toEqual([]);
+    expect(state.index).toBe(-1);
+    expect(state.aside).toEqual(["b", "a"]);
+  });
+
+  it("a card answered elsewhere leaves the aside pile on sync", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b"] });
+    state = deckReducer(state, { type: "putAside", id: "a" });
+    state = deckReducer(state, { type: "sync", ids: ["b"] });
+    expect(state.aside).toEqual([]);
+  });
+
+  it("bringing a card back shows it in front of the shown card", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b", "c"] });
+    state = deckReducer(state, { type: "putAside", id: "a" });
+    state = deckReducer(state, { type: "next" });
+    state = deckReducer(state, { type: "bringBack", id: "a" });
+    expect(state.order).toEqual(["b", "a", "c"]);
+    expect(shownCardId(state)).toBe("a");
+    expect(state.aside).toEqual([]);
+  });
+
+  it("bringing a card back into an empty deck shows it", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a"] });
+    state = deckReducer(state, { type: "putAside", id: "a" });
+    state = deckReducer(state, { type: "bringBack", id: "a" });
+    expect(state.order).toEqual(["a"]);
+    expect(shownCardId(state)).toBe("a");
+  });
+
+  it("a leaving card cannot be put aside", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b"] });
+    state = deckReducer(state, { type: "leave", id: "a" });
+    expect(deckReducer(state, { type: "putAside", id: "a" })).toBe(state);
+  });
+
+  it("show jumps to a card in the deck and marks it seen", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b", "c"] });
+    state = deckReducer(state, { type: "show", id: "c" });
+    expect(shownCardId(state)).toBe("c");
+    expect(newCount(state)).toBe(1);
+    expect(newBehind(state)).toBe(true);
+    expect(newAhead(state)).toBe(false);
+    expect(deckReducer(state, { type: "show", id: "z" })).toBe(state);
+  });
+
+  it("arrivals join behind the shown card and the dot points toward them", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a"] });
+    expect(newAhead(state)).toBe(false);
+    state = deckReducer(state, { type: "sync", ids: ["a", "b", "c"] });
+    expect(shownCardId(state)).toBe("a");
+    expect(newCount(state)).toBe(2);
+    expect(newAhead(state)).toBe(true);
+    expect(newBehind(state)).toBe(false);
+    state = deckReducer(state, { type: "next" });
+    expect(newCount(state)).toBe(1);
+    state = deckReducer(state, { type: "next" });
+    expect(newCount(state)).toBe(0);
+    expect(newAhead(state)).toBe(false);
   });
 
   it("paging clamps at the edges and marks cards seen", () => {

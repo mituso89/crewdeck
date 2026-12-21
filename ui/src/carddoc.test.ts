@@ -57,4 +57,9 @@ describe("buildCardDocument", () => {
     const body = styleRules(doc).get("body");
     expect(body?.get("white-space")).toBe("pre-line");
   });
+
+  it("keeps body text clear of the right edge and the scrollbar", () => {
+    const body = styleRules(doc).get("body");
+    expect(body?.get("padding")).toBe("0 16px 40px 0");
+  });
 });

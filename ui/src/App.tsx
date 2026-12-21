@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Snapshot, Task } from "@contract";
+import type { Card, Conversation, Snapshot, Task } from "@contract";
 
 import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
+import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews";
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
@@ -11,9 +12,9 @@ import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
 import { cardAnswerForKey } from "./cardKeys";
 import { countTasksByState } from "./counts";
-import { deckReducer, emptyDeck, newCount, shownCardId } from "./deck";
+import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
-import { answerCard, onStoreChanged, snapshot, submitText } from "./ipc";
+import { answerCard, conversation, onStoreChanged, snapshot, submitText } from "./ipc";
 import { projectKey, taskKey } from "./keys";
 import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
@@ -28,6 +29,8 @@ export function App() {
   const [pulseKey, setPulseKey] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [view, setView] = useState<DeckView>("stack");
+  const [thread, setThread] = useState<Conversation | null>(null);
   const [leavingCard, setLeavingCard] = useState<Card | null>(null);
   const [enterMotion, setEnterMotion] = useState<EnterMotion>("rise");
   const [now, setNow] = useState(() => Date.now());
@@ -100,6 +103,29 @@ export function App() {
     prevCardCount.current = count;
     loaded.current = true;
   }, [snap, openCards]);
+
+  useEffect(() => {
+    if (!snap || view !== "conversation") {
+      return;
+    }
+    let current = true;
+    conversation()
+      .then((next) => {
+        if (current) {
+          setThread(next);
+        }
+      })
+      .catch((cause: unknown) => {
+        setReceipt({
+          text: cause instanceof Error ? cause.message : String(cause),
+          error: true,
+          atMs: Date.now(),
+        });
+      });
+    return () => {
+      current = false;
+    };
+  }, [snap, view]);
 
   const shownId = shownCardId(deck);
   const shownCard = shownId
@@ -211,6 +237,19 @@ export function App() {
     dispatchDeck({ type: direction === 1 ? "next" : "prev" });
   }, []);
 
+  const switchView = useCallback((next: DeckView) => {
+    setView(next);
+    setOverlay((value) => closeOverlay(value, "maximized"));
+  }, []);
+
+  const openCard = useCallback(
+    (cardId: string) => {
+      dispatchDeck({ type: deck.aside.includes(cardId) ? "bringBack" : "show", id: cardId });
+      setView("stack");
+    },
+    [deck.aside],
+  );
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
@@ -234,21 +273,21 @@ export function App() {
       }
       if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
         event.preventDefault();
-        if (overlay !== "board") {
+        if (overlay !== "board" && view === "stack") {
           page(1);
         }
         return;
       }
       if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
         event.preventDefault();
-        if (overlay !== "board") {
+        if (overlay !== "board" && view === "stack") {
           page(-1);
         }
         return;
       }
       if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
         event.preventDefault();
-        if (overlay !== "board") {
+        if (overlay !== "board" && view === "stack") {
           answerByKey(Number(event.key));
         }
         return;
@@ -263,7 +302,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [page, answerByKey, overlay, settingsOpen]);
+  }, [page, answerByKey, overlay, settingsOpen, view]);
 
   const submit = useCallback(() => {
     const text = input.trim();
@@ -300,6 +339,15 @@ export function App() {
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
   const noProject = snap.projects.length === 0;
+  const deckVisible =
+    overlay !== "board" && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
+  const cardsOf = (ids: string[]) =>
+    ids.flatMap((id) => {
+      const card = cardsById.get(id);
+      return card ? [card] : [];
+    });
+  const taskTitleOf = (taskId: string) => tasksById.get(taskId)?.title ?? "";
+  const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
   return (
     <main className="win">
@@ -334,38 +382,79 @@ export function App() {
         </button>
       </div>
       <div className="center">
-        <Figure tasks={snap.tasks} typing={typing} dimmed={shownCard !== null} pulseKey={pulseKey} />
+        <Figure
+          tasks={snap.tasks}
+          typing={typing}
+          dimmed={deckVisible && (view !== "stack" || shownCard !== null)}
+          pulseKey={pulseKey}
+        />
       </div>
       {overlay === "board" && (
         <TaskBoard tasks={snap.tasks} keyOf={keyOfTask} onClose={() => setOverlay("none")} />
       )}
-      {overlay !== "board" && shownCard && (
-        <CardDeck
-          key={shownCard.id}
-          card={shownCard}
-          taskKeyLabel={keyOfTaskId(shownCard.taskId)}
-          position={deck.index + 1}
-          total={deck.order.length}
-          newCount={newCount(deck)}
-          stackDepth={deck.order.length - deck.index}
-          maximized={overlay === "maximized"}
-          leaving={deck.leaving === shownCard.id}
-          enterMotion={enterMotion}
-          note={note}
-          onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
-          onAnswer={answer}
-          onPage={page}
-          onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
-          onPutAside={() => dispatchDeck({ type: "putAside", id: shownCard.id })}
-        />
+      {deckVisible && (
+        <div className={maximized ? "stack maximized" : "stack"}>
+          {view === "stack" && shownCard && (
+            <CardDeck
+              key={shownCard.id}
+              card={shownCard}
+              taskKeyLabel={keyOfTaskId(shownCard.taskId)}
+              stackDepth={deck.order.length - deck.index}
+              maximized={maximized}
+              leaving={deck.leaving === shownCard.id}
+              enterMotion={enterMotion}
+              note={note}
+              onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
+              onAnswer={answer}
+              onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
+              onPutAside={() => {
+                setOverlay((value) => closeOverlay(value, "maximized"));
+                dispatchDeck({ type: "putAside", id: shownCard.id });
+              }}
+            />
+          )}
+          {view === "list" && (
+            <DeckList
+              waiting={cardsOf(deck.order)}
+              aside={cardsOf(deck.aside)}
+              seen={deck.seen}
+              keyOfTaskId={keyOfTaskId}
+              taskTitleOf={taskTitleOf}
+              now={now}
+              onOpen={openCard}
+            />
+          )}
+          {view === "conversation" && (
+            <ConversationView
+              conversation={thread}
+              openIds={new Set(cardsById.keys())}
+              keyOfTaskId={keyOfTaskId}
+              now={now}
+              onOpen={openCard}
+            />
+          )}
+          <DeckBar
+            view={view}
+            position={deck.index + 1}
+            total={deck.order.length}
+            newCount={newCount(deck)}
+            newAhead={newAhead(deck)}
+            newBehind={newBehind(deck)}
+            asideCount={deck.aside.length}
+            delayed={view === "stack" && enterMotion === "delayed" && shownCard !== null && deck.leaving !== shownCard.id}
+            hidden={maximized}
+            onView={switchView}
+            onPage={page}
+          />
+        </div>
       )}
       {(() => {
-        const view = aboveInput(snap.exchange ?? null, receipt, now);
-        if (view.kind === "exchange") {
-          return <ExchangeLine text={view.text} reply={view.reply} />;
+        const above = aboveInput(snap.exchange ?? null, receipt, now);
+        if (above.kind === "exchange") {
+          return <ExchangeLine text={above.text} reply={above.reply} />;
         }
-        if (view.kind === "receipt") {
-          return <div className={view.error ? "receipt error" : "receipt"}>{view.text}</div>;
+        if (above.kind === "receipt") {
+          return <div className={above.error ? "receipt error" : "receipt"}>{above.text}</div>;
         }
         return <div className="receipt status">{quietLine ?? ""}</div>;
       })()}

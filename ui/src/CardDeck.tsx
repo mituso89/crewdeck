@@ -11,9 +11,6 @@ export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | nul
 interface CardDeckProps {
   card: Card;
   taskKeyLabel: string;
-  position: number;
-  total: number;
-  newCount: number;
   stackDepth: number;
   maximized: boolean;
   leaving: boolean;
@@ -21,7 +18,6 @@ interface CardDeckProps {
   note: string;
   onNoteChange: (note: string) => void;
   onAnswer: (card: Card, optionId: string | null) => void;
-  onPage: (direction: 1 | -1) => void;
   onToggleMaximize: () => void;
   onPutAside: () => void;
 }
@@ -33,12 +29,22 @@ export function cardAcceptsNote(card: Card): boolean {
   );
 }
 
+export function cardKindLabel(purpose: Card["purpose"]): string {
+  switch (purpose) {
+    case "permission":
+      return "PERMISSION";
+    case "merge":
+      return "MERGE";
+    case "note":
+      return "NOTE";
+    case "decision":
+      return "DECISION";
+  }
+}
+
 export function CardDeck({
   card,
   taskKeyLabel,
-  position,
-  total,
-  newCount,
   stackDepth,
   maximized,
   leaving,
@@ -46,7 +52,6 @@ export function CardDeck({
   note,
   onNoteChange,
   onAnswer,
-  onPage,
   onToggleMaximize,
   onPutAside,
 }: CardDeckProps) {
@@ -67,14 +72,7 @@ export function CardDeck({
     return () => window.removeEventListener("blur", onBlur);
   }, []);
 
-  const kindLabel =
-    card.purpose === "permission"
-      ? "PERMISSION"
-      : card.purpose === "merge"
-        ? "MERGE"
-        : card.purpose === "note"
-          ? "NOTE"
-          : "DECISION";
+  const kindLabel = cardKindLabel(card.purpose);
   const kindClass = `kind ${card.purpose}`;
 
   const classes = ["card"];
@@ -93,108 +91,73 @@ export function CardDeck({
     classes.push("enter", "slide-prev");
   }
 
-  const pagerClasses = ["pager"];
-  if (enterMotion === "delayed" && !leaving) {
-    pagerClasses.push("delayed");
-  }
-  if (maximized) {
-    pagerClasses.push("hidden");
-  }
-
   return (
     <>
-      <div className="stack">
-        {stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
-        {stackDepth > 2 && <div className="stack-layer l2" aria-hidden="true" />}
-        <article ref={articleRef} className={classes.join(" ")} aria-label={card.title} tabIndex={-1}>
-          <div className="row">
-            <span className={kindClass}>
-              {"\u25CF"} {kindLabel}
-            </span>
-            <span className="key">{taskKeyLabel}</span>
-            <span style={{ flex: 1 }} />
-            <div className="card-tools">
-              <button
-                type="button"
-                className="tool-btn"
-                onClick={onToggleMaximize}
-                aria-label={maximized ? "Restore card size" : "Maximize card"}
-              >
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M7 1h4v4M11 1 6.5 5.5M5 11H1V7M1 11l4.5-4.5" />
-                </svg>
-              </button>
-              <button type="button" className="tool-btn" onClick={onPutAside} aria-label="Put card aside">
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M6 2v5M3.5 5 6 7.5 8.5 5M2 10h8" />
-                </svg>
-              </button>
-            </div>
-          </div>
-          <h3>{card.title}</h3>
-          <iframe
-            ref={frameRef}
-            className="card-frame"
-            title={card.title}
-            sandbox=""
-            referrerPolicy="no-referrer"
-            srcDoc={doc}
-          />
-          {cardAcceptsNote(card) && (
-            <div className="reply">
-              <input
-                value={note}
-                onChange={(event) => onNoteChange(event.target.value)}
-                placeholder="anything to add?"
-                aria-label="anything to add?"
-              />
-            </div>
-          )}
-          <div className="acts">
-            {isDecision ? (
-              options.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  className={`btn ${option.style}`}
-                  onClick={() => onAnswer(card, option.id)}
-                >
-                  {option.label} <span className="k">Ctrl+{option.key}</span>
-                </button>
-              ))
-            ) : (
-              <button type="button" className="btn primary" onClick={() => onAnswer(card, null)}>
-                Got it <span className="k">Ctrl+1</span>
-              </button>
-            )}
-          </div>
-        </article>
-        <div className={pagerClasses.join(" ")} aria-hidden={maximized}>
-          <button
-            type="button"
-            className="pager-btn"
-            onClick={() => onPage(-1)}
-            disabled={position <= 1}
-            aria-label="Previous card"
-          >
-            &lsaquo;
-          </button>
-          <span>
-            {position} / {total}
+      {!maximized && stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
+      {!maximized && stackDepth > 2 && <div className="stack-layer l2" aria-hidden="true" />}
+      <article ref={articleRef} className={classes.join(" ")} aria-label={card.title} tabIndex={-1}>
+        <div className="row">
+          <span className={kindClass}>
+            {"\u25CF"} {kindLabel}
           </span>
-          <button
-            type="button"
-            className="pager-btn"
-            onClick={() => onPage(1)}
-            disabled={position >= total}
-            aria-label="Next card"
-          >
-            &rsaquo;
-            {newCount > 0 && <span className="unseen-dot" aria-hidden="true" />}
-          </button>
-          {newCount > 0 && <span className="new">{newCount} NEW</span>}
+          <span className="key">{taskKeyLabel}</span>
+          <span style={{ flex: 1 }} />
+          <div className="card-tools">
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={onToggleMaximize}
+              aria-label={maximized ? "Restore card size" : "Maximize card"}
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M7 1h4v4M11 1 6.5 5.5M5 11H1V7M1 11l4.5-4.5" />
+              </svg>
+            </button>
+            <button type="button" className="tool-btn" onClick={onPutAside} aria-label="Put card aside">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M6 2v5M3.5 5 6 7.5 8.5 5M2 10h8" />
+              </svg>
+            </button>
+          </div>
         </div>
-      </div>
+        <h3>{card.title}</h3>
+        <iframe
+          ref={frameRef}
+          className="card-frame"
+          title={card.title}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          srcDoc={doc}
+        />
+        {cardAcceptsNote(card) && (
+          <div className="reply">
+            <input
+              value={note}
+              onChange={(event) => onNoteChange(event.target.value)}
+              placeholder="anything to add?"
+              aria-label="anything to add?"
+            />
+          </div>
+        )}
+        <div className="acts">
+          {isDecision ? (
+            options.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`btn ${option.style}`}
+                onClick={() => onAnswer(card, option.id)}
+              >
+                {option.label} <span className="k">Ctrl+{option.key}</span>
+              </button>
+            ))
+          ) : (
+            <button type="button" className="btn primary" onClick={() => onAnswer(card, null)}>
+              Got it <span className="k">Ctrl+1</span>
+            </button>
+          )}
+        </div>
+      </article>
     </>
   );
 }

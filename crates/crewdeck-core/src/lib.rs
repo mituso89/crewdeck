@@ -10,7 +10,7 @@ use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, InboxMessage, Snapshot, SubmitText,
+    AnswerCard, Card, CardShape, CommandError, Conversation, InboxMessage, Snapshot, SubmitText,
 };
 use tokio::sync::broadcast;
 
@@ -372,6 +372,12 @@ where
 
 pub async fn snapshot(store: &Arc<Store>) -> Result<Snapshot, CommandError> {
     read(store, Reader::snapshot).await
+}
+
+pub const CONVERSATION_LIMIT: i64 = 100;
+
+pub async fn conversation(store: &Arc<Store>) -> Result<Conversation, CommandError> {
+    read(store, |reader| reader.conversation(CONVERSATION_LIMIT)).await
 }
 
 pub async fn submit_text(

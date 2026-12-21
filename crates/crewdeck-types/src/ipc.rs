@@ -27,6 +27,13 @@ pub struct Exchange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub messages: Vec<Exchange>,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SubmitText {
     pub project_id: ProjectId,
     pub text: String,

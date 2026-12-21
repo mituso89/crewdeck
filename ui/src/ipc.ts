@@ -7,6 +7,7 @@ import type {
   AnswerCard,
   Card,
   ClaudeSignIn,
+  Conversation,
   InboxMessage,
   RemoveProject,
   SetAgentModel,
@@ -27,6 +28,10 @@ export function retryStartup(): Promise<StartupView> {
 
 export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
+}
+
+export function conversation(): Promise<Conversation> {
+  return invoke<Conversation>("conversation");
 }
 
 export function submitText(input: SubmitText): Promise<InboxMessage> {

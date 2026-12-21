@@ -4,7 +4,8 @@ use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, StartupAttempt, answer_card, attempt_startup, snapshot, start_assistant, submit_text,
+    AppState, StartupAttempt, answer_card, attempt_startup, conversation, snapshot,
+    start_assistant, submit_text,
 };
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
@@ -1088,6 +1089,23 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
         "{:?}",
         after.activity
     );
+    let thread = conversation(&state).await.unwrap();
+    assert_eq!(thread.messages.len(), 1);
+    assert_eq!(thread.messages[0].text, "please build the feature");
+    assert_eq!(
+        thread.messages[0].reply.as_deref(),
+        Some("The crew has it under way.")
+    );
+    let answered = thread
+        .cards
+        .iter()
+        .find(|thread_card| thread_card.id == card.id)
+        .unwrap();
+    assert!(answered.resolved_at_ms.is_some());
+    assert!(matches!(
+        &answered.shape,
+        CardShape::Decision { answer: Some(answer), .. } if answer == "right"
+    ));
     seat.shutdown().await;
     state.store.close().await;
 }

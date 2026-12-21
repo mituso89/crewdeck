@@ -139,10 +139,25 @@ A card shows its kind at the top left: `NOTE`, `DECISION`, `PERMISSION`, or `MER
 
 When several cards are open, the pager under the card shows the position and total.
 Use the `<` and `>` buttons to move through them.
-`N NEW` means N cards in the deck have not been shown yet.
-The small down-arrow button puts the current card aside by moving it to the end of the deck.
-The expand button maximizes the card.
-Escape restores or closes the overlay.
+A card that arrives while you read never replaces the one you are reading.
+It joins the deck behind it.
+`N NEW` means N cards in the deck have not been shown yet, and a small dot marks the arrow that leads to them.
+The count drops as you reach each new card.
+
+Three small buttons beside the pager switch how the deck is shown:
+
+- The list shows one row per waiting card with its kind, task key, title, task, and time. Click a row to open that card.
+- The stack, the default, shows one card at a time.
+- The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
+
+The expand button maximizes the card to fill the window while its text keeps a readable width.
+The expand button again, or Escape, returns it to its usual size.
+
+The small down-arrow button puts the current card aside.
+The card leaves the deck without an answer, and its task keeps waiting on you.
+Cards you put aside are listed under `Put aside` in the list, and the `N put aside` link beside the pager opens that list.
+Click a card there to bring it back into the deck.
+Put-aside cards return to the deck when crewdeck restarts.
 
 On Linux and Windows, card shortcuts use Ctrl.
 On macOS, use Cmd for the same shortcuts, even though the buttons still show `Ctrl`.

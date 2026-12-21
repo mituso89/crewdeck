@@ -434,12 +434,29 @@ button:focus-visible, input:focus-visible {
   padding: 18px 20px 16px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 24px 48px rgba(0,0,0,.5);
 }
+.stack.maximized {
+  left: 12px;
+  right: 12px;
+  top: 12px;
+  bottom: 12px;
+  width: auto;
+  transform: none;
+  z-index: 30;
+}
+.stack.maximized::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+}
 .card.maximized {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: -42px;
-  height: calc(100vh - 240px);
+  inset: 0;
+  height: auto;
+}
+.card.maximized > :not(.row) {
+  width: min(100%, 720px);
+  align-self: center;
 }
 .card:focus { outline: none; }
 .card.enter { animation: cardRise 420ms var(--ease) both; }
@@ -570,8 +587,8 @@ button:focus-visible, input:focus-visible {
 
 .pager {
   position: absolute;
-  left: calc(50% + 112px);
-  right: 72px;
+  left: 0;
+  right: 0;
   top: calc(100% + 16px);
   font: 12px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
@@ -611,6 +628,165 @@ button:focus-visible, input:focus-visible {
   background: var(--accent-tint);
   border-radius: 5px;
   padding: 1px 6px;
+}
+.view-switch {
+  display: flex;
+  gap: 2px;
+  margin-right: 4px;
+}
+.view-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  color: var(--faint);
+}
+.view-btn:hover { color: var(--muted); }
+.view-btn.on { color: var(--accent); background: var(--accent-tint); }
+.aside-link {
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--muted);
+  font: 12px "IBM Plex Mono", ui-monospace, monospace;
+  text-decoration: underline;
+  text-decoration-color: var(--line2);
+  text-underline-offset: 3px;
+}
+.aside-link:hover { color: var(--text); }
+
+.card.deck-panel {
+  height: auto;
+  max-height: calc(100vh - 330px);
+}
+.panel-heading {
+  font: 500 11px "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.panel-heading.sub { margin: 16px 0 4px 6px; }
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  margin-top: 12px;
+  padding-right: 16px;
+}
+.panel-empty {
+  color: var(--faint);
+  font-size: 13px;
+  padding: 6px 0;
+}
+.deck-row {
+  display: grid;
+  grid-template-columns: 5px 112px 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: 400 13px "IBM Plex Sans", sans-serif;
+  text-align: left;
+}
+.deck-row:hover { background: var(--high); }
+.row-new {
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  flex: none;
+}
+.row-new.on { background: var(--accent); }
+.deck-row .kind { justify-self: start; }
+.deck-row .when {
+  font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;
+  color: var(--faint);
+}
+.deck-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deck-row-title .task { color: var(--faint); }
+
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.thread-day {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.thread-day::before,
+.thread-day::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.thread-time {
+  align-self: center;
+  font: 400 11px "IBM Plex Mono", ui-monospace, monospace;
+  color: var(--faint);
+}
+.thread-said {
+  align-self: flex-end;
+  max-width: 80%;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  background: var(--raised);
+  padding: 4px 12px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.thread-replied {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.thread-replied .exchange-glyph { position: relative; top: 1px; }
+.thread-replied .exchange-reply-text { overflow-wrap: anywhere; }
+.thread-card {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  padding: 6px 10px;
+  color: var(--text);
+  font: 400 13px "IBM Plex Sans", sans-serif;
+}
+.thread-card:hover:not(:disabled) { border-color: var(--line2); background: var(--high); }
+.thread-card:disabled { cursor: default; color: var(--muted); }
+.thread-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-answered {
+  align-self: flex-end;
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 @media (prefers-reduced-motion: reduce) {
