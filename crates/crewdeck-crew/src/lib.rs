@@ -1685,8 +1685,22 @@ where
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
+        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&cwd);
+        if let Some(home) = dirs::home_dir() {
+            let git_config = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("git");
+            sandbox.read.extend(
+                [home.join(".gitconfig"), git_config]
+                    .into_iter()
+                    .filter(|path| path.exists()),
+            );
+        }
+        sandbox.deny = read_scope.denied_paths();
         let permissions = Arc::new(BuilderPermissions::new(
-            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            read_scope,
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
@@ -1706,6 +1720,11 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
         ));
+        let mode = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
+            None
+        } else {
+            mode
+        };
         StartRequest {
             cwd,
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
@@ -1720,6 +1739,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox,
         }
     }
 
@@ -1750,6 +1770,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 
@@ -1902,6 +1923,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         };
         let close = async {
             let started = match crew_runtime

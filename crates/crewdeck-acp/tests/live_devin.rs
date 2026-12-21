@@ -37,6 +37,7 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::PermissionHandler;
+use crate::{PermissionHandler, SandboxPaths};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct McpServerSpec {
@@ -103,6 +103,7 @@ pub struct StartRequest {
     pub built_in_tools: BuiltInTools,
     pub review_only: bool,
     pub placement: Placement,
+    pub sandbox: SandboxPaths,
 }
 
 #[derive(Clone)]

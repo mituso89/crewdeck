@@ -152,6 +152,28 @@ impl ReadScope {
         }
     }
 
+    pub(crate) fn denied_paths(&self) -> Vec<PathBuf> {
+        let mut denied: Vec<PathBuf> = Vec::new();
+        let mut push = |path: PathBuf| {
+            for candidate in std::iter::once(path.clone()).chain(path.canonicalize().ok()) {
+                if !denied.contains(&candidate) {
+                    denied.push(candidate);
+                }
+            }
+        };
+        for secret in &self.secrets {
+            push(secret.path.clone());
+            push(secret.registered.clone());
+            if let Some(current) = secret.current() {
+                push(current);
+            }
+        }
+        for path in self.data_dir.iter().chain(&self.credential_files) {
+            push(path.clone());
+        }
+        denied
+    }
+
     pub(crate) fn for_builder(worktree: &Path, data_dir: &Path) -> Self {
         Self::new(worktree, data_dir, dirs::home_dir(), |key| {
             std::env::var_os(key)

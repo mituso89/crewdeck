@@ -872,6 +872,7 @@ dependencies = [
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
  "serde",
  "serde_json",
  "tempfile",

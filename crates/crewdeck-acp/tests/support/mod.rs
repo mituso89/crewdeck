@@ -72,6 +72,7 @@ impl FakeFixture {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 

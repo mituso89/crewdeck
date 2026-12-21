@@ -165,22 +165,8 @@ async fn claude_new_session_sets_model_config_after_mode() {
 }
 
 #[tokio::test]
-async fn codex_new_session_leaves_mode_unset_without_a_trust_override() {
-    let startup = startup_with(
-        AgentProfile::codex(),
-        None,
-        None,
-        None,
-        listed_preferred_model(),
-    )
-    .await;
-    assert!(method_messages(&startup.lines, "session/set_mode").is_empty());
-    assert!(startup.lines[0]["env"]["CODEX_CONFIG"].is_null());
-}
-
-#[tokio::test]
-async fn codex_caller_mode_is_set_before_model_config() {
-    let lines = startup_log(AgentProfile::codex(), None, Some("workspace-write"), None).await;
+async fn codex_new_session_sets_the_confined_mode_before_model_config() {
+    let lines = startup_log(AgentProfile::codex(), None, None, None).await;
     let names = methods(&lines);
     let mode_at = names
         .iter()
@@ -191,6 +177,154 @@ async fn codex_caller_mode_is_set_before_model_config() {
         .position(|method| method == "session/set_config_option")
         .unwrap();
     assert!(mode_at < config_at, "{names:?}");
+    assert_eq!(
+        method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
+        "permission-profile:crewdeck"
+    );
+}
+
+#[tokio::test]
+async fn codex_loaded_session_sets_the_confined_mode_before_model_config() {
+    let lines = startup_log(AgentProfile::codex(), None, None, Some("old-codex")).await;
+    let names = methods(&lines);
+    let load_at = names
+        .iter()
+        .position(|method| method == "session/load")
+        .unwrap();
+    let mode_at = names
+        .iter()
+        .position(|method| method == "session/set_mode")
+        .unwrap();
+    let config_at = names
+        .iter()
+        .position(|method| method == "session/set_config_option")
+        .unwrap();
+    assert!(load_at < mode_at && mode_at < config_at, "{names:?}");
+    assert_eq!(
+        method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
+        "permission-profile:crewdeck"
+    );
+}
+
+#[tokio::test]
+async fn codex_caller_mode_equal_to_the_confined_mode_is_accepted() {
+    let lines = startup_log(
+        AgentProfile::codex(),
+        None,
+        Some("permission-profile:crewdeck"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
+        "permission-profile:crewdeck"
+    );
+}
+
+#[tokio::test]
+async fn codex_rejects_a_caller_mode_outside_the_confined_mode_before_spawning() {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let runtime = fixture.runtime_for(AgentProfile::codex());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.mode = Some("workspace-write".to_owned());
+    let error = runtime.new_session(request).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::ModeNotAllowed {
+                agent: AgentKind::Codex,
+                ref mode,
+            } if mode == "workspace-write"
+        ),
+        "{error}"
+    );
+    assert!(!fixture.log.exists());
+}
+
+#[tokio::test]
+async fn codex_start_writes_the_launcher_and_confines_the_environment() {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let runtime = fixture.runtime_for(AgentProfile::codex());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.sandbox = crewdeck_acp::SandboxPaths {
+        read: vec![std::path::PathBuf::from("/read-one")],
+        write: vec![std::path::PathBuf::from("/write-one")],
+        deny: vec![std::path::PathBuf::from("/deny-one")],
+    };
+    let started = runtime.new_session(request).await.unwrap();
+    close_session(started.session.clone()).await;
+    let lines = fixture.log_lines();
+
+    let launcher = fixture.state_dir.join("codex-launch.mjs");
+    assert_eq!(
+        lines[0]["env"]["CODEX_PATH"].as_str().unwrap(),
+        launcher.to_string_lossy()
+    );
+    assert!(launcher.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert_eq!(
+        lines[0]["env"]["INITIAL_AGENT_MODE"].as_str().unwrap(),
+        "permission-profile:crewdeck"
+    );
+    let codex_config: Value =
+        serde_json::from_str(lines[0]["env"]["CODEX_CONFIG"].as_str().unwrap()).unwrap();
+    let projects = codex_config["projects"].as_object().unwrap();
+    let canonical = fixture.cwd.canonicalize().unwrap();
+    for root in std::iter::once(&fixture.cwd).chain(std::iter::once(&canonical)) {
+        assert_eq!(
+            projects[&root.to_string_lossy().into_owned()]["trust_level"],
+            "untrusted"
+        );
+    }
+    assert_eq!(projects.len(), if canonical == fixture.cwd { 1 } else { 2 });
+
+    let plan: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.state_dir.join("codex-launch.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plan["profile"], "crewdeck");
+    assert_eq!(
+        plan["args"],
+        json!([
+            "-c",
+            "default_permissions=\"crewdeck\"",
+            "-c",
+            "approval_policy=\"on-request\"",
+            "-c",
+            "approvals_reviewer=\"user\"",
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "permissions.crewdeck.description=\"crewdeck builder: workspace writes, minimal reads, approvals go to crewdeck\"",
+        ])
+    );
+    assert_eq!(
+        plan["filesystem"],
+        json!({
+            ":minimal": "read",
+            "/read-one": "read",
+            "/write-one": "write",
+            "/deny-one": "deny",
+            ":workspace_roots": {
+                ".": "write",
+                "**/.env": "deny",
+                "**/.env.*": "deny",
+                "**/*.env": "deny",
+                "**/.npmrc": "deny",
+                "**/.yarnrc.yml": "deny",
+                "**/.pypirc": "deny",
+                "**/.netrc": "deny",
+                "**/.git-credentials": "deny",
+            },
+        })
+    );
 }
 
 #[tokio::test]
@@ -236,16 +370,7 @@ async fn codex_new_session_starts_without_model_config_options() {
 }
 
 #[tokio::test]
-async fn caller_mode_is_applied_for_codex() {
-    let lines = startup_log(AgentProfile::codex(), None, Some("workspace-write"), None).await;
-    assert_eq!(
-        method_messages(&lines, "session/set_mode")[0]["params"]["modeId"],
-        "workspace-write"
-    );
-}
-
-#[tokio::test]
-async fn codex_reapplies_model_after_session_load_without_a_mode() {
+async fn codex_reapplies_model_after_session_load() {
     let lines = startup_log(AgentProfile::codex(), None, None, Some("old-codex")).await;
     let names = methods(&lines);
     let load_at = names
@@ -257,7 +382,6 @@ async fn codex_reapplies_model_after_session_load_without_a_mode() {
         .position(|method| method == "session/set_config_option")
         .unwrap();
     assert!(load_at < config_at, "{names:?}");
-    assert!(!names.contains(&"session/set_mode".to_owned()));
     assert!(!names.contains(&"session/resume".to_owned()));
 }
 

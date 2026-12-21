@@ -61,6 +61,7 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -100,6 +101,7 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -137,6 +139,7 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();

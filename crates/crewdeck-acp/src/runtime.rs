@@ -171,6 +171,15 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
+        if self.profile.agent == AgentKind::Codex
+            && let Some(mode) = &req.mode
+            && mode != crate::CODEX_CONFINED_MODE
+        {
+            return Err(Error::ModeNotAllowed {
+                agent: self.profile.agent,
+                mode: mode.clone(),
+            });
+        }
         let cloud = matches!(&req.placement, Placement::Cloud { .. });
         if cloud && self.profile.agent != AgentKind::Devin {
             return Err(Error::CloudUnsupported {
@@ -183,6 +192,11 @@ impl AcpRuntime {
         }
         let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
+        if self.profile.agent == AgentKind::Codex {
+            env.extend(
+                crate::codex::prepare_codex_launch(&req.state_dir, &req.cwd, &req.sandbox).await?,
+            );
+        }
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
             .model

@@ -164,6 +164,8 @@ async fn main() -> FakeResult<()> {
                 "ANTHROPIC_AUTH_TOKEN":std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
                 "PATH":std::env::var("PATH").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),
+                "CODEX_PATH":std::env::var("CODEX_PATH").ok(),
+                "INITIAL_AGENT_MODE":std::env::var("INITIAL_AGENT_MODE").ok(),
                 "DEVIN_PERMISSION_MODE":std::env::var("DEVIN_PERMISSION_MODE").ok(),
             }
         }),

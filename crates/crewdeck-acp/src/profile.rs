@@ -117,7 +117,7 @@ impl AgentProfile {
                 forbidden: vec!["accept_execpolicy_amendment".to_owned()],
             },
             sign_in_error_code: -32000,
-            ask_mode: None,
+            ask_mode: Some(crate::CODEX_CONFINED_MODE.to_owned()),
             steer: SteerMode::Queue,
             model_selection: ModelSelection::ConfigOption,
             default_model: Some("gpt-6-luna".to_owned()),
@@ -216,9 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn codex_profile_leaves_mode_unset_and_prefers_a_model() {
+    fn codex_profile_asks_in_the_confined_mode_and_prefers_a_model() {
         let codex = AgentProfile::codex();
-        assert_eq!(codex.ask_mode, None);
+        assert_eq!(codex.ask_mode.as_deref(), Some(crate::CODEX_CONFINED_MODE));
         assert_eq!(codex.model_selection, ModelSelection::ConfigOption);
         assert_eq!(codex.default_model.as_deref(), Some("gpt-6-luna"));
     }

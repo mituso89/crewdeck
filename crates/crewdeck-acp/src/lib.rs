@@ -1,3 +1,4 @@
+mod codex;
 mod devin_auth;
 mod error;
 mod node;
@@ -5,8 +6,10 @@ mod permissions;
 mod profile;
 mod programs;
 mod runtime;
+mod sandbox;
 mod types;
 
+pub use codex::{CODEX_CONFINED_MODE, CODEX_PERMISSION_PROFILE};
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
 pub use node::{OldNode, find_old_node};
@@ -19,6 +22,7 @@ pub use profile::{
 };
 pub use programs::{LaunchResolution, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
+pub use sandbox::SandboxPaths;
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     McpServerSpec, MessageText, ModelOption, Placement, SessionEvent, SignInState, StartRequest,

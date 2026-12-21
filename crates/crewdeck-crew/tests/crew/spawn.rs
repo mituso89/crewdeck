@@ -1849,3 +1849,83 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
     assert!(!cwd.exists(), "the model check state was removed");
     fixture.stop(supervisor).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_builder_spawn_writes_the_confined_launch_plan() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.task.project_id, crewdeck_types::AgentKind::Codex)
+        .await
+        .expect("set crew agent");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+
+    let state_dir = fixture
+        .dir
+        .path()
+        .join("agent-state")
+        .join(session.id.to_string());
+    let plan: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("codex-launch.json")).expect("launch plan"),
+    )
+    .expect("plan json");
+    let filesystem = plan["filesystem"].as_object().expect("filesystem map");
+    let access = |path: &std::path::Path| {
+        filesystem
+            .get(&path.to_string_lossy().into_owned())
+            .and_then(serde_json::Value::as_str)
+    };
+
+    let worktree = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join(fixture.task.id.to_string());
+    let gitdir_text = std::fs::read_to_string(worktree.join(".git")).expect("gitdir file");
+    let admin = worktree
+        .join(
+            gitdir_text
+                .trim()
+                .strip_prefix("gitdir:")
+                .expect("gitdir")
+                .trim(),
+        )
+        .canonicalize()
+        .expect("admin dir");
+    let commondir_text = std::fs::read_to_string(admin.join("commondir")).expect("commondir");
+    let common = admin
+        .join(commondir_text.trim())
+        .canonicalize()
+        .expect("common dir");
+
+    assert_eq!(access(&common), Some("read"), "common dir: {filesystem:?}");
+    assert_eq!(access(&common.join("objects")), Some("write"));
+    assert_eq!(access(&admin), Some("write"));
+    assert_eq!(
+        access(&common.join("refs/heads/crewdeck/task")),
+        Some("write"),
+        "task ref namespace: {filesystem:?}"
+    );
+
+    let data_dir = fixture.dir.path();
+    let data_canonical = data_dir.canonicalize().expect("canonical data dir");
+    assert!(
+        access(data_dir) == Some("deny") || access(&data_canonical) == Some("deny"),
+        "data dir not denied: {filesystem:?}"
+    );
+    let home = dirs::home_dir().expect("home");
+    let ssh = home.join(".ssh");
+    let ssh_canonical = ssh.canonicalize().unwrap_or_else(|_| ssh.clone());
+    assert!(
+        access(&ssh) == Some("deny") || access(&ssh_canonical) == Some("deny"),
+        "~/.ssh not denied: {filesystem:?}"
+    );
+    fixture.stop(supervisor).await;
+}
