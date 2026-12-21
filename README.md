@@ -23,7 +23,7 @@ The assistant runs through the Devin CLI, and each project chooses Devin, Claude
 8. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
 
-Codex builder shell commands are not confined by crewdeck.
+Codex builders run in crewdeck's sandbox, but rules in your Codex configuration (`~/.codex/rules`) can still run commands outside it without asking crewdeck.
 [The user guide](docs/guide.md#claude-and-codex) lists the model each crew agent uses and what to know before choosing Claude or Codex.
 
 For Devin, Settings > Agents can show the program crewdeck will launch and the install or sign-in command needed.

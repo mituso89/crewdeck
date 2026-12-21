@@ -236,7 +236,8 @@ describe("agent row while checking", () => {
 
 describe("agent shell confinement warning", () => {
   it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands run by Codex builders are not confined by crewdeck.";
+    const shellWarning = "Rules in your Codex configuration can run shell commands outside the sandbox without asking crewdeck.";
+    const oldWarning = "not confined by crewdeck";
     const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
     for (const agent of ["devin", "claude", "codex"] as const) {
       const markup = renderToStaticMarkup(
@@ -250,13 +251,14 @@ describe("agent shell confinement warning", () => {
         />,
       );
       expect(markup.includes(shellWarning)).toBe(agent === "codex");
+      expect(markup.includes(oldWarning)).toBe(false);
       expect(markup.includes(readsWarning)).toBe(agent === "claude");
     }
   });
 });
 
 describe("project crew agent control", () => {
-  it("shows the select, the chosen agent status, and the Codex shell warning", () => {
+  it("shows the select, the chosen agent status, and no confinement warning", () => {
     const codexProject = { ...project, crewAgent: "codex" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -274,13 +276,13 @@ describe("project crew agent control", () => {
     expect(markup).toContain('aria-label="harbor crew agent"');
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
-    expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
     expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
   });
 
-  it("shows the review routing warning for a Claude project without the Codex shell warning", () => {
+  it("shows the review routing warning for a Claude project without a confinement warning", () => {
     const claudeProject = { ...project, crewAgent: "claude" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -296,7 +298,7 @@ describe("project crew agent control", () => {
       />,
     );
     expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
-    expect(markup).not.toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
   });
 });
 

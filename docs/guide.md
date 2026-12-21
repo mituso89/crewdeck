@@ -115,7 +115,7 @@ Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
-When Codex is chosen, its builder shell commands are not confined by crewdeck.
+When Codex is chosen, its builders run in crewdeck's sandbox, but rules in your Codex configuration (`~/.codex/rules`) can still run commands outside it without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -591,7 +591,14 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
+When the Codex profile is used, crewdeck starts Codex with its own permission profile, and Codex's sandbox enforces it for every shell command and file edit.
+Commands can read and write inside the task worktree, and read the system paths that common tools need, your Git configuration, and the project's Git folder.
+In the project's Git folder they can also write Git objects, the task branch, and the worktree's own Git records.
+They cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
+Commands have no network access.
+When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
+crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.
+Rules in your user Codex configuration, such as `~/.codex/rules`, can still let a command run outside the sandbox without asking crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -647,7 +654,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
-- Codex builder shell commands are not confined by crewdeck.
+- Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
