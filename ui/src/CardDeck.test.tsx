@@ -38,37 +38,37 @@ interface Rendered {
   container: HTMLElement;
   root: Root;
   answers: Array<string | null>;
-  pages: Array<1 | -1>;
+  toggles: number;
+  asides: number;
 }
 
-function renderCard(shown: Card, position = 1, total = 1): Rendered {
+function renderCard(shown: Card, maximized = false): Rendered {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const answers: Array<string | null> = [];
-  const pages: Array<1 | -1> = [];
+  const rendered: Rendered = { container, root, answers: [], toggles: 0, asides: 0 };
   act(() => {
     root.render(
       <CardDeck
         card={shown}
         taskKeyLabel="CR-1"
-        position={position}
-        total={total}
-        newCount={0}
-        stackDepth={1}
-        maximized={false}
+        stackDepth={3}
+        maximized={maximized}
         leaving={false}
         enterMotion={null}
         note=""
         onNoteChange={() => {}}
-        onAnswer={(_card, optionId) => answers.push(optionId)}
-        onPage={(direction) => pages.push(direction)}
-        onToggleMaximize={() => {}}
-        onPutAside={() => {}}
+        onAnswer={(_card, optionId) => rendered.answers.push(optionId)}
+        onToggleMaximize={() => {
+          rendered.toggles += 1;
+        }}
+        onPutAside={() => {
+          rendered.asides += 1;
+        }}
       />,
     );
   });
-  return { container, root, answers, pages };
+  return rendered;
 }
 
 function clickButton(container: HTMLElement, label: string) {
@@ -176,18 +176,28 @@ describe("card bodies", () => {
   });
 });
 
-describe("card paging", () => {
-  it("sends the paging direction from the previous and next controls", () => {
-    const rendered = originalRender(card("decision", decision(["yes", "no"])), 2, 3);
-    const previous = rendered.container.querySelector<HTMLButtonElement>('[aria-label="Previous card"]');
-    const next = rendered.container.querySelector<HTMLButtonElement>('[aria-label="Next card"]');
-    expect(previous).not.toBeNull();
-    expect(next).not.toBeNull();
+describe("card tools", () => {
+  it("maximizes and puts the card aside from its tool buttons", () => {
+    const rendered = originalRender(card("decision", decision(["yes", "no"])));
+    expect(rendered.container.querySelectorAll(".stack-layer")).toHaveLength(2);
     act(() => {
-      previous?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      next?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      rendered.container
+        .querySelector('[aria-label="Maximize card"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      rendered.container
+        .querySelector('[aria-label="Put card aside"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(rendered.pages).toEqual([-1, 1]);
+    expect(rendered.toggles).toBe(1);
+    expect(rendered.asides).toBe(1);
+    act(() => rendered.root.unmount());
+  });
+
+  it("shows a maximized card without the stack layers and offers restore", () => {
+    const rendered = originalRender(card("merge", decision(["discard"], ["Discard"])), true);
+    expect(rendered.container.querySelector(".card.maximized")).not.toBeNull();
+    expect(rendered.container.querySelectorAll(".stack-layer")).toHaveLength(0);
+    expect(rendered.container.querySelector('[aria-label="Restore card size"]')).not.toBeNull();
     act(() => rendered.root.unmount());
   });
 });

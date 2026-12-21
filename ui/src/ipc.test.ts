@@ -7,6 +7,7 @@ import {
   answerCard,
   checkAgents,
   chooseProjectFolder,
+  conversation,
   onStoreChanged,
   removeAnthropicKey,
   removeProject,
@@ -43,6 +44,12 @@ describe("ipc", () => {
     invokeMock.mockResolvedValue({ lastSeq: 0 });
     await snapshot();
     expect(invokeMock).toHaveBeenCalledWith("snapshot");
+  });
+
+  it("calls the conversation command with no arguments", async () => {
+    invokeMock.mockResolvedValue({ messages: [], cards: [] });
+    await conversation();
+    expect(invokeMock).toHaveBeenCalledWith("conversation");
   });
 
   it("passes submit text input under the input key", async () => {
