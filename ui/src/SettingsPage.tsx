@@ -4,8 +4,10 @@ import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, ClaudeSignInRow } from "./SettingsAgents";
 import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
+import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents } from "./ipc";
+import { KeyHint, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
@@ -15,6 +17,7 @@ import {
   selectSection,
   setSettingsQuery,
   settingRowSpecs,
+  settingsSections,
   shouldRunAgentChecks,
   statusForAgent,
   type SettingsSection,
@@ -25,6 +28,8 @@ function sectionTitle(name: SettingsSection): string {
   switch (name) {
     case "general":
       return "General";
+    case "keyboard":
+      return "Keyboard";
     case "projects":
       return "Projects";
     case "agents":
@@ -38,6 +43,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [checking, setChecking] = useState(false);
   const [checksStarted, setChecksStarted] = useState(false);
   const checkSeq = useRef(0);
+  const { clicked } = useShortcuts();
 
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
@@ -231,14 +237,24 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           Check again
         </button>
       )}
+      {name === "keyboard" && <ResetAllKeysButton />}
     </div>
   );
 
   return (
     <main className="settings-page">
       <header className="settings-header">
-        <button type="button" className="back-btn" aria-label="Back" onClick={onClose}>
+        <button
+          type="button"
+          className="back-btn"
+          aria-label="Back"
+          onClick={(event) => {
+            clicked("settings.close", event);
+            onClose();
+          }}
+        >
           <ChevronLeft />
+          <KeyHint id="settings.close" />
         </button>
         <div className="settings-title">Settings</div>
       </header>
@@ -251,7 +267,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
             aria-label="Find a setting"
             onChange={(event) => setUi((current) => setSettingsQuery(current, event.target.value))}
           />
-          {(["general", "projects", "agents"] as const).map((name) => (
+          {settingsSections.map((name) => (
             <button
               key={name}
               type="button"
@@ -281,6 +297,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
             <div className="settings-group">
               {sectionHeading(section)}
               {section === "general" && <GeneralSection />}
+              {section === "keyboard" && <KeyboardSection />}
               {section === "projects" && (
                 <ProjectsSection
                   projects={view.projects}

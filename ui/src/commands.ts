@@ -1,11 +1,14 @@
 import type { Card, Task, TaskState } from "@contract";
 
 import type { DeckView } from "./DeckViews";
+import { cardAcceptsNote } from "./cardKeys";
 import { decisionOptions } from "./options";
 import { coversDeck, type Overlay } from "./overlay";
 
 export const commandIds = [
+  "search.open",
   "input.focus",
+  "card.reply",
   "board.toggle",
   "tasks.toggle",
   "activity.toggle",
@@ -48,6 +51,71 @@ export function commandGroupLabel(group: CommandGroup): string {
   }
 }
 
+export interface CommandSpec {
+  id: StaticCommandId;
+  title: string;
+  group: CommandGroup;
+  defaultKeys: string | null;
+  whileTyping: boolean;
+}
+
+const choiceKeys = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+export const commandSpecs: CommandSpec[] = [
+  { id: "search.open", title: "Search commands", group: "window", defaultKeys: "Mod+K", whileTyping: true },
+  { id: "input.focus", title: "Write to the assistant", group: "window", defaultKeys: "Mod+L", whileTyping: true },
+  { id: "board.toggle", title: "Open or close the task board", group: "window", defaultKeys: "Mod+B", whileTyping: false },
+  { id: "tasks.toggle", title: "Unfold or fold the Tasks dock", group: "window", defaultKeys: null, whileTyping: false },
+  {
+    id: "activity.toggle",
+    title: "Unfold or fold the Activity dock",
+    group: "window",
+    defaultKeys: null,
+    whileTyping: false,
+  },
+  { id: "settings.open", title: "Open settings", group: "window", defaultKeys: "Mod+,", whileTyping: false },
+  { id: "settings.close", title: "Close settings", group: "window", defaultKeys: null, whileTyping: false },
+  { id: "deck.list", title: "View cards as a list", group: "cards", defaultKeys: "Alt+1", whileTyping: false },
+  {
+    id: "deck.stack",
+    title: "View cards one at a time",
+    group: "cards",
+    defaultKeys: "Alt+2",
+    whileTyping: false,
+  },
+  {
+    id: "deck.conversation",
+    title: "View the conversation",
+    group: "cards",
+    defaultKeys: "Alt+3",
+    whileTyping: false,
+  },
+  { id: "card.next", title: "Next card", group: "cards", defaultKeys: "Mod+Shift+]", whileTyping: false },
+  { id: "card.previous", title: "Previous card", group: "cards", defaultKeys: "Mod+Shift+[", whileTyping: false },
+  { id: "card.reply", title: "Write a note on the card", group: "cards", defaultKeys: "Mod+E", whileTyping: true },
+  { id: "card.putAside", title: "Put the card aside", group: "cards", defaultKeys: "Mod+D", whileTyping: false },
+  {
+    id: "card.maximize",
+    title: "Maximize or restore the card",
+    group: "cards",
+    defaultKeys: null,
+    whileTyping: false,
+  },
+  ...choiceKeys.map(
+    (key): CommandSpec => ({
+      id: `card.choose.${key}`,
+      title: key === 1 ? "Answer with choice 1, the recommended one" : `Answer with choice ${key}`,
+      group: "cards",
+      defaultKeys: `Mod+${key}`,
+      whileTyping: true,
+    }),
+  ),
+];
+
+export function commandSpec(id: string): CommandSpec | undefined {
+  return commandSpecs.find((spec) => spec.id === id);
+}
+
 export interface Command {
   id: CommandId;
   name: string;
@@ -55,6 +123,7 @@ export interface Command {
   group: CommandGroup;
   keywords: string[];
   disabledReason: string | null;
+  keys: string | null;
   run: () => void;
 }
 
@@ -68,12 +137,14 @@ export interface CommandState {
   total: number;
   tasks: Task[];
   keyOfTask: (task: Task) => string;
+  keyHint: (id: StaticCommandId) => string | null;
 }
 
 export interface CommandActions {
   closeSettings: () => void;
   openSettings: () => void;
   focusInput: () => void;
+  focusReply: () => void;
   setOverlay: (overlay: Overlay) => void;
   showDeck: (view: DeckView) => void;
   page: (direction: 1 | -1) => void;
@@ -121,7 +192,7 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
   const maximized = deckInView && state.overlay === "maximized" && state.view === "stack";
   const cardOnScreen = deckInView && state.view === "stack" && state.shownCard !== null;
   const overlayOpen = (target: Overlay) => !state.settingsOpen && state.overlay === target;
-  const commands: Command[] = [];
+  const commands: Array<Omit<Command, "keys">> = [];
 
   commands.push({
     id: "input.focus",
@@ -278,6 +349,15 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
       }
     }),
   });
+  commands.push({
+    id: "card.reply",
+    name: "Write a note on the card",
+    description: shown ? `Add words to your answer on “${shown.title}”` : "Add words to your answer on the shown card",
+    group: "cards",
+    keywords: ["reply", "note", "anything to add", "comment"],
+    disabledReason: noCard ?? (shown && cardAcceptsNote(shown) ? null : "This card takes no note"),
+    run: home(actions.focusReply),
+  });
   if (shown) {
     for (const choice of cardChoices(shown)) {
       commands.push({
@@ -305,5 +385,12 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     });
   }
 
-  return commands;
+  return commands.map((command) => ({
+    ...command,
+    keys: isStaticCommandId(command.id) ? state.keyHint(command.id) : null,
+  }));
+}
+
+export function isStaticCommandId(id: string): id is StaticCommandId {
+  return (commandIds as readonly string[]).includes(id);
 }

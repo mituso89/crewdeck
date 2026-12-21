@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
 
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
 
+import { cardAcceptsNote } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
 import { decisionOptions } from "./options";
+import { KeyHint, useShortcuts } from "./Shortcuts";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
 
@@ -16,17 +18,11 @@ interface CardDeckProps {
   leaving: boolean;
   enterMotion: EnterMotion;
   note: string;
+  replyRef?: RefObject<HTMLInputElement | null>;
   onNoteChange: (note: string) => void;
   onAnswer: (card: Card, optionId: string | null) => void;
   onToggleMaximize: () => void;
   onPutAside: () => void;
-}
-
-export function cardAcceptsNote(card: Card): boolean {
-  return (
-    card.shape.kind === "decision" &&
-    (card.purpose === "decision" || card.purpose === "merge")
-  );
 }
 
 export function cardKindLabel(purpose: Card["purpose"]): string {
@@ -50,6 +46,7 @@ export function CardDeck({
   leaving,
   enterMotion,
   note,
+  replyRef,
   onNoteChange,
   onAnswer,
   onToggleMaximize,
@@ -60,6 +57,7 @@ export function CardDeck({
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const { clicked } = useShortcuts();
 
   useEffect(() => {
     const onBlur = () => {
@@ -106,17 +104,30 @@ export function CardDeck({
             <button
               type="button"
               className="tool-btn"
-              onClick={onToggleMaximize}
+              onClick={(event) => {
+                clicked("card.maximize", event);
+                onToggleMaximize();
+              }}
               aria-label={maximized ? "Restore card size" : "Maximize card"}
             >
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 1h4v4M11 1 6.5 5.5M5 11H1V7M1 11l4.5-4.5" />
               </svg>
+              <KeyHint id="card.maximize" />
             </button>
-            <button type="button" className="tool-btn" onClick={onPutAside} aria-label="Put card aside">
+            <button
+              type="button"
+              className="tool-btn"
+              onClick={(event) => {
+                clicked("card.putAside", event);
+                onPutAside();
+              }}
+              aria-label="Put card aside"
+            >
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M6 2v5M3.5 5 6 7.5 8.5 5M2 10h8" />
               </svg>
+              <KeyHint id="card.putAside" />
             </button>
           </div>
         </div>
@@ -132,11 +143,18 @@ export function CardDeck({
         {cardAcceptsNote(card) && (
           <div className="reply">
             <input
+              ref={replyRef}
               value={note}
               onChange={(event) => onNoteChange(event.target.value)}
+              onMouseDown={(event) => {
+                if (document.activeElement !== event.currentTarget) {
+                  clicked("card.reply", event);
+                }
+              }}
               placeholder="anything to add?"
               aria-label="anything to add?"
             />
+            {note.length === 0 && <KeyHint id="card.reply" />}
           </div>
         )}
         <div className="acts">
@@ -146,14 +164,24 @@ export function CardDeck({
                 key={option.id}
                 type="button"
                 className={`btn ${option.style}`}
-                onClick={() => onAnswer(card, option.id)}
+                onClick={(event) => {
+                  clicked(`card.choose.${option.key}`, event);
+                  onAnswer(card, option.id);
+                }}
               >
-                {option.label} <span className="k">Ctrl+{option.key}</span>
+                {option.label} <KeyHint id={`card.choose.${option.key}`} />
               </button>
             ))
           ) : (
-            <button type="button" className="btn primary" onClick={() => onAnswer(card, null)}>
-              Got it <span className="k">Ctrl+1</span>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={(event) => {
+                clicked("card.choose.1", event);
+                onAnswer(card, null);
+              }}
+            >
+              Got it <KeyHint id="card.choose.1" />
             </button>
           )}
         </div>

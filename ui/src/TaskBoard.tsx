@@ -1,11 +1,12 @@
 import type { Task } from "@contract";
 
 import { groupTasks } from "./groups";
+import { KeyHint } from "./Shortcuts";
 
 interface TaskBoardProps {
   tasks: Task[];
   keyOf: (task: Task) => string;
-  onClose: () => void;
+  onClose: (event: { detail: number }) => void;
   onOpen: (task: Task) => void;
 }
 
@@ -78,6 +79,7 @@ export function TaskBoard({ tasks, keyOf, onClose, onOpen }: TaskBoardProps) {
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                 <path d="m2 2 8 8M10 2l-8 8" />
               </svg>
+              <KeyHint id="board.toggle" />
             </button>
           </div>
         </div>

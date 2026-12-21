@@ -1,5 +1,7 @@
 import { forwardRef } from "react";
 
+import { KeyHint, useShortcuts } from "./Shortcuts";
+
 interface InputPillProps {
   value: string;
   disabled: boolean;
@@ -12,6 +14,7 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
   { value, disabled, onChange, onSubmit, onTyping },
   ref,
 ) {
+  const { clicked } = useShortcuts();
   return (
     <form
       className="input"
@@ -45,7 +48,13 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
         }}
         onFocus={(event) => onTyping(event.target.value.length > 0)}
         onBlur={() => onTyping(false)}
+        onMouseDown={(event) => {
+          if (document.activeElement !== event.currentTarget) {
+            clicked("input.focus", event);
+          }
+        }}
       />
+      {!disabled && value.length === 0 && <KeyHint id="input.focus" />}
       <button className={value.trim() ? "send ready" : "send"} type="submit" aria-label="Send">
         <svg
           width="14"

@@ -9,3 +9,7 @@ export function cardAnswerForKey(card: Card, key: number): { optionId: string | 
   const option = decisionOptions(card.shape.options).find((view) => view.key === key);
   return option ? { optionId: option.id } : null;
 }
+
+export function cardAcceptsNote(card: Card): boolean {
+  return card.shape.kind === "decision" && (card.purpose === "decision" || card.purpose === "merge");
+}

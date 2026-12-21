@@ -1,6 +1,6 @@
 import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, Project } from "@contract";
 
-export type SettingsSection = "general" | "projects" | "agents";
+export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
 
 export interface SettingRowSpec {
   id: string;
@@ -15,7 +15,7 @@ export interface SettingGroup {
   rows: SettingRowSpec[];
 }
 
-export const settingsSections: SettingsSection[] = ["general", "projects", "agents"];
+export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "agents"];
 
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
   const needle = query.trim().toLowerCase();

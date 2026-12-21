@@ -13,8 +13,9 @@ use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    ClaudeSignIn, CommandError, Conversation, InboxMessage, KeyState, RemoveProject, SetAgentModel,
-    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    ClaudeSignIn, CommandError, Conversation, InboxMessage, KeyState, KeyboardView, RemoveProject,
+    SetAgentModel, SetKeyBindings, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged,
+    SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -152,6 +153,49 @@ pub async fn set_agent_model(
         .await
         .map_err(|error| command_error(&error))?;
     settings(state).await
+}
+
+pub async fn keyboard(state: &AppState) -> Result<KeyboardView, CommandError> {
+    read(&state.store, Reader::keyboard).await
+}
+
+pub async fn set_key_bindings(
+    state: &AppState,
+    input: SetKeyBindings,
+) -> Result<KeyboardView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_key_bindings(input.bindings, input.reset)
+        .await
+        .map_err(|error| command_error(&error))?;
+    keyboard(state).await
+}
+
+pub async fn mark_key_learned(
+    state: &AppState,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    state
+        .store
+        .writer()
+        .mark_key_learned(command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    keyboard(state).await
+}
+
+pub async fn mark_key_shown(
+    state: &AppState,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    state
+        .store
+        .writer()
+        .mark_key_shown(command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    keyboard(state).await
 }
 
 pub async fn save_anthropic_key(
@@ -627,6 +671,35 @@ async fn set_agent_model_command(
     set_agent_model(&state, input).await
 }
 
+#[tauri::command(rename = "keyboard")]
+async fn keyboard_command(state: tauri::State<'_, AppState>) -> Result<KeyboardView, CommandError> {
+    keyboard(&state).await
+}
+
+#[tauri::command(rename = "set_key_bindings")]
+async fn set_key_bindings_command(
+    state: tauri::State<'_, AppState>,
+    input: SetKeyBindings,
+) -> Result<KeyboardView, CommandError> {
+    set_key_bindings(&state, input).await
+}
+
+#[tauri::command(rename = "mark_key_learned")]
+async fn mark_key_learned_command(
+    state: tauri::State<'_, AppState>,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    mark_key_learned(&state, command).await
+}
+
+#[tauri::command(rename = "mark_key_shown")]
+async fn mark_key_shown_command(
+    state: tauri::State<'_, AppState>,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    mark_key_shown(&state, command).await
+}
+
 #[tauri::command(rename = "save_anthropic_key")]
 async fn save_anthropic_key_command(
     state: tauri::State<'_, AppState>,
@@ -888,6 +961,10 @@ pub fn run() -> Result<(), StartupError> {
             settings_command,
             set_claude_sign_in_command,
             set_agent_model_command,
+            keyboard_command,
+            set_key_bindings_command,
+            mark_key_learned_command,
+            mark_key_shown_command,
             save_anthropic_key_command,
             remove_anthropic_key_command,
             add_project_command,

@@ -4,14 +4,15 @@ import type { Card, Conversation } from "@contract";
 
 import { cardKindLabel } from "./CardDeck";
 import { InlineText } from "./InlineText";
+import { KeyHint, useShortcuts } from "./Shortcuts";
 import { rowTime, threadItems } from "./thread";
 
 export type DeckView = "list" | "stack" | "conversation";
 
-const VIEWS: Array<{ view: DeckView; label: string; icon: string }> = [
-  { view: "list", label: "Card list", icon: "M4.5 3.5h8M4.5 7.5h8M4.5 11.5h8M1.5 3.5h.5M1.5 7.5h.5M1.5 11.5h.5" },
-  { view: "stack", label: "Card stack", icon: "M2.5 5.5h10v7h-10zM4 3.5h7M5.5 1.5h4" },
-  { view: "conversation", label: "Conversation", icon: "M2 3a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13 3v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5v-2.5h0A1.5 1.5 0 0 1 2 9z" },
+const VIEWS: Array<{ view: DeckView; command: string; label: string; icon: string }> = [
+  { view: "list", command: "deck.list", label: "Card list", icon: "M4.5 3.5h8M4.5 7.5h8M4.5 11.5h8M1.5 3.5h.5M1.5 7.5h.5M1.5 11.5h.5" },
+  { view: "stack", command: "deck.stack", label: "Card stack", icon: "M2.5 5.5h10v7h-10zM4 3.5h7M5.5 1.5h4" },
+  { view: "conversation", command: "deck.conversation", label: "Conversation", icon: "M2 3a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13 3v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5v-2.5h0A1.5 1.5 0 0 1 2 9z" },
 ];
 
 interface DeckBarProps {
@@ -41,6 +42,7 @@ export function DeckBar({
   onView,
   onPage,
 }: DeckBarProps) {
+  const { clicked } = useShortcuts();
   const classes = ["pager"];
   if (delayed) {
     classes.push("delayed");
@@ -58,11 +60,15 @@ export function DeckBar({
             className={item.view === view ? "view-btn on" : "view-btn"}
             aria-label={item.label}
             aria-pressed={item.view === view}
-            onClick={() => onView(item.view)}
+            onClick={(event) => {
+              clicked(item.command, event);
+              onView(item.view);
+            }}
           >
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={item.icon} />
             </svg>
+            <KeyHint id={item.command} />
           </button>
         ))}
       </div>
@@ -71,11 +77,15 @@ export function DeckBar({
           <button
             type="button"
             className="pager-btn"
-            onClick={() => onPage(-1)}
+            onClick={(event) => {
+              clicked("card.previous", event);
+              onPage(-1);
+            }}
             disabled={position <= 1}
             aria-label="Previous card"
           >
             &lsaquo;
+            <KeyHint id="card.previous" />
             {newBehind && <span className="unseen-dot" aria-hidden="true" />}
           </button>
           <span>
@@ -84,10 +94,14 @@ export function DeckBar({
           <button
             type="button"
             className="pager-btn"
-            onClick={() => onPage(1)}
+            onClick={(event) => {
+              clicked("card.next", event);
+              onPage(1);
+            }}
             disabled={position >= total}
             aria-label="Next card"
           >
+            <KeyHint id="card.next" />
             &rsaquo;
             {newAhead && <span className="unseen-dot" aria-hidden="true" />}
           </button>
@@ -97,8 +111,15 @@ export function DeckBar({
         <span>{total === 1 ? "1 card waiting" : `${total} cards waiting`}</span>
       )}
       {asideCount > 0 && view !== "list" && (
-        <button type="button" className="aside-link" onClick={() => onView("list")}>
-          {asideCount} put aside
+        <button
+          type="button"
+          className="aside-link"
+          onClick={(event) => {
+            clicked("deck.list", event);
+            onView("list");
+          }}
+        >
+          {asideCount} put aside <KeyHint id="deck.list" />
         </button>
       )}
     </div>

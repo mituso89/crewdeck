@@ -5,9 +5,9 @@ use std::thread;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
     ClaudeSignIn, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
-    InboxMessageId, InboxRecipient, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
-    ReviewRequest, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind,
-    TaskId, TaskState, Timer, TimerId,
+    InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review,
+    ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -330,6 +330,98 @@ impl Writer {
                 "INSERT INTO agent_settings (agent, model) VALUES (?1, ?2)
                  ON CONFLICT (agent) DO UPDATE SET model = excluded.model",
                 params![agent.as_str(), model],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_key_bindings(
+        &self,
+        bindings: Vec<KeyBinding>,
+        reset: Vec<String>,
+    ) -> Result<()> {
+        let bindings = bindings
+            .into_iter()
+            .map(|binding| {
+                Ok(KeyBinding {
+                    command: key_command(binding.command)?,
+                    keys: binding.keys.map(key_chord).transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let reset = reset
+            .into_iter()
+            .map(key_command)
+            .collect::<Result<Vec<_>>>()?;
+        let mut seen = HashSet::new();
+        for binding in &bindings {
+            if !seen.insert(binding.command.as_str()) {
+                return Err(Error::Invalid(format!(
+                    "{} is listed more than once",
+                    binding.command
+                )));
+            }
+        }
+        self.write(move |tx, _now| {
+            for command in &reset {
+                tx.execute("DELETE FROM key_bindings WHERE command = ?1", [command])?;
+            }
+            for binding in &bindings {
+                tx.execute(
+                    "INSERT INTO key_bindings (command, keys) VALUES (?1, NULL)
+                     ON CONFLICT (command) DO UPDATE SET keys = NULL",
+                    [&binding.command],
+                )?;
+            }
+            for binding in &bindings {
+                let Some(keys) = &binding.keys else {
+                    continue;
+                };
+                let holder: Option<String> = tx
+                    .query_row(
+                        "SELECT command FROM key_bindings WHERE keys = ?1",
+                        [keys],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(holder) = holder {
+                    return Err(Error::Invalid(format!(
+                        "{keys} is already bound to {holder}"
+                    )));
+                }
+                tx.execute(
+                    "UPDATE key_bindings SET keys = ?1 WHERE command = ?2",
+                    params![keys, binding.command],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn mark_key_learned(&self, command: String) -> Result<()> {
+        let command = key_command(command)?;
+        self.write(move |tx, now| {
+            tx.execute(
+                "INSERT INTO key_hints (command, learned_at_ms) VALUES (?1, ?2)
+                 ON CONFLICT (command) DO UPDATE
+                 SET learned_at_ms = COALESCE(learned_at_ms, excluded.learned_at_ms)",
+                params![command, now],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn mark_key_shown(&self, command: String) -> Result<()> {
+        let command = key_command(command)?;
+        self.write(move |tx, now| {
+            tx.execute(
+                "INSERT INTO key_hints (command, shown_at_ms) VALUES (?1, ?2)
+                 ON CONFLICT (command) DO UPDATE
+                 SET shown_at_ms = COALESCE(shown_at_ms, excluded.shown_at_ms)",
+                params![command, now],
             )?;
             Ok(())
         })
@@ -2695,6 +2787,26 @@ fn unique_violation_to_already_exists(err: Error) -> Error {
         }
         other => other,
     }
+}
+
+const KEY_TEXT_LIMIT: usize = 64;
+
+fn key_text(what: &str, value: String) -> Result<String> {
+    let value = required(what, value)?.trim().to_owned();
+    if value.len() > KEY_TEXT_LIMIT || !value.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(Error::Invalid(format!(
+            "{what} must be at most {KEY_TEXT_LIMIT} visible ASCII characters"
+        )));
+    }
+    Ok(value)
+}
+
+fn key_command(value: String) -> Result<String> {
+    key_text("command id", value)
+}
+
+fn key_chord(value: String) -> Result<String> {
+    key_text("key", value)
 }
 
 fn required(what: &str, value: String) -> Result<String> {

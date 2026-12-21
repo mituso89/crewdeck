@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type { Card, Conversation, Snapshot, Task, TaskRecord } from "@contract";
 
-import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
+import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
 import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews";
 import { ActivityDock, TasksDock } from "./Docks";
@@ -10,17 +10,20 @@ import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
+import { KeyHint, KeyTeaching, ShortcutsContext, useShortcutState } from "./Shortcuts";
 import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
-import { cardAnswerForKey } from "./cardKeys";
-import { buildCommands, type Command } from "./commands";
+import { commandForChord } from "./bindings";
+import { cardAcceptsNote, cardAnswerForKey } from "./cardKeys";
+import { buildCommands, type Command, commandSpec } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
 import type { GlanceSource } from "./glance";
 import { answerCard, conversation, onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
 import { projectKey, taskKey } from "./keys";
+import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
 import { type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
@@ -52,6 +55,9 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchReturn = useRef<Element | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
+  const [replyFocusRequest, setReplyFocusRequest] = useState(0);
+  const replyRef = useRef<HTMLInputElement>(null);
+  const shortcuts = useShortcutState();
 
   const refresher = useMemo(
     () =>
@@ -366,6 +372,12 @@ export function App() {
     }
   }, [focusRequest]);
 
+  useEffect(() => {
+    if (replyFocusRequest > 0) {
+      replyRef.current?.focus();
+    }
+  }, [replyFocusRequest]);
+
   const showCard = useCallback(
     (cardId: string) => {
       openCard(cardId);
@@ -374,58 +386,85 @@ export function App() {
     [openCard],
   );
 
+  const buildCommandsNow = () =>
+    buildCommands(
+      {
+        settingsOpen,
+        hasProject: (snap?.projects.length ?? 0) > 0,
+        overlay,
+        view,
+        shownCard,
+        index: deck.index,
+        total: deck.order.length,
+        tasks: snap?.tasks ?? [],
+        keyOfTask,
+        keyHint: shortcuts.value.hint,
+      },
+      {
+        closeSettings,
+        openSettings: () => setSettingsOpen(true),
+        focusInput: () => setFocusRequest((count) => count + 1),
+        focusReply: () => {
+          setView("stack");
+          setOverlay((value) => (coversDeck(value) ? "none" : value));
+          setReplyFocusRequest((count) => count + 1);
+        },
+        setOverlay,
+        showDeck: (next) => {
+          setView(next);
+          setOverlay((value) => (value === "maximized" || coversDeck(value) ? "none" : value));
+        },
+        page: (direction) => {
+          setView("stack");
+          setOverlay((value) => (coversDeck(value) ? "none" : value));
+          page(direction);
+        },
+        setMaximized: (on) => {
+          setView("stack");
+          setOverlay((value) => (on ? "maximized" : closeOverlay(value, "maximized")));
+        },
+        putAside: (cardId) => {
+          setOverlay((value) => (coversDeck(value) ? "none" : value));
+          putAside(cardId);
+        },
+        answerKey: answerByKey,
+        openRecord,
+      },
+    );
+  const commandsRef = useRef(buildCommandsNow);
+  useEffect(() => {
+    commandsRef.current = buildCommandsNow;
+  });
+
+  const { bindings, platform } = shortcuts.value;
+  const { learn } = shortcuts;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const mod = event.ctrlKey || event.metaKey;
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
-        event.preventDefault();
+      const chord = chordFromEvent(event, platform);
+      const id = chord ? commandForChord(bindings, chord) : null;
+      if (id && (commandSpec(id)?.whileTyping || !isTextField(event.target))) {
+        if (id === "search.open") {
+          event.preventDefault();
+          learn(id);
+          if (searchOpen) {
+            closeSearch();
+          } else {
+            openSearch();
+          }
+          return;
+        }
         if (searchOpen) {
-          closeSearch();
-        } else {
-          openSearch();
+          return;
+        }
+        event.preventDefault();
+        const command = commandsRef.current().find((candidate) => candidate.id === id);
+        if (command && command.disabledReason === null) {
+          learn(id);
+          command.run();
         }
         return;
       }
-      if (searchOpen) {
-        return;
-      }
-      if (mod && !event.shiftKey && event.key === ",") {
-        event.preventDefault();
-        setSettingsOpen(true);
-        return;
-      }
-      if (settingsOpen) {
-        return;
-      }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === "l") {
-        event.preventDefault();
-        inputRef.current?.focus();
-        return;
-      }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        setOverlay((value) => toggleOverlay(value, "board"));
-        return;
-      }
-      if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
-        event.preventDefault();
-        if (!coversDeck(overlay) && view === "stack") {
-          page(1);
-        }
-        return;
-      }
-      if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
-        event.preventDefault();
-        if (!coversDeck(overlay) && view === "stack") {
-          page(-1);
-        }
-        return;
-      }
-      if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
-        event.preventDefault();
-        if (!coversDeck(overlay) && view === "stack") {
-          answerByKey(Number(event.key));
-        }
+      if (searchOpen || settingsOpen) {
         return;
       }
       if (event.key === "Escape") {
@@ -438,7 +477,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [page, answerByKey, overlay, settingsOpen, view, searchOpen, openSearch, closeSearch]);
+  }, [bindings, platform, learn, overlay, settingsOpen, searchOpen, openSearch, closeSearch]);
 
   const submit = useCallback(() => {
     const text = input.trim();
@@ -475,59 +514,29 @@ export function App() {
     }
   }, [glanceTarget, shownGlance, hideGlance]);
 
-  const commands = searchOpen
-    ? buildCommands(
-        {
-          settingsOpen,
-          hasProject: (snap?.projects.length ?? 0) > 0,
-          overlay,
-          view,
-          shownCard,
-          index: deck.index,
-          total: deck.order.length,
-          tasks: snap?.tasks ?? [],
-          keyOfTask,
-        },
-        {
-          closeSettings,
-          openSettings: () => setSettingsOpen(true),
-          focusInput: () => setFocusRequest((count) => count + 1),
-          setOverlay,
-          showDeck: (next) => {
-            setView(next);
-            setOverlay((value) => (value === "maximized" || coversDeck(value) ? "none" : value));
-          },
-          page: (direction) => {
-            setView("stack");
-            setOverlay((value) => (coversDeck(value) ? "none" : value));
-            page(direction);
-          },
-          setMaximized: (on) => {
-            setView("stack");
-            setOverlay((value) => (on ? "maximized" : closeOverlay(value, "maximized")));
-          },
-          putAside: (cardId) => {
-            setOverlay((value) => (coversDeck(value) ? "none" : value));
-            putAside(cardId);
-          },
-          answerKey: answerByKey,
-          openRecord,
-        },
-      )
-    : [];
-  const search = searchOpen ? <CommandSearch commands={commands} onClose={closeSearch} onRun={runCommand} /> : null;
+  const search = searchOpen ? (
+    <CommandSearch commands={buildCommandsNow()} onClose={closeSearch} onRun={runCommand} />
+  ) : null;
+
+  const teaching = shortcuts.teaching ? (
+    <KeyTeaching teaching={shortcuts.teaching} onDismiss={shortcuts.dismissTeaching} />
+  ) : null;
+  const provide = (children: ReactNode) => (
+    <ShortcutsContext.Provider value={shortcuts.value}>{children}</ShortcutsContext.Provider>
+  );
 
   if (settingsOpen) {
-    return (
+    return provide(
       <>
         <SettingsPage onClose={closeSettings} />
         {search}
-      </>
+        {teaching}
+      </>,
     );
   }
 
   if (!snap) {
-    return <main className="win">{search}</main>;
+    return provide(<main className="win">{search}</main>);
   }
 
   const counts = countTasksByState(snap.tasks);
@@ -550,7 +559,7 @@ export function App() {
   const taskTitleOf = (taskId: string) => tasksById.get(taskId)?.title ?? "";
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
-  return (
+  return provide(
     <main className="win">
       <div className="chip">
         {chipName}
@@ -567,6 +576,7 @@ export function App() {
             if (event.detail > 0) {
               event.currentTarget.blur();
             }
+            shortcuts.value.clicked("board.toggle", event);
             setOverlay((value) => toggleOverlay(value, "board"));
           }}
         >
@@ -574,12 +584,22 @@ export function App() {
             <rect x="1.5" y="1.5" width="12" height="12" rx="2" />
             <path d="M6 1.5v12M10.5 1.5v12" />
           </svg>
+          <KeyHint id="board.toggle" />
         </button>
-        <button type="button" className="icon-btn" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Settings"
+          onClick={(event) => {
+            shortcuts.value.clicked("settings.open", event);
+            setSettingsOpen(true);
+          }}
+        >
           <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="7.5" cy="7.5" r="2" />
             <path d="M12.4 9.4a1.1 1.1 0 0 0 .22 1.21l.06.06a1.33 1.33 0 1 1-1.88 1.88l-.06-.06a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.17a1.33 1.33 0 1 1-2.66 0v-.09a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.06.06a1.33 1.33 0 1 1-1.88-1.88l.06-.06a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.17a1.33 1.33 0 1 1 0-2.66h.09a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.06-.06a1.33 1.33 0 1 1 1.88-1.88l.06.06a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.17a1.33 1.33 0 1 1 2.66 0v.09a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.06-.06a1.33 1.33 0 1 1 1.88 1.88l-.06.06a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.17a1.33 1.33 0 1 1 0 2.66h-.09a1.1 1.1 0 0 0-1.01.67Z" />
           </svg>
+          <KeyHint id="settings.open" />
         </button>
       </div>
       <div className="center">
@@ -598,7 +618,10 @@ export function App() {
         <TaskBoard
           tasks={snap.tasks}
           keyOf={keyOfTask}
-          onClose={() => setOverlay("none")}
+          onClose={(event) => {
+            shortcuts.value.clicked("board.toggle", event);
+            setOverlay("none");
+          }}
           onOpen={(task) => openRecord(task.id)}
         />
       )}
@@ -628,6 +651,7 @@ export function App() {
               leaving={deck.leaving === shownCard.id}
               enterMotion={enterMotion}
               note={note}
+              replyRef={replyRef}
               onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
               onAnswer={answer}
               onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
@@ -691,14 +715,20 @@ export function App() {
         activity={snap.activity}
         keyOfTask={keyOfTaskId}
         expanded={overlay === "activity"}
-        onToggle={() => setOverlay((value) => toggleOverlay(value, "activity"))}
+        onToggle={(event) => {
+          shortcuts.value.clicked("activity.toggle", event);
+          setOverlay((value) => toggleOverlay(value, "activity"));
+        }}
         now={now}
       />
       <TasksDock
         tasks={snap.tasks}
         keyOf={keyOfTask}
         expanded={overlay === "tasks"}
-        onToggle={() => setOverlay((value) => toggleOverlay(value, "tasks"))}
+        onToggle={(event) => {
+          shortcuts.value.clicked("tasks.toggle", event);
+          setOverlay((value) => toggleOverlay(value, "tasks"));
+        }}
         onOpen={(task) => openRecord(task.id)}
         glance={(task) => glanceProps(task.id, "row")}
       />
@@ -717,6 +747,7 @@ export function App() {
         />
       )}
       {search}
-    </main>
+      {teaching}
+    </main>,
   );
 }

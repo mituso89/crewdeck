@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents,
-    remove_anthropic_key, remove_project, save_anthropic_key, set_agent_model, set_claude_sign_in,
-    settings, snapshot, submit_text,
+    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
+    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, save_anthropic_key,
+    set_agent_model, set_claude_sign_in, set_key_bindings, settings, snapshot, submit_text,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentStatus, ClaudeSignIn, KeyState, RemoveProject, SetAgentModel,
-    SubmitText,
+    AddProject, AgentKind, AgentStatus, ClaudeSignIn, KeyBinding, KeyState, RemoveProject,
+    SetAgentModel, SetKeyBindings, SubmitText,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -842,4 +842,74 @@ async fn the_anthropic_key_never_leaves_the_secret_store_except_to_the_agent() {
     assert_eq!(removed.anthropic_key, Some(KeyState::Missing));
     assert!(memory.get().unwrap().is_none());
     state.store.close().await;
+}
+
+#[tokio::test]
+async fn keyboard_bindings_and_learned_keys_round_trip_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (memory, state) = memory_and_state(&dir, HashMap::new());
+
+    let initial = keyboard(&state).await.unwrap();
+    assert!(initial.bindings.is_empty());
+    assert!(initial.learned.is_empty());
+
+    let bound = set_key_bindings(
+        &state,
+        SetKeyBindings {
+            bindings: vec![KeyBinding {
+                command: "board.toggle".to_owned(),
+                keys: Some("Mod+Shift+B".to_owned()),
+            }],
+            reset: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(bound.bindings.len(), 1);
+    let learned = mark_key_learned(&state, "board.toggle".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(learned.learned, vec!["board.toggle".to_owned()]);
+    let shown = mark_key_shown(&state, "settings.open".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(shown.shown, vec!["settings.open".to_owned()]);
+    assert_eq!(shown.learned, vec!["board.toggle".to_owned()]);
+    let refused = set_key_bindings(
+        &state,
+        SetKeyBindings {
+            bindings: vec![KeyBinding {
+                command: "deck.list".to_owned(),
+                keys: Some("Mod+Shift+B".to_owned()),
+            }],
+            reset: Vec::new(),
+        },
+    )
+    .await;
+    assert!(refused.unwrap_err().message.contains("already bound"));
+    let path = dir.path().join("crewdeck.db");
+    state.store.close().await;
+
+    let reopened =
+        AppState::open_with_parts(&path, memory, HashMap::new(), dir.path().join("cache")).unwrap();
+    let persisted = keyboard(&reopened).await.unwrap();
+    assert_eq!(
+        persisted.bindings,
+        vec![KeyBinding {
+            command: "board.toggle".to_owned(),
+            keys: Some("Mod+Shift+B".to_owned()),
+        }]
+    );
+    assert_eq!(persisted.learned, vec!["board.toggle".to_owned()]);
+    assert_eq!(persisted.shown, vec!["settings.open".to_owned()]);
+    let reset = set_key_bindings(
+        &reopened,
+        SetKeyBindings {
+            bindings: Vec::new(),
+            reset: vec!["board.toggle".to_owned()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(reset.bindings.is_empty());
 }

@@ -16,6 +16,7 @@ function command(
     group,
     keywords: extra.keywords ?? [],
     disabledReason: extra.disabledReason ?? null,
+    keys: null,
     run: () => {},
   };
 }
