@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
-use crewdeck_crew::{CrewConfig, CrewSupervisor};
+use crewdeck_crew::{AgentLoginCredentials, CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
+use crewdeck_types::{AgentKind, InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -95,13 +95,27 @@ impl Fixture {
         )
     }
 
-    pub fn crew_runtime(&self) -> AcpRuntime {
+    pub fn crew_runtime_for(&self, agent: AgentKind) -> AcpRuntime {
         fake_runtime(
-            AgentProfile::devin(),
+            AgentProfile::for_agent(agent),
             &fake_agent_path(),
             &self.crew_script,
             &self.crew_log,
         )
+    }
+
+    pub fn crew_runtimes(&self) -> CrewRuntimes<AcpRuntime> {
+        CrewRuntimes::new(AgentKind::ALL.into_iter().map(|agent| {
+            let builder_model = match agent {
+                AgentKind::Devin => Some("swe-2".to_owned()),
+                AgentKind::Claude => Some("opus".to_owned()),
+                AgentKind::Codex => None,
+            };
+            CrewRuntime {
+                runtime: self.crew_runtime_for(agent),
+                builder_model,
+            }
+        }))
     }
 
     pub fn assistant_config(&self) -> AssistantConfig {
@@ -110,7 +124,6 @@ impl Fixture {
             state_dir: self.dir.path().join("assistant-state"),
             model: Some("swe-2-1-medium".to_owned()),
             mode: Some("ask".to_owned()),
-            crew_model: "swe-2-1-medium".to_owned(),
             crew_mode: Some("ask".to_owned()),
             restart_delay: Duration::from_millis(20),
         }
@@ -124,11 +137,12 @@ impl Fixture {
         CrewSupervisor::new(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
-            self.crew_runtime(),
+            self.crew_runtimes(),
             CrewConfig {
                 worktrees_dir: self.dir.path().join("worktrees"),
                 state_dir,
                 data_dir: self.dir.path().to_path_buf(),
+                credentials: Arc::new(AgentLoginCredentials),
             },
         )
     }
@@ -338,6 +352,7 @@ pub fn base_script(session_id: &str, turns: &Value) -> Value {
             "currentValue":"swe-2-1-medium",
             "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
         }],
+        "modelAliases": {"swe-2":"swe-2-1-medium"},
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
     })

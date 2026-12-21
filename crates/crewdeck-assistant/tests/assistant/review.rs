@@ -1,5 +1,6 @@
 use crewdeck_types::{
-    CareLevel, SessionRole, SessionState, TaskEventKind, TaskId, TaskState, latest_review_request,
+    AgentKind, CareLevel, SessionRole, SessionState, TaskEventKind, TaskId, TaskState,
+    latest_review_request,
 };
 use serde_json::{Value, json};
 
@@ -460,6 +461,54 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_builders_review_runs_on_claude_with_a_different_model() {
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &json!([builder_turn("change\n", "build change", "built")]),
+    )
+    .await;
+    install_crew_script(
+        &fixture,
+        &json!([builder_turn("change\n", "build change", "built")]),
+        "fable",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["opus", "fable"],
+    );
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.project.id, AgentKind::Claude)
+        .await
+        .expect("set claude crew agent");
+    let (assistant, crew) = fixture.start_with_nested_crew_state().await;
+    fixture.post_user("please build the feature").await;
+
+    fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .await;
+    let task = fixture.tasks().remove(0);
+    wait_for_review_request(&fixture, task.id).await;
+    let sessions = fixture.sessions(task.id);
+    let builder = sessions
+        .iter()
+        .find(|session| session.role == SessionRole::Builder)
+        .expect("builder session");
+    let reviewer = sessions
+        .iter()
+        .find(|session| session.role == SessionRole::Reviewer)
+        .expect("reviewer session");
+    assert_eq!(builder.agent, AgentKind::Claude);
+    assert_eq!(builder.model, "opus");
+    assert_eq!(reviewer.agent, AgentKind::Claude);
+    assert_eq!(reviewer.model, "fable");
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model() {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
@@ -500,11 +549,7 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
     );
     assert_eq!(
         launched_models(&crew_lines),
-        vec![
-            "swe-2-1-medium".to_owned(),
-            "swe-2".to_owned(),
-            "opus".to_owned()
-        ]
+        vec!["swe-2".to_owned(), "swe-2".to_owned(), "opus".to_owned()]
     );
     let reviewers = fixture
         .sessions(task.id)
@@ -517,7 +562,7 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
     let aliased_pid = crew_lines
         .iter()
         .filter(|line| line["type"] == "start")
-        .find(|line| {
+        .filter(|line| {
             line["argv"].as_array().is_some_and(|argv| {
                 argv.iter()
                     .position(|arg| arg == "--model")
@@ -525,6 +570,7 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
                     == Some(&json!("swe-2"))
             })
         })
+        .nth(1)
         .and_then(|line| line["pid"].as_u64())
         .expect("aliased reviewer process");
     let aliased_acp_session = format!("crew-session-{aliased_pid}");
@@ -750,7 +796,7 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         .set_project_reviewer_model(
             fixture.project.id,
             Some("gemini".to_owned()),
-            "swe-2-1-medium",
+            Some("swe-2-1-medium"),
         )
         .await
         .expect("reviewer model");

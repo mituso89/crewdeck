@@ -7,7 +7,7 @@ use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
     AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
-    Task, builder_model_identity, latest_review_request, verified_review_at,
+    Task, builder_model_identity, builder_session, latest_review_request, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -108,7 +108,14 @@ where
                 tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
             }
         }
-        let builder_model = builder_model_identity(self.sessions, self.model_identities);
+        let Some(builder) = builder_session(self.sessions) else {
+            return Err(AssistantToolError::Refused(
+                "the review could not run because the builder model identity could not be verified"
+                    .to_owned(),
+            ));
+        };
+        let agent = builder.agent;
+        let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
                 "the review could not run because the builder model identity could not be verified"
@@ -125,7 +132,7 @@ where
         let advertised = if configured.is_some() {
             Vec::new()
         } else {
-            self.crew.models().await.map_err(|error| {
+            self.crew.models(agent).await.map_err(|error| {
                 AssistantToolError::Refused(format!(
                     "the review could not run because the crew agent's models could not be discovered: {}",
                     error_chain(&error)
@@ -157,6 +164,7 @@ where
                 .spawn_reviewer(ReviewSpawn {
                     session_id: reviewer_session_id,
                     task_id: task.id,
+                    agent,
                     prompt: reviewer_brief(task, &request, &material),
                     request: request.clone(),
                     diff_guard,
@@ -231,7 +239,7 @@ pub(crate) fn reviewer_model_candidates(
     }
     let candidates = advertised
         .iter()
-        .filter(|model| Some(model.id.as_str()) != builder && !routing_entry(model))
+        .filter(|model| model.id != builder && model.id != "default" && !routing_entry(model))
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -335,6 +343,22 @@ mod tests {
             reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
+    }
+
+    #[test]
+    fn the_claude_default_alias_is_never_an_automatic_reviewer() {
+        let advertised = vec![
+            model("default", "Default (recommended)", Some("Opus 5.5")),
+            model("opus", "Opus 5.5", None),
+            model("fable", "Fable", None),
+            model("sonnet", "Sonnet", None),
+            model("haiku", "Haiku", None),
+            model("claude-opus-5", "Claude Opus 5", None),
+        ];
+        let candidates = reviewer_model_candidates("opus", None, &advertised)
+            .expect("claude reviewer candidates");
+        assert_eq!(candidates.first().map(String::as_str), Some("fable"));
+        assert!(!candidates.iter().any(|candidate| candidate == "default"));
     }
 
     #[test]

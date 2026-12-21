@@ -73,7 +73,6 @@ pub(crate) fn current_turn_slot() -> CurrentTurnSlot {
 pub(crate) struct Backend<C: AgentRuntime> {
     store: Arc<Store>,
     crew: CrewSupervisor<C>,
-    crew_model: String,
     crew_mode: Option<String>,
     current_turn: CurrentTurnSlot,
 }
@@ -85,14 +84,12 @@ where
     pub(crate) fn new(
         store: Arc<Store>,
         crew: CrewSupervisor<C>,
-        crew_model: String,
         crew_mode: Option<String>,
         current_turn: CurrentTurnSlot,
     ) -> Self {
         Self {
             store,
             crew,
-            crew_model,
             crew_mode,
             current_turn,
         }
@@ -365,7 +362,6 @@ where
                 SpawnRequest {
                     task_id,
                     base,
-                    model: self.crew_model.clone(),
                     mode: self.crew_mode.clone(),
                     prompt: crewmate_brief(&task, project.worker_location, &prompt),
                 },
@@ -830,6 +826,8 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ShuttingDown
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
+        | crewdeck_crew::Error::NoRuntime { .. }
+        | crewdeck_crew::Error::Credentials { .. }
         | crewdeck_crew::Error::WorktreeMismatch { .. }
         | crewdeck_crew::Error::ReviewerNotResumable(_)
         | crewdeck_crew::Error::AgentModelUnknown { .. }

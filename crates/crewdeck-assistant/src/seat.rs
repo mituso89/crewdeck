@@ -73,7 +73,6 @@ where
     let backend = Arc::new(Backend::new(
         Arc::clone(&store),
         crew.clone(),
-        config.crew_model.clone(),
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
     ));
