@@ -115,7 +115,7 @@ The assistant still uses Devin.
 Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
 When Codex is chosen, its shell commands are not confined by crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
-A task keeps the agent chosen when its builder starts, even if the project setting changes later.
+A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.

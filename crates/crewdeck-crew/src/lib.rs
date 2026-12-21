@@ -22,7 +22,7 @@ use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project,
-    ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
+    ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState, builder_session,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -69,8 +69,14 @@ pub struct CrewRuntime<R> {
 }
 
 #[derive(Debug)]
+struct StoredCrewRuntime<R> {
+    runtime: Arc<R>,
+    builder_model: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct CrewRuntimes<R> {
-    entries: HashMap<AgentKind, CrewRuntime<R>>,
+    entries: HashMap<AgentKind, StoredCrewRuntime<R>>,
 }
 
 impl<R: AgentRuntime> CrewRuntimes<R> {
@@ -78,13 +84,21 @@ impl<R: AgentRuntime> CrewRuntimes<R> {
         Self {
             entries: entries
                 .into_iter()
-                .map(|entry| (entry.runtime.profile().agent, entry))
+                .map(|entry| {
+                    let agent = entry.runtime.profile().agent;
+                    (
+                        agent,
+                        StoredCrewRuntime {
+                            runtime: Arc::new(entry.runtime),
+                            builder_model: entry.builder_model,
+                        },
+                    )
+                })
                 .collect(),
         }
     }
 
-    #[must_use]
-    pub fn get(&self, agent: AgentKind) -> Option<&CrewRuntime<R>> {
+    fn get(&self, agent: AgentKind) -> Option<&StoredCrewRuntime<R>> {
         self.entries.get(&agent)
     }
 }
@@ -217,7 +231,7 @@ where
         &self.inner.config.worktrees_dir
     }
 
-    fn runtime_entry(&self, agent: AgentKind) -> Result<&CrewRuntime<R>> {
+    fn runtime_entry(&self, agent: AgentKind) -> Result<&StoredCrewRuntime<R>> {
         self.inner
             .runtimes
             .get(agent)
@@ -259,8 +273,6 @@ where
         }
         let task_id = request.task_id;
         let (task, project) = self.task_and_project(task_id).await?;
-        let agent = project.crew_agent;
-        let crew_runtime = self.runtime_entry(agent)?;
         if is_finished(task.state) {
             return Err(Error::TaskFinished {
                 task_id,
@@ -268,6 +280,10 @@ where
             });
         }
         let sessions = self.sessions_for_task(task_id).await?;
+        let agent = builder_session(&sessions)
+            .map(|session| session.agent)
+            .unwrap_or(project.crew_agent);
+        let crew_runtime = self.runtime_entry(agent)?;
         if let Some(existing) = sessions.iter().find(|session| {
             session.role == SessionRole::Builder
                 && matches!(session.state, SessionState::Active | SessionState::Dead)
@@ -446,17 +462,20 @@ where
             state_dir: dir.clone(),
             credentials,
         };
-        let check = crew_runtime.runtime.check(request);
-        tokio::pin!(check);
-        let result = tokio::time::timeout(Duration::from_secs(30), &mut check).await;
-        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, dir = %dir.display(), "model check state cleanup failed");
-        }
-        match result {
-            Ok(Ok(report)) => Ok(report.models),
-            Ok(Err(source)) => Err(Error::ModelCheck { source }),
+        let runtime = Arc::clone(&crew_runtime.runtime);
+        let check = tokio::spawn(async move {
+            let result = runtime.check(request).await;
+            if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, dir = %dir.display(), "model check state cleanup failed");
+            }
+            result
+        });
+        match tokio::time::timeout(Duration::from_secs(30), check).await {
+            Ok(Ok(Ok(report))) => Ok(report.models),
+            Ok(Ok(Err(source))) => Err(Error::ModelCheck { source }),
+            Ok(Err(error)) => Err(Error::Join(error)),
             Err(_) => Err(Error::ModelCheckTimeout),
         }
     }
@@ -1500,7 +1519,7 @@ where
         row: &crewdeck_types::AgentSession,
         cwd: PathBuf,
         grant: &SessionGrant,
-        crew_runtime: &CrewRuntime<R>,
+        crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
         let start = self
             .start_request(
@@ -1684,7 +1703,7 @@ where
         model: Option<String>,
         mode: Option<String>,
         grant: &SessionGrant,
-        crew_runtime: &CrewRuntime<R>,
+        crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<StartRequest> {
         let agent = crew_runtime.runtime.profile().agent;
         let credentials = self.credentials(agent).await?;

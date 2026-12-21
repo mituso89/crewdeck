@@ -42,16 +42,20 @@ fn permission_script(options: &Value) -> Value {
     ])
 }
 
-fn script_with_model(turns: &Value, current: &str) -> Value {
+fn script_with_model_choices(turns: &Value, current: &str, choices: &[&str]) -> Value {
     let mut script = base_script(turns);
     script["configOptions"] = json!([{
         "id":"model",
         "name":"Model",
         "type":"select",
         "currentValue":current,
-        "options":[{"value":current,"name":current}]
+        "options":choices.iter().map(|choice| json!({"value":choice,"name":choice})).collect::<Vec<_>>()
     }]);
     script
+}
+
+fn script_with_model(turns: &Value, current: &str) -> Value {
+    script_with_model_choices(turns, current, &[current])
 }
 
 async fn set_crew_agent(fixture: &crate::support::Fixture, agent: AgentKind) {
@@ -207,6 +211,53 @@ async fn a_codex_project_builds_with_its_default_model_and_codex_permission_ids(
         "allow_once",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let turns = json!([immediate_turn()]);
+    let mut script = script_with_model_choices(&turns, "opus", &["opus", "gpt-6-luna"]);
+    script["sessionNew"]["sessionId"] = json!("fake-session-{pid}");
+    fixture.rewrite_script(&script);
+    set_crew_agent(&fixture, AgentKind::Claude).await;
+    let supervisor = fixture.supervisor();
+
+    let first = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("first spawn");
+    assert_eq!(first.agent, AgentKind::Claude);
+    assert_eq!(first.model, "opus");
+    supervisor
+        .close(first.id)
+        .await
+        .expect("close first builder");
+    set_crew_agent(&fixture, AgentKind::Codex).await;
+
+    let second = supervisor
+        .spawn(fixture.spawn_request("more work"))
+        .await
+        .expect("second spawn");
+    assert_eq!(second.agent, AgentKind::Claude);
+    assert_eq!(second.model, "opus");
+    assert_eq!(
+        last_start_marker(&fixture.log_lines()).as_deref(),
+        Some("claude")
+    );
+
+    let new_task = fixture.extra_task("new work").await;
+    let third = supervisor
+        .spawn(fixture.spawn_request_for(new_task.id, "new work"))
+        .await
+        .expect("new task spawn");
+    assert_eq!(third.agent, AgentKind::Codex);
+    assert_eq!(third.model, "gpt-6-luna");
+    assert_eq!(
+        last_start_marker(&fixture.log_lines()).as_deref(),
+        Some("codex")
+    );
+    fixture.stop(supervisor).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -29,7 +29,7 @@ When `--data-dir` is not given, the desktop app's data folder is used.
 The assistant is Devin, the same as in the desktop app.
 Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
 Review crewmates run on the builder's agent and use the project's pinned or automatic reviewer model.
-A task keeps the agent recorded when its builder starts, even if the project setting changes later.
+A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -158,7 +158,7 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
 The assistant still uses Devin.
-A task keeps the agent recorded when its builder starts.
+A task keeps the agent of its first builder for every later builder.
 Codex shell commands are not confined by crewdeck.
 When Claude is set to sign in with an Anthropic API key, the key must already be saved in the desktop app's Settings > Agents page.
 With an agent value, a running `crewdeck-cli run` process is required.
