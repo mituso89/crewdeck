@@ -582,6 +582,16 @@ pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
     Ok(cards)
 }
 
+pub fn session_messages(conn: &Connection, task_id: TaskId) -> Result<Vec<InboxMessage>> {
+    let sql = format!(
+        "SELECT {INBOX_COLUMNS} FROM inbox_messages
+         WHERE recipient_session_id IN (SELECT id FROM agent_sessions WHERE task_id = ?1)
+            OR json_extract(body, '$.sessionId') IN (SELECT id FROM agent_sessions WHERE task_id = ?1)
+         ORDER BY seq"
+    );
+    collect(conn, &sql, [task_id.to_string()], inbox_message_row)
+}
+
 pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events LEFT JOIN tasks ON tasks.id = task_events.task_id LEFT JOIN projects ON projects.id = tasks.project_id WHERE task_events.task_id IS NULL OR projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
     let mut events = collect(conn, sql, [limit], event_row)?;

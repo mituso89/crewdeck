@@ -10,7 +10,8 @@ use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, Conversation, InboxMessage, Snapshot, SubmitText,
+    AnswerCard, Card, CardShape, CommandError, Conversation, InboxMessage, SessionRole,
+    SessionState, Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
 
@@ -434,4 +435,42 @@ pub async fn answer_card(
     };
     let last_seq = read(store, Reader::last_seq).await?;
     Ok((answered, last_seq))
+}
+
+pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskRecord, CommandError> {
+    read(store, move |reader| reader.task_record(task_id))
+        .await?
+        .ok_or_else(|| CommandError {
+            message: format!("task {task_id} not found"),
+        })
+}
+
+pub async fn steer_task(
+    store: &Arc<Store>,
+    input: SteerTask,
+) -> Result<(InboxMessage, i64), CommandError> {
+    let text = input.text.trim().to_owned();
+    if text.is_empty() {
+        return Err(CommandError {
+            message: "text must not be empty".to_owned(),
+        });
+    }
+    let task_id = input.task_id;
+    let sessions = read(store, move |reader| reader.sessions(task_id)).await?;
+    let session = sessions
+        .iter()
+        .rev()
+        .find(|session| {
+            session.role == SessionRole::Builder && session.state != SessionState::Closed
+        })
+        .ok_or_else(|| CommandError {
+            message: format!("task {task_id} has no worker to steer"),
+        })?;
+    let message = store
+        .writer()
+        .steer_session(session.id, text)
+        .await
+        .map_err(|error| command_error(&error))?;
+    let last_seq = read(store, Reader::last_seq).await?;
+    Ok((message, last_seq))
 }

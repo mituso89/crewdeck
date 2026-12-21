@@ -1,4 +1,4 @@
-export type Overlay = "none" | "maximized" | "activity" | "tasks" | "board";
+export type Overlay = "none" | "maximized" | "activity" | "tasks" | "board" | "record";
 
 export function toggleOverlay(current: Overlay, target: Exclude<Overlay, "none">): Overlay {
   return current === target ? "none" : target;
@@ -6,4 +6,8 @@ export function toggleOverlay(current: Overlay, target: Exclude<Overlay, "none">
 
 export function closeOverlay(current: Overlay, target: Exclude<Overlay, "none">): Overlay {
   return current === target ? "none" : current;
+}
+
+export function coversDeck(current: Overlay): boolean {
+  return current === "board" || current === "record";
 }

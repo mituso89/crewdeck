@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { closeOverlay, toggleOverlay } from "./overlay";
+import { closeOverlay, coversDeck, toggleOverlay } from "./overlay";
 
 describe("toggleOverlay", () => {
   it("restores a maximized card when a dock list opens", () => {
@@ -30,5 +30,15 @@ describe("closeOverlay", () => {
     expect(closeOverlay("maximized", "maximized")).toBe("none");
     expect(closeOverlay("tasks", "maximized")).toBe("tasks");
     expect(closeOverlay("none", "maximized")).toBe("none");
+  });
+});
+
+describe("coversDeck", () => {
+  it("is true only for the centred board and task record", () => {
+    expect(coversDeck("board")).toBe(true);
+    expect(coversDeck("record")).toBe(true);
+    expect(coversDeck("none")).toBe(false);
+    expect(coversDeck("maximized")).toBe(false);
+    expect(coversDeck("tasks")).toBe(false);
   });
 });

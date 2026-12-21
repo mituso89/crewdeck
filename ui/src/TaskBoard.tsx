@@ -6,6 +6,7 @@ interface TaskBoardProps {
   tasks: Task[];
   keyOf: (task: Task) => string;
   onClose: () => void;
+  onOpen: (task: Task) => void;
 }
 
 function markClass(state: Task["state"]): string {
@@ -21,20 +22,35 @@ function markClass(state: Task["state"]): string {
   return "mark done";
 }
 
-function Row({ task, keyOf }: { task: Task; keyOf: (task: Task) => string }) {
+interface RowProps {
+  task: Task;
+  keyOf: (task: Task) => string;
+  onOpen: (task: Task) => void;
+}
+
+function Row({ task, keyOf, onOpen }: RowProps) {
   return (
     <div className="board-row" role="listitem">
-      <span className={markClass(task.state)} />
-      <span className="key">{keyOf(task)}</span>
-      <span className="title">{task.title}</span>
-      {(task.state === "failed" || task.state === "cancelled") && (
-        <span className="board-outcome">{task.state}</span>
-      )}
+      <button type="button" className="row-open" onClick={() => onOpen(task)}>
+        <span className={markClass(task.state)} />
+        <span className="key">{keyOf(task)}</span>
+        <span className="title">{task.title}</span>
+        {(task.state === "failed" || task.state === "cancelled") && (
+          <span className="board-outcome">{task.state}</span>
+        )}
+      </button>
     </div>
   );
 }
 
-function Group({ label, tasks, keyOf }: { label: string; tasks: Task[]; keyOf: (task: Task) => string }) {
+interface GroupProps {
+  label: string;
+  tasks: Task[];
+  keyOf: (task: Task) => string;
+  onOpen: (task: Task) => void;
+}
+
+function Group({ label, tasks, keyOf, onOpen }: GroupProps) {
   return (
     <div className="board-group">
       <div className="board-label">
@@ -42,14 +58,14 @@ function Group({ label, tasks, keyOf }: { label: string; tasks: Task[]; keyOf: (
       </div>
       <div role="list" aria-label={label}>
         {tasks.map((task) => (
-          <Row key={task.id} task={task} keyOf={keyOf} />
+          <Row key={task.id} task={task} keyOf={keyOf} onOpen={onOpen} />
         ))}
       </div>
     </div>
   );
 }
 
-export function TaskBoard({ tasks, keyOf, onClose }: TaskBoardProps) {
+export function TaskBoard({ tasks, keyOf, onClose, onOpen }: TaskBoardProps) {
   const groups = groupTasks(tasks);
   return (
     <div className="stack">
@@ -70,12 +86,12 @@ export function TaskBoard({ tasks, keyOf, onClose }: TaskBoardProps) {
         ) : (
           <div className="board-body">
             {groups.waiting.length > 0 && (
-              <Group label="Waiting on you" tasks={groups.waiting} keyOf={keyOf} />
+              <Group label="Waiting on you" tasks={groups.waiting} keyOf={keyOf} onOpen={onOpen} />
             )}
             <div className="board-columns">
-              <Group label="Queued" tasks={groups.queued} keyOf={keyOf} />
-              <Group label="Working" tasks={groups.working} keyOf={keyOf} />
-              <Group label="Done" tasks={groups.done} keyOf={keyOf} />
+              <Group label="Queued" tasks={groups.queued} keyOf={keyOf} onOpen={onOpen} />
+              <Group label="Working" tasks={groups.working} keyOf={keyOf} onOpen={onOpen} />
+              <Group label="Done" tasks={groups.done} keyOf={keyOf} onOpen={onOpen} />
             </div>
           </div>
         )}

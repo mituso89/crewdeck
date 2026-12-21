@@ -13,6 +13,7 @@ export function figureState(tasks: Task[], typing: boolean): FigureState {
 }
 
 export interface WorkerDot {
+  taskId: string;
   kind: "running" | "waiting" | "queued";
   angle: number;
   radius: number;
@@ -24,6 +25,7 @@ export function workerDots(tasks: Task[], cap = 8): WorkerDot[] {
   );
   const shown = active.slice(0, cap);
   return shown.map((task, index) => ({
+    taskId: task.id,
     kind: task.state as WorkerDot["kind"],
     angle: (index / shown.length) * Math.PI * 2,
     radius: task.state === "queued" ? 3.5 : 4.5,
