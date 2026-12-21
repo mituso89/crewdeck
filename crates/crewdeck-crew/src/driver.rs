@@ -318,7 +318,7 @@ where
         let mut stop = false;
         while let Some(completion) = ready.pop_front() {
             drain_events(&mut events, &context, &mut reply);
-            if handle_completion(completion, &context, &mut in_flight, &mut reply).await {
+            if handle_completion(completion, &context, &mut in_flight, &reply).await {
                 stop = true;
                 break;
             }
@@ -355,7 +355,7 @@ where
             }
             completion = poll_in_flight(&mut in_flight) => {
                 drain_events(&mut events, &context, &mut reply);
-                if handle_completion(completion, &context, &mut in_flight, &mut reply).await {
+                if handle_completion(completion, &context, &mut in_flight, &reply).await {
                     break;
                 }
                 true
