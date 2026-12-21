@@ -1,8 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::types::message_chunks_continue;
 use crate::{
     AgentInfo, AuthMethodInfo, CheckReport, CostSnapshot, Error, ModelOption, OfferedOption,
     PermissionRequest, SessionEvent, ToolCallInfo, ToolCallUpdateInfo, UsageSnapshot,
@@ -86,120 +86,170 @@ impl TextStream {
 }
 
 #[derive(Debug)]
-struct HeldText {
-    stream: TextStream,
-    continuation_id: Option<String>,
-    event_id: Option<String>,
+struct PendingText {
+    seq: u64,
+    message_id: Option<String>,
     text: String,
-    interrupted: bool,
-}
-
-impl HeldText {
-    fn continues(&self, stream: TextStream, message_id: Option<&str>) -> bool {
-        self.stream == stream
-            && message_chunks_continue(
-                self.continuation_id.as_deref(),
-                message_id,
-                self.interrupted,
-            )
-    }
-
-    fn into_event(self, key: &ApiKey) -> SessionEvent {
-        let message_id = self.event_id.map(|id| redact_text(&id, key));
-        self.stream.event(redact_text(&self.text, key), message_id)
-    }
 }
 
 #[derive(Debug)]
 pub(crate) struct StreamRedactor {
     key: Option<ApiKey>,
-    held: Vec<HeldText>,
+    next_seq: u64,
+    emit_seq: u64,
+    ready: BTreeMap<u64, Vec<SessionEvent>>,
+    streams: [Vec<PendingText>; 3],
 }
 
 impl StreamRedactor {
     pub(crate) fn new(key: Option<ApiKey>) -> Self {
         Self {
             key: key.filter(|key| !key.expose().is_empty()),
-            held: Vec::new(),
+            next_seq: 0,
+            emit_seq: 0,
+            ready: BTreeMap::new(),
+            streams: [Vec::new(), Vec::new(), Vec::new()],
         }
     }
 
     pub(crate) fn push(&mut self, event: SessionEvent) -> Vec<SessionEvent> {
-        let Some(key) = self.key.as_ref() else {
+        let Some(key) = self.key.clone() else {
             return vec![event];
         };
-        let mut ready = Vec::new();
+        let seq = self.next_seq;
+        self.next_seq += 1;
         match TextStream::of(&event) {
             Some((stream, text, id)) => {
-                let continuation = self.held.iter().position(|held| held.continues(stream, id));
-                let (mut pending, position, held_id) = match continuation {
-                    Some(position) => {
-                        let held = self.held.remove(position);
-                        (held.text, position, held.continuation_id)
-                    }
-                    None => {
-                        let mut index = 0;
-                        while index < self.held.len() {
-                            if self.held[index].stream == stream {
-                                let held = self.held.remove(index);
-                                ready.push(held.into_event(key));
-                            } else {
-                                index += 1;
-                            }
-                        }
-                        (String::new(), self.held.len(), None)
-                    }
+                let resolved = {
+                    let pending = &mut self.streams[stream.index()];
+                    pending.push(PendingText {
+                        seq,
+                        message_id: id.map(str::to_owned),
+                        text: text.to_owned(),
+                    });
+                    resolve_pending(stream, pending, &key, false)
                 };
-                pending.push_str(text);
-                let event_id = id.map(str::to_owned);
-                let continuation_id = id.map(str::to_owned).or(held_id);
-                let (safe, held) = redact_settled(&pending, key.expose());
-                if !safe.is_empty() {
-                    let message_id = event_id.clone().map(|id| redact_text(&id, key));
-                    ready.push(stream.event(safe, message_id));
-                }
-                if !held.is_empty() {
-                    self.held.insert(
-                        position,
-                        HeldText {
-                            stream,
-                            continuation_id,
-                            event_id,
-                            text: held,
-                            interrupted: false,
-                        },
-                    );
+                if let Some(events) = resolved {
+                    for (seq, events) in events {
+                        self.ready.insert(seq, events);
+                    }
                 }
             }
             None => {
-                if matches!(
-                    event,
-                    SessionEvent::ToolCall(_) | SessionEvent::ToolCallUpdate(_)
-                ) {
-                    let mut index = 0;
-                    while index < self.held.len() {
-                        if self.held[index].continuation_id.is_none() {
-                            let held = self.held.remove(index);
-                            ready.push(held.into_event(key));
-                        } else {
-                            self.held[index].interrupted = true;
-                            index += 1;
-                        }
-                    }
-                }
-                ready.push(event.redact(key));
+                self.ready.insert(seq, vec![event.redact(&key)]);
             }
         }
-        ready
+        self.drain_ready()
     }
 
     pub(crate) fn flush(&mut self) -> Vec<SessionEvent> {
-        let held = std::mem::take(&mut self.held);
-        let Some(key) = &self.key else {
+        let Some(key) = self.key.clone() else {
             return Vec::new();
         };
-        held.into_iter().map(|held| held.into_event(key)).collect()
+        for stream in [
+            TextStream::AgentMessage,
+            TextStream::AgentThought,
+            TextStream::UserMessage,
+        ] {
+            let resolved = {
+                let pending = &mut self.streams[stream.index()];
+                resolve_pending(stream, pending, &key, true)
+            };
+            if let Some(events) = resolved {
+                for (seq, events) in events {
+                    self.ready.insert(seq, events);
+                }
+            }
+        }
+        self.drain_ready()
     }
+
+    fn drain_ready(&mut self) -> Vec<SessionEvent> {
+        let mut output = Vec::new();
+        while let Some(mut events) = self.ready.remove(&self.emit_seq) {
+            output.append(&mut events);
+            self.emit_seq += 1;
+        }
+        output
+    }
+}
+
+impl TextStream {
+    fn index(self) -> usize {
+        match self {
+            Self::AgentMessage => 0,
+            Self::AgentThought => 1,
+            Self::UserMessage => 2,
+        }
+    }
+}
+
+fn resolve_pending(
+    stream: TextStream,
+    pending: &mut Vec<PendingText>,
+    key: &ApiKey,
+    force: bool,
+) -> Option<Vec<(u64, Vec<SessionEvent>)>> {
+    if pending.is_empty() {
+        return None;
+    }
+    let text = pending
+        .iter()
+        .map(|chunk| chunk.text.as_str())
+        .collect::<String>();
+    if !force && !redact_settled(&text, key.expose()).1.is_empty() {
+        return None;
+    }
+    let chunks = std::mem::take(pending);
+    let pieces = redact_chunked(&chunks, key.expose());
+    Some(
+        chunks
+            .into_iter()
+            .zip(pieces)
+            .map(|(chunk, text)| {
+                let events = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    let message_id = chunk.message_id.map(|id| redact_text(&id, key));
+                    vec![stream.event(text, message_id)]
+                };
+                (chunk.seq, events)
+            })
+            .collect(),
+    )
+}
+
+fn redact_chunked(chunks: &[PendingText], key: &str) -> Vec<String> {
+    let text = chunks
+        .iter()
+        .map(|chunk| chunk.text.as_str())
+        .collect::<String>();
+    let mut starts = Vec::with_capacity(chunks.len());
+    let mut start = 0;
+    for chunk in chunks {
+        starts.push(start);
+        start += chunk.text.len();
+    }
+    let mut output = vec![String::new(); chunks.len()];
+    let mut position = 0;
+    let mut chunk_index = 0;
+    while position < text.len() {
+        while chunk_index + 1 < chunks.len() && position >= starts[chunk_index + 1] {
+            chunk_index += 1;
+        }
+        let rest = &text[position..];
+        if rest.starts_with(key) {
+            output[chunk_index].push_str("[redacted]");
+            position += key.len();
+        } else {
+            let Some(next) = rest.chars().next() else {
+                break;
+            };
+            output[chunk_index].push(next);
+            position += next.len_utf8();
+        }
+    }
+    output
 }
 
 fn redact_settled(text: &str, key: &str) -> (String, String) {

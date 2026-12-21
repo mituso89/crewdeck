@@ -4,7 +4,7 @@ mod support;
 
 use crewdeck_acp::{
     AgentProfile, AgentRuntime, AgentSession, ApiKey, BuiltInTools, Credentials, Error,
-    PermissionDecision, SessionEvent, StopReason,
+    MessageText, PermissionDecision, SessionEvent, StopReason,
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
@@ -1133,6 +1133,32 @@ async fn redaction_does_not_assign_a_message_id_to_a_chunk_that_omits_it() {
         .collect::<Vec<_>>();
     assert_eq!(ids, vec![Some("m1"), None]);
     assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
+async fn api_key_split_across_a_tool_from_identified_to_unidentified_text_is_redacted() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("token sk-ant-te", "m1"),
+        {"type":"update","update":update_tool_call("call-1")},
+        message_chunk("st-fake-0000 done")
+    ]))
+    .await;
+    assert_eq!(message_text(&events), "token [redacted] done");
+}
+
+#[tokio::test]
+async fn non_secret_text_before_a_tool_keeps_the_post_tool_paragraph() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("alpha s", "m1"),
+        {"type":"update","update":update_tool_call("call-1")},
+        message_chunk("Next.")
+    ]))
+    .await;
+    let mut reply = MessageText::default();
+    for event in &events {
+        reply.push_event(event);
+    }
+    assert_eq!(reply.as_str(), "alpha s\n\nNext.");
 }
 
 #[tokio::test]
