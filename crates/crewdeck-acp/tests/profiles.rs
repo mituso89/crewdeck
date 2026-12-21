@@ -1124,26 +1124,35 @@ async fn redaction_does_not_assign_a_message_id_to_a_chunk_that_omits_it() {
         message_chunk("st-fake-0000 done")
     ]))
     .await;
-    let ids = events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::AgentMessageChunk { message_id, .. } => Some(message_id.as_deref()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(ids, vec![Some("m1"), None]);
+    let mut completed = events.iter().filter_map(|event| match event {
+        SessionEvent::AgentMessageChunk { text, message_id } if text.contains("done") => {
+            Some((text.as_str(), message_id.as_deref()))
+        }
+        _ => None,
+    });
+    assert_eq!(completed.next(), Some((" done", None)));
+    assert_eq!(completed.next(), None);
     assert_eq!(message_text(&events), "token [redacted] done");
 }
 
 #[tokio::test]
-async fn api_key_split_across_a_tool_from_identified_to_unidentified_text_is_redacted() {
+async fn a_tool_separates_identified_text_from_unidentified_text() {
     let events = streamed_events(json!([
         message_chunk_with_id("token sk-ant-te", "m1"),
         {"type":"update","update":update_tool_call("call-1")},
         message_chunk("st-fake-0000 done")
     ]))
     .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
+    let mut reply = MessageText::default();
+    for event in &events {
+        reply.push_event(event);
+    }
+    assert_eq!(reply.as_str(), "token sk-ant-te\n\nst-fake-0000 done");
+    assert!(
+        events
+            .iter()
+            .all(|event| { !serde_json::to_string(event).unwrap().contains(STREAM_KEY) })
+    );
 }
 
 #[tokio::test]
