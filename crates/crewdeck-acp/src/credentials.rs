@@ -94,7 +94,6 @@ struct ScanOutcome {
 #[derive(Debug, Default)]
 struct StreamState {
     last_explicit_id: Option<String>,
-    last_chunk_identified: bool,
     interrupted: bool,
     held: Vec<HeldPiece>,
 }
@@ -197,7 +196,6 @@ impl StreamRedactor {
         }
         let mut pieces = {
             let state = &mut self.streams[index];
-            state.last_chunk_identified = message_id.is_some();
             if let Some(message_id) = message_id {
                 state.last_explicit_id = Some(message_id.to_owned());
             } else if !continues {
@@ -229,7 +227,7 @@ impl StreamRedactor {
             TextStream::UserMessage,
         ] {
             let index = stream.index();
-            if !self.streams[index].last_chunk_identified {
+            if self.streams[index].last_explicit_id.is_none() {
                 self.settle_stream(stream, key);
             }
             self.streams[index].interrupted = true;
@@ -875,6 +873,46 @@ mod tests {
         let literal = redactor.push(agent_chunk("literal", Some("redacted-message-1")));
         assert_eq!(chunk_ids(&first), vec![Some("redacted-message-1")]);
         assert_eq!(chunk_ids(&literal), vec![Some("redacted-message-2")]);
+    }
+
+    #[test]
+    fn an_idless_continuation_keeps_the_identified_window_open_across_a_tool() {
+        for stream in [
+            TextStream::AgentMessage,
+            TextStream::AgentThought,
+            TextStream::UserMessage,
+        ] {
+            let mut redactor = redactor();
+            let mut events =
+                redactor.push(stream.event("token sk-ant-te".to_owned(), Some("m1".to_owned())));
+            events.extend(redactor.push(stream.event("st-fake".to_owned(), None)));
+            assert!(redactor.push(tool_call()).is_empty());
+            events.extend(
+                redactor.push(stream.event("-0000 done".to_owned(), Some("m1".to_owned()))),
+            );
+            assert_eq!(
+                events,
+                vec![
+                    stream.event("token ".to_owned(), Some("m1".to_owned())),
+                    stream.event("[redacted]".to_owned(), Some("m1".to_owned())),
+                    stream.event(String::new(), None),
+                    tool_call(),
+                    stream.event(" done".to_owned(), Some("m1".to_owned())),
+                ]
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|event| !serde_json::to_string(event).unwrap().contains(KEY))
+            );
+            if stream == TextStream::AgentMessage {
+                let mut reply = MessageText::default();
+                for event in &events {
+                    reply.push_event(event);
+                }
+                assert_eq!(reply.as_str(), "token [redacted] done");
+            }
+        }
     }
 
     #[test]
