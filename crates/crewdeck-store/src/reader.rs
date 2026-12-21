@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::{
-    Error, FirstMateAction, Result, SCHEMA_VERSION, StoredFirstMateSession, StoredSettings, queries,
+    AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings, queries,
 };
 
 #[derive(Debug)]
@@ -61,8 +61,8 @@ impl Reader {
         queries::tasks_from_message(&self.conn, origin)
     }
 
-    pub fn first_mate_actions(&self, message_id: InboxMessageId) -> Result<Vec<FirstMateAction>> {
-        queries::first_mate_actions(&self.conn, message_id)
+    pub fn assistant_actions(&self, message_id: InboxMessageId) -> Result<Vec<AssistantAction>> {
+        queries::assistant_actions(&self.conn, message_id)
     }
 
     pub fn events(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
@@ -104,8 +104,8 @@ impl Reader {
         queries::open_sessions(&self.conn)
     }
 
-    pub fn first_mate_session(&self) -> Result<Option<StoredFirstMateSession>> {
-        queries::first_mate_session(&self.conn)
+    pub fn assistant_session(&self) -> Result<Option<StoredAssistantSession>> {
+        queries::assistant_session(&self.conn)
     }
 
     pub fn oldest_unacknowledged_inbox_message(

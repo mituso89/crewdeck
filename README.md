@@ -1,10 +1,10 @@
 # crewdeck
 
 crewdeck is a desktop AI studio for supervised software work.
-You talk to one first mate.
+You talk to one assistant.
 It plans the work and hands tasks to crewmate coding agents, each in its own git worktree.
 Work comes back as cards: a decision to make, a permission to approve, or a result to review.
-In v0.1, the first mate and crewmates run through the Devin CLI.
+In v0.1, the assistant and crewmates run through the Devin CLI.
 
 ![crewdeck main screen with a merge decision card](docs/images/crewdeck-main-decision.png)
 

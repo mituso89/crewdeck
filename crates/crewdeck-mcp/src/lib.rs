@@ -1,4 +1,4 @@
-mod mate;
+mod assistant;
 mod tools;
 mod validate;
 
@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub use mate::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
+pub use assistant::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
 pub use validate::{
     BODY_MAX_BYTES, CardError, OPTION_ID_MAX_CHARS, OPTION_LABEL_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, REASON_MAX_CHARS, TITLE_MAX_CHARS,
@@ -124,13 +124,13 @@ pub(crate) struct Caller {
     pub(crate) role: SessionRole,
 }
 
-pub struct FirstMateGrant {
+pub struct AssistantGrant {
     pub id: GrantId,
     pub url: String,
     key: SessionKey,
 }
 
-impl FirstMateGrant {
+impl AssistantGrant {
     #[must_use]
     pub fn headers(&self) -> Vec<(String, String)> {
         vec![(
@@ -145,9 +145,9 @@ impl FirstMateGrant {
     }
 }
 
-impl fmt::Debug for FirstMateGrant {
+impl fmt::Debug for AssistantGrant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FirstMateGrant")
+        f.debug_struct("AssistantGrant")
             .field("id", &self.id)
             .field("url", &self.url)
             .field("key", &self.key)
@@ -193,9 +193,9 @@ impl fmt::Debug for SessionGrant {
 #[derive(Clone)]
 enum GrantCaller {
     Task(Caller),
-    FirstMate {
+    Assistant {
         grant: GrantId,
-        backend: Arc<dyn FirstMateBackend>,
+        backend: Arc<dyn AssistantBackend>,
     },
 }
 
@@ -203,7 +203,7 @@ impl GrantCaller {
     fn grant(&self) -> GrantId {
         match self {
             Self::Task(caller) => caller.grant,
-            Self::FirstMate { grant, .. } => *grant,
+            Self::Assistant { grant, .. } => *grant,
         }
     }
 }
@@ -266,20 +266,22 @@ impl McpServer {
                     .with_cancellation_token(cancel.child_token()),
             );
 
-        let mate_service: StreamableHttpService<mate::MateTools, LocalSessionManager> =
-            StreamableHttpService::new(
-                move || Ok(mate::MateTools::new()),
-                Arc::new(LocalSessionManager::default()),
-                StreamableHttpServerConfig::default()
-                    .with_legacy_session_mode(false)
-                    .with_json_response(true)
-                    .with_sse_keep_alive(None)
-                    .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
-                    .with_cancellation_token(cancel.child_token()),
-            );
+        let assistant_service: StreamableHttpService<
+            assistant::AssistantTools,
+            LocalSessionManager,
+        > = StreamableHttpService::new(
+            move || Ok(assistant::AssistantTools::new()),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(false)
+                .with_json_response(true)
+                .with_sse_keep_alive(None)
+                .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
+                .with_cancellation_token(cancel.child_token()),
+        );
         let router = axum::Router::new()
             .route_service("/mcp", service)
-            .route_service("/mcp/mate", mate_service)
+            .route_service("/mcp/assistant", assistant_service)
             .layer(axum::middleware::from_fn_with_state(
                 Arc::clone(&registry),
                 authorize,
@@ -312,21 +314,18 @@ impl McpServer {
     }
 
     #[must_use]
-    pub fn mate_url(&self) -> String {
-        format!("http://{}/mcp/mate", self.addr)
+    pub fn assistant_url(&self) -> String {
+        format!("http://{}/mcp/assistant", self.addr)
     }
 
-    pub fn register_first_mate(
-        &self,
-        backend: Arc<dyn FirstMateBackend>,
-    ) -> Result<FirstMateGrant> {
+    pub fn register_assistant(&self, backend: Arc<dyn AssistantBackend>) -> Result<AssistantGrant> {
         let key = SessionKey::mint()?;
         let grant = GrantId::new();
         self.registry
-            .insert(&key, GrantCaller::FirstMate { grant, backend });
-        Ok(FirstMateGrant {
+            .insert(&key, GrantCaller::Assistant { grant, backend });
+        Ok(AssistantGrant {
             id: grant,
-            url: self.mate_url(),
+            url: self.assistant_url(),
             key,
         })
     }
@@ -420,10 +419,10 @@ async fn authorize(
         ("/mcp", GrantCaller::Task(caller)) => {
             request.extensions_mut().insert(caller);
         }
-        ("/mcp/mate", GrantCaller::FirstMate { backend, .. }) => {
+        ("/mcp/assistant", GrantCaller::Assistant { backend, .. }) => {
             request
                 .extensions_mut()
-                .insert(mate::MateCaller { backend });
+                .insert(assistant::AssistantCaller { backend });
         }
         _ => return refuse(),
     }

@@ -179,7 +179,7 @@ impl Fixture {
         .expect("timed out waiting for fake agent log")
     }
 
-    pub async fn wait_for_first_mate(
+    pub async fn wait_for_assistant(
         &self,
         predicate: impl Fn(&InboxMessage) -> bool + Send + 'static,
     ) -> InboxMessage {
@@ -190,8 +190,8 @@ impl Fixture {
                 let messages = store
                     .reader()
                     .expect("reader")
-                    .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-                    .expect("first mate inbox");
+                    .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+                    .expect("assistant inbox");
                 if let Some(message) = messages.into_iter().find(|message| predicate(message)) {
                     return message;
                 }
@@ -203,7 +203,7 @@ impl Fixture {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "timed out waiting for first mate message; cards: {:?}; fake log: {}",
+                "timed out waiting for assistant message; cards: {:?}; fake log: {}",
                 self.store
                     .reader()
                     .and_then(|reader| reader.cards(self.task.id)),
@@ -247,12 +247,12 @@ impl Fixture {
             .expect("crew inbox")
     }
 
-    pub fn first_mate_messages(&self) -> Vec<InboxMessage> {
+    pub fn assistant_messages(&self) -> Vec<InboxMessage> {
         self.store
             .reader()
             .expect("reader")
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .expect("first mate inbox")
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+            .expect("assistant inbox")
     }
 
     pub fn session_row(&self, session_id: AgentSessionId) -> AgentSession {

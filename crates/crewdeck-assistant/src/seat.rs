@@ -7,19 +7,19 @@ use crewdeck_acp::{
     PermissionRequest, StartRequest,
 };
 use crewdeck_inbox::Inbox;
-use crewdeck_mcp::{FirstMateBackend, GrantId, McpServer};
+use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::{
-    ActionKind, CurrentTurn, CurrentTurnSlot, MateBackend, TurnAction, changed_tasks,
+    ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
 };
 use crate::finish::LocalMergeAnswer;
 use crate::prompt::{self, LocalMergeOutcome, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
-use crate::{Error, MateConfig, MateEvent, Result};
+use crate::{AssistantConfig, AssistantEvent, Error, Result};
 
 pub const MAX_RESTART_DELAY: Duration = Duration::from_secs(60);
 pub const MAX_TURN_ATTEMPTS: u32 = 3;
@@ -33,7 +33,7 @@ const MCP_SERVER_NAME: &str = "crewdeck";
 
 pub(crate) struct SeatParts {
     pub(crate) initial_resumed: Option<bool>,
-    pub(crate) events: broadcast::Sender<MateEvent>,
+    pub(crate) events: broadcast::Sender<AssistantEvent>,
     pub(crate) stop: watch::Sender<bool>,
     pub(crate) task: JoinHandle<()>,
     pub(crate) terminal: Arc<Mutex<Option<Error>>>,
@@ -55,7 +55,7 @@ pub(crate) async fn start_seat<M, C>(
     mcp: Arc<McpServer>,
     runtime: M,
     crew: crewdeck_crew::CrewSupervisor<C>,
-    config: MateConfig,
+    config: AssistantConfig,
 ) -> Result<SeatParts>
 where
     M: AgentRuntime + 'static,
@@ -67,7 +67,7 @@ where
     std::fs::create_dir_all(&config.state_dir)?;
     let (events, _) = broadcast::channel(256);
     let current_turn = crate::backend::current_turn_slot();
-    let backend = Arc::new(MateBackend::new(
+    let backend = Arc::new(Backend::new(
         Arc::clone(&store),
         crew.clone(),
         config.crew_model.clone(),
@@ -78,7 +78,7 @@ where
         Ok(running) => Ok(running),
         Err(error) if is_lasting(&error) => return Err(error),
         Err(error) => {
-            tracing::warn!(%error, "the first mate could not start; retrying");
+            tracing::warn!(%error, "the assistant could not start; retrying");
             Err(error.to_string())
         }
     };
@@ -127,10 +127,10 @@ where
 async fn open_session<M, C>(
     store: &Arc<Store>,
     runtime: &M,
-    config: &MateConfig,
+    config: &AssistantConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<MateBackend<C>>,
-    events: &broadcast::Sender<MateEvent>,
+    backend: &Arc<Backend<C>>,
+    events: &broadcast::Sender<AssistantEvent>,
 ) -> Result<RunningSession<M::Session>>
 where
     M: AgentRuntime + 'static,
@@ -138,8 +138,8 @@ where
     C: AgentRuntime + 'static,
     C::Session: Clone + 'static,
 {
-    let backend: Arc<dyn FirstMateBackend> = Arc::<MateBackend<C>>::clone(backend);
-    let grant = match mcp.register_first_mate(backend) {
+    let backend: Arc<dyn AssistantBackend> = Arc::<Backend<C>>::clone(backend);
+    let grant = match mcp.register_assistant(backend) {
         Ok(grant) => grant,
         Err(error) => return Err(error.into()),
     };
@@ -162,16 +162,14 @@ where
     let stored = {
         let store = Arc::clone(store);
         let read = tokio::task::spawn_blocking(move || {
-            store
-                .reader()
-                .and_then(|reader| reader.first_mate_session())
+            store.reader().and_then(|reader| reader.assistant_session())
         })
         .await
         .map_err(Error::Join)?;
         match read {
             Ok(stored) => stored,
             Err(error) => {
-                tracing::warn!(%error, "the stored first mate session could not be read; starting fresh");
+                tracing::warn!(%error, "the stored assistant session could not be read; starting fresh");
                 None
             }
         }
@@ -203,11 +201,11 @@ where
                         return Err(error);
                     }
                     if transient_session_load_error(&error) && attempt < SESSION_LOAD_ATTEMPTS {
-                        tracing::warn!(%error, attempt, "the first mate session load failed; retrying");
+                        tracing::warn!(%error, attempt, "the assistant session load failed; retrying");
                         tokio::time::sleep(delay).await;
                         delay = delay.saturating_mul(2);
                     } else {
-                        tracing::warn!(%error, "the first mate session could not be loaded; starting fresh");
+                        tracing::warn!(%error, "the assistant session could not be loaded; starting fresh");
                         break;
                     }
                 }
@@ -227,10 +225,10 @@ where
     if !resumed
         && let Err(error) = store
             .writer()
-            .record_first_mate_session(agent, started.session.acp_session_id().to_owned())
+            .record_assistant_session(agent, started.session.acp_session_id().to_owned())
             .await
     {
-        tracing::warn!(%error, "the first mate session id could not be stored");
+        tracing::warn!(%error, "the assistant session id could not be stored");
     }
     if resumed {
         while started.events.try_recv().is_ok() {}
@@ -239,7 +237,7 @@ where
     let death = death_watch(&started.session);
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
-    let _ = events.send(MateEvent::SessionOpened { resumed });
+    let _ = events.send(AssistantEvent::SessionOpened { resumed });
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
@@ -281,7 +279,7 @@ where
 fn forward_events(
     mut input: mpsc::UnboundedReceiver<crewdeck_acp::SessionEvent>,
     mut control: mpsc::UnboundedReceiver<oneshot::Sender<String>>,
-    events: broadcast::Sender<MateEvent>,
+    events: broadcast::Sender<AssistantEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = String::new();
@@ -294,7 +292,7 @@ fn forward_events(
                             if let crewdeck_acp::SessionEvent::AgentMessageChunk { text } = &event {
                                 buffer.push_str(text);
                             }
-                            let _ = events.send(MateEvent::Session(event));
+                            let _ = events.send(AssistantEvent::Session(event));
                         }
                         None => return,
                     }
@@ -442,7 +440,7 @@ async fn report_failed(
 }
 
 fn stop_reason(error: &Error) -> String {
-    crate::explain("The first mate stopped", error)
+    crate::explain("The assistant stopped", error)
 }
 
 async fn report_pending(store: &Arc<Store>, pending: Option<PendingMessage>, error: &Error) {
@@ -451,13 +449,13 @@ async fn report_pending(store: &Arc<Store>, pending: Option<PendingMessage>, err
     };
     let reason = stop_reason(error);
     if let Err(report_error) = report_failed(store, &entry.message, &entry.actions, &reason).await {
-        tracing::warn!(%report_error, "the first mate could not report its interrupted work");
+        tracing::warn!(%report_error, "the assistant could not report its interrupted work");
     }
 }
 
-fn stopped(events: &broadcast::Sender<MateEvent>, error: Error) -> Error {
+fn stopped(events: &broadcast::Sender<AssistantEvent>, error: Error) -> Error {
     let reason = error.to_string();
-    let _ = events.send(MateEvent::Stopped { reason });
+    let _ = events.send(AssistantEvent::Stopped { reason });
     error
 }
 
@@ -469,12 +467,12 @@ async fn seat_loop<M, C>(
     store: Arc<Store>,
     mcp: Arc<McpServer>,
     runtime: M,
-    backend: Arc<MateBackend<C>>,
+    backend: Arc<Backend<C>>,
     crew: crewdeck_crew::CrewSupervisor<C>,
-    config: MateConfig,
+    config: AssistantConfig,
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
-    events: broadcast::Sender<MateEvent>,
+    events: broadcast::Sender<AssistantEvent>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Option<Error>
 where
@@ -510,7 +508,7 @@ where
     loop {
         let outcome = {
             tokio::select! {
-                message = inbox.wait_for_message(&InboxRecipient::FirstMate) => WaitOutcome::Message(message),
+                message = inbox.wait_for_message(&InboxRecipient::Assistant) => WaitOutcome::Message(message),
                 _ = &mut running.death => WaitOutcome::Death,
                 changed = shutdown.changed() => {
                     let _ = changed;
@@ -580,7 +578,7 @@ where
         } = &message.body
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
-            crewdeck_types::crash_point("mate.answer.before-act");
+            crewdeck_types::crash_point("assistant.answer.before-act");
             match backend.answer_local_merge(*card_id).await {
                 Ok(answer) => {
                     let outcome = match answer {
@@ -606,8 +604,8 @@ where
                     }
                 }
                 Err(
-                    crewdeck_mcp::MateToolError::Refused(reason)
-                    | crewdeck_mcp::MateToolError::Internal(reason),
+                    crewdeck_mcp::AssistantToolError::Refused(reason)
+                    | crewdeck_mcp::AssistantToolError::Internal(reason),
                 ) => local_merge_failure = Some(reason),
             }
         }
@@ -669,7 +667,7 @@ where
         } else {
             prompt::first_turn_prompt(&rendered)
         };
-        let _ = events.send(MateEvent::TurnStarted {
+        let _ = events.send(AssistantEvent::TurnStarted {
             message_id: message.id,
         });
         let _ = take_turn_text(&running).await;
@@ -688,7 +686,7 @@ where
             TurnRace::Finished(Err(error))
                 if is_empty_response(&error) && turn_has_actions(&current_turn) =>
             {
-                tracing::debug!(%error, "first mate turn ended without a response after acting");
+                tracing::debug!(%error, "assistant turn ended without a response after acting");
                 TurnRace::Finished(Ok(crewdeck_acp::TurnOutcome {
                     stop_reason: crewdeck_acp::StopReason::EndTurn,
                     usage: None,
@@ -704,9 +702,9 @@ where
             TurnRace::Death => "the agent stopped during the turn".to_owned(),
             TurnRace::Finished(Ok(outcome)) => {
                 if !running.used
-                    && let Err(error) = store.writer().record_first_mate_prompt_done().await
+                    && let Err(error) = store.writer().record_assistant_prompt_done().await
                 {
-                    tracing::warn!(%error, "the first mate prompt completion could not be stored");
+                    tracing::warn!(%error, "the assistant prompt completion could not be stored");
                 }
                 running.used = true;
                 pending = None;
@@ -717,11 +715,11 @@ where
                 } else {
                     text
                 };
-                crewdeck_types::crash_point("mate.turn.before-ack");
+                crewdeck_types::crash_point("assistant.turn.before-ack");
                 if let Err(error) = inbox.acknowledge_with_reply(message.id, Some(text)).await {
                     return Some(fatal_stop(running, &mcp, &events, error.into()).await);
                 }
-                let _ = events.send(MateEvent::TurnEnded {
+                let _ = events.send(AssistantEvent::TurnEnded {
                     message_id: message.id,
                     outcome,
                 });
@@ -741,7 +739,7 @@ where
                     return Some(fatal_stop(running, &mcp, &events, error).await);
                 } else {
                     let text = error.to_string();
-                    tracing::warn!(%text, "first mate turn failed");
+                    tracing::warn!(%text, "assistant turn failed");
                     let entry = record_attempt(&mut pending, &message, take_actions(&current_turn));
                     let retry_at_ms = (entry.actions.is_empty()
                         && entry.attempts < MAX_TURN_ATTEMPTS)
@@ -750,7 +748,7 @@ where
                                 .now_ms()
                                 .saturating_add(retry_delay_ms(entry.attempts))
                         });
-                    let _ = events.send(MateEvent::TurnFailed {
+                    let _ = events.send(AssistantEvent::TurnFailed {
                         message_id: message.id,
                         error: text.clone(),
                         retry_at_ms,
@@ -777,7 +775,7 @@ where
                 }
             }
         };
-        tracing::warn!(reason = %death_reason, "first mate agent stopped during a turn");
+        tracing::warn!(reason = %death_reason, "assistant agent stopped during a turn");
         let entry = record_attempt(&mut pending, &message, take_actions(&current_turn));
         if entry.attempts >= MAX_TURN_ATTEMPTS {
             let actions = pending
@@ -820,10 +818,10 @@ async fn restart_after_death<M, C>(
     old: RunningSession<M::Session>,
     store: &Arc<Store>,
     runtime: &M,
-    config: &MateConfig,
+    config: &AssistantConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<MateBackend<C>>,
-    events: &broadcast::Sender<MateEvent>,
+    backend: &Arc<Backend<C>>,
+    events: &broadcast::Sender<AssistantEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
     reason: String,
@@ -850,10 +848,10 @@ where
 async fn reopen_session<M, C>(
     store: &Arc<Store>,
     runtime: &M,
-    config: &MateConfig,
+    config: &AssistantConfig,
     mcp: &Arc<McpServer>,
-    backend: &Arc<MateBackend<C>>,
-    events: &broadcast::Sender<MateEvent>,
+    backend: &Arc<Backend<C>>,
+    events: &broadcast::Sender<AssistantEvent>,
     shutdown: &mut watch::Receiver<bool>,
     backoff: &mut Duration,
     mut reason: String,
@@ -866,7 +864,7 @@ where
 {
     loop {
         let delay = *backoff;
-        let _ = events.send(MateEvent::Restarting {
+        let _ = events.send(AssistantEvent::Restarting {
             reason: reason.clone(),
             delay,
         });
@@ -932,14 +930,14 @@ where
         session.close().await.map(|_| ())
     };
     if let Err(error) = result {
-        tracing::warn!(%error, "first mate session cleanup failed");
+        tracing::warn!(%error, "assistant session cleanup failed");
     }
 }
 
 async fn fatal_stop<S>(
     running: RunningSession<S>,
     mcp: &Arc<McpServer>,
-    events: &broadcast::Sender<MateEvent>,
+    events: &broadcast::Sender<AssistantEvent>,
     error: Error,
 ) -> Error
 where
@@ -1050,9 +1048,9 @@ async fn gather_context(
         }
         let prior_tasks = reader.tasks_from_message(message.id)?;
         let mut earlier_actions = Vec::new();
-        for action in reader.first_mate_actions(message.id)? {
+        for action in reader.assistant_actions(message.id)? {
             let kind: ActionKind = serde_json::from_value(action.action).map_err(|error| {
-                crewdeck_store::Error::Corrupt(format!("first mate action body: {error}"))
+                crewdeck_store::Error::Corrupt(format!("assistant action body: {error}"))
             })?;
             earlier_actions.push(TurnAction {
                 task_id: action.task_id,

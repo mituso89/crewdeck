@@ -15,7 +15,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI and merge cards pinned to the reviewed head |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
-| `crates/crewdeck-mate` | First mate seat: prompt, MCP tools, inbox wakes, and settle |
+| `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
 | `crates/crewdeck-core` | Tauri-free core startup, project registration, and command operations |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
@@ -27,7 +27,7 @@ For user documentation, start with [the user guide](guide.md).
 It is not wired into the running app or CLI core yet.
 
 The headless CLI is documented in [the CLI reference](cli.md).
-It runs the same first mate and crewmates as the app, without a window.
+It runs the same assistant and crewmates as the app, without a window.
 The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time.
 A second `crewdeck-cli run` exits with `crewdeck is already running on this data folder`.
 A second app stays open with a notice and a Retry button.
@@ -102,7 +102,7 @@ Use `--data-dir <DIR>` for a separate data folder, for example `npm run app -- -
 Without it the app uses the default application data folder, shared with `crewdeck-cli run`.
 Only one of them can own it at a time.
 
-The first mate and the crewmates launch the `devin` CLI by default.
+The assistant and the crewmates launch the `devin` CLI by default.
 To launch something else, set the test hooks described in [the CLI reference](cli.md#test-hooks).
 
 For a release build:

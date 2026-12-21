@@ -24,7 +24,7 @@ pub struct InboxMessage {
     rename_all_fields = "camelCase"
 )]
 pub enum InboxRecipient {
-    FirstMate,
+    Assistant,
     CrewSession { session_id: AgentSessionId },
 }
 

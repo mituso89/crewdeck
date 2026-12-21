@@ -7,7 +7,7 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Error, FirstMateAction, Result, StoredFirstMateSession, StoredSettings};
+use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, care, reviewer_model, created_at_ms";
 const TASK_COLUMNS: &str =
@@ -61,7 +61,7 @@ fn recipient_row(
     let kind: String = row.get(kind_index)?;
     let session_id: Option<String> = row.get(session_index)?;
     match (kind.as_str(), session_id) {
-        ("first_mate", None) => Ok(InboxRecipient::FirstMate),
+        ("assistant", None) => Ok(InboxRecipient::Assistant),
         ("crew_session", Some(session_id)) => {
             let session_id = session_id.parse::<AgentSessionId>().map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -84,7 +84,7 @@ fn recipient_row(
 
 pub(crate) fn recipient_parts(recipient: &InboxRecipient) -> (&'static str, Option<String>) {
     match recipient {
-        InboxRecipient::FirstMate => ("first_mate", None),
+        InboxRecipient::Assistant => ("assistant", None),
         InboxRecipient::CrewSession { session_id } => {
             ("crew_session", Some(session_id.to_string()))
         }
@@ -286,7 +286,7 @@ pub fn card(conn: &Connection, id: CardId) -> Result<Option<Card>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CardOrigin {
     App,
-    FirstMate,
+    Assistant,
     Crewmate,
     Permission,
 }
@@ -295,18 +295,18 @@ impl CardOrigin {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::App => "app",
-            Self::FirstMate => "first_mate",
+            Self::Assistant => "assistant",
             Self::Crewmate => "crewmate",
             Self::Permission => "permission",
         }
     }
 
     pub(crate) fn wants_answers(self) -> bool {
-        matches!(self, Self::FirstMate | Self::Crewmate)
+        matches!(self, Self::Assistant | Self::Crewmate)
     }
 
     fn parse(value: &str) -> Result<Self> {
-        [Self::App, Self::FirstMate, Self::Crewmate, Self::Permission]
+        [Self::App, Self::Assistant, Self::Crewmate, Self::Permission]
             .into_iter()
             .find(|origin| origin.as_str() == value)
             .ok_or_else(|| Error::Corrupt(format!("unknown card origin {value}")))
@@ -444,22 +444,22 @@ pub fn has_acknowledged_inbox_message(
     )?)
 }
 
-pub fn insert_first_mate_action(
+pub fn insert_assistant_action(
     conn: &Connection,
-    action: &FirstMateAction,
+    action: &AssistantAction,
     at_ms: i64,
 ) -> Result<()> {
     let message = require_inbox_message(conn, action.message_id)?;
-    if message.recipient != InboxRecipient::FirstMate {
+    if message.recipient != InboxRecipient::Assistant {
         return Err(Error::Invalid(format!(
-            "inbox message {} is not a first mate message",
+            "inbox message {} is not an assistant message",
             action.message_id
         )));
     }
     require_task(conn, action.task_id)?;
     let body = serde_json::to_string(&action.action).map_err(|e| Error::Corrupt(e.to_string()))?;
     conn.execute(
-        "INSERT INTO first_mate_actions (message_id, task_id, action, confirmed, created_at_ms)
+        "INSERT INTO assistant_actions (message_id, task_id, action, confirmed, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (message_id, task_id, action) DO UPDATE SET confirmed = excluded.confirmed",
         params![
@@ -473,12 +473,12 @@ pub fn insert_first_mate_action(
     Ok(())
 }
 
-pub fn first_mate_actions(
+pub fn assistant_actions(
     conn: &Connection,
     message_id: InboxMessageId,
-) -> Result<Vec<FirstMateAction>> {
+) -> Result<Vec<AssistantAction>> {
     let mut statement = conn.prepare(
-        "SELECT task_id, action, confirmed FROM first_mate_actions WHERE message_id = ?1 ORDER BY seq",
+        "SELECT task_id, action, confirmed FROM assistant_actions WHERE message_id = ?1 ORDER BY seq",
     )?;
     let rows = statement.query_map([message_id.to_string()], |row| {
         Ok((
@@ -490,13 +490,13 @@ pub fn first_mate_actions(
     let mut actions = Vec::new();
     for row in rows {
         let (task_id, action, confirmed) = row?;
-        actions.push(FirstMateAction {
+        actions.push(AssistantAction {
             message_id,
             task_id: task_id
                 .parse()
-                .map_err(|e| Error::Corrupt(format!("first mate action task id: {e}")))?,
+                .map_err(|e| Error::Corrupt(format!("assistant action task id: {e}")))?,
             action: serde_json::from_str(&action)
-                .map_err(|e| Error::Corrupt(format!("first mate action body: {e}")))?,
+                .map_err(|e| Error::Corrupt(format!("assistant action body: {e}")))?,
             confirmed,
         });
     }
@@ -529,13 +529,13 @@ pub fn insert_inbox_message(
     })
 }
 
-pub fn first_mate_session(conn: &Connection) -> Result<Option<StoredFirstMateSession>> {
+pub fn assistant_session(conn: &Connection) -> Result<Option<StoredAssistantSession>> {
     Ok(conn
         .query_row(
-            "SELECT agent, acp_session_id, first_prompt_done FROM first_mate_session WHERE id = 1",
+            "SELECT agent, acp_session_id, first_prompt_done FROM assistant_session WHERE id = 1",
             [],
             |row| {
-                Ok(StoredFirstMateSession {
+                Ok(StoredAssistantSession {
                     agent: parse::<AgentKind>(row, 0)?,
                     acp_session_id: row.get::<_, String>(1)?,
                     first_prompt_done: row.get::<_, bool>(2)?,
@@ -671,7 +671,7 @@ pub fn latest_exchange(conn: &Connection) -> Result<Option<Exchange>> {
             "SELECT inbox_messages.id, inbox_messages.body, inbox_messages.created_at_ms, inbox_messages.acknowledged_at_ms, inbox_messages.reply
              FROM inbox_messages
              JOIN projects ON projects.id = json_extract(inbox_messages.body, '$.projectId')
-             WHERE inbox_messages.recipient_kind = 'first_mate'
+             WHERE inbox_messages.recipient_kind = 'assistant'
                AND json_extract(inbox_messages.body, '$.type') = 'userMessage'
                AND projects.removed_at_ms IS NULL
              ORDER BY inbox_messages.seq DESC LIMIT 1",

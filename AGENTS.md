@@ -1,6 +1,6 @@
 # crewdeck
 
-Desktop AI studio in Rust: one first mate and a crew of coding agents (Devin, Claude, Codex) over ACP.
+Desktop AI studio in Rust: one assistant and a crew of coding agents (Devin, Claude, Codex) over ACP.
 Tauri 2 shell with a React/TypeScript UI; the app window exists with typed IPC to the store.
 
 ## Clean-room rule
@@ -18,8 +18,8 @@ Do not open Infinitary's source to write crewdeck code.
 - `crates/crewdeck-forge`: GitHub pull requests through the system `gh` CLI and merge cards pinned to the reviewed head.
 - `crates/crewdeck-inbox`: durable inbox service and the timer driver.
 - `crates/crewdeck-crew`: the crew supervisor: spawn, steer, interrupt, resume, permissions, and shutdown.
-- `crates/crewdeck-mate`: the first mate seat: prompt, MCP tools, inbox wakes, and settle.
-- `crates/crewdeck-core`: the Tauri-free core shared by the app and the CLI: data folder lock (`core.lock`), first mate startup, project registration, and the submit, answer and read operations.
+- `crates/crewdeck-assistant`: the assistant seat: prompt, MCP tools, inbox wakes, and settle.
+- `crates/crewdeck-core`: the Tauri-free core shared by the app and the CLI: data folder lock (`core.lock`), assistant startup, project registration, and the submit, answer and read operations.
 - `crates/crewdeck-cli`: the headless CLI (binary `crewdeck-cli`); see `docs/cli.md`.
 - `crates/crewdeck-app`: the Tauri 2 desktop app (binary `crewdeck`).
 - `crates/xtask`: repo tooling, run as `cargo xtask <command>`.

@@ -152,7 +152,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     let data = dir.path().join("data");
     let repo = dir.path().join("repo");
     init_repo(&repo);
-    let mate_turns = json!([
+    let assistant_turns = json!([
         create_spawn_turn(),
         settle_done_turn(),
         immediate_turn(),
@@ -160,7 +160,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
-    let mut core = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+    let mut core = start_core(dir.path(), &data, &assistant_turns, &crew_turns);
     let care = run_cli(
         &data,
         &["care", "quick", "--project", &repo.to_string_lossy()],
@@ -233,8 +233,8 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         .status()
         .expect("show-ref task branch");
     assert!(!branch_tip.success());
-    let mate_lines = read_log_lines(&dir.path().join("mate.jsonl"));
-    let prompts = received_prompts(&mate_lines);
+    let assistant_lines = read_log_lines(&dir.path().join("assistant.jsonl"));
+    let prompts = received_prompts(&assistant_lines);
     assert!(!prompts.is_empty());
     assert!(
         !prompts
@@ -290,28 +290,28 @@ fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_tas
         ],
         "response":{"stopReason":"end_turn","usage":null}
     });
-    let mate_turns = json!([crashing_turn, immediate_turn(), immediate_turn()]);
+    let assistant_turns = json!([crashing_turn, immediate_turn(), immediate_turn()]);
     let crew_turns = json!([immediate_turn(), immediate_turn()]);
-    let mut first = start_core(dir.path(), &data, &mate_turns, &crew_turns);
+    let mut first = start_core(dir.path(), &data, &assistant_turns, &crew_turns);
 
     let message_id = say(&data, &repo, "add hello.txt");
     wait_for(
         || {
-            let lines = read_log_lines(&dir.path().join("mate.jsonl"));
+            let lines = read_log_lines(&dir.path().join("assistant.jsonl"));
             mcp_results(&lines, "create_task").len() == 1
                 && lines.iter().any(|line| line["type"] == "once")
         },
-        "the first mate to enter the once sleep",
+        "the assistant to enter the once sleep",
     );
     first.child.kill().expect("kill the first core");
     first.child.wait().expect("wait for the first core");
     drop(first);
 
-    let mut second = start_core(dir.path(), &data, &mate_turns, &crew_turns);
-    let turn_ended = format!("first mate turn ended for message {message_id}");
+    let mut second = start_core(dir.path(), &data, &assistant_turns, &crew_turns);
+    let turn_ended = format!("assistant turn ended for message {message_id}");
     wait_for(
         || {
-            let lines = read_log_lines(&dir.path().join("mate.jsonl"));
+            let lines = read_log_lines(&dir.path().join("assistant.jsonl"));
             second.stdout().contains(&turn_ended)
                 && mcp_results(&lines, "create_task").len() == 2
                 && mcp_results(&lines, "spawn_crewmate").len() == 1
@@ -319,15 +319,15 @@ fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_tas
         "the redelivered message to finish",
     );
 
-    let mate_lines = read_log_lines(&dir.path().join("mate.jsonl"));
-    let creations = mcp_results(&mate_lines, "create_task");
+    let assistant_lines = read_log_lines(&dir.path().join("assistant.jsonl"));
+    let creations = mcp_results(&assistant_lines, "create_task");
     assert_eq!(creations.len(), 2, "{creations:?}");
     assert_eq!(creations[0]["result"]["structuredContent"]["created"], true);
     assert_eq!(
         creations[1]["result"]["structuredContent"]["created"],
         false
     );
-    assert_eq!(mcp_results(&mate_lines, "spawn_crewmate").len(), 1);
+    assert_eq!(mcp_results(&assistant_lines, "spawn_crewmate").len(), 1);
     let tasks = tasks_json(&data, &repo);
     assert_eq!(tasks.len(), 1, "{tasks:?}");
     let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
@@ -348,15 +348,15 @@ fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_tas
     let cards = reader.cards(task_id).expect("cards");
     assert!(
         !cards.iter().any(|card| {
-            card.title == "The first mate could not handle this"
-                || card.title == "The first mate hit an error during this work"
+            card.title == "The assistant could not handle this"
+                || card.title == "The assistant hit an error during this work"
         }),
         "cards: {cards:?}"
     );
     assert!(
         reader
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .expect("first mate inbox")
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+            .expect("assistant inbox")
             .iter()
             .all(|message| message.id.to_string() != message_id)
     );

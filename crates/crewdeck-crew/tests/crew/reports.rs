@@ -30,20 +30,20 @@ fn crew_report(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finished_turns_reply_reaches_the_first_mate_once() {
+async fn a_finished_turns_reply_reaches_the_assistant_once() {
     let fixture = Fixture::new(&json!([replying_turn(&["finished ", "the work"])])).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
 
     let message = fixture
-        .wait_for_first_mate(|message| crew_report(message).is_some())
+        .wait_for_assistant(|message| crew_report(message).is_some())
         .await;
     assert_eq!(
         crew_report(&message),
         Some(("finished the work", session.id))
     );
-    let messages = fixture.first_mate_messages();
+    let messages = fixture.assistant_messages();
     let reports: Vec<_> = messages
         .iter()
         .filter_map(|message| crew_report(message))
@@ -53,14 +53,14 @@ async fn a_finished_turns_reply_reaches_the_first_mate_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finished_turn_without_a_reply_reaches_the_first_mate_with_the_fixed_report() {
+async fn a_finished_turn_without_a_reply_reaches_the_assistant_with_the_fixed_report() {
     let fixture = Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
 
     let message = fixture
-        .wait_for_first_mate(|message| crew_report(message).is_some())
+        .wait_for_assistant(|message| crew_report(message).is_some())
         .await;
     assert_eq!(
         crew_report(&message),
@@ -82,7 +82,7 @@ async fn a_finished_turn_report_includes_a_stop_reason_other_than_end_turn() {
     spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
 
     let message = fixture
-        .wait_for_first_mate(|message| crew_report(message).is_some())
+        .wait_for_assistant(|message| crew_report(message).is_some())
         .await;
     let (report, _) = crew_report(&message).expect("crew report");
     assert_eq!(
@@ -93,7 +93,7 @@ async fn a_finished_turn_report_includes_a_stop_reason_other_than_end_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_long_finished_turn_reply_is_capped_for_the_first_mate() {
+async fn a_long_finished_turn_reply_is_capped_for_the_assistant() {
     let long_reply: String = (0..8_100)
         .map(|index| char::from_digit((index % 36) as u32, 36).expect("digit"))
         .collect();
@@ -103,7 +103,7 @@ async fn a_long_finished_turn_reply_is_capped_for_the_first_mate() {
     spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
 
     let message = fixture
-        .wait_for_first_mate(|message| crew_report(message).is_some())
+        .wait_for_assistant(|message| crew_report(message).is_some())
         .await;
     let (report, _) = crew_report(&message).expect("crew report");
     let prefix = "...(earlier reply cut)\n";

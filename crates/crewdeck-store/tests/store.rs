@@ -6,7 +6,7 @@ use std::sync::Barrier;
 use std::thread;
 
 use crewdeck_store::{
-    Error, FirstMateAction, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store,
+    AssistantAction, Error, LocalMergeCardDetails, NewAgentSession, Reader, SCHEMA_VERSION, Store,
     Writer,
 };
 use crewdeck_types::{
@@ -129,9 +129,9 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "agent_sessions",
             "agent_settings",
             "app_settings",
+            "assistant_actions",
+            "assistant_session",
             "cards",
-            "first_mate_actions",
-            "first_mate_session",
             "inbox_messages",
             "projects",
             "task_events",
@@ -893,7 +893,7 @@ async fn decision_cards_take_exactly_one_valid_answer() {
 }
 
 #[tokio::test]
-async fn answering_a_first_mate_decision_wakes_the_first_mate_with_the_chosen_label() {
+async fn answering_an_assistant_decision_wakes_the_assistant_with_the_chosen_label() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Waiting).await;
     let writer = fixture.store.writer();
@@ -901,7 +901,7 @@ async fn answering_a_first_mate_decision_wakes_the_first_mate_with_the_chosen_la
     inbox.borrow_and_update();
 
     let card = writer
-        .post_first_mate_card(
+        .post_assistant_card(
             task.id,
             "Which database?",
             "<p>Pick.</p>",
@@ -920,7 +920,7 @@ async fn answering_a_first_mate_decision_wakes_the_first_mate_with_the_chosen_la
         .store
         .reader()
         .unwrap()
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(
@@ -936,7 +936,7 @@ async fn answering_a_first_mate_decision_wakes_the_first_mate_with_the_chosen_la
 }
 
 #[tokio::test]
-async fn answering_a_card_the_first_mate_did_not_post_sends_it_nothing() {
+async fn answering_a_card_the_assistant_did_not_post_sends_it_nothing() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Waiting).await;
     let writer = fixture.store.writer();
@@ -949,13 +949,13 @@ async fn answering_a_card_the_first_mate_did_not_post_sends_it_nothing() {
         .store
         .reader()
         .unwrap()
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[tokio::test]
-async fn answering_a_crewmate_decision_wakes_the_first_mate_but_a_permission_answer_does_not() {
+async fn answering_a_crewmate_decision_wakes_the_assistant_but_a_permission_answer_does_not() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -996,14 +996,14 @@ async fn answering_a_crewmate_decision_wakes_the_first_mate_but_a_permission_ans
     let reader = fixture.store.reader().unwrap();
     assert_eq!(
         reader
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
             .unwrap(),
         Vec::new()
     );
 
     writer.answer_decision(card.id, "lite", None).await.unwrap();
     let pending = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(
@@ -1814,7 +1814,7 @@ async fn session_state_transitions_write_events_and_dead_messages() {
         }
     );
     let message = reader
-        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1844,7 +1844,7 @@ async fn session_state_transitions_write_events_and_dead_messages() {
 }
 
 #[tokio::test]
-async fn post_session_card_writes_the_card_event_and_first_mate_message() {
+async fn post_session_card_writes_the_card_event_and_assistant_message() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -1854,7 +1854,7 @@ async fn post_session_card_writes_the_card_event_and_first_mate_message() {
         .await
         .unwrap();
     assert_eq!(card.task_id, task.id);
-    assert_eq!(message.recipient, InboxRecipient::FirstMate);
+    assert_eq!(message.recipient, InboxRecipient::Assistant);
     assert_eq!(
         message.body,
         InboxMessageBody::CardPosted {
@@ -1874,7 +1874,7 @@ async fn post_session_card_writes_the_card_event_and_first_mate_message() {
 }
 
 #[tokio::test]
-async fn permission_cards_and_status_reports_write_their_first_mate_messages() {
+async fn permission_cards_and_status_reports_write_their_assistant_messages() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -1923,13 +1923,13 @@ async fn permission_cards_and_status_reports_write_their_first_mate_messages() {
     );
     let reader = fixture.store.reader().unwrap();
     let messages = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(messages.len(), 2);
 }
 
 #[tokio::test]
-async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_state_change() {
+async fn a_status_report_in_the_current_state_reaches_the_assistant_without_a_state_change() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -1970,7 +1970,7 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
         }
     );
     let messages = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(
         messages
@@ -1982,7 +1982,7 @@ async fn a_status_report_in_the_current_state_reaches_the_first_mate_without_a_s
 }
 
 #[tokio::test]
-async fn a_crew_done_or_failed_report_leaves_the_task_open_until_the_first_mate_settles_it() {
+async fn a_crew_done_or_failed_report_leaves_the_task_open_until_the_assistant_settles_it() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -2243,7 +2243,7 @@ async fn acknowledging_with_a_crew_report_is_one_write() {
         .unwrap();
     assert_eq!(acknowledged.id, first.id);
     assert!(acknowledged.acknowledged_at_ms.is_some());
-    assert_eq!(report.recipient, InboxRecipient::FirstMate);
+    assert_eq!(report.recipient, InboxRecipient::Assistant);
     assert_eq!(
         report.body,
         InboxMessageBody::CrewReport {
@@ -2268,7 +2268,7 @@ async fn acknowledging_with_a_crew_report_is_one_write() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, second.id);
     let reports = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].id, report.id);
@@ -2600,7 +2600,7 @@ async fn change_watch_wakes_for_every_committed_write_and_not_for_a_failed_one()
 }
 
 #[tokio::test]
-async fn post_user_message_writes_a_first_mate_message_and_validates_input() {
+async fn post_user_message_writes_an_assistant_message_and_validates_input() {
     let fixture = Fixture::new();
     let project = fixture.project().await;
     let writer = fixture.store.writer();
@@ -2610,7 +2610,7 @@ async fn post_user_message_writes_a_first_mate_message_and_validates_input() {
         .await
         .unwrap();
 
-    assert_eq!(message.recipient, InboxRecipient::FirstMate);
+    assert_eq!(message.recipient, InboxRecipient::Assistant);
     assert_eq!(
         message.body,
         InboxMessageBody::UserMessage {
@@ -2621,7 +2621,7 @@ async fn post_user_message_writes_a_first_mate_message_and_validates_input() {
     let reader = fixture.store.reader().unwrap();
     assert_eq!(
         reader
-            .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+            .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
             .unwrap()
             .unwrap(),
         message
@@ -2858,7 +2858,7 @@ async fn migration_from_version_7_records_who_posted_each_card() {
     }
     assert_eq!(
         reader
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
             .unwrap(),
         Vec::new()
     );
@@ -2871,7 +2871,7 @@ async fn migration_from_version_7_records_who_posted_each_card() {
         .await
         .unwrap();
     let pending = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert_eq!(pending.len(), 1);
     assert!(
@@ -3119,7 +3119,7 @@ async fn acknowledge_with_reply_does_not_store_text_on_a_crew_report() {
     let writer = fixture.store.writer();
     let message = writer
         .post_crew_report(
-            InboxRecipient::FirstMate,
+            InboxRecipient::Assistant,
             session.id,
             "a long report".to_owned(),
         )
@@ -3127,7 +3127,7 @@ async fn acknowledge_with_reply_does_not_store_text_on_a_crew_report() {
         .unwrap();
 
     writer
-        .acknowledge_inbox_message_with_reply(message.id, Some("the mate replied".to_owned()))
+        .acknowledge_inbox_message_with_reply(message.id, Some("the assistant replied".to_owned()))
         .await
         .unwrap();
 
@@ -3148,8 +3148,8 @@ async fn cards_read_back_who_posted_them() {
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let session = recorded_session(&fixture, &task).await;
-    let mate_card = writer
-        .post_first_mate_card(task.id, "Mate", "<p>m</p>", CardShape::Note)
+    let assistant_card = writer
+        .post_assistant_card(task.id, "Assistant", "<p>m</p>", CardShape::Note)
         .await
         .unwrap();
     let (crew_card, _) = writer
@@ -3170,7 +3170,7 @@ async fn cards_read_back_who_posted_them() {
         )
         .unwrap()
     };
-    assert_eq!(poster_of(mate_card.id), "first_mate");
+    assert_eq!(poster_of(assistant_card.id), "assistant");
     assert_eq!(poster_of(crew_card.id), "crewmate");
     assert_eq!(poster_of(app_card.id), "app");
 }
@@ -3214,7 +3214,7 @@ async fn a_decision_card_on_a_queued_task_returns_it_to_queued_when_answered() {
     let reader = fixture.store.reader().unwrap();
 
     let card = writer
-        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
+        .post_assistant_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
         .await
         .unwrap();
     assert_eq!(
@@ -3236,7 +3236,7 @@ async fn a_queued_task_that_gained_a_live_session_while_waiting_resumes_as_runni
     let writer = fixture.store.writer();
     let reader = fixture.store.reader().unwrap();
     let card = writer
-        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
+        .post_assistant_card(task.id, "Which way?", "<p>?</p>", decision(&["a", "b"]))
         .await
         .unwrap();
     recorded_session(&fixture, &task).await;
@@ -3369,7 +3369,7 @@ async fn a_direct_transition_cannot_take_a_task_out_of_waiting_while_a_decision_
     let writer = fixture.store.writer();
     let reader = fixture.store.reader().unwrap();
     writer
-        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .post_assistant_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
         .await
         .unwrap();
     let events_before = reader.events(task.id).unwrap();
@@ -3397,7 +3397,7 @@ async fn recording_a_session_starts_a_task_that_returned_to_queued() {
     let task = fixture.task_in(TaskState::Queued).await;
     let writer = fixture.store.writer();
     let card = writer
-        .post_first_mate_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
+        .post_assistant_card(task.id, "Which way?", "<p>?</p>", decision(&["a"]))
         .await
         .unwrap();
     writer.answer_decision(card.id, "a", None).await.unwrap();
@@ -3855,13 +3855,13 @@ async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
         .store
         .reader()
         .unwrap()
-        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
         .unwrap();
     assert!(stored.is_none());
 }
 
 #[tokio::test]
-async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once() {
+async fn assistant_failure_reports_commit_their_cards_and_acknowledgement_once() {
     let fixture = Fixture::new();
     let project = fixture.project().await;
     let writer = fixture.store.writer();
@@ -3870,9 +3870,9 @@ async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once(
         .await
         .unwrap();
     let cards = writer
-        .report_unhandled_first_mate_message(
+        .report_unhandled_assistant_message(
             message.id,
-            "The first mate could not handle this request",
+            "The assistant could not handle this request",
             "<p>failed</p>",
             "never finished",
         )
@@ -3895,9 +3895,9 @@ async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once(
     assert!(acknowledged.is_some());
 
     let again = writer
-        .report_unhandled_first_mate_message(
+        .report_unhandled_assistant_message(
             message.id,
-            "The first mate could not handle this request",
+            "The assistant could not handle this request",
             "<p>failed</p>",
             "never finished",
         )
@@ -3912,20 +3912,20 @@ async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once(
         .unwrap();
     let other = fixture.task_in(TaskState::Running).await;
     let first = writer
-        .report_interrupted_first_mate_message(
+        .report_interrupted_assistant_message(
             interrupted_message.id,
             vec![other.id],
-            "The first mate stopped after starting this work",
+            "The assistant stopped after starting this work",
             "<p>interrupted</p>",
         )
         .await
         .unwrap();
     assert_eq!(first.len(), 1);
     let second = writer
-        .report_interrupted_first_mate_message(
+        .report_interrupted_assistant_message(
             interrupted_message.id,
             vec![other.id],
-            "The first mate stopped after starting this work",
+            "The assistant stopped after starting this work",
             "<p>interrupted</p>",
         )
         .await
@@ -3936,14 +3936,14 @@ async fn first_mate_failure_reports_commit_their_cards_and_acknowledgement_once(
             .cards(other.id)
             .unwrap()
             .iter()
-            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .filter(|card| card.title == "The assistant stopped after starting this work")
             .count(),
         1
     );
 }
 
 #[tokio::test]
-async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
+async fn failure_reports_include_tasks_from_durable_assistant_actions() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -3951,7 +3951,7 @@ async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
         .post_user_message(task.project_id, "steer the existing work".to_owned())
         .await
         .unwrap();
-    let action = FirstMateAction {
+    let action = AssistantAction {
         message_id: message.id,
         task_id: task.id,
         action: serde_json::json!({
@@ -3960,14 +3960,14 @@ async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
         confirmed: true,
     };
     writer
-        .record_first_mate_action(action.clone())
+        .record_assistant_action(action.clone())
         .await
         .unwrap();
 
     let cards = writer
-        .report_unhandled_first_mate_message(
+        .report_unhandled_assistant_message(
             message.id,
-            "The first mate could not handle this request",
+            "The assistant could not handle this request",
             "<p>failed</p>",
             "never finished",
         )
@@ -3987,15 +3987,15 @@ async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
     let mut interrupted_action = action.clone();
     interrupted_action.message_id = interrupted_message.id;
     writer
-        .record_first_mate_action(interrupted_action)
+        .record_assistant_action(interrupted_action)
         .await
         .unwrap();
 
     let cards = writer
-        .report_interrupted_first_mate_message(
+        .report_interrupted_assistant_message(
             interrupted_message.id,
             Vec::new(),
-            "The first mate stopped after starting this work",
+            "The assistant stopped after starting this work",
             "<p>interrupted</p>",
         )
         .await
@@ -4008,7 +4008,7 @@ async fn failure_reports_include_tasks_from_durable_first_mate_actions() {
             .cards(task.id)
             .unwrap()
             .iter()
-            .filter(|card| card.title == "The first mate stopped after starting this work")
+            .filter(|card| card.title == "The assistant stopped after starting this work")
             .count(),
         1
     );
@@ -4087,7 +4087,7 @@ async fn a_session_stop_expires_its_permission_cards_in_the_same_write() {
 }
 
 #[tokio::test]
-async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
+async fn assistant_actions_roundtrip_and_share_the_card_write_transaction() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
@@ -4095,7 +4095,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
         .post_user_message(task.project_id, "fix it".to_owned())
         .await
         .unwrap();
-    let action = FirstMateAction {
+    let action = AssistantAction {
         message_id: message.id,
         task_id: task.id,
         action: serde_json::json!({
@@ -4105,7 +4105,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
         confirmed: true,
     };
     let card = writer
-        .post_first_mate_card_with_action(
+        .post_assistant_card_with_action(
             task.id,
             "Pick a color",
             "<p>which one</p>",
@@ -4119,7 +4119,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
         .store
         .reader()
         .unwrap()
-        .first_mate_actions(message.id)
+        .assistant_actions(message.id)
         .unwrap();
     assert_eq!(actions, vec![action.clone()]);
     assert!(
@@ -4133,7 +4133,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
     );
 
     let other = fixture.task_in(TaskState::Running).await;
-    let mismatched = FirstMateAction {
+    let mismatched = AssistantAction {
         message_id: message.id,
         task_id: other.id,
         action: serde_json::json!({
@@ -4143,7 +4143,7 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
         confirmed: true,
     };
     let error = writer
-        .post_first_mate_card_with_action(
+        .post_assistant_card_with_action(
             task.id,
             "Must not appear",
             "<p>no</p>",
@@ -4167,30 +4167,30 @@ async fn first_mate_actions_roundtrip_and_share_the_card_write_transaction() {
 
     let mut uncertain = action.clone();
     uncertain.confirmed = false;
-    writer.record_first_mate_action(uncertain).await.unwrap();
+    writer.record_assistant_action(uncertain).await.unwrap();
     let actions = fixture
         .store
         .reader()
         .unwrap()
-        .first_mate_actions(message.id)
+        .assistant_actions(message.id)
         .unwrap();
     assert_eq!(actions.len(), 1);
     assert!(!actions[0].confirmed);
     writer
-        .record_first_mate_action(action.clone())
+        .record_assistant_action(action.clone())
         .await
         .unwrap();
     let actions = fixture
         .store
         .reader()
         .unwrap()
-        .first_mate_actions(message.id)
+        .assistant_actions(message.id)
         .unwrap();
     assert_eq!(actions, vec![action]);
 }
 
 #[tokio::test]
-async fn first_mate_session_roundtrips_and_updates() {
+async fn assistant_session_roundtrips_and_updates() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     assert!(
@@ -4198,50 +4198,50 @@ async fn first_mate_session_roundtrips_and_updates() {
             .store
             .reader()
             .unwrap()
-            .first_mate_session()
+            .assistant_session()
             .unwrap()
             .is_none()
     );
     writer
-        .record_first_mate_session(AgentKind::Devin, "acp-mate-1".to_owned())
+        .record_assistant_session(AgentKind::Devin, "acp-assistant-1".to_owned())
         .await
         .unwrap();
     let stored = fixture
         .store
         .reader()
         .unwrap()
-        .first_mate_session()
+        .assistant_session()
         .unwrap()
         .unwrap();
     assert_eq!(stored.agent, AgentKind::Devin);
-    assert_eq!(stored.acp_session_id, "acp-mate-1");
+    assert_eq!(stored.acp_session_id, "acp-assistant-1");
     assert!(!stored.first_prompt_done);
     let activity = fixture.store.reader().unwrap().snapshot().unwrap().activity;
     assert!(activity.iter().any(|event| {
-        event.task_id.is_none() && matches!(event.kind, TaskEventKind::FirstMateSessionStartedFresh)
+        event.task_id.is_none() && matches!(event.kind, TaskEventKind::AssistantSessionStartedFresh)
     }));
-    writer.record_first_mate_prompt_done().await.unwrap();
+    writer.record_assistant_prompt_done().await.unwrap();
     let stored = fixture
         .store
         .reader()
         .unwrap()
-        .first_mate_session()
+        .assistant_session()
         .unwrap()
         .unwrap();
     assert!(stored.first_prompt_done);
     writer
-        .record_first_mate_session(AgentKind::Devin, "acp-mate-2".to_owned())
+        .record_assistant_session(AgentKind::Devin, "acp-assistant-2".to_owned())
         .await
         .unwrap();
     let stored = fixture
         .store
         .reader()
         .unwrap()
-        .first_mate_session()
+        .assistant_session()
         .unwrap()
         .unwrap();
     assert_eq!(stored.agent, AgentKind::Devin);
-    assert_eq!(stored.acp_session_id, "acp-mate-2");
+    assert_eq!(stored.acp_session_id, "acp-assistant-2");
     assert!(!stored.first_prompt_done);
 }
 
@@ -4564,7 +4564,7 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
             if *session_id == reviewer.id && stored.summary == "one problem needs fixing"
     )));
     let inbox = reader
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert!(inbox.iter().any(|message| matches!(
         &message.body,
@@ -4612,7 +4612,7 @@ async fn record_review_appends_the_event_inbox_message_and_refuses_a_second_repo
             .store
             .reader()
             .unwrap()
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
             .unwrap()
             .iter()
             .any(|message| matches!(
@@ -4733,7 +4733,7 @@ async fn close_unfinished_review_marks_a_reviewer_dead_after_a_completed_turn() 
     )));
     assert!(
         reader
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
             .unwrap()
             .iter()
             .any(|message| matches!(
@@ -4810,5 +4810,143 @@ async fn migration_from_version_ten_keeps_project_and_session_review_defaults() 
         matches!(error, Error::Invalid(ref message) if message == "review could not run because the builder model identity could not be verified"),
         "{error}"
     );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn migration_from_version_16_renames_the_stored_assistant_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("../migrations/0001_initial.sql"),
+            include_str!("../migrations/0002_inbox.sql"),
+            include_str!("../migrations/0003_ui.sql"),
+            include_str!("../migrations/0004_crew_sessions.sql"),
+            include_str!("../migrations/0005_decision_expiry.sql"),
+            include_str!("../migrations/0006_settings.sql"),
+            include_str!("../migrations/0007_first_mate.sql"),
+            include_str!("../migrations/0008_first_mate_cards.sql"),
+            include_str!("../migrations/0009_first_mate_reply.sql"),
+            include_str!("../migrations/0010_waiting_decisions.sql"),
+            include_str!("../migrations/0011_card_resume.sql"),
+            include_str!("../migrations/0012_card_purpose.sql"),
+            include_str!("../migrations/0013_recovery.sql"),
+            include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+            include_str!("../migrations/0015_review.sql"),
+            include_str!("../migrations/0016_session_model_identity.sql"),
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO projects (id, name, repo_path, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 1000);
+             INSERT INTO tasks (id, project_id, title, brief, state, created_at_ms, updated_at_ms, number) VALUES
+                ('01960000-0000-7000-8000-000000000002', '01960000-0000-7000-8000-000000000001', 'work', '', 'running', 1000, 1000, 1);
+             INSERT INTO agent_sessions (id, task_id, agent, model, acp_session_id, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000003', '01960000-0000-7000-8000-000000000002', 'devin', 'swe', 'crew-acp', 1000);
+             INSERT INTO inbox_messages (id, recipient_kind, recipient_session_id, body, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000004', 'first_mate', NULL, '{"type":"userText","text":"hello"}', 1000),
+                ('01960000-0000-7000-8000-000000000005', 'crew_session', '01960000-0000-7000-8000-000000000003', '{"type":"userText","text":"build"}', 1000);
+             INSERT INTO timers (id, recipient_kind, wake_at_ms, payload, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000006', 'first_mate', 1001, '{}', 1000);
+             INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms, posted_by) VALUES
+                ('01960000-0000-7000-8000-000000000007', '01960000-0000-7000-8000-000000000002', 'Pick', '<p>?</p>', 'decision', '[{"id":"yes","label":"Yes","recommended":false}]', 1000, 'first_mate');
+             INSERT INTO first_mate_session (id, agent, acp_session_id, updated_at_ms, first_prompt_done) VALUES
+                (1, 'devin', 'assistant-acp', 1000, 1);
+             INSERT INTO first_mate_actions (message_id, task_id, action, confirmed, created_at_ms) VALUES
+                ('01960000-0000-7000-8000-000000000004', '01960000-0000-7000-8000-000000000002', '{}', 1, 1000);
+             INSERT INTO task_events (task_id, at_ms, body) VALUES
+                (NULL, 1000, '{"type":"firstMateSessionStartedFresh"}');"#,
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let renamed_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('assistant_session', 'assistant_actions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(renamed_tables, 2);
+    let old_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('first_mate_session', 'first_mate_actions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_tables, 0);
+    let inbox_recipients: Vec<String> = conn
+        .prepare("SELECT recipient_kind FROM inbox_messages ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(inbox_recipients, ["assistant", "crew_session"]);
+    let timer_recipient: String = conn
+        .query_row("SELECT recipient_kind FROM timers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(timer_recipient, "assistant");
+    let posted_by: String = conn
+        .query_row("SELECT posted_by FROM cards", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(posted_by, "assistant");
+    let first_prompt_done: bool = conn
+        .query_row(
+            "SELECT first_prompt_done FROM assistant_session",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(first_prompt_done);
+    let action_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM assistant_actions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(action_count, 1);
+    let event_type: String = conn
+        .query_row(
+            "SELECT json_extract(body, '$.type') FROM task_events",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(event_type, "assistantSessionStartedFresh");
+    let mut foreign_key_check = conn.prepare("PRAGMA foreign_key_check").unwrap();
+    assert!(!foreign_key_check.exists([]).unwrap());
+    drop(foreign_key_check);
+    drop(conn);
+
+    let project_id: ProjectId = "01960000-0000-7000-8000-000000000001".parse().unwrap();
+    let reader = store.reader().unwrap();
+    assert_eq!(
+        reader
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(reader);
+    let writer = store.writer();
+    writer
+        .post_user_message(project_id, "keep going")
+        .await
+        .unwrap();
+    writer
+        .record_assistant_session(AgentKind::Devin, "new-assistant-acp".to_owned())
+        .await
+        .unwrap();
     store.close().await;
 }

@@ -31,7 +31,7 @@ pub struct StoredSettings {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct FirstMateAction {
+pub struct AssistantAction {
     pub message_id: InboxMessageId,
     pub task_id: TaskId,
     pub action: serde_json::Value,
@@ -39,7 +39,7 @@ pub struct FirstMateAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredFirstMateSession {
+pub struct StoredAssistantSession {
     pub agent: AgentKind,
     pub acp_session_id: String,
     pub first_prompt_done: bool,

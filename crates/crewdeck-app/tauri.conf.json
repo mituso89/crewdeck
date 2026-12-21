@@ -42,7 +42,7 @@
     "category": "DeveloperTool",
     "license": "MIT",
     "shortDescription": "Desktop AI studio",
-    "longDescription": "crewdeck is a desktop AI studio with one first mate coordinating a crew of coding agents.",
+    "longDescription": "crewdeck is a desktop AI studio with one assistant coordinating a crew of coding agents.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

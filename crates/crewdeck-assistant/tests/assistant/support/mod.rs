@@ -3,8 +3,8 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
+use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewSupervisor};
-use crewdeck_mate::{FirstMate, MateConfig};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
 use crewdeck_types::{InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
@@ -15,26 +15,29 @@ pub const TEST_START_MS: i64 = 10_000;
 
 pub struct Fixture {
     pub dir: TempDir,
-    pub mate_log: PathBuf,
+    pub assistant_log: PathBuf,
     pub crew_log: PathBuf,
     pub store: Arc<Store>,
     pub mcp: Arc<McpServer>,
     pub project: Project,
     pub clock: ManualClock,
-    mate_script: PathBuf,
+    assistant_script: PathBuf,
     crew_script: PathBuf,
 }
 
 impl Fixture {
-    pub async fn new(mate_turns: &Value, crew_turns: &Value) -> Self {
+    pub async fn new(assistant_turns: &Value, crew_turns: &Value) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
         init_repo(&repo);
-        let mate_script = dir.path().join("mate-script.json");
+        let assistant_script = dir.path().join("assistant-script.json");
         let crew_script = dir.path().join("crew-script.json");
-        write_script(&mate_script, &base_script("mate-session", mate_turns));
+        write_script(
+            &assistant_script,
+            &base_script("assistant-session", assistant_turns),
+        );
         write_script(&crew_script, &base_script("crew-session", crew_turns));
-        let mate_log = dir.path().join("mate.jsonl");
+        let assistant_log = dir.path().join("assistant.jsonl");
         let crew_log = dir.path().join("crew.jsonl");
         let clock = ManualClock::new(TEST_START_MS);
         let store = Arc::new(
@@ -49,44 +52,44 @@ impl Fixture {
         let mcp = Arc::new(McpServer::start(Arc::clone(&store)).await.expect("mcp"));
         Self {
             dir,
-            mate_log,
+            assistant_log,
             crew_log,
             store,
             mcp,
             project,
             clock,
-            mate_script,
+            assistant_script,
             crew_script,
         }
     }
 
-    pub fn replace_mate_script(&self, script: &Value) {
-        write_script(&self.mate_script, script);
+    pub fn replace_assistant_script(&self, script: &Value) {
+        write_script(&self.assistant_script, script);
     }
 
     pub fn replace_crew_script(&self, script: &Value) {
         write_script(&self.crew_script, script);
     }
 
-    pub fn mate_runtime(&self) -> AcpRuntime {
-        self.mate_runtime_for(AgentProfile::devin())
+    pub fn assistant_runtime(&self) -> AcpRuntime {
+        self.assistant_runtime_for(AgentProfile::devin())
     }
 
-    pub fn mate_runtime_for(&self, profile: AgentProfile) -> AcpRuntime {
+    pub fn assistant_runtime_for(&self, profile: AgentProfile) -> AcpRuntime {
         fake_runtime(
             profile,
             &fake_agent_path(),
-            &self.mate_script,
-            &self.mate_log,
+            &self.assistant_script,
+            &self.assistant_log,
         )
     }
 
-    pub fn mate_runtime_at(&self, program: &Path) -> AcpRuntime {
+    pub fn assistant_runtime_at(&self, program: &Path) -> AcpRuntime {
         fake_runtime(
             AgentProfile::devin(),
             program,
-            &self.mate_script,
-            &self.mate_log,
+            &self.assistant_script,
+            &self.assistant_log,
         )
     }
 
@@ -99,10 +102,10 @@ impl Fixture {
         )
     }
 
-    pub fn mate_config(&self) -> MateConfig {
-        MateConfig {
-            cwd: self.dir.path().join("mate-cwd"),
-            state_dir: self.dir.path().join("mate-state"),
+    pub fn assistant_config(&self) -> AssistantConfig {
+        AssistantConfig {
+            cwd: self.dir.path().join("assistant-cwd"),
+            state_dir: self.dir.path().join("assistant-state"),
             model: Some("swe-2-1-medium".to_owned()),
             mode: Some("ask".to_owned()),
             crew_model: "swe-2-1-medium".to_owned(),
@@ -127,11 +130,11 @@ impl Fixture {
         )
     }
 
-    pub async fn start(&self) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
+    pub async fn start(&self) -> (Assistant, CrewSupervisor<AcpRuntime>) {
         self.start_with_crew(self.supervisor()).await
     }
 
-    pub async fn start_with_nested_crew_state(&self) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
+    pub async fn start_with_nested_crew_state(&self) -> (Assistant, CrewSupervisor<AcpRuntime>) {
         let crew = self.supervisor_with_state_dir(self.dir.path().join("repo").join("crew-state"));
         self.start_with_crew(crew).await
     }
@@ -139,17 +142,17 @@ impl Fixture {
     async fn start_with_crew(
         &self,
         crew: CrewSupervisor<AcpRuntime>,
-    ) -> (FirstMate, CrewSupervisor<AcpRuntime>) {
-        let mate = FirstMate::start(
+    ) -> (Assistant, CrewSupervisor<AcpRuntime>) {
+        let assistant = Assistant::start(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
-            self.mate_runtime(),
+            self.assistant_runtime(),
             crew.clone(),
-            self.mate_config(),
+            self.assistant_config(),
         )
         .await
-        .expect("start first mate");
-        (mate, crew)
+        .expect("start assistant");
+        (assistant, crew)
     }
 
     pub async fn post_user(&self, text: &str) -> InboxMessage {
@@ -160,12 +163,12 @@ impl Fixture {
             .expect("post user message")
     }
 
-    pub fn first_mate_messages(&self) -> Vec<InboxMessage> {
+    pub fn assistant_messages(&self) -> Vec<InboxMessage> {
         self.store
             .reader()
             .expect("reader")
-            .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-            .expect("first mate inbox")
+            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+            .expect("assistant inbox")
     }
 
     pub fn tasks(&self) -> Vec<Task> {
@@ -184,11 +187,11 @@ impl Fixture {
             .expect("sessions")
     }
 
-    pub async fn wait_for_mate_log(
+    pub async fn wait_for_assistant_log(
         &self,
         predicate: impl Fn(&[Value]) -> bool + Send + 'static,
     ) -> Vec<Value> {
-        wait_for_log(&self.mate_log, predicate).await
+        wait_for_log(&self.assistant_log, predicate).await
     }
 
     pub async fn wait_for_crew_log(
@@ -206,7 +209,7 @@ impl Fixture {
                 let found: i64 = connection
                     .query_row(
                         "SELECT COUNT(*) FROM inbox_messages
-                         WHERE recipient_kind = 'first_mate'
+                         WHERE recipient_kind = 'assistant'
                            AND json_extract(body, '$.type') = 'crewReport'",
                         [],
                         |row| row.get(0),
@@ -222,15 +225,15 @@ impl Fixture {
         .expect("timed out waiting for a crew report");
     }
 
-    pub async fn wait_for_first_mate_empty(&self) {
+    pub async fn wait_for_assistant_empty(&self) {
         let store = Arc::clone(&self.store);
         tokio::time::timeout(std::time::Duration::from_secs(10), async move {
             loop {
                 let pending = store
                     .reader()
                     .expect("reader")
-                    .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
-                    .expect("first mate inbox");
+                    .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+                    .expect("assistant inbox");
                 if pending.is_empty() {
                     return;
                 }
@@ -238,15 +241,15 @@ impl Fixture {
             }
         })
         .await
-        .expect("timed out waiting for the first mate inbox to empty");
+        .expect("timed out waiting for the assistant inbox to empty");
     }
 
-    pub async fn stop(self, mate: FirstMate, crew: CrewSupervisor<AcpRuntime>) {
-        mate.shutdown().await.expect("first mate shutdown");
-        self.stop_without_mate(crew).await;
+    pub async fn stop(self, assistant: Assistant, crew: CrewSupervisor<AcpRuntime>) {
+        assistant.shutdown().await.expect("assistant shutdown");
+        self.stop_without_assistant(crew).await;
     }
 
-    pub async fn stop_without_mate(self, crew: CrewSupervisor<AcpRuntime>) {
+    pub async fn stop_without_assistant(self, crew: CrewSupervisor<AcpRuntime>) {
         crew.shutdown().await;
         drop(crew);
         let mcp = unwrap_arc(self.mcp, "test MCP server still shared").await;

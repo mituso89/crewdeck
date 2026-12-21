@@ -63,7 +63,7 @@ async fn a_path_outside_a_repository_is_an_error() {
 }
 
 #[tokio::test]
-async fn first_mate_startup_marks_an_open_review_session_dead_before_starting() {
+async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
@@ -128,7 +128,7 @@ async fn first_mate_startup_marks_an_open_review_session_dead_before_starting() 
         .unwrap();
     let mut profile = crewdeck_acp::AgentProfile::devin();
     profile.launch.program = dir.path().join("missing-devin");
-    let seat = crewdeck_core::start_first_mate(
+    let seat = crewdeck_core::start_assistant(
         Arc::clone(&store),
         &data,
         crewdeck_acp::AcpRuntime::new(profile.clone()),

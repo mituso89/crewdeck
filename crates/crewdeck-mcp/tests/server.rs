@@ -555,7 +555,7 @@ async fn register_on_an_unknown_task_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_bound_post_card_writes_a_first_mate_message() {
+async fn session_bound_post_card_writes_an_assistant_message() {
     let rig = Rig::start(1).await;
     let session_id = rig.session(rig.task(0)).await;
     let grant = rig
@@ -581,7 +581,7 @@ async fn session_bound_post_card_writes_a_first_mate_message() {
 
     let reader = rig.store.reader().expect("reader");
     let message = reader
-        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
         .expect("inbox")
         .expect("message");
     assert_eq!(
@@ -595,7 +595,7 @@ async fn session_bound_post_card_writes_a_first_mate_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_bound_report_status_writes_a_first_mate_message() {
+async fn session_bound_report_status_writes_an_assistant_message() {
     let rig = Rig::start(1).await;
     let session_id = rig.session(rig.task(0)).await;
     let grant = rig
@@ -622,7 +622,7 @@ async fn session_bound_report_status_writes_a_first_mate_message() {
         TaskState::Running
     );
     let message = reader
-        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
         .expect("inbox")
         .expect("message");
     assert_eq!(
@@ -637,7 +637,7 @@ async fn session_bound_report_status_writes_a_first_mate_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unbound_grants_post_no_first_mate_message() {
+async fn unbound_grants_post_no_assistant_message() {
     let rig = Rig::start(1).await;
     let grant = rig.server.register(rig.task(0)).await.expect("grant");
     let client = rig.client(&grant).await;
@@ -661,19 +661,19 @@ async fn unbound_grants_post_no_first_mate_message() {
     let reader = rig.store.reader().expect("reader");
     assert!(
         reader
-            .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+            .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
             .expect("inbox")
             .is_none()
     );
     rig.stop().await;
 }
 
-struct FakeMateBackend {
-    calls: std::sync::Mutex<Vec<crewdeck_mcp::MateCall>>,
+struct FakeAssistantBackend {
+    calls: std::sync::Mutex<Vec<crewdeck_mcp::AssistantCall>>,
     refused: bool,
 }
 
-impl FakeMateBackend {
+impl FakeAssistantBackend {
     fn new(refused: bool) -> Arc<Self> {
         Arc::new(Self {
             calls: std::sync::Mutex::new(Vec::new()),
@@ -681,7 +681,7 @@ impl FakeMateBackend {
         })
     }
 
-    fn calls(&self) -> Vec<crewdeck_mcp::MateCall> {
+    fn calls(&self) -> Vec<crewdeck_mcp::AssistantCall> {
         self.calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -689,11 +689,12 @@ impl FakeMateBackend {
     }
 }
 
-impl crewdeck_mcp::FirstMateBackend for FakeMateBackend {
+impl crewdeck_mcp::AssistantBackend for FakeAssistantBackend {
     fn call(
         &self,
-        call: crewdeck_mcp::MateCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, crewdeck_mcp::MateToolError>> + Send + '_>> {
+        call: crewdeck_mcp::AssistantCall,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, crewdeck_mcp::AssistantToolError>> + Send + '_>>
+    {
         self.calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -701,7 +702,7 @@ impl crewdeck_mcp::FirstMateBackend for FakeMateBackend {
         let refused = self.refused;
         Box::pin(async move {
             if refused {
-                Err(crewdeck_mcp::MateToolError::Refused(
+                Err(crewdeck_mcp::AssistantToolError::Refused(
                     "the backend refuses".to_owned(),
                 ))
             } else {
@@ -711,22 +712,24 @@ impl crewdeck_mcp::FirstMateBackend for FakeMateBackend {
     }
 }
 
-async fn mate_client(grant: &crewdeck_mcp::FirstMateGrant) -> RunningService<rmcp::RoleClient, ()> {
+async fn assistant_client(
+    grant: &crewdeck_mcp::AssistantGrant,
+) -> RunningService<rmcp::RoleClient, ()> {
     let config = StreamableHttpClientTransportConfig::with_uri(grant.url.clone())
         .auth_header(grant.key().expose());
     let transport = StreamableHttpClientTransport::from_config(config);
-    ().serve(transport).await.expect("mate client")
+    ().serve(transport).await.expect("assistant client")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn first_mate_route_lists_exactly_the_eight_tools() {
+async fn assistant_route_lists_exactly_the_eight_tools() {
     let rig = Rig::start(0).await;
-    let backend = FakeMateBackend::new(false);
+    let backend = FakeAssistantBackend::new(false);
     let grant = rig
         .server
-        .register_first_mate(backend)
-        .expect("first mate grant");
-    let client = mate_client(&grant).await;
+        .register_assistant(backend)
+        .expect("assistant grant");
+    let client = assistant_client(&grant).await;
     let tools = client.list_all_tools().await.expect("list tools");
     let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
     names.sort();
@@ -748,16 +751,16 @@ async fn first_mate_route_lists_exactly_the_eight_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_mate_call_reaches_the_backend_with_typed_values() {
+async fn an_assistant_call_reaches_the_backend_with_typed_values() {
     let rig = Rig::start(1).await;
-    let backend = FakeMateBackend::new(false);
-    let backend_trait: Arc<dyn crewdeck_mcp::FirstMateBackend> =
-        Arc::<FakeMateBackend>::clone(&backend);
+    let backend = FakeAssistantBackend::new(false);
+    let backend_trait: Arc<dyn crewdeck_mcp::AssistantBackend> =
+        Arc::<FakeAssistantBackend>::clone(&backend);
     let grant = rig
         .server
-        .register_first_mate(backend_trait)
-        .expect("first mate grant");
-    let client = mate_client(&grant).await;
+        .register_assistant(backend_trait)
+        .expect("assistant grant");
+    let client = assistant_client(&grant).await;
     let project = rig
         .store
         .reader()
@@ -781,7 +784,7 @@ async fn a_first_mate_call_reaches_the_backend_with_typed_values() {
     assert!(
         matches!(
             &calls[0],
-            crewdeck_mcp::MateCall::CreateTask { project_id, title, brief }
+            crewdeck_mcp::AssistantCall::CreateTask { project_id, title, brief }
                 if *project_id == Some(project) && title == "Build it" && brief == "the details"
         ),
         "{calls:?}"
@@ -791,14 +794,14 @@ async fn a_first_mate_call_reaches_the_backend_with_typed_values() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_first_mate_backend_call_is_a_tool_error() {
+async fn a_refused_assistant_backend_call_is_a_tool_error() {
     let rig = Rig::start(0).await;
-    let backend = FakeMateBackend::new(true);
+    let backend = FakeAssistantBackend::new(true);
     let grant = rig
         .server
-        .register_first_mate(backend)
-        .expect("first mate grant");
-    let client = mate_client(&grant).await;
+        .register_assistant(backend)
+        .expect("assistant grant");
+    let client = assistant_client(&grant).await;
     let result = client
         .call_tool(CallToolRequestParams::new("read_state").with_arguments(json_args(json!({}))))
         .await
@@ -811,16 +814,16 @@ async fn a_refused_first_mate_backend_call_is_a_tool_error() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn invalid_first_mate_input_never_reaches_the_backend() {
+async fn invalid_assistant_input_never_reaches_the_backend() {
     let rig = Rig::start(0).await;
-    let backend = FakeMateBackend::new(false);
-    let backend_trait: Arc<dyn crewdeck_mcp::FirstMateBackend> =
-        Arc::<FakeMateBackend>::clone(&backend);
+    let backend = FakeAssistantBackend::new(false);
+    let backend_trait: Arc<dyn crewdeck_mcp::AssistantBackend> =
+        Arc::<FakeAssistantBackend>::clone(&backend);
     let grant = rig
         .server
-        .register_first_mate(backend_trait)
-        .expect("first mate grant");
-    let client = mate_client(&grant).await;
+        .register_assistant(backend_trait)
+        .expect("assistant grant");
+    let client = assistant_client(&grant).await;
     let calls = vec![
         (
             "create_task",
@@ -847,51 +850,57 @@ async fn invalid_first_mate_input_never_reaches_the_backend() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn crew_and_first_mate_grants_are_confined_to_their_own_routes() {
+async fn crew_and_assistant_grants_are_confined_to_their_own_routes() {
     let rig = Rig::start(1).await;
-    let backend = FakeMateBackend::new(false);
-    let mate = rig
+    let backend = FakeAssistantBackend::new(false);
+    let assistant = rig
         .server
-        .register_first_mate(backend)
-        .expect("first mate grant");
+        .register_assistant(backend)
+        .expect("assistant grant");
     let crew = rig.server.register(rig.task(0)).await.expect("crew grant");
     let client = reqwest::Client::new();
 
-    let crew_on_mate = initialize_post(&client, &mate.url)
+    let crew_on_assistant = initialize_post(&client, &assistant.url)
         .header("authorization", format!("Bearer {}", crew.key().expose()))
         .send()
         .await
         .expect("response");
-    assert_eq!(crew_on_mate.status(), 401);
-    let mate_on_crew = initialize_post(&client, &crew.url)
-        .header("authorization", format!("Bearer {}", mate.key().expose()))
+    assert_eq!(crew_on_assistant.status(), 401);
+    let assistant_on_crew = initialize_post(&client, &crew.url)
+        .header(
+            "authorization",
+            format!("Bearer {}", assistant.key().expose()),
+        )
         .send()
         .await
         .expect("response");
-    assert_eq!(mate_on_crew.status(), 401);
+    assert_eq!(assistant_on_crew.status(), 401);
     let crew_on_crew = initialize_post(&client, &crew.url)
         .header("authorization", format!("Bearer {}", crew.key().expose()))
         .send()
         .await
         .expect("response");
     assert_eq!(crew_on_crew.status(), 200);
-    let mate_on_mate = initialize_post(&client, &mate.url)
-        .header("authorization", format!("Bearer {}", mate.key().expose()))
+    let assistant_on_assistant = initialize_post(&client, &assistant.url)
+        .header(
+            "authorization",
+            format!("Bearer {}", assistant.key().expose()),
+        )
         .send()
         .await
         .expect("response");
-    assert_eq!(mate_on_mate.status(), 200);
+    assert_eq!(assistant_on_assistant.status(), 200);
     rig.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revoke_stops_a_first_mate_grant() {
+async fn revoke_stops_an_assistant_grant() {
     let rig = Rig::start(0).await;
-    let backend = FakeMateBackend::new(false);
+    let backend = FakeAssistantBackend::new(false);
     let grant = rig
         .server
-        .register_first_mate(backend)
-        .expect("first mate grant");
+        .register_assistant(backend)
+        .expect("assistant grant");
     let client = reqwest::Client::new();
     let key = grant.key().expose().to_owned();
     let before = initialize_post(&client, &grant.url)
@@ -911,7 +920,7 @@ async fn revoke_stops_a_first_mate_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reviewer_report_status_records_a_review_and_first_mate_message() {
+async fn reviewer_report_status_records_a_review_and_assistant_message() {
     let rig = Rig::start(1).await;
     let session_id = rig.reviewer(rig.task(0), "review-acp").await;
     let grant = rig
@@ -944,7 +953,7 @@ async fn reviewer_report_status_records_a_review_and_first_mate_message() {
             if *id == session_id && review.verdict == ReviewVerdict::NeedsChanges
     )));
     let message = reader
-        .oldest_unacknowledged_inbox_message(&InboxRecipient::FirstMate)
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
         .expect("inbox")
         .expect("message");
     assert!(matches!(

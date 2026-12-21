@@ -284,7 +284,7 @@ async fn resume_marks_the_session_dead_when_session_load_fails() {
             } if *session_id == session.id && reason.as_deref().is_some_and(|text| text.contains("load failed"))
         )
     }));
-    assert!(fixture.first_mate_messages().iter().any(|message| {
+    assert!(fixture.assistant_messages().iter().any(|message| {
         matches!(
             &message.body,
             InboxMessageBody::SessionDied { session_id, reason }
@@ -353,7 +353,7 @@ async fn resume_marks_the_session_dead_when_its_worktree_is_missing() {
             )
     }));
     let death_message = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .into_iter()
         .find(|message| {
             matches!(
@@ -804,7 +804,7 @@ async fn spawn_refused_by_shutdown_is_reported_stopped_when_never_prompted(
         task_state(&fixture.store, fixture.task.id),
         TaskState::Running
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+    assert!(fixture.assistant_messages().iter().any(|message| matches!(
         message.body,
         InboxMessageBody::SessionDied { session_id: id, .. } if id == session_id
     )));
@@ -899,7 +899,7 @@ async fn recover_after_restart_leaves_dead_sessions_alone() {
         .writer()
         .acknowledge_inbox_message(
             fixture
-                .first_mate_messages()
+                .assistant_messages()
                 .iter()
                 .find(|message| matches!(&message.body, InboxMessageBody::SessionDied { .. }))
                 .expect("session died message")
@@ -917,10 +917,10 @@ async fn recover_after_restart_leaves_dead_sessions_alone() {
     assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
     assert!(
         !fixture
-            .first_mate_messages()
+            .assistant_messages()
             .iter()
             .any(|message| matches!(&message.body, InboxMessageBody::SessionDied { .. })),
-        "the first mate must not be told again"
+        "the assistant must not be told again"
     );
     fixture.stop(supervisor).await;
 }
@@ -958,7 +958,7 @@ async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
     assert!(matches!(outcome, ResumeOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(fixture.session_row(foreign.id).state, SessionState::Dead);
     let died = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .iter()
         .find_map(|message| match &message.body {
             InboxMessageBody::SessionDied { session_id, reason } if *session_id == foreign.id => {
@@ -996,7 +996,7 @@ async fn recover_after_restart_reports_unloadable_sessions_as_stopped_with_the_r
     assert!(matches!(outcome, ResumeOutcome::Failed(_)), "{outcome:?}");
     assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
     let died = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .iter()
         .find_map(|message| match &message.body {
             InboxMessageBody::SessionDied { session_id, reason } if *session_id == session.id => {
@@ -1041,7 +1041,7 @@ async fn recover_after_restart_drops_replayed_history_from_the_reply() {
         .expect("steer");
     fixture.wait_for_crew_empty(session.id).await;
     let reports: Vec<_> = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .into_iter()
         .filter_map(|message| match &message.body {
             InboxMessageBody::CrewReport { report, .. } => Some(report.clone()),

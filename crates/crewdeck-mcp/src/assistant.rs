@@ -15,15 +15,15 @@ use serde::Deserialize;
 use crate::tools::{PostCardInput, ShapeInput, shape_from_input};
 use crate::{TITLE_MAX_CHARS, validate};
 
-pub trait FirstMateBackend: Send + Sync + 'static {
+pub trait AssistantBackend: Send + Sync + 'static {
     fn call(
         &self,
-        call: MateCall,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, MateToolError>> + Send + '_>>;
+        call: AssistantCall,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, AssistantToolError>> + Send + '_>>;
 }
 
 #[derive(Debug, Clone)]
-pub enum MateCall {
+pub enum AssistantCall {
     CreateTask {
         project_id: Option<ProjectId>,
         title: String,
@@ -78,21 +78,21 @@ impl From<SettleOutcome> for TaskState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MateToolError {
+pub enum AssistantToolError {
     Refused(String),
     Internal(String),
 }
 
 #[derive(Clone)]
-pub(crate) struct MateCaller {
-    pub(crate) backend: Arc<dyn FirstMateBackend>,
+pub(crate) struct AssistantCaller {
+    pub(crate) backend: Arc<dyn AssistantBackend>,
 }
 
-pub(crate) struct MateTools {
+pub(crate) struct AssistantTools {
     tool_router: ToolRouter<Self>,
 }
 
-impl MateTools {
+impl AssistantTools {
     pub(crate) fn new() -> Self {
         Self {
             tool_router: Self::tool_router(),
@@ -137,7 +137,7 @@ struct ReadStateInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MatePostCardInput {
+struct AssistantPostCardInput {
     task_id: String,
     title: String,
     body_html: String,
@@ -170,10 +170,10 @@ impl From<SettleOutcomeInput> for SettleOutcome {
     }
 }
 
-fn backend(context: &RequestContext<RoleServer>) -> Result<Arc<dyn FirstMateBackend>, ErrorData> {
+fn backend(context: &RequestContext<RoleServer>) -> Result<Arc<dyn AssistantBackend>, ErrorData> {
     let fail = || {
         ErrorData::internal_error(
-            "the request does not carry a first mate caller".to_owned(),
+            "the request does not carry an assistant caller".to_owned(),
             None,
         )
     };
@@ -183,7 +183,7 @@ fn backend(context: &RequestContext<RoleServer>) -> Result<Arc<dyn FirstMateBack
         .ok_or_else(fail)?;
     parts
         .extensions
-        .get::<MateCaller>()
+        .get::<AssistantCaller>()
         .map(|caller| Arc::clone(&caller.backend))
         .ok_or_else(fail)
 }
@@ -209,11 +209,11 @@ fn refused<T>(message: String) -> Result<T, String> {
     Err(message)
 }
 
-impl MateTools {
+impl AssistantTools {
     async fn call(
         &self,
         context: RequestContext<RoleServer>,
-        call: Result<MateCall, String>,
+        call: Result<AssistantCall, String>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = match call {
             Ok(call) => call,
@@ -222,14 +222,16 @@ impl MateTools {
         let backend = backend(&context)?;
         match backend.call(call).await {
             Ok(value) => Ok(CallToolResult::structured(value)),
-            Err(MateToolError::Refused(message)) => Ok(crate::tools::tool_error(message)),
-            Err(MateToolError::Internal(message)) => Err(ErrorData::internal_error(message, None)),
+            Err(AssistantToolError::Refused(message)) => Ok(crate::tools::tool_error(message)),
+            Err(AssistantToolError::Internal(message)) => {
+                Err(ErrorData::internal_error(message, None))
+            }
         }
     }
 }
 
 #[tool_router]
-impl MateTools {
+impl AssistantTools {
     #[tool(
         description = "Create a task for the user's request. Use the brief for the details the crewmate needs."
     )]
@@ -250,7 +252,7 @@ impl MateTools {
                 .as_deref()
                 .map(|id| parse_id::<ProjectId>(id, "projectId"))
                 .transpose()?;
-            Ok(MateCall::CreateTask {
+            Ok(AssistantCall::CreateTask {
                 project_id,
                 title: input.title,
                 brief: input.brief,
@@ -269,7 +271,7 @@ impl MateTools {
     ) -> Result<CallToolResult, ErrorData> {
         let call = (|| {
             required("prompt", &input.prompt)?;
-            Ok(MateCall::SpawnCrewmate {
+            Ok(AssistantCall::SpawnCrewmate {
                 task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
                 prompt: input.prompt,
                 base: input.base,
@@ -286,7 +288,7 @@ impl MateTools {
     ) -> Result<CallToolResult, ErrorData> {
         let call = (|| {
             required("text", &input.text)?;
-            Ok(MateCall::SteerCrewmate {
+            Ok(AssistantCall::SteerCrewmate {
                 task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
                 text: input.text,
             })
@@ -301,7 +303,7 @@ impl MateTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = parse_id::<TaskId>(&input.task_id, "taskId")
-            .map(|task_id| MateCall::InterruptCrewmate { task_id });
+            .map(|task_id| AssistantCall::InterruptCrewmate { task_id });
         self.call(context, call).await
     }
 
@@ -312,7 +314,7 @@ impl MateTools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = parse_id::<TaskId>(&input.task_id, "taskId")
-            .map(|task_id| MateCall::RecoverCrewmate { task_id });
+            .map(|task_id| AssistantCall::RecoverCrewmate { task_id });
         self.call(context, call).await
     }
 
@@ -329,7 +331,7 @@ impl MateTools {
             .as_deref()
             .map(|id| parse_id::<TaskId>(id, "taskId"))
             .transpose()
-            .map(|task_id| MateCall::ReadState { task_id });
+            .map(|task_id| AssistantCall::ReadState { task_id });
         self.call(context, call).await
     }
 
@@ -338,7 +340,7 @@ impl MateTools {
     )]
     async fn post_card(
         &self,
-        Parameters(input): Parameters<MatePostCardInput>,
+        Parameters(input): Parameters<AssistantPostCardInput>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let call = (|| {
@@ -349,7 +351,7 @@ impl MateTools {
             };
             validate::validate(&card).map_err(|err| err.to_string())?;
             let task_id = parse_id::<TaskId>(&input.task_id, "taskId")?;
-            Ok(MateCall::PostCard {
+            Ok(AssistantCall::PostCard {
                 task_id,
                 title: card.title,
                 body_html: card.body_html,
@@ -369,7 +371,7 @@ impl MateTools {
     ) -> Result<CallToolResult, ErrorData> {
         let call = (|| {
             let reason = validate::validate_reason(&input.reason).map_err(|err| err.to_string())?;
-            Ok(MateCall::SettleTask {
+            Ok(AssistantCall::SettleTask {
                 task_id: parse_id::<TaskId>(&input.task_id, "taskId")?,
                 outcome: input.outcome.into(),
                 reason,
@@ -380,14 +382,14 @@ impl MateTools {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for MateTools {
+impl ServerHandler for AssistantTools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("crewdeck first mate tools")
+            .with_instructions("crewdeck assistant tools")
     }
 }
 
-impl Clone for MateTools {
+impl Clone for AssistantTools {
     fn clone(&self) -> Self {
         Self::new()
     }

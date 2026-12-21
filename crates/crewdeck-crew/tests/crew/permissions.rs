@@ -44,7 +44,7 @@ async fn permission_message(
     fixture: &crate::support::Fixture,
 ) -> (crewdeck_types::CardId, crewdeck_types::InboxMessage) {
     let message = fixture
-        .wait_for_first_mate(|message| {
+        .wait_for_assistant(|message| {
             matches!(message.body, InboxMessageBody::PermissionRequested { .. })
         })
         .await;
@@ -84,7 +84,7 @@ fn outcome(lines: &[serde_json::Value]) -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_permission_request_becomes_a_decision_card_for_the_first_mate() {
+async fn a_permission_request_becomes_a_decision_card_for_the_assistant() {
     let fixture = crate::support::Fixture::new(&permission_script(&options(&[
         ("allow_once", "allow_once"),
         ("reject_once", "reject_once"),
@@ -436,7 +436,7 @@ async fn a_permission_card_left_waiting_at_restart_is_expired() {
     );
     assert!(
         fixture
-            .first_mate_messages()
+            .assistant_messages()
             .iter()
             .all(|pending| pending.id != message.id)
     );
@@ -562,7 +562,7 @@ async fn recover_after_a_crash_expires_the_permission_card_left_waiting() {
     );
     assert!(
         fixture
-            .first_mate_messages()
+            .assistant_messages()
             .iter()
             .all(|pending| pending.id != message.id)
     );
@@ -622,7 +622,7 @@ async fn a_crewmate_may_use_its_own_crewdeck_tools_without_a_card() {
         .expect("cards");
     assert!(cards.is_empty(), "{cards:?}");
     assert!(
-        fixture.first_mate_messages().iter().all(|message| {
+        fixture.assistant_messages().iter().all(|message| {
             !matches!(message.body, InboxMessageBody::PermissionRequested { .. })
         })
     );

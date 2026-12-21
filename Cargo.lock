@@ -884,9 +884,9 @@ name = "crewdeck-app"
 version = "0.1.0"
 dependencies = [
  "crewdeck-acp",
+ "crewdeck-assistant",
  "crewdeck-core",
  "crewdeck-git",
- "crewdeck-mate",
  "crewdeck-store",
  "crewdeck-types",
  "keyring",
@@ -898,6 +898,26 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "crewdeck-assistant"
+version = "0.1.0"
+dependencies = [
+ "crewdeck-acp",
+ "crewdeck-crew",
+ "crewdeck-git",
+ "crewdeck-inbox",
+ "crewdeck-mcp",
+ "crewdeck-store",
+ "crewdeck-types",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -926,9 +946,9 @@ name = "crewdeck-core"
 version = "0.1.0"
 dependencies = [
  "crewdeck-acp",
+ "crewdeck-assistant",
  "crewdeck-crew",
  "crewdeck-git",
- "crewdeck-mate",
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
@@ -993,26 +1013,6 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "rusqlite",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "crewdeck-mate"
-version = "0.1.0"
-dependencies = [
- "crewdeck-acp",
- "crewdeck-crew",
- "crewdeck-git",
- "crewdeck-inbox",
- "crewdeck-mcp",
- "crewdeck-store",
- "crewdeck-types",
- "rusqlite",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

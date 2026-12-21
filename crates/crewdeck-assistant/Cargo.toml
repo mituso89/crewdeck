@@ -1,5 +1,5 @@
 [package]
-name = "crewdeck-mate"
+name = "crewdeck-assistant"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

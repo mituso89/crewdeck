@@ -4,7 +4,7 @@ use std::path::Path;
 use crewdeck_acp::{AgentRuntime, ModelOption};
 use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
-use crewdeck_mcp::MateToolError;
+use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
     AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
     Task, builder_model_identity, latest_review_request, verified_review_at,
@@ -49,7 +49,7 @@ where
         }
     }
 
-    pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, MateToolError> {
+    pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, AssistantToolError> {
         if self.project.care == CareLevel::Quick {
             return Ok(GateOutcome::Pass);
         }
@@ -60,12 +60,12 @@ where
         let worktree = match git.open_worktree(task.id).await {
             Ok(worktree) => worktree,
             Err(crewdeck_git::Error::NotFound(_)) => return Ok(GateOutcome::Pass),
-            Err(error) => return Err(MateToolError::Refused(error_chain(&error))),
+            Err(error) => return Err(AssistantToolError::Refused(error_chain(&error))),
         };
         let inspection = git
             .inspect(&worktree)
             .await
-            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+            .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?;
         if !inspection.dirty_files.is_empty() {
             let files = inspection
                 .dirty_files
@@ -73,7 +73,7 @@ where
                 .map(|file| file.path.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "the task worktree has uncommitted changes: {files}; ask the crewmate to commit or remove them before settling"
             )));
         }
@@ -109,7 +109,7 @@ where
         }
         let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
         let Some(builder_model) = builder_model else {
-            return Err(MateToolError::Refused(
+            return Err(AssistantToolError::Refused(
                 "the review could not run because the builder model identity could not be verified"
                     .to_owned(),
             ));
@@ -124,7 +124,7 @@ where
             Vec::new()
         } else {
             self.crew.models().await.map_err(|error| {
-                MateToolError::Refused(format!(
+                AssistantToolError::Refused(format!(
                     "the review could not run because the crew agent's models could not be discovered: {}",
                     error_chain(&error)
                 ))
@@ -132,7 +132,7 @@ where
         };
         let automatic = configured.is_none();
         let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
-            .map_err(MateToolError::Refused)?;
+            .map_err(AssistantToolError::Refused)?;
         for reviewer_model in candidates {
             let request = ReviewRequest {
                 head: head.clone(),
@@ -149,7 +149,7 @@ where
                 &reviewer_session_id.to_string(),
             )
             .await
-            .map_err(|error| MateToolError::Refused(error_chain(&error)))?;
+            .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?;
             let session = match self
                 .crew
                 .spawn_reviewer(ReviewSpawn {
@@ -181,7 +181,9 @@ where
                 "started": true,
             })));
         }
-        Err(MateToolError::Refused(NO_DIFFERENT_MODEL_ERROR.to_owned()))
+        Err(AssistantToolError::Refused(
+            NO_DIFFERENT_MODEL_ERROR.to_owned(),
+        ))
     }
 }
 

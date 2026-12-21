@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewdeck_store::{FirstMateAction, Store};
+use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
     AgentSessionId, Clock, FiredTimer, InboxMessage, InboxMessageId, InboxRecipient, Timer,
 };
@@ -55,7 +55,7 @@ impl Inbox {
         &self,
         session_id: AgentSessionId,
         text: impl Into<String>,
-        action: Option<FirstMateAction>,
+        action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
         Ok(self
             .store

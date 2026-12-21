@@ -199,22 +199,27 @@ pub fn immediate_turn() -> Value {
     json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}})
 }
 
-pub fn start_core(dir: &Path, data_dir: &Path, mate_turns: &Value, crew_turns: &Value) -> CoreRun {
-    let mate_script = dir.join("mate-script.json");
+pub fn start_core(
+    dir: &Path,
+    data_dir: &Path,
+    assistant_turns: &Value,
+    crew_turns: &Value,
+) -> CoreRun {
+    let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
-    let mate_log = dir.join("mate.jsonl");
+    let assistant_log = dir.join("assistant.jsonl");
     let crew_log = dir.join("crew.jsonl");
-    write_script(&mate_script, "mate-session", mate_turns);
+    write_script(&assistant_script, "assistant-session", assistant_turns);
     write_script(&crew_script, "crew-session", crew_turns);
     let fake = fake_agent_path();
-    let mate_command = serde_json::to_string(&json!([
+    let assistant_command = serde_json::to_string(&json!([
         fake.to_string_lossy(),
         "--script",
-        mate_script.to_string_lossy(),
+        assistant_script.to_string_lossy(),
         "--log",
-        mate_log.to_string_lossy()
+        assistant_log.to_string_lossy()
     ]))
-    .expect("mate command json");
+    .expect("assistant command json");
     let crew_command = serde_json::to_string(&json!([
         fake.to_string_lossy(),
         "--script",
@@ -229,7 +234,7 @@ pub fn start_core(dir: &Path, data_dir: &Path, mate_turns: &Value, crew_turns: &
     let stderr = File::create(&stderr_path).expect("core stderr file");
     let child = cli_command(data_dir)
         .arg("run")
-        .env("CREWDECK_FIRST_MATE_COMMAND", mate_command)
+        .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
         .env("CREWDECK_CREW_COMMAND", crew_command)
         .stdin(Stdio::null())
         .stdout(stdout)
