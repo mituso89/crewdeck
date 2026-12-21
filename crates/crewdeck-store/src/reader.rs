@@ -150,11 +150,20 @@ impl Reader {
 
     pub fn conversation(&self, limit: i64) -> Result<Conversation> {
         let tx = self.conn.unchecked_transaction()?;
-        let conversation = Conversation {
-            messages: queries::recent_exchanges(&tx, limit)?,
-            cards: queries::recent_cards(&tx, limit)?,
-        };
+        let mut messages = queries::recent_exchanges(&tx, limit)?;
+        let mut cards = queries::recent_cards(&tx, limit)?;
         tx.commit()?;
-        Ok(conversation)
+        let full = |len: usize| usize::try_from(limit).is_ok_and(|limit| len >= limit);
+        let message_start = full(messages.len())
+            .then(|| messages.iter().map(|message| message.sent_at_ms).min())
+            .flatten();
+        let card_start = full(cards.len())
+            .then(|| cards.iter().map(|card| card.created_at_ms).min())
+            .flatten();
+        if let Some(start) = message_start.max(card_start) {
+            messages.retain(|message| message.sent_at_ms >= start);
+            cards.retain(|card| card.created_at_ms >= start);
+        }
+        Ok(Conversation { messages, cards })
     }
 }

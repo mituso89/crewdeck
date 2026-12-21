@@ -3171,12 +3171,51 @@ async fn the_conversation_lists_recent_messages_and_cards_oldest_first() {
         CardShape::Decision { answer: Some(answer), .. } if answer == "yes"
     ));
     assert_eq!(conversation.cards[2].resolved_at_ms, None);
+}
 
-    let latest = reader.conversation(1).unwrap();
-    assert_eq!(latest.messages.len(), 1);
-    assert_eq!(latest.messages[0].message_id, second.id);
-    assert_eq!(latest.cards.len(), 1);
-    assert_eq!(latest.cards[0].id, open.id);
+#[tokio::test]
+async fn a_full_conversation_list_trims_the_other_list_to_its_window() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let raw = fixture.raw();
+    let mut messages = Vec::new();
+    for (text, at_ms) in [("early ask", 1_500), ("late ask", 3_500)] {
+        let message = writer
+            .post_user_message(task.project_id, text.to_owned())
+            .await
+            .unwrap();
+        raw.execute(
+            "UPDATE inbox_messages SET created_at_ms = ?1 WHERE id = ?2",
+            rusqlite::params![at_ms, message.id.to_string()],
+        )
+        .unwrap();
+        messages.push(message.id);
+    }
+    let mut cards = Vec::new();
+    for at_ms in [1_000, 2_000, 3_000, 4_000] {
+        let card = writer
+            .emit_card(task.id, "Note", "<p>hi</p>", CardShape::Note)
+            .await
+            .unwrap();
+        raw.execute(
+            "UPDATE cards SET created_at_ms = ?1 WHERE id = ?2",
+            rusqlite::params![at_ms, card.id.to_string()],
+        )
+        .unwrap();
+        cards.push(card.id);
+    }
+    let reader = fixture.store.reader().unwrap();
+
+    let windowed = reader.conversation(2).unwrap();
+    let message_ids: Vec<_> = windowed.messages.iter().map(|m| m.message_id).collect();
+    assert_eq!(message_ids, [messages[1]]);
+    let card_ids: Vec<_> = windowed.cards.iter().map(|card| card.id).collect();
+    assert_eq!(card_ids, [cards[2], cards[3]]);
+
+    let whole = reader.conversation(10).unwrap();
+    assert_eq!(whole.messages.len(), 2);
+    assert_eq!(whole.cards.len(), 4);
 }
 
 #[tokio::test]
