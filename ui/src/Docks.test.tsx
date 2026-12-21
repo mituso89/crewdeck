@@ -13,14 +13,10 @@ const cssText = readFileSync("src/style.css", "utf8");
 
 let root: Root | null = null;
 
-function cssBlock(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = cssText.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
-  expect(match, `${selector} rule`).not.toBeNull();
-  return match?.[1] ?? "";
-}
-
 function renderCollapsedDock() {
+  const style = document.createElement("style");
+  style.textContent = cssText;
+  document.head.appendChild(style);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const event: TaskEvent = {
@@ -46,7 +42,7 @@ function renderCollapsedDock() {
       />,
     );
   });
-  return container;
+  return { container, style };
 }
 
 afterEach(() => {
@@ -57,14 +53,15 @@ afterEach(() => {
 
 describe("ActivityDock collapsed rows", () => {
   it("keeps the age visible while the title shrinks with an ellipsis", () => {
-    const container = renderCollapsedDock();
+    const { container, style } = renderCollapsedDock();
     const title = container.querySelector<HTMLElement>(".dock-line .title");
     const age = container.querySelector<HTMLElement>(".dock-line .age");
     expect(title).not.toBeNull();
     expect(age, "the collapsed row exposes its age as a separate non-shrinking element").not.toBeNull();
     expect(age?.textContent).toBe("now");
-    expect(cssBlock(".dock-line .title")).toContain("min-width: 0");
-    expect(cssBlock(".dock-line .title")).toContain("text-overflow: ellipsis");
-    expect(cssBlock(".dock-line .age")).toContain("flex: none");
+    expect(getComputedStyle(title as HTMLElement).minWidth).toBe("0px");
+    expect(getComputedStyle(title as HTMLElement).textOverflow).toBe("ellipsis");
+    expect(getComputedStyle(age as HTMLElement).flexShrink).toBe("0");
+    style.remove();
   });
 });
