@@ -51,7 +51,7 @@ function actions(): CommandActions {
     closeSettings: vi.fn(),
     openSettings: vi.fn(),
     focusInput: vi.fn(),
-    toggleOverlay: vi.fn(),
+    setOverlay: vi.fn(),
     showDeck: vi.fn(),
     page: vi.fn(),
     setMaximized: vi.fn(),
@@ -140,6 +140,27 @@ describe("buildCommands", () => {
     expect(entry?.name).toBe("Fix sync after sleep");
     expect(entry?.description).toBe("CR-4 · Waiting on you");
     expect(entry?.group).toBe("tasks");
+  });
+
+  it("opens the overlay it names when run from settings", () => {
+    const act = actions();
+    const commands = buildCommands(state({ settingsOpen: true, overlay: "board" }), act);
+    expect(byId(commands, "board.toggle")?.name).toBe("Open the task board");
+    byId(commands, "board.toggle")?.run();
+    expect(act.closeSettings).toHaveBeenCalledTimes(1);
+    expect(act.setOverlay).toHaveBeenLastCalledWith("board");
+    byId(buildCommands(state({ settingsOpen: true, overlay: "tasks" }), act), "tasks.toggle")?.run();
+    expect(act.setOverlay).toHaveBeenLastCalledWith("tasks");
+    byId(buildCommands(state({ settingsOpen: true, overlay: "activity" }), act), "activity.toggle")?.run();
+    expect(act.setOverlay).toHaveBeenLastCalledWith("activity");
+  });
+
+  it("closes the overlay it names when it is open", () => {
+    const act = actions();
+    byId(buildCommands(state({ overlay: "board" }), act), "board.toggle")?.run();
+    expect(act.setOverlay).toHaveBeenLastCalledWith("none");
+    byId(buildCommands(state({ overlay: "maximized" }), act), "tasks.toggle")?.run();
+    expect(act.setOverlay).toHaveBeenLastCalledWith("tasks");
   });
 
   it("needs a project before focusing the input", () => {

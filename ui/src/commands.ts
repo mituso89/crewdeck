@@ -74,7 +74,7 @@ export interface CommandActions {
   closeSettings: () => void;
   openSettings: () => void;
   focusInput: () => void;
-  toggleOverlay: (target: "board" | "tasks" | "activity") => void;
+  setOverlay: (overlay: Overlay) => void;
   showDeck: (view: DeckView) => void;
   page: (direction: 1 | -1) => void;
   setMaximized: (maximized: boolean) => void;
@@ -139,7 +139,7 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     group: "window",
     keywords: ["board", "tasks", "overview"],
     disabledReason: null,
-    run: home(() => actions.toggleOverlay("board")),
+    run: home(() => actions.setOverlay(overlayOpen("board") ? "none" : "board")),
   });
   commands.push({
     id: "tasks.toggle",
@@ -148,7 +148,7 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     group: "window",
     keywords: ["dock", "tasks", "list"],
     disabledReason: null,
-    run: home(() => actions.toggleOverlay("tasks")),
+    run: home(() => actions.setOverlay(overlayOpen("tasks") ? "none" : "tasks")),
   });
   commands.push({
     id: "activity.toggle",
@@ -157,7 +157,7 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     group: "window",
     keywords: ["dock", "activity", "events", "log"],
     disabledReason: null,
-    run: home(() => actions.toggleOverlay("activity")),
+    run: home(() => actions.setOverlay(overlayOpen("activity") ? "none" : "activity")),
   });
   if (state.settingsOpen) {
     commands.push({

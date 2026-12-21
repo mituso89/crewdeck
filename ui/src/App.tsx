@@ -491,7 +491,7 @@ export function App() {
           closeSettings,
           openSettings: () => setSettingsOpen(true),
           focusInput: () => setFocusRequest((count) => count + 1),
-          toggleOverlay: (target) => setOverlay((value) => toggleOverlay(value, target)),
+          setOverlay,
           showDeck: (next) => {
             setView(next);
             setOverlay((value) => (value === "maximized" || coversDeck(value) ? "none" : value));
