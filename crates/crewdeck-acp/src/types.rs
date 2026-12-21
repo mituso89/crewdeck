@@ -166,9 +166,13 @@ pub enum SessionEvent {
     },
     AgentThoughtChunk {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     UserMessageChunk {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     ToolCall(ToolCallInfo),
     ToolCallUpdate(ToolCallUpdateInfo),

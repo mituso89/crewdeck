@@ -984,6 +984,14 @@ fn thought_chunk(text: &str) -> Value {
     json!({"type":"update","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}})
 }
 
+fn thought_chunk_with_id(text: &str, message_id: &str) -> Value {
+    json!({"type":"update","update":{"sessionUpdate":"agent_thought_chunk","messageId":message_id,"content":{"type":"text","text":text}}})
+}
+
+fn user_chunk_with_id(text: &str, message_id: &str) -> Value {
+    json!({"type":"update","update":{"sessionUpdate":"user_message_chunk","messageId":message_id,"content":{"type":"text","text":text}}})
+}
+
 fn usage_update() -> Value {
     json!({"type":"update","update":{"sessionUpdate":"usage_update","used":1,"size":100}})
 }
@@ -1049,7 +1057,68 @@ async fn api_key_split_across_a_tool_in_one_message_is_redacted() {
 }
 
 #[tokio::test]
-async fn redaction_preserves_a_message_id_when_a_continuation_chunk_omits_it() {
+async fn api_key_split_across_a_tool_in_one_thought_is_redacted() {
+    let events = streamed_events(json!([
+        thought_chunk_with_id("token sk-ant-te", "t1"),
+        {"type":"update","update":update_tool_call("call-1")},
+        thought_chunk_with_id("st-fake-0000 done", "t1")
+    ]))
+    .await;
+    let text = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::AgentThoughtChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(text, "token [redacted] done");
+}
+
+#[tokio::test]
+async fn api_key_split_across_a_tool_in_one_user_message_is_redacted() {
+    let events = streamed_events(json!([
+        user_chunk_with_id("token sk-ant-te", "u1"),
+        {"type":"update","update":update_tool_call("call-1")},
+        user_chunk_with_id("st-fake-0000 done", "u1")
+    ]))
+    .await;
+    let text = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::UserMessageChunk { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(text, "token [redacted] done");
+}
+
+#[tokio::test]
+async fn message_ids_are_redacted_in_every_text_stream() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("hello", STREAM_KEY),
+        thought_chunk_with_id("thinking", STREAM_KEY),
+        user_chunk_with_id("question", STREAM_KEY)
+    ]))
+    .await;
+    let serialized = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect::<Vec<_>>();
+    assert!(serialized.iter().all(|event| !event.contains(STREAM_KEY)));
+    let ids = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::AgentMessageChunk { message_id, .. }
+            | SessionEvent::AgentThoughtChunk { message_id, .. }
+            | SessionEvent::UserMessageChunk { message_id, .. } => Some(message_id.as_deref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![Some("[redacted]"); 3]);
+}
+
+#[tokio::test]
+async fn redaction_does_not_assign_a_message_id_to_a_chunk_that_omits_it() {
     let events = streamed_events(json!([
         message_chunk_with_id("token sk-ant-te", "m1"),
         message_chunk("st-fake-0000 done")
@@ -1062,7 +1131,7 @@ async fn redaction_preserves_a_message_id_when_a_continuation_chunk_omits_it() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(ids, vec![Some("m1"), Some("m1")]);
+    assert_eq!(ids, vec![Some("m1"), None]);
     assert_eq!(message_text(&events), "token [redacted] done");
 }
 

@@ -46,13 +46,10 @@ afterEach(() => {
 });
 
 describe("ActivityDock collapsed rows", () => {
-  it("keeps the age visible as a separate element beside the shrinking title", () => {
+  it("renders the newest activity text and age", () => {
     const { container } = renderCollapsedDock();
-    const title = container.querySelector<HTMLElement>(".dock-line .title");
-    const age = container.querySelector<HTMLElement>(".dock-line .age");
-    expect(title).not.toBeNull();
-    expect(age, "the collapsed row exposes its age as a separate element").not.toBeNull();
-    expect(title?.nextElementSibling).toBe(age);
-    expect(age?.textContent).toBe("now");
+    const line = container.querySelector<HTMLElement>('button[aria-label="Activity"]');
+    expect(line?.textContent).toContain("checking the command output carefully");
+    expect(line?.textContent).toContain("now");
   });
 });

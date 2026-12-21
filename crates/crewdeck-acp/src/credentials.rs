@@ -66,8 +66,12 @@ impl TextStream {
             SessionEvent::AgentMessageChunk { text, message_id } => {
                 Some((Self::AgentMessage, text, message_id.as_deref()))
             }
-            SessionEvent::AgentThoughtChunk { text } => Some((Self::AgentThought, text, None)),
-            SessionEvent::UserMessageChunk { text } => Some((Self::UserMessage, text, None)),
+            SessionEvent::AgentThoughtChunk { text, message_id } => {
+                Some((Self::AgentThought, text, message_id.as_deref()))
+            }
+            SessionEvent::UserMessageChunk { text, message_id } => {
+                Some((Self::UserMessage, text, message_id.as_deref()))
+            }
             _ => None,
         }
     }
@@ -75,8 +79,8 @@ impl TextStream {
     fn event(self, text: String, message_id: Option<String>) -> SessionEvent {
         match self {
             Self::AgentMessage => SessionEvent::AgentMessageChunk { text, message_id },
-            Self::AgentThought => SessionEvent::AgentThoughtChunk { text },
-            Self::UserMessage => SessionEvent::UserMessageChunk { text },
+            Self::AgentThought => SessionEvent::AgentThoughtChunk { text, message_id },
+            Self::UserMessage => SessionEvent::UserMessageChunk { text, message_id },
         }
     }
 }
@@ -84,7 +88,8 @@ impl TextStream {
 #[derive(Debug)]
 struct HeldText {
     stream: TextStream,
-    message_id: Option<String>,
+    continuation_id: Option<String>,
+    event_id: Option<String>,
     text: String,
     interrupted: bool,
 }
@@ -92,12 +97,16 @@ struct HeldText {
 impl HeldText {
     fn continues(&self, stream: TextStream, message_id: Option<&str>) -> bool {
         self.stream == stream
-            && message_chunks_continue(self.message_id.as_deref(), message_id, self.interrupted)
+            && message_chunks_continue(
+                self.continuation_id.as_deref(),
+                message_id,
+                self.interrupted,
+            )
     }
 
     fn into_event(self, key: &ApiKey) -> SessionEvent {
-        self.stream
-            .event(redact_text(&self.text, key), self.message_id)
+        let message_id = self.event_id.map(|id| redact_text(&id, key));
+        self.stream.event(redact_text(&self.text, key), message_id)
     }
 }
 
@@ -126,7 +135,7 @@ impl StreamRedactor {
                 let (mut pending, position, held_id) = match continuation {
                     Some(position) => {
                         let held = self.held.remove(position);
-                        (held.text, position, held.message_id)
+                        (held.text, position, held.continuation_id)
                     }
                     None => {
                         let mut index = 0;
@@ -142,17 +151,20 @@ impl StreamRedactor {
                     }
                 };
                 pending.push_str(text);
-                let event_id = id.map(str::to_owned).or(held_id);
+                let event_id = id.map(str::to_owned);
+                let continuation_id = id.map(str::to_owned).or(held_id);
                 let (safe, held) = redact_settled(&pending, key.expose());
                 if !safe.is_empty() {
-                    ready.push(stream.event(safe, event_id.clone()));
+                    let message_id = event_id.clone().map(|id| redact_text(&id, key));
+                    ready.push(stream.event(safe, message_id));
                 }
                 if !held.is_empty() {
                     self.held.insert(
                         position,
                         HeldText {
                             stream,
-                            message_id: event_id,
+                            continuation_id,
+                            event_id,
                             text: held,
                             interrupted: false,
                         },
@@ -166,7 +178,7 @@ impl StreamRedactor {
                 ) {
                     let mut index = 0;
                     while index < self.held.len() {
-                        if self.held[index].message_id.is_none() {
+                        if self.held[index].continuation_id.is_none() {
                             let held = self.held.remove(index);
                             ready.push(held.into_event(key));
                         } else {
@@ -364,13 +376,15 @@ impl Redact for SessionEvent {
         match self {
             Self::AgentMessageChunk { text, message_id } => Self::AgentMessageChunk {
                 text: text.redact(key),
-                message_id,
+                message_id: message_id.redact(key),
             },
-            Self::AgentThoughtChunk { text } => Self::AgentThoughtChunk {
+            Self::AgentThoughtChunk { text, message_id } => Self::AgentThoughtChunk {
                 text: text.redact(key),
+                message_id: message_id.redact(key),
             },
-            Self::UserMessageChunk { text } => Self::UserMessageChunk {
+            Self::UserMessageChunk { text, message_id } => Self::UserMessageChunk {
                 text: text.redact(key),
+                message_id: message_id.redact(key),
             },
             Self::ToolCall(info) => Self::ToolCall(info.redact(key)),
             Self::ToolCallUpdate(info) => Self::ToolCallUpdate(info.redact(key)),
