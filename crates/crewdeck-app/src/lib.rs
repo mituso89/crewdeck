@@ -13,8 +13,8 @@ use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    ClaudeSignIn, CommandError, InboxMessage, KeyState, RemoveProject, SetAgentModel, SettingsView,
-    Snapshot, StartupView, StoreChanged, SubmitText,
+    ClaudeSignIn, CommandError, Conversation, InboxMessage, KeyState, RemoveProject, SetAgentModel,
+    SettingsView, Snapshot, StartupView, StoreChanged, SubmitText,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -71,6 +71,10 @@ pub use crewdeck_core::{AssistantSeat, start_assistant};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
+}
+
+pub async fn conversation(state: &AppState) -> Result<Conversation, CommandError> {
+    crewdeck_core::conversation(&state.store).await
 }
 
 pub async fn submit_text(
@@ -543,6 +547,13 @@ async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot,
     snapshot(&state).await
 }
 
+#[tauri::command(rename = "conversation")]
+async fn conversation_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Conversation, CommandError> {
+    conversation(&state).await
+}
+
 #[tauri::command(rename = "submit_text")]
 async fn submit_text_command(
     app: AppHandle,
@@ -839,6 +850,7 @@ pub fn run() -> Result<(), StartupError> {
             startup_command,
             retry_startup_command,
             snapshot_command,
+            conversation_command,
             submit_text_command,
             answer_card_command,
             settings_command,

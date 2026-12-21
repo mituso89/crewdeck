@@ -323,6 +323,27 @@
         "message"
       ]
     },
+    "Conversation": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Exchange"
+          }
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        }
+      },
+      "required": [
+        "messages",
+        "cards"
+      ]
+    },
     "DecisionOption": {
       "type": "object",
       "properties": {

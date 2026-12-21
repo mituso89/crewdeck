@@ -16,7 +16,8 @@ pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
-    AnswerCard, CommandError, Exchange, Snapshot, StartupView, StoreChanged, SubmitText,
+    AnswerCard, CommandError, Conversation, Exchange, Snapshot, StartupView, StoreChanged,
+    SubmitText,
 };
 pub use project::{CareLevel, Project};
 pub use review::{

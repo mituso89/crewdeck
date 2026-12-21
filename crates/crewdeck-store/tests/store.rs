@@ -3101,6 +3101,85 @@ async fn a_removed_projects_message_is_not_the_snapshot_exchange() {
 }
 
 #[tokio::test]
+async fn the_conversation_lists_recent_messages_and_cards_oldest_first() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let first = writer
+        .post_user_message(task.project_id, "first ask".to_owned())
+        .await
+        .unwrap();
+    writer
+        .acknowledge_inbox_message_with_reply(first.id, Some("On it.".to_owned()))
+        .await
+        .unwrap();
+    let second = writer
+        .post_user_message(task.project_id, "second ask".to_owned())
+        .await
+        .unwrap();
+    let note = writer
+        .emit_card(task.id, "Note", "<p>hi</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let choice = writer
+        .emit_card(task.id, "Pick", "<p>?</p>", decision(&["yes", "no"]))
+        .await
+        .unwrap();
+    writer.acknowledge_note(note.id).await.unwrap();
+    writer
+        .answer_decision(choice.id, "yes", None)
+        .await
+        .unwrap();
+    let open = writer
+        .emit_card(task.id, "Open", "<p>?</p>", decision(&["yes"]))
+        .await
+        .unwrap();
+    let other = writer
+        .create_project("other", "/repos/other")
+        .await
+        .unwrap();
+    let hidden = writer.create_task(other.id, "Hidden", "").await.unwrap();
+    writer
+        .post_user_message(other.id, "hidden ask".to_owned())
+        .await
+        .unwrap();
+    writer
+        .emit_card(hidden.id, "Hidden", "<p>?</p>", CardShape::Note)
+        .await
+        .unwrap();
+    writer
+        .transition_task(hidden.id, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    writer.remove_project(other.id).await.unwrap();
+
+    let reader = fixture.store.reader().unwrap();
+    let conversation = reader.conversation(100).unwrap();
+    let texts: Vec<_> = conversation
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(texts, ["first ask", "second ask"]);
+    assert_eq!(conversation.messages[0].reply.as_deref(), Some("On it."));
+    assert_eq!(conversation.messages[1].message_id, second.id);
+    let cards: Vec<_> = conversation.cards.iter().map(|card| card.id).collect();
+    assert_eq!(cards, [note.id, choice.id, open.id]);
+    assert!(conversation.cards[0].resolved_at_ms.is_some());
+    assert!(matches!(
+        &conversation.cards[1].shape,
+        CardShape::Decision { answer: Some(answer), .. } if answer == "yes"
+    ));
+    assert_eq!(conversation.cards[2].resolved_at_ms, None);
+
+    let latest = reader.conversation(1).unwrap();
+    assert_eq!(latest.messages.len(), 1);
+    assert_eq!(latest.messages[0].message_id, second.id);
+    assert_eq!(latest.cards.len(), 1);
+    assert_eq!(latest.cards[0].id, open.id);
+}
+
+#[tokio::test]
 async fn acknowledge_with_reply_is_idempotent_and_blank_replies_become_null() {
     let fixture = Fixture::new();
     let project = fixture.project().await;

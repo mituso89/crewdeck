@@ -77,6 +77,11 @@ export interface CommandError {
   message: string;
 }
 
+export interface Conversation {
+  messages: Exchange[];
+  cards: Card[];
+}
+
 export interface DecisionOption {
   id: string;
   label: string;

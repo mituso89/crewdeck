@@ -575,6 +575,13 @@ pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
     collect(conn, sql, [], card_row)
 }
 
+pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
+    let mut cards = collect(conn, sql, [limit], card_row)?;
+    cards.reverse();
+    Ok(cards)
+}
+
 pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events LEFT JOIN tasks ON tasks.id = task_events.task_id LEFT JOIN projects ON projects.id = tasks.project_id WHERE task_events.task_id IS NULL OR projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
     let mut events = collect(conn, sql, [limit], event_row)?;
@@ -676,47 +683,48 @@ pub fn reply_line(text: &str) -> Option<String> {
 }
 
 pub fn latest_exchange(conn: &Connection) -> Result<Option<Exchange>> {
-    let row = conn
-        .query_row(
-            "SELECT inbox_messages.id, inbox_messages.body, inbox_messages.created_at_ms, inbox_messages.acknowledged_at_ms, inbox_messages.reply
+    Ok(recent_exchanges(conn, 1)?.pop())
+}
+
+pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> {
+    let sql = "SELECT inbox_messages.id, inbox_messages.body, inbox_messages.created_at_ms, inbox_messages.acknowledged_at_ms, inbox_messages.reply
              FROM inbox_messages
              JOIN projects ON projects.id = json_extract(inbox_messages.body, '$.projectId')
              WHERE inbox_messages.recipient_kind = 'assistant'
                AND json_extract(inbox_messages.body, '$.type') = 'userMessage'
                AND projects.removed_at_ms IS NULL
-             ORDER BY inbox_messages.seq DESC LIMIT 1",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((id, body, created_at_ms, acknowledged_at_ms, reply)) = row else {
-        return Ok(None);
-    };
-    let body: InboxMessageBody =
-        serde_json::from_str(&body).map_err(|e| Error::Corrupt(e.to_string()))?;
-    let InboxMessageBody::UserMessage { project_id, text } = body else {
-        return Err(Error::Corrupt(
-            "inbox body type does not match its tag".to_owned(),
-        ));
-    };
-    Ok(Some(Exchange {
-        message_id: id
-            .parse::<InboxMessageId>()
-            .map_err(|e| Error::Corrupt(e.to_string()))?,
-        project_id,
-        text,
-        sent_at_ms: created_at_ms,
-        handled_at_ms: acknowledged_at_ms,
-        reply: reply.as_deref().and_then(reply_line),
-    }))
+             ORDER BY inbox_messages.seq DESC LIMIT ?1";
+    let rows = collect(conn, sql, [limit], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    rows.into_iter()
+        .rev()
+        .map(|(id, body, created_at_ms, acknowledged_at_ms, reply)| {
+            let body: InboxMessageBody =
+                serde_json::from_str(&body).map_err(|e| Error::Corrupt(e.to_string()))?;
+            let InboxMessageBody::UserMessage { project_id, text } = body else {
+                return Err(Error::Corrupt(
+                    "inbox body type does not match its tag".to_owned(),
+                ));
+            };
+            Ok(Exchange {
+                message_id: id
+                    .parse::<InboxMessageId>()
+                    .map_err(|e| Error::Corrupt(e.to_string()))?,
+                project_id,
+                text,
+                sent_at_ms: created_at_ms,
+                handled_at_ms: acknowledged_at_ms,
+                reply: reply.as_deref().and_then(reply_line),
+            })
+        })
+        .collect()
 }
 
 fn collect<T, P: rusqlite::Params>(

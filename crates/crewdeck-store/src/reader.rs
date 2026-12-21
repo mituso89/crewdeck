@@ -1,6 +1,6 @@
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, InboxMessage, InboxMessageId, InboxRecipient,
-    Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
+    AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
+    InboxRecipient, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -146,5 +146,15 @@ impl Reader {
         };
         tx.commit()?;
         Ok(snapshot)
+    }
+
+    pub fn conversation(&self, limit: i64) -> Result<Conversation> {
+        let tx = self.conn.unchecked_transaction()?;
+        let conversation = Conversation {
+            messages: queries::recent_exchanges(&tx, limit)?,
+            cards: queries::recent_cards(&tx, limit)?,
+        };
+        tx.commit()?;
+        Ok(conversation)
     }
 }
