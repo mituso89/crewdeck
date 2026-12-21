@@ -1,0 +1,159 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+
+import type { KeyBinding, KeyboardView, SetKeyBindings } from "@contract";
+
+import { type Bindings, effectiveBindings } from "./bindings";
+import { commandSpec, isStaticCommandId } from "./commands";
+import { keyboard, markKeyLearned, setKeyBindings } from "./ipc";
+import { currentPlatform, formatChord, type Platform } from "./keymap";
+
+const TEACHING_MS = 6000;
+
+export interface ShortcutsValue {
+  platform: Platform;
+  bindings: Bindings;
+  overrides: KeyBinding[];
+  loadError: string | null;
+  hint: (id: string) => string | null;
+  clicked: (id: string, event: { detail: number }) => void;
+  apply: (change: SetKeyBindings) => Promise<void>;
+}
+
+function hintFor(bindings: Bindings, platform: Platform) {
+  return (id: string): string | null => {
+    const keys = isStaticCommandId(id) ? bindings.get(id) : undefined;
+    return keys ? formatChord(keys, platform) : null;
+  };
+}
+
+const defaultPlatform = currentPlatform();
+const defaultBindings = effectiveBindings([]);
+
+export const defaultShortcuts: ShortcutsValue = {
+  platform: defaultPlatform,
+  bindings: defaultBindings,
+  overrides: [],
+  loadError: null,
+  hint: hintFor(defaultBindings, defaultPlatform),
+  clicked: () => {},
+  apply: (change) => setKeyBindings(change).then(() => undefined),
+};
+
+export const ShortcutsContext = createContext<ShortcutsValue>(defaultShortcuts);
+
+export function useShortcuts(): ShortcutsValue {
+  return useContext(ShortcutsContext);
+}
+
+export function KeyHint({ id }: { id: string }) {
+  const text = useShortcuts().hint(id);
+  return text ? <span className="k">{text}</span> : null;
+}
+
+export interface Teaching {
+  id: string;
+  keys: string;
+  title: string;
+}
+
+export function useShortcutState() {
+  const [platform] = useState(currentPlatform);
+  const [overrides, setOverrides] = useState<KeyBinding[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [teaching, setTeaching] = useState<Teaching | null>(null);
+  const taughtThisRun = useRef(new Set<string>());
+  const learned = useRef<ReadonlySet<string> | null>(null);
+
+  const accept = useCallback((view: KeyboardView) => {
+    setOverrides(view.bindings);
+    learned.current = new Set([...(learned.current ?? []), ...view.learned]);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    keyboard()
+      .then((view) => {
+        if (live) {
+          accept(view);
+          setLoadError(null);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (live) {
+          setLoadError(cause instanceof Error ? cause.message : String(cause));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [accept]);
+
+  useEffect(() => {
+    if (!teaching) {
+      return;
+    }
+    const timer = window.setTimeout(() => setTeaching(null), TEACHING_MS);
+    return () => window.clearTimeout(timer);
+  }, [teaching]);
+
+  const bindings = useMemo(() => effectiveBindings(overrides), [overrides]);
+  const hint = useMemo(() => hintFor(bindings, platform), [bindings, platform]);
+
+  const clicked = useCallback(
+    (id: string, event: { detail: number }) => {
+      if (event.detail === 0 || !learned.current || learned.current.has(id) || taughtThisRun.current.has(id)) {
+        return;
+      }
+      const keys = hint(id);
+      if (keys === null) {
+        return;
+      }
+      taughtThisRun.current.add(id);
+      setTeaching({ id, keys, title: commandSpec(id)?.title ?? id });
+    },
+    [hint],
+  );
+
+  const learn = useCallback(
+    (id: string) => {
+      setTeaching((current) => (current?.id === id ? null : current));
+      if (learned.current?.has(id)) {
+        return;
+      }
+      learned.current = new Set([...(learned.current ?? []), id]);
+      markKeyLearned(id).then(accept, () => {});
+    },
+    [accept],
+  );
+
+  const apply = useCallback(
+    (change: SetKeyBindings) =>
+      setKeyBindings(change).then((view) => {
+        accept(view);
+        setLoadError(null);
+      }),
+    [accept],
+  );
+
+  const value = useMemo<ShortcutsValue>(
+    () => ({ platform, bindings, overrides, loadError, hint, clicked, apply }),
+    [platform, bindings, overrides, loadError, hint, clicked, apply],
+  );
+
+  return { value, teaching, learn, dismissTeaching: () => setTeaching(null) };
+}
+
+export function KeyTeaching({ teaching, onDismiss }: { teaching: Teaching; onDismiss: () => void }) {
+  return (
+    <div className="key-teach" role="status">
+      <span className="key-teach-keys mono">{teaching.keys}</span>
+      <span className="key-teach-title">{teaching.title}</span>
+      <span className="key-teach-note">next time, press the key</span>
+      <button type="button" className="key-teach-close" aria-label="Dismiss tip" onClick={onDismiss}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+          <path d="m2 2 6 6M8 2 2 8" />
+        </svg>
+      </button>
+    </div>
+  );
+}

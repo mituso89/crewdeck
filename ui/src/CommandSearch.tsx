@@ -137,8 +137,11 @@ export function CommandSearch({ commands, onClose, onRun }: CommandSearchProps) 
                       }
                     }}
                   >
-                    <div className="search-name">{command.name}</div>
-                    <div className="search-sub">{command.disabledReason ?? command.description}</div>
+                    <div className="search-text">
+                      <div className="search-name">{command.name}</div>
+                      <div className="search-sub">{command.disabledReason ?? command.description}</div>
+                    </div>
+                    {command.keys && <span className="search-keys mono">{command.keys}</span>}
                   </div>
                 );
               })}

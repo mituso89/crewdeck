@@ -42,6 +42,7 @@ function state(overrides: Partial<CommandState> = {}): CommandState {
     total: 2,
     tasks: [task],
     keyOfTask: () => "CR-4",
+    keyHint: (id) => (id === "board.toggle" ? "Ctrl+B" : null),
     ...overrides,
   };
 }
@@ -51,6 +52,7 @@ function actions(): CommandActions {
     closeSettings: vi.fn(),
     openSettings: vi.fn(),
     focusInput: vi.fn(),
+    focusReply: vi.fn(),
     setOverlay: vi.fn(),
     showDeck: vi.fn(),
     page: vi.fn(),

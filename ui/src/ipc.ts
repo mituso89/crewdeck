@@ -9,8 +9,10 @@ import type {
   ClaudeSignIn,
   Conversation,
   InboxMessage,
+  KeyboardView,
   RemoveProject,
   SetAgentModel,
+  SetKeyBindings,
   SettingsView,
   Snapshot,
   StartupView,
@@ -62,6 +64,18 @@ export function setClaudeSignIn(signIn: ClaudeSignIn): Promise<SettingsView> {
 
 export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
+}
+
+export function keyboard(): Promise<KeyboardView> {
+  return invoke<KeyboardView>("keyboard");
+}
+
+export function setKeyBindings(input: SetKeyBindings): Promise<KeyboardView> {
+  return invoke<KeyboardView>("set_key_bindings", { input });
+}
+
+export function markKeyLearned(command: string): Promise<KeyboardView> {
+  return invoke<KeyboardView>("mark_key_learned", { command });
 }
 
 export function saveAnthropicKey(key: string): Promise<SettingsView> {

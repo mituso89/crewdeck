@@ -4,6 +4,7 @@ import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { InlineText } from "./InlineText";
 import { taskKey } from "./keys";
+import { KeyHint } from "./Shortcuts";
 import type { GlanceProps } from "./TaskGlance";
 
 export interface DockTaskInfo {
@@ -16,7 +17,7 @@ interface TasksDockProps {
   tasks: Task[];
   keyOf: (task: Task) => string;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (event: { detail: number }) => void;
   onOpen: (task: Task) => void;
   glance: (task: Task) => GlanceProps;
 }
@@ -75,7 +76,7 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: 
             if (event.detail > 0) {
               event.currentTarget.blur();
             }
-            onToggle();
+            onToggle(event);
           }}
           aria-expanded={expanded}
           aria-label="Tasks"
@@ -83,6 +84,7 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: 
           <span className="dock-label">Tasks</span>
           <b className={waiting > 0 ? "mono hot" : "mono"}>{waiting} waiting</b>
           <span className="mono">&middot; {working} working</span>
+          <KeyHint id="tasks.toggle" />
         </button>
       </div>
     </>
@@ -93,7 +95,7 @@ interface ActivityDockProps {
   activity: TaskEvent[];
   keyOfTask: (taskId: string) => string;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (event: { detail: number }) => void;
   now: number;
 }
 
@@ -126,7 +128,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
             if (event.detail > 0) {
               event.currentTarget.blur();
             }
-            onToggle();
+            onToggle(event);
           }}
           aria-expanded={expanded}
           aria-label="Activity"
@@ -143,6 +145,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
           ) : (
             <span>Quiet so far</span>
           )}
+          <KeyHint id="activity.toggle" />
         </button>
       </div>
     </>

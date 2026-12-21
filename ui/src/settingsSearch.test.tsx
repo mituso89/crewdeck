@@ -5,6 +5,7 @@ import type { AgentStatusView, ClaudeSignIn, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
 import { GeneralSection } from "./SettingsGeneral";
+import { KeyboardSection, keyRowCopy } from "./SettingsKeyboard";
 import { ProjectRow, ProjectsSection } from "./SettingsProjects";
 import {
   clearProjectRemove,
@@ -15,6 +16,7 @@ import {
   type ProjectRemoveState,
   type SettingRowSpec,
 } from "./settingsState";
+import { defaultShortcuts } from "./Shortcuts";
 
 const noop = () => {};
 
@@ -50,6 +52,7 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection />
+      <KeyboardSection />
       <ProjectsSection
         projects={[project]}
         removeState={clearProjectRemove()}
@@ -84,7 +87,13 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
 }
 
 function specsFor(claudeSignIn: ClaudeSignIn): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], claudeSignIn, statuses, checking: false });
+  return settingRowSpecs({
+    projects: [project],
+    claudeSignIn,
+    statuses,
+    checking: false,
+    keyRow: (id) => keyRowCopy(defaultShortcuts, id),
+  });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {

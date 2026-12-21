@@ -160,7 +160,7 @@ Click a card there to bring it back into the deck.
 Put-aside cards return to the deck when crewdeck restarts.
 
 On Linux and Windows, card shortcuts use Ctrl.
-On macOS, use Cmd for the same shortcuts, even though the buttons still show `Ctrl`.
+On macOS they use Cmd, and the buttons show `Cmd`.
 
 ### Note cards
 
@@ -218,18 +218,42 @@ See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 
 ### Keyboard shortcuts
 
+Every button that has a key shows it inside the button, in small monospace text.
+On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
+These are the default keys:
+
 | Shortcut | Action |
 |---|---|
+| Ctrl+K | Open or close command search |
+| Ctrl+L | Write to the assistant |
+| Ctrl+E | Write a note on the shown card |
 | Ctrl+1 to Ctrl+9 | Answer the visible card with that numbered option |
 | Ctrl+Shift+] | Show the next card |
 | Ctrl+Shift+[ | Show the previous card |
-| Ctrl+K | Open or close command search on Linux and Windows |
-| Cmd+K | Open or close command search on macOS |
+| Ctrl+D | Put the shown card aside |
+| Alt+1 | View cards as a list |
+| Alt+2 | View cards one at a time |
+| Alt+3 | View the conversation |
 | Ctrl+B | Open or close the task board |
-| Ctrl+L | Focus the task input |
-| Ctrl+, | Open Settings on Linux and Windows |
-| Cmd+, | Open Settings on macOS |
+| Ctrl+, | Open Settings |
 | Escape | Close an overlay or Settings, or remove focus from an input |
+
+Folding the docks, maximizing a card and closing Settings have no key by default; run them from command search.
+
+While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
+Other keys reach the field as usual.
+
+The first time you click something with the mouse that has a key, a small tip at the bottom names the key.
+It appears once per command each time crewdeck starts, and never again for that command after you have used its key once.
+
+### Changing keys
+
+Open Settings, then Keyboard, to see every command with its key.
+Click a key and press the new combination to record it, or press Escape to keep the old one.
+A key needs Ctrl, Alt or a function key (on macOS, Cmd, Ctrl or Opt); keys that edit text, such as Ctrl+C, cannot be recorded.
+If the key already belongs to another command, crewdeck names that command and moves the key only when you confirm.
+`Clear` removes a command's key, `Reset` brings back its default, and `Reset all` brings back every default.
+Your keys are kept in crewdeck's data folder and apply right away.
 
 ### Command search
 
@@ -238,6 +262,7 @@ Open it with Ctrl+K, or Cmd+K on macOS, from the home view or from Settings.
 Type part of a command or task name; the words can come in any order and letters can be skipped.
 Use the arrow keys to move, Enter to run, and Escape to close it and return to where you were.
 Commands that cannot run right now stay listed in grey with the reason below them.
+Each command shows its current key on the right.
 Each task is listed too, so typing its key, such as `CR-4`, opens its record.
 
 ## The task board and activity feed
