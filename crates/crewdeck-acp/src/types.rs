@@ -188,14 +188,16 @@ impl MessageText {
             SessionEvent::AgentMessageChunk { text, message_id } => {
                 self.push_chunk(text, message_id.as_deref());
             }
-            _ => self.interrupted = !self.text.is_empty(),
+            SessionEvent::ToolCall(_) | SessionEvent::ToolCallUpdate(_) => {
+                self.interrupted = !self.text.is_empty();
+            }
+            _ => {}
         }
     }
 
     pub fn push_chunk(&mut self, text: &str, message_id: Option<&str>) {
         let boundary = match (self.last_id.as_deref(), message_id) {
             (Some(last), Some(id)) => last != id,
-            (None, Some(_)) => false,
             _ => self.interrupted,
         };
         if boundary && !self.text.is_empty() && !self.text.ends_with("\n\n") {
@@ -272,7 +274,40 @@ pub struct TurnUsage {
 
 #[cfg(test)]
 mod tests {
-    use super::{MessageText, SessionEvent, UsageSnapshot};
+    use super::{
+        MessageText, SessionEvent, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
+        UsageSnapshot,
+    };
+
+    fn tool_call() -> SessionEvent {
+        SessionEvent::ToolCall(ToolCallInfo {
+            tool_call_id: "call-1".to_owned(),
+            title: "tool".to_owned(),
+            kind: ToolKind::Execute,
+            status: ToolStatus::Completed,
+            raw_input: None,
+            locations: Vec::new(),
+        })
+    }
+
+    fn tool_call_update() -> SessionEvent {
+        SessionEvent::ToolCallUpdate(ToolCallUpdateInfo {
+            tool_call_id: "call-1".to_owned(),
+            title: None,
+            kind: None,
+            status: None,
+            raw_input: None,
+        })
+    }
+
+    fn usage() -> SessionEvent {
+        SessionEvent::Usage(UsageSnapshot {
+            used: 1,
+            size: 2,
+            cost: None,
+            total_acu_cost: None,
+        })
+    }
 
     #[test]
     fn session_events_use_camel_case_type_tags() {
@@ -296,12 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn message_text_joins_same_id_chunks_across_other_events() {
+    fn message_text_joins_same_id_chunks_across_a_tool_call() {
         let mut text = MessageText::default();
         text.push_chunk("I will check ", Some("m1"));
-        text.push_event(&SessionEvent::UserMessageChunk {
-            text: "noise".to_owned(),
-        });
+        text.push_event(&tool_call());
         text.push_chunk("now", Some("m1"));
         assert_eq!(text.as_str(), "I will check now");
     }
@@ -315,15 +348,32 @@ mod tests {
     }
 
     #[test]
-    fn message_text_falls_back_to_event_breaks_without_ids() {
+    fn message_text_falls_back_to_tool_breaks_without_ids() {
         let mut text = MessageText::default();
         text.push_chunk("Done.", None);
         text.push_chunk("still one message", None);
-        text.push_event(&SessionEvent::UserMessageChunk {
-            text: "noise".to_owned(),
-        });
+        text.push_event(&tool_call_update());
         text.push_chunk("Next part.", None);
         assert_eq!(text.as_str(), "Done.still one message\n\nNext part.");
+    }
+
+    #[test]
+    fn message_text_does_not_break_unidentified_chunks_for_usage() {
+        let mut text = MessageText::default();
+        text.push_chunk("I will check ", None);
+        text.push_event(&usage());
+        text.push_chunk("now", None);
+        assert_eq!(text.as_str(), "I will check now");
+    }
+
+    #[test]
+    fn message_text_keeps_a_tool_break_when_the_next_chunk_gains_an_id() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", None);
+        text.push_event(&tool_call());
+        text.push_event(&usage());
+        text.push_chunk("Next.", Some("m2"));
+        assert_eq!(text.as_str(), "Done.\n\nNext.");
     }
 
     #[test]
