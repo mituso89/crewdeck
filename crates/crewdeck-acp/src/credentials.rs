@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -62,21 +62,6 @@ enum TextStream {
 }
 
 impl TextStream {
-    fn of(event: &SessionEvent) -> Option<(Self, &str, Option<&str>)> {
-        match event {
-            SessionEvent::AgentMessageChunk { text, message_id } => {
-                Some((Self::AgentMessage, text, message_id.as_deref()))
-            }
-            SessionEvent::AgentThoughtChunk { text, message_id } => {
-                Some((Self::AgentThought, text, message_id.as_deref()))
-            }
-            SessionEvent::UserMessageChunk { text, message_id } => {
-                Some((Self::UserMessage, text, message_id.as_deref()))
-            }
-            _ => None,
-        }
-    }
-
     fn event(self, text: String, message_id: Option<String>) -> SessionEvent {
         match self {
             Self::AgentMessage => SessionEvent::AgentMessageChunk { text, message_id },
@@ -125,6 +110,9 @@ pub(crate) struct StreamRedactor {
     next_pos: u64,
     output: BTreeMap<u64, OutputSlot>,
     streams: [StreamState; 3],
+    message_ids: BTreeMap<String, String>,
+    used_message_ids: BTreeSet<String>,
+    next_message_surrogate: u64,
 }
 
 impl StreamRedactor {
@@ -138,6 +126,9 @@ impl StreamRedactor {
                 StreamState::default(),
                 StreamState::default(),
             ],
+            message_ids: BTreeMap::new(),
+            used_message_ids: BTreeSet::new(),
+            next_message_surrogate: 0,
         }
     }
 
@@ -145,17 +136,26 @@ impl StreamRedactor {
         let Some(key) = self.key.clone() else {
             return vec![event];
         };
-        match TextStream::of(&event) {
-            Some((stream, text, id)) => self.push_text(stream, text, id, &key),
-            None => {
-                let tool = matches!(
-                    event,
-                    SessionEvent::ToolCall(_) | SessionEvent::ToolCallUpdate(_)
-                );
-                self.insert_output(vec![event.redact(&key)], false);
-                if tool {
-                    self.tool_boundary(&key);
-                }
+        match event {
+            SessionEvent::AgentMessageChunk { text, message_id } => {
+                self.push_text(TextStream::AgentMessage, &text, message_id.as_deref(), &key);
+            }
+            SessionEvent::AgentThoughtChunk { text, message_id } => {
+                self.push_text(TextStream::AgentThought, &text, message_id.as_deref(), &key);
+            }
+            SessionEvent::UserMessageChunk { text, message_id } => {
+                self.push_text(TextStream::UserMessage, &text, message_id.as_deref(), &key);
+            }
+            SessionEvent::ToolCall(info) => {
+                self.insert_output(vec![SessionEvent::ToolCall(info.redact(&key))], false);
+                self.tool_boundary(&key);
+            }
+            SessionEvent::ToolCallUpdate(info) => {
+                self.insert_output(vec![SessionEvent::ToolCallUpdate(info.redact(&key))], false);
+                self.tool_boundary(&key);
+            }
+            SessionEvent::Usage(usage) => {
+                self.insert_output(vec![SessionEvent::Usage(usage.redact(&key))], false);
             }
         }
         self.drain_ready()
@@ -247,10 +247,10 @@ impl StreamRedactor {
                 continue;
             };
             if !output.is_empty() {
-                let message_id = piece.message_id.clone().map(|id| redact_text(&id, key));
+                let message_id = self.output_message_id(piece.message_id.as_deref(), key);
                 self.append_output(pos, stream.event(output, message_id));
             }
-            let message_id = piece.message_id.map(|id| redact_text(&id, key));
+            let message_id = self.output_message_id(piece.message_id.as_deref(), key);
             self.close_output(pos, stream.event(String::new(), message_id));
         }
     }
@@ -269,7 +269,7 @@ impl StreamRedactor {
             match piece.pos {
                 Some(pos) => {
                     if !output.is_empty() {
-                        let message_id = piece.message_id.clone().map(|id| redact_text(&id, key));
+                        let message_id = self.output_message_id(piece.message_id.as_deref(), key);
                         self.append_output(pos, stream.event(output, message_id));
                     }
                     if let Some(text) = held_text {
@@ -279,13 +279,13 @@ impl StreamRedactor {
                             text,
                         });
                     } else {
-                        let message_id = piece.message_id.map(|id| redact_text(&id, key));
+                        let message_id = self.output_message_id(piece.message_id.as_deref(), key);
                         self.close_output(pos, stream.event(String::new(), message_id));
                     }
                 }
                 None => {
                     if !output.is_empty() || held_text.is_none() {
-                        let message_id = piece.message_id.clone().map(|id| redact_text(&id, key));
+                        let message_id = self.output_message_id(piece.message_id.as_deref(), key);
                         self.insert_output(vec![stream.event(output, message_id)], false);
                     }
                     if let Some(text) = held_text {
@@ -300,6 +300,28 @@ impl StreamRedactor {
             }
         }
         self.streams[stream.index()].held = next_held;
+    }
+
+    fn output_message_id(&mut self, message_id: Option<&str>, key: &ApiKey) -> Option<String> {
+        let original = message_id?;
+        if let Some(mapped) = self.message_ids.get(original) {
+            return Some(mapped.clone());
+        }
+        let redacted = redact_text(original, key);
+        let mapped = if redacted == original && !self.used_message_ids.contains(original) {
+            original.to_owned()
+        } else {
+            loop {
+                self.next_message_surrogate += 1;
+                let candidate = format!("redacted-message-{}", self.next_message_surrogate);
+                if !self.used_message_ids.contains(&candidate) {
+                    break candidate;
+                }
+            }
+        };
+        self.used_message_ids.insert(mapped.clone());
+        self.message_ids.insert(original.to_owned(), mapped.clone());
+        Some(mapped)
     }
 
     fn insert_output(&mut self, events: Vec<SessionEvent>, open: bool) -> u64 {
@@ -565,28 +587,6 @@ impl Redact for UsageSnapshot {
     }
 }
 
-impl Redact for SessionEvent {
-    fn redact(self, key: &ApiKey) -> Self {
-        match self {
-            Self::AgentMessageChunk { text, message_id } => Self::AgentMessageChunk {
-                text: text.redact(key),
-                message_id: message_id.redact(key),
-            },
-            Self::AgentThoughtChunk { text, message_id } => Self::AgentThoughtChunk {
-                text: text.redact(key),
-                message_id: message_id.redact(key),
-            },
-            Self::UserMessageChunk { text, message_id } => Self::UserMessageChunk {
-                text: text.redact(key),
-                message_id: message_id.redact(key),
-            },
-            Self::ToolCall(info) => Self::ToolCall(info.redact(key)),
-            Self::ToolCallUpdate(info) => Self::ToolCallUpdate(info.redact(key)),
-            Self::Usage(usage) => Self::Usage(usage.redact(key)),
-        }
-    }
-}
-
 impl Redact for OfferedOption {
     fn redact(self, key: &ApiKey) -> Self {
         Self {
@@ -680,6 +680,16 @@ mod tests {
             cost: None,
             total_acu_cost: None,
         })
+    }
+
+    fn chunk_ids(events: &[SessionEvent]) -> Vec<Option<&str>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::AgentMessageChunk { message_id, .. } => Some(message_id.as_deref()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -802,6 +812,26 @@ mod tests {
             reply.push_event(event);
         }
         assert_eq!(reply.as_str(), "before\n\n[redacted]\n\nafter");
+    }
+
+    #[test]
+    fn sensitive_message_ids_use_stable_collision_free_surrogates() {
+        let mut redactor = redactor();
+        let first = redactor.push(agent_chunk("hello", Some(KEY)));
+        let repeat = redactor.push(agent_chunk("again", Some(KEY)));
+        let literal = redactor.push(agent_chunk("literal", Some("[redacted]")));
+        assert_eq!(chunk_ids(&first), vec![Some("redacted-message-1")]);
+        assert_eq!(chunk_ids(&repeat), vec![Some("redacted-message-1")]);
+        assert_eq!(chunk_ids(&literal), vec![Some("[redacted]")]);
+    }
+
+    #[test]
+    fn literal_surrogate_names_are_remapped_when_they_would_collide() {
+        let mut redactor = redactor();
+        let first = redactor.push(agent_chunk("hello", Some(KEY)));
+        let literal = redactor.push(agent_chunk("literal", Some("redacted-message-1")));
+        assert_eq!(chunk_ids(&first), vec![Some("redacted-message-1")]);
+        assert_eq!(chunk_ids(&literal), vec![Some("redacted-message-2")]);
     }
 
     #[test]

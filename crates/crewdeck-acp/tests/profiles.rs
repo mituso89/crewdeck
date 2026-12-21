@@ -1114,7 +1114,39 @@ async fn message_ids_are_redacted_in_every_text_stream() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(ids, vec![Some("[redacted]"); 3]);
+    assert_eq!(ids, vec![Some("redacted-message-1"); 3]);
+}
+
+#[tokio::test]
+async fn redacted_message_ids_stay_distinct_so_a_split_key_cannot_rejoin() {
+    let events = streamed_events(json!([
+        message_chunk_with_id("token sk-ant-te", STREAM_KEY),
+        message_chunk_with_id("st-fake-0000 done", "[redacted]")
+    ]))
+    .await;
+    let chunks = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::AgentMessageChunk { text, message_id } => {
+                Some((text.as_str(), message_id.as_deref()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        chunks,
+        vec![
+            ("token ", Some("redacted-message-1")),
+            ("sk-ant-te", Some("redacted-message-1")),
+            ("st-fake-0000 done", Some("[redacted]")),
+        ]
+    );
+    let mut reply = MessageText::default();
+    for event in &events {
+        reply.push_event(event);
+    }
+    assert_eq!(reply.as_str(), "token sk-ant-te\n\nst-fake-0000 done");
+    assert!(!reply.as_str().contains(STREAM_KEY));
 }
 
 #[tokio::test]
