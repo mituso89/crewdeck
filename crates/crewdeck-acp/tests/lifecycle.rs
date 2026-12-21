@@ -120,9 +120,13 @@ async fn load_replays_history_applies_mode_and_never_calls_resume() {
         .unwrap();
     assert_eq!(started.session.acp_session_id(), "old-session");
     let first = next_event(&mut started.events).await;
-    assert!(matches!(first, SessionEvent::UserMessageChunk { text } if text == "earlier question"));
+    assert!(
+        matches!(first, SessionEvent::UserMessageChunk { text, .. } if text == "earlier question")
+    );
     let second = next_event(&mut started.events).await;
-    assert!(matches!(second, SessionEvent::AgentMessageChunk { text } if text == "earlier answer"));
+    assert!(
+        matches!(second, SessionEvent::AgentMessageChunk { text, .. } if text == "earlier answer")
+    );
     close_session(started.session.clone()).await;
     let methods = methods(&fixture);
     assert!(methods.contains(&"session/load".to_owned()));

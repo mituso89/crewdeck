@@ -38,7 +38,7 @@ fn recording_permissions(
 
 fn print_agent_messages(events: &mut tokio::sync::mpsc::UnboundedReceiver<SessionEvent>) {
     while let Ok(event) = events.try_recv() {
-        if let SessionEvent::AgentMessageChunk { text } = event {
+        if let SessionEvent::AgentMessageChunk { text, .. } = event {
             println!("agent message chunk: {text}");
         }
     }

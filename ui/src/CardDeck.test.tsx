@@ -38,20 +38,22 @@ interface Rendered {
   container: HTMLElement;
   root: Root;
   answers: Array<string | null>;
+  pages: Array<1 | -1>;
 }
 
-function renderCard(shown: Card): Rendered {
+function renderCard(shown: Card, position = 1, total = 1): Rendered {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   const answers: Array<string | null> = [];
+  const pages: Array<1 | -1> = [];
   act(() => {
     root.render(
       <CardDeck
         card={shown}
         taskKeyLabel="CR-1"
-        position={1}
-        total={1}
+        position={position}
+        total={total}
         newCount={0}
         stackDepth={1}
         maximized={false}
@@ -60,13 +62,13 @@ function renderCard(shown: Card): Rendered {
         note=""
         onNoteChange={() => {}}
         onAnswer={(_card, optionId) => answers.push(optionId)}
-        onPage={() => {}}
+        onPage={(direction) => pages.push(direction)}
         onToggleMaximize={() => {}}
         onPutAside={() => {}}
       />,
     );
   });
-  return { container, root, answers };
+  return { container, root, answers, pages };
 }
 
 function clickButton(container: HTMLElement, label: string) {
@@ -170,6 +172,22 @@ describe("card bodies", () => {
     const frame = rendered.container.querySelector("iframe");
     expect(frame).not.toBeNull();
     expect(frame?.srcdoc).toContain("<body>Use Vec&lt;T&gt;</body>");
+    act(() => rendered.root.unmount());
+  });
+});
+
+describe("card paging", () => {
+  it("sends the paging direction from the previous and next controls", () => {
+    const rendered = originalRender(card("decision", decision(["yes", "no"])), 2, 3);
+    const previous = rendered.container.querySelector<HTMLButtonElement>('[aria-label="Previous card"]');
+    const next = rendered.container.querySelector<HTMLButtonElement>('[aria-label="Next card"]');
+    expect(previous).not.toBeNull();
+    expect(next).not.toBeNull();
+    act(() => {
+      previous?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      next?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(rendered.pages).toEqual([-1, 1]);
     act(() => rendered.root.unmount());
   });
 });

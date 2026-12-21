@@ -2,6 +2,7 @@ import type { Task, TaskEvent } from "@contract";
 
 import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
+import { InlineText } from "./InlineText";
 import { taskKey } from "./keys";
 
 export interface DockTaskInfo {
@@ -104,7 +105,9 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
             <div className="dock-row" key={event.seq} role="listitem">
               <span className="dot" style={{ background: `var(--${eventDot(event)})` }} />
               <span className="key">{keyOfEvent(event)}</span>
-              <span className="title">{eventWords(event)}</span>
+              <span className="title">
+                <InlineText text={eventWords(event)} />
+              </span>
               <span className="age">{formatAge(now - event.atMs)}</span>
             </div>
           ))}
@@ -126,9 +129,11 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
           {newest ? (
             <>
               <span className="dot" style={{ background: `var(--${eventDot(newest)})` }} />
-              <span className="mono">{keyOfEvent(newest)}</span>
-              <span className="title">{eventWords(newest)}</span>
-              <span className="mono">{formatAge(now - newest.atMs)}</span>
+              <span className="mono key">{keyOfEvent(newest)}</span>
+              <span className="title">
+                <InlineText text={eventWords(newest)} />
+              </span>
+              <span className="mono age">{formatAge(now - newest.atMs)}</span>
             </>
           ) : (
             <span>Quiet so far</span>

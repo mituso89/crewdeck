@@ -159,12 +159,93 @@ pub struct AuthMethodInfo {
     rename_all_fields = "camelCase"
 )]
 pub enum SessionEvent {
-    AgentMessageChunk { text: String },
-    AgentThoughtChunk { text: String },
-    UserMessageChunk { text: String },
+    AgentMessageChunk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
+    AgentThoughtChunk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
+    UserMessageChunk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
     ToolCall(ToolCallInfo),
     ToolCallUpdate(ToolCallUpdateInfo),
     Usage(UsageSnapshot),
+}
+
+pub(crate) fn message_chunks_continue(
+    last_explicit_id: Option<&str>,
+    message_id: Option<&str>,
+    interrupted: bool,
+) -> bool {
+    match (last_explicit_id, message_id) {
+        (Some(last), Some(id)) => last == id,
+        _ => !interrupted,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct MessageText {
+    text: String,
+    last_explicit_id: Option<String>,
+    interrupted: bool,
+}
+
+impl MessageText {
+    pub fn push_event(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::AgentMessageChunk { text, message_id } => {
+                self.push_chunk(text, message_id.as_deref());
+            }
+            SessionEvent::ToolCall(_) | SessionEvent::ToolCallUpdate(_) => {
+                self.interrupted = !self.text.is_empty();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn push_chunk(&mut self, text: &str, message_id: Option<&str>) {
+        let boundary = !message_chunks_continue(
+            self.last_explicit_id.as_deref(),
+            message_id,
+            self.interrupted,
+        );
+        if boundary && !self.text.is_empty() && !self.text.ends_with("\n\n") {
+            if self.text.ends_with('\n') {
+                self.text.push('\n');
+            } else {
+                self.text.push_str("\n\n");
+            }
+        }
+        self.text.push_str(text);
+        if let Some(message_id) = message_id {
+            self.last_explicit_id = Some(message_id.to_owned());
+        } else if boundary {
+            self.last_explicit_id = None;
+        }
+        self.interrupted = false;
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn take(&mut self) -> String {
+        self.last_explicit_id = None;
+        self.interrupted = false;
+        std::mem::take(&mut self.text)
+    }
+
+    pub fn clear(&mut self) {
+        let _ = self.take();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,12 +294,48 @@ pub struct TurnUsage {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionEvent, UsageSnapshot};
+    use super::{
+        MessageText, SessionEvent, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
+        UsageSnapshot,
+    };
+
+    fn tool_call() -> SessionEvent {
+        SessionEvent::ToolCall(ToolCallInfo {
+            tool_call_id: "call-1".to_owned(),
+            title: "tool".to_owned(),
+            name: None,
+            kind: ToolKind::Execute,
+            status: ToolStatus::Completed,
+            raw_input: None,
+            locations: Vec::new(),
+        })
+    }
+
+    fn tool_call_update() -> SessionEvent {
+        SessionEvent::ToolCallUpdate(ToolCallUpdateInfo {
+            tool_call_id: "call-1".to_owned(),
+            title: None,
+            name: None,
+            kind: None,
+            status: None,
+            raw_input: None,
+        })
+    }
+
+    fn usage() -> SessionEvent {
+        SessionEvent::Usage(UsageSnapshot {
+            used: 1,
+            size: 2,
+            cost: None,
+            total_acu_cost: None,
+        })
+    }
 
     #[test]
     fn session_events_use_camel_case_type_tags() {
         let chunk = serde_json::to_value(SessionEvent::AgentMessageChunk {
             text: "hello".to_owned(),
+            message_id: None,
         })
         .unwrap();
         assert_eq!(chunk["type"], "agentMessageChunk");
@@ -233,5 +350,69 @@ mod tests {
         assert_eq!(usage["totalAcuCost"], 0.5);
         let round_trip: SessionEvent = serde_json::from_value(usage).unwrap();
         assert!(matches!(round_trip, SessionEvent::Usage(_)));
+    }
+
+    #[test]
+    fn message_text_joins_same_id_chunks_across_a_tool_call() {
+        let mut text = MessageText::default();
+        text.push_chunk("I will check ", Some("m1"));
+        text.push_event(&tool_call());
+        text.push_chunk("now", Some("m1"));
+        assert_eq!(text.as_str(), "I will check now");
+    }
+
+    #[test]
+    fn message_text_separates_chunks_when_the_id_changes() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        text.push_chunk("A crewmate is on deck now.", Some("m2"));
+        assert_eq!(text.as_str(), "Done.\n\nA crewmate is on deck now.");
+    }
+
+    #[test]
+    fn message_text_falls_back_to_tool_breaks_without_ids() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", None);
+        text.push_chunk("still one message", None);
+        text.push_event(&tool_call_update());
+        text.push_chunk("Next part.", None);
+        assert_eq!(text.as_str(), "Done.still one message\n\nNext part.");
+    }
+
+    #[test]
+    fn message_text_does_not_break_unidentified_chunks_for_usage() {
+        let mut text = MessageText::default();
+        text.push_chunk("I will check ", None);
+        text.push_event(&usage());
+        text.push_chunk("now", None);
+        assert_eq!(text.as_str(), "I will check now");
+    }
+
+    #[test]
+    fn message_text_keeps_the_last_explicit_id_across_unidentified_chunks() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        text.push_chunk(" still", None);
+        text.push_chunk("Next.", Some("m2"));
+        assert_eq!(text.as_str(), "Done. still\n\nNext.");
+    }
+
+    #[test]
+    fn message_text_keeps_a_tool_break_when_the_next_chunk_gains_an_id() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", None);
+        text.push_event(&tool_call());
+        text.push_event(&usage());
+        text.push_chunk("Next.", Some("m2"));
+        assert_eq!(text.as_str(), "Done.\n\nNext.");
+    }
+
+    #[test]
+    fn message_text_resets_the_boundary_state_on_take() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        let _ = text.take();
+        text.push_chunk("Fresh.", Some("m1"));
+        assert_eq!(text.as_str(), "Fresh.");
     }
 }

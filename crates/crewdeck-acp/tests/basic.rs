@@ -53,9 +53,9 @@ async fn new_session_prompt_streams_events_and_parses_usage() {
     assert_eq!(usage.total_acu_cost, Some(0.75));
 
     let thought = next_event(&mut started.events).await;
-    assert!(matches!(thought, SessionEvent::AgentThoughtChunk { text } if text == "thinking"));
+    assert!(matches!(thought, SessionEvent::AgentThoughtChunk { text, .. } if text == "thinking"));
     let message = next_event(&mut started.events).await;
-    assert!(matches!(message, SessionEvent::AgentMessageChunk { text } if text == "answer"));
+    assert!(matches!(message, SessionEvent::AgentMessageChunk { text, .. } if text == "answer"));
     let tool = next_event(&mut started.events).await;
     assert!(matches!(tool, SessionEvent::ToolCall(ref call) if call.tool_call_id == "call-1"));
     let update = next_event(&mut started.events).await;

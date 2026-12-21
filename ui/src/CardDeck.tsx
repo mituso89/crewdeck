@@ -169,31 +169,31 @@ export function CardDeck({
             )}
           </div>
         </article>
-      </div>
-      <div className={pagerClasses.join(" ")} aria-hidden={maximized}>
-        <button
-          type="button"
-          className="pager-btn"
-          onClick={() => onPage(-1)}
-          disabled={position <= 1}
-          aria-label="Previous card"
-        >
-          &lsaquo;
-        </button>
-        <span>
-          {position} / {total}
-        </span>
-        <button
-          type="button"
-          className="pager-btn"
-          onClick={() => onPage(1)}
-          disabled={position >= total}
-          aria-label="Next card"
-        >
-          &rsaquo;
-          {newCount > 0 && <span className="unseen-dot" aria-hidden="true" />}
-        </button>
-        {newCount > 0 && <span className="new">{newCount} NEW</span>}
+        <div className={pagerClasses.join(" ")} aria-hidden={maximized}>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => onPage(-1)}
+            disabled={position <= 1}
+            aria-label="Previous card"
+          >
+            &lsaquo;
+          </button>
+          <span>
+            {position} / {total}
+          </span>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => onPage(1)}
+            disabled={position >= total}
+            aria-label="Next card"
+          >
+            &rsaquo;
+            {newCount > 0 && <span className="unseen-dot" aria-hidden="true" />}
+          </button>
+          {newCount > 0 && <span className="new">{newCount} NEW</span>}
+        </div>
       </div>
     </>
   );

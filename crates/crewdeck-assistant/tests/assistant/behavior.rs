@@ -863,3 +863,108 @@ async fn the_last_line_of_a_user_message_turn_is_stored_as_the_exchange_reply() 
     );
     fixture.stop(assistant, crew).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_text_with_one_message_id_stays_one_reply_across_a_tool_call() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"I will check "}}},
+                {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"create task","kind":"execute","status":"completed","rawInput":{"tool":"create_task"}}},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"now"}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_assistant_empty().await;
+
+    let connection =
+        rusqlite::Connection::open(fixture.dir.path().join("crewdeck.db")).expect("open store");
+    let reply: Option<String> = connection
+        .query_row(
+            "SELECT reply FROM inbox_messages
+             WHERE json_extract(body, '$.type') = 'userMessage'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stored reply");
+    assert_eq!(reply.as_deref(), Some("I will check now"));
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_text_with_a_new_message_id_starts_a_new_reply_paragraph() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"Done."}}},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":"m2","content":{"type":"text","text":"A crewmate is on deck now."}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_assistant_empty().await;
+
+    let connection =
+        rusqlite::Connection::open(fixture.dir.path().join("crewdeck.db")).expect("open store");
+    let reply: Option<String> = connection
+        .query_row(
+            "SELECT reply FROM inbox_messages
+             WHERE json_extract(body, '$.type') = 'userMessage'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stored reply");
+    assert_eq!(
+        reply.as_deref(),
+        Some("Done.\n\nA crewmate is on deck now.")
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_text_after_a_tool_call_starts_a_new_reply_paragraph() {
+    let fixture = Fixture::new(
+        &json!([{
+            "steps":[
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I looked at the repo and planned the work."}}},
+                {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"create task","kind":"execute","status":"completed","rawInput":{"tool":"create_task"}}},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The crew"}}},
+                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" has it under way."}}}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_assistant_empty().await;
+
+    let connection =
+        rusqlite::Connection::open(fixture.dir.path().join("crewdeck.db")).expect("open store");
+    let reply: Option<String> = connection
+        .query_row(
+            "SELECT reply FROM inbox_messages
+             WHERE json_extract(body, '$.type') = 'userMessage'
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stored reply");
+    assert_eq!(
+        reply.as_deref(),
+        Some("I looked at the repo and planned the work.\n\nThe crew has it under way.")
+    );
+    fixture.stop(assistant, crew).await;
+}

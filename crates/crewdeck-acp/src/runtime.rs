@@ -624,7 +624,7 @@ impl Shared {
 
     fn flush_text(&self) {
         let mut redactor = mutex_lock(&self.redactor);
-        if let Some(event) = redactor.flush() {
+        for event in redactor.flush() {
             let _ = self.events.send(event);
         }
     }
@@ -632,13 +632,16 @@ impl Shared {
     async fn notification(&self, notification: SessionNotification) {
         let event = match notification.update {
             SessionUpdate::AgentMessageChunk(chunk) => {
-                text(chunk.content).map(|text| SessionEvent::AgentMessageChunk { text })
+                let message_id = chunk.message_id.map(|id| id.0.to_string());
+                text(chunk.content).map(|text| SessionEvent::AgentMessageChunk { text, message_id })
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
-                text(chunk.content).map(|text| SessionEvent::AgentThoughtChunk { text })
+                let message_id = chunk.message_id.map(|id| id.0.to_string());
+                text(chunk.content).map(|text| SessionEvent::AgentThoughtChunk { text, message_id })
             }
             SessionUpdate::UserMessageChunk(chunk) => {
-                text(chunk.content).map(|text| SessionEvent::UserMessageChunk { text })
+                let message_id = chunk.message_id.map(|id| id.0.to_string());
+                text(chunk.content).map(|text| SessionEvent::UserMessageChunk { text, message_id })
             }
             SessionUpdate::ToolCall(call) => {
                 let info = redact(tool_call_info(&call), self.api_key.as_ref());

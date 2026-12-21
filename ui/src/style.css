@@ -298,6 +298,13 @@ button:focus-visible, input:focus-visible {
 .dock-line b { color: var(--muted); font-weight: 500; }
 .dock-line b.hot { color: var(--hot); }
 .dock-line .mono { font-size: 11.5px; }
+.dock-line .key { flex: none; }
+.dock-line .age { flex: none; }
+.dock-line .title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .dot {
   width: 7px;
   height: 7px;
@@ -432,7 +439,7 @@ button:focus-visible, input:focus-visible {
   left: 0;
   right: 0;
   top: -42px;
-  height: calc(100vh - 196px);
+  height: calc(100vh - 240px);
 }
 .card:focus { outline: none; }
 .card.enter { animation: cardRise 420ms var(--ease) both; }
@@ -563,12 +570,13 @@ button:focus-visible, input:focus-visible {
 
 .pager {
   position: absolute;
-  left: 50%;
-  top: 372px;
-  transform: translateX(-50%);
+  left: calc(50% + 112px);
+  right: 72px;
+  top: calc(100% + 16px);
   font: 12px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
   display: flex;
+  justify-content: center;
   gap: 14px;
   align-items: center;
   z-index: 6;
@@ -1043,6 +1051,17 @@ button:focus-visible, input:focus-visible {
 .exchange-reply-text {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.exchange-reply-text code,
+.dock-row .title code,
+.dock-line .title code {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: .92em;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(127,220,255,.06);
+  color: var(--text);
 }
 
 .dock-row.faint {

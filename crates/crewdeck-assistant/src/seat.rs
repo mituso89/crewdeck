@@ -282,23 +282,21 @@ fn forward_events(
     events: broadcast::Sender<AssistantEvent>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut buffer = String::new();
+        let mut buffer = crewdeck_acp::MessageText::default();
         loop {
             tokio::select! {
                 biased;
                 event = input.recv() => {
                     match event {
                         Some(event) => {
-                            if let crewdeck_acp::SessionEvent::AgentMessageChunk { text } = &event {
-                                buffer.push_str(text);
-                            }
+                            buffer.push_event(&event);
                             let _ = events.send(AssistantEvent::Session(event));
                         }
                         None => return,
                     }
                 }
                 Some(reply_to) = control.recv() => {
-                    let _ = reply_to.send(std::mem::take(&mut buffer));
+                    let _ = reply_to.send(buffer.take());
                 }
             }
         }
