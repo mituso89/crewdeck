@@ -4,9 +4,8 @@ import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, ClaudeSignInRow } from "./SettingsAgents";
 import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
-import { KeyboardRow, KeyboardSection, keyRowCopy, ResetAllKeysButton } from "./SettingsKeyboard";
+import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
-import { isStaticCommandId } from "./commands";
 import { checkAgents } from "./ipc";
 import { KeyHint, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
@@ -44,8 +43,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [checking, setChecking] = useState(false);
   const [checksStarted, setChecksStarted] = useState(false);
   const checkSeq = useRef(0);
-  const shortcuts = useShortcuts();
-  const { clicked } = shortcuts;
+  const { clicked } = useShortcuts();
 
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
@@ -131,9 +129,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
         claudeSignIn: view?.claudeSignIn ?? "subscription",
         statuses,
         checking,
-        keyRow: (id) => keyRowCopy(shortcuts, id),
       }),
-    [view, statuses, checking, shortcuts],
+    [view, statuses, checking],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -175,10 +172,6 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const renderRow = (id: string) => {
     if (!view) {
       return null;
-    }
-    if (id.startsWith("key-")) {
-      const command = id.slice("key-".length);
-      return isStaticCommandId(command) ? <KeyboardRow key={id} id={command} /> : null;
     }
     if (id === "crew-actions") {
       return <CrewActionsRow key={id} />;

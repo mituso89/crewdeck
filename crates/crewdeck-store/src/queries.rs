@@ -640,11 +640,23 @@ pub fn keyboard(conn: &Connection) -> Result<KeyboardView> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut statement = conn.prepare("SELECT command FROM key_hints ORDER BY command")?;
-    let learned = statement
+    let learned = key_hint_commands(conn, "learned_at_ms")?;
+    let shown = key_hint_commands(conn, "shown_at_ms")?;
+    Ok(KeyboardView {
+        bindings,
+        learned,
+        shown,
+    })
+}
+
+fn key_hint_commands(conn: &Connection, column: &str) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT command FROM key_hints WHERE {column} IS NOT NULL ORDER BY command"
+    ))?;
+    let commands = statement
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(KeyboardView { bindings, learned })
+    Ok(commands)
 }
 
 pub fn last_event_seq(conn: &Connection) -> Result<i64> {

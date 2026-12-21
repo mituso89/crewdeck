@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, KeyboardView, Snapshot, Task } from "@contract";
 
 import { App } from "./App";
-import { answerCard, keyboard, markKeyLearned, onStoreChanged, snapshot } from "./ipc";
+import { answerCard, keyboard, markKeyLearned, markKeyShown, onStoreChanged, snapshot } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
@@ -18,6 +18,7 @@ vi.mock("./ipc", async (importOriginal) => {
     answerCard: vi.fn(),
     keyboard: vi.fn(),
     markKeyLearned: vi.fn(),
+    markKeyShown: vi.fn(),
   };
 });
 
@@ -68,11 +69,21 @@ async function flush() {
   });
 }
 
-async function renderApp(view: KeyboardView = { bindings: [], learned: [] }): Promise<HTMLElement> {
-  vi.mocked(keyboard).mockResolvedValue(view);
-  vi.mocked(markKeyLearned).mockImplementation((command) =>
-    Promise.resolve({ bindings: view.bindings, learned: [...view.learned, command] }),
-  );
+async function renderApp(view: KeyboardView = { bindings: [], learned: [], shown: [] }): Promise<HTMLElement> {
+  let stored = view;
+  vi.mocked(keyboard).mockImplementation(() => Promise.resolve(stored));
+  vi.mocked(markKeyLearned).mockImplementation((command) => {
+    stored = { ...stored, learned: [...stored.learned, command] };
+    return Promise.resolve(stored);
+  });
+  vi.mocked(markKeyShown).mockImplementation((command) => {
+    stored = { ...stored, shown: [...stored.shown, command] };
+    return Promise.resolve(stored);
+  });
+  return mountApp();
+}
+
+async function mountApp(): Promise<HTMLElement> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -144,6 +155,7 @@ describe("keyboard shortcuts", () => {
         { command: "card.choose.2", keys: null },
       ],
       learned: [],
+      shown: [],
     });
     expect(boardButton(container)?.textContent).toBe("Ctrl+Shift+O");
     expect(container.querySelector(".acts .btn")?.textContent).toBe("Postgres ");
@@ -169,8 +181,23 @@ describe("keyboard shortcuts", () => {
     expect(markKeyLearned).toHaveBeenCalledWith("board.toggle");
   });
 
+  it("never shows a tip again after a restart once it was shown", async () => {
+    const first = await renderApp();
+    await click(boardButton(first));
+    expect(tip()?.textContent).toContain("Ctrl+B");
+    expect(markKeyShown).toHaveBeenCalledWith("board.toggle");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+
+    const second = await mountApp();
+    await click(boardButton(second));
+    expect(tip()).toBeNull();
+    await click(second.querySelector('button[aria-label="Settings"]'));
+    expect(tip()?.textContent).toContain("Ctrl+,");
+  });
+
   it("does not teach a key already learned or a click made from the keyboard", async () => {
-    const container = await renderApp({ bindings: [], learned: ["board.toggle"] });
+    const container = await renderApp({ bindings: [], learned: ["board.toggle"], shown: [] });
     await click(boardButton(container));
     expect(tip()).toBeNull();
     await click(container.querySelector('button[aria-label="Put card aside"]'), 0);
@@ -219,7 +246,7 @@ describe("keyboard shortcuts", () => {
   });
 
   it("shows the current key on command search rows", async () => {
-    await renderApp({ bindings: [{ command: "board.toggle", keys: "Mod+Shift+O" }], learned: [] });
+    await renderApp({ bindings: [{ command: "board.toggle", keys: "Mod+Shift+O" }], learned: [], shown: [] });
     await press("k", { ctrlKey: true });
     const row = [...document.querySelectorAll('[role="option"]')].find((option) =>
       option.textContent?.includes("Open the task board"),

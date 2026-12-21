@@ -135,6 +135,7 @@ export type KeyState = "saved" | "missing" | "unavailable";
 export interface KeyboardView {
   bindings: KeyBinding[];
   learned: string[];
+  shown: string[];
 }
 
 export type LocalMergeAction = "land" | "discard";

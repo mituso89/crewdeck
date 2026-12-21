@@ -2445,7 +2445,7 @@ fn binding(command: &str, keys: Option<&str>) -> KeyBinding {
 }
 
 #[tokio::test]
-async fn key_bindings_and_learned_keys_persist_across_reopen() {
+async fn key_bindings_and_learned_and_shown_keys_persist_across_reopen() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     assert!(
@@ -2469,11 +2469,23 @@ async fn key_bindings_and_learned_keys_persist_across_reopen() {
         .await
         .unwrap();
     writer
+        .mark_key_shown("board.toggle".to_owned())
+        .await
+        .unwrap();
+    writer
         .mark_key_learned("board.toggle".to_owned())
         .await
         .unwrap();
     writer
         .mark_key_learned("board.toggle".to_owned())
+        .await
+        .unwrap();
+    writer
+        .mark_key_shown("settings.open".to_owned())
+        .await
+        .unwrap();
+    writer
+        .mark_key_shown("settings.open".to_owned())
         .await
         .unwrap();
     let path = fixture.db_path();
@@ -2490,6 +2502,10 @@ async fn key_bindings_and_learned_keys_persist_across_reopen() {
         ]
     );
     assert_eq!(keyboard.learned, vec!["board.toggle".to_owned()]);
+    assert_eq!(
+        keyboard.shown,
+        vec!["board.toggle".to_owned(), "settings.open".to_owned()]
+    );
     reopened.close().await;
 }
 
@@ -2564,18 +2580,21 @@ async fn a_key_bound_twice_or_malformed_is_refused_and_nothing_is_written() {
         )
         .await;
     let unnamed = writer.mark_key_learned(String::new()).await;
+    let unnamed_shown = writer.mark_key_shown(String::new()).await;
 
     assert!(matches!(taken, Err(Error::Invalid(_))));
     assert!(matches!(blank, Err(Error::Invalid(_))));
     assert!(matches!(spaced, Err(Error::Invalid(_))));
     assert!(matches!(repeated, Err(Error::Invalid(_))));
     assert!(matches!(unnamed, Err(Error::Invalid(_))));
+    assert!(matches!(unnamed_shown, Err(Error::Invalid(_))));
     let keyboard = fixture.store.reader().unwrap().keyboard().unwrap();
     assert_eq!(
         keyboard.bindings,
         vec![binding("board.toggle", Some("Mod+B"))]
     );
     assert!(keyboard.learned.is_empty());
+    assert!(keyboard.shown.is_empty());
 }
 
 #[tokio::test]

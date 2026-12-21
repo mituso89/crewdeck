@@ -185,6 +185,19 @@ pub async fn mark_key_learned(
     keyboard(state).await
 }
 
+pub async fn mark_key_shown(
+    state: &AppState,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    state
+        .store
+        .writer()
+        .mark_key_shown(command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    keyboard(state).await
+}
+
 pub async fn save_anthropic_key(
     state: &AppState,
     key: String,
@@ -679,6 +692,14 @@ async fn mark_key_learned_command(
     mark_key_learned(&state, command).await
 }
 
+#[tauri::command(rename = "mark_key_shown")]
+async fn mark_key_shown_command(
+    state: tauri::State<'_, AppState>,
+    command: String,
+) -> Result<KeyboardView, CommandError> {
+    mark_key_shown(&state, command).await
+}
+
 #[tauri::command(rename = "save_anthropic_key")]
 async fn save_anthropic_key_command(
     state: tauri::State<'_, AppState>,
@@ -943,6 +964,7 @@ pub fn run() -> Result<(), StartupError> {
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,
+            mark_key_shown_command,
             save_anthropic_key_command,
             remove_anthropic_key_command,
             add_project_command,

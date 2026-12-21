@@ -8,8 +8,8 @@ use std::sync::Arc;
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
-    mark_key_learned, remove_anthropic_key, remove_project, save_anthropic_key, set_agent_model,
-    set_claude_sign_in, set_key_bindings, settings, snapshot, submit_text,
+    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, save_anthropic_key,
+    set_agent_model, set_claude_sign_in, set_key_bindings, settings, snapshot, submit_text,
 };
 use crewdeck_types::{
     AddProject, AgentKind, AgentStatus, ClaudeSignIn, KeyBinding, KeyState, RemoveProject,
@@ -870,6 +870,11 @@ async fn keyboard_bindings_and_learned_keys_round_trip_across_reopen() {
         .await
         .unwrap();
     assert_eq!(learned.learned, vec!["board.toggle".to_owned()]);
+    let shown = mark_key_shown(&state, "settings.open".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(shown.shown, vec!["settings.open".to_owned()]);
+    assert_eq!(shown.learned, vec!["board.toggle".to_owned()]);
     let refused = set_key_bindings(
         &state,
         SetKeyBindings {
@@ -896,6 +901,7 @@ async fn keyboard_bindings_and_learned_keys_round_trip_across_reopen() {
         }]
     );
     assert_eq!(persisted.learned, vec!["board.toggle".to_owned()]);
+    assert_eq!(persisted.shown, vec!["settings.open".to_owned()]);
     let reset = set_key_bindings(
         &reopened,
         SetKeyBindings {

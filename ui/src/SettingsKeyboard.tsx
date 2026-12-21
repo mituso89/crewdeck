@@ -4,8 +4,7 @@ import { type BindingPlan, isChanged, planBind, planClear, planReset, planResetA
 import { commandSpec, commandSpecs, type StaticCommandId } from "./commands";
 import { chordFromEvent, chordProblem, formatChord } from "./keymap";
 import { SettingsRow } from "./SettingsControls";
-import { type KeyRowCopy, keyRowSentence } from "./settingsState";
-import { type ShortcutsValue, useShortcuts } from "./Shortcuts";
+import { useShortcuts } from "./Shortcuts";
 import { errorMessage } from "./useSettingsActions";
 
 interface Pending {
@@ -14,20 +13,18 @@ interface Pending {
   confirm: string;
 }
 
-export function keyRowCopy(value: ShortcutsValue, id: StaticCommandId): KeyRowCopy {
-  const spec = commandSpec(id);
-  const keys = value.hint(id);
-  const defaultKeys = spec?.defaultKeys ? formatChord(spec.defaultKeys, value.platform) : null;
-  return {
-    title: spec?.title ?? id,
-    sentence: keyRowSentence(keys, defaultKeys, isChanged(value.overrides, id)),
-    keys,
-  };
+function keyRowSentence(keys: string | null, defaultKeys: string | null, changed: boolean): string {
+  if (changed) {
+    return defaultKeys ? `Changed; the default is ${defaultKeys}.` : "Changed; no key by default.";
+  }
+  if (keys) {
+    return "The default key.";
+  }
+  return "No key by default; find it with command search.";
 }
 
 export function KeyboardRow({ id }: { id: StaticCommandId }) {
-  const shortcuts = useShortcuts();
-  const { platform, bindings, overrides, apply, hint } = shortcuts;
+  const { platform, bindings, overrides, apply, hint } = useShortcuts();
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -124,7 +121,7 @@ export function KeyboardRow({ id }: { id: StaticCommandId }) {
   );
 
   return (
-    <SettingsRow title={spec.title} sentence={keyRowCopy(shortcuts, id).sentence} control={control} error={error}>
+    <SettingsRow title={spec.title} sentence={keyRowSentence(keys, defaultKeys, changed)} control={control} error={error}>
       {pending && (
         <div className="key-conflict" role="alert">
           <span>{pending.message}</span>

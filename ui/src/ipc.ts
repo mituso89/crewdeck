@@ -78,6 +78,10 @@ export function markKeyLearned(command: string): Promise<KeyboardView> {
   return invoke<KeyboardView>("mark_key_learned", { command });
 }
 
+export function markKeyShown(command: string): Promise<KeyboardView> {
+  return invoke<KeyboardView>("mark_key_shown", { command });
+}
+
 export function saveAnthropicKey(key: string): Promise<SettingsView> {
   return invoke<SettingsView>("save_anthropic_key", { key });
 }

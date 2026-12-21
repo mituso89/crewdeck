@@ -4,7 +4,7 @@ import type { KeyBinding, KeyboardView, SetKeyBindings } from "@contract";
 
 import { type Bindings, effectiveBindings } from "./bindings";
 import { commandSpec, isStaticCommandId } from "./commands";
-import { keyboard, markKeyLearned, setKeyBindings } from "./ipc";
+import { keyboard, markKeyLearned, markKeyShown, setKeyBindings } from "./ipc";
 import { currentPlatform, formatChord, type Platform } from "./keymap";
 
 const TEACHING_MS = 6000;
@@ -61,12 +61,13 @@ export function useShortcutState() {
   const [overrides, setOverrides] = useState<KeyBinding[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [teaching, setTeaching] = useState<Teaching | null>(null);
-  const taughtThisRun = useRef(new Set<string>());
-  const learned = useRef<ReadonlySet<string> | null>(null);
+  const learned = useRef(new Set<string>());
+  const settled = useRef<ReadonlySet<string> | null>(null);
 
   const accept = useCallback((view: KeyboardView) => {
     setOverrides(view.bindings);
-    learned.current = new Set([...(learned.current ?? []), ...view.learned]);
+    view.learned.forEach((id) => learned.current.add(id));
+    settled.current = new Set([...(settled.current ?? []), ...view.learned, ...view.shown]);
   }, []);
 
   useEffect(() => {
@@ -101,26 +102,28 @@ export function useShortcutState() {
 
   const clicked = useCallback(
     (id: string, event: { detail: number }) => {
-      if (event.detail === 0 || !learned.current || learned.current.has(id) || taughtThisRun.current.has(id)) {
+      if (event.detail === 0 || !settled.current || settled.current.has(id)) {
         return;
       }
       const keys = hint(id);
       if (keys === null) {
         return;
       }
-      taughtThisRun.current.add(id);
+      settled.current = new Set([...settled.current, id]);
       setTeaching({ id, keys, title: commandSpec(id)?.title ?? id });
+      markKeyShown(id).then(accept, () => {});
     },
-    [hint],
+    [hint, accept],
   );
 
   const learn = useCallback(
     (id: string) => {
       setTeaching((current) => (current?.id === id ? null : current));
-      if (learned.current?.has(id)) {
+      if (learned.current.has(id)) {
         return;
       }
-      learned.current = new Set([...(learned.current ?? []), id]);
+      learned.current.add(id);
+      settled.current = settled.current && new Set([...settled.current, id]);
       markKeyLearned(id).then(accept, () => {});
     },
     [accept],

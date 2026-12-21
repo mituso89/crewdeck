@@ -1,7 +1,5 @@
 import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, Project } from "@contract";
 
-import { commandSpecs, type StaticCommandId } from "./commands";
-
 export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
 
 export interface SettingRowSpec {
@@ -63,16 +61,6 @@ export const anthropicKeyCopy: RowCopy = {
   sentence: "Kept only in this computer's credential store, never shown again.",
 };
 
-export function keyRowSentence(keys: string | null, defaultKeys: string | null, changed: boolean): string {
-  if (changed) {
-    return defaultKeys ? `Changed; the default is ${defaultKeys}.` : "Changed; no key by default.";
-  }
-  if (keys) {
-    return "The default key.";
-  }
-  return "No key by default; find it with command search.";
-}
-
 export function projectCopy(project: Project): RowCopy {
   return { title: project.name, sentence: project.repoPath };
 }
@@ -120,20 +108,9 @@ export interface SettingRowsInput {
   claudeSignIn: ClaudeSignIn;
   statuses: AgentStatusView[] | null;
   checking: boolean;
-  keyRow?: (id: StaticCommandId) => KeyRowCopy;
 }
 
-export interface KeyRowCopy extends RowCopy {
-  keys: string | null;
-}
-
-export function settingRowSpecs({
-  projects,
-  claudeSignIn,
-  statuses,
-  checking,
-  keyRow,
-}: SettingRowsInput): SettingRowSpec[] {
+export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: SettingRowsInput): SettingRowSpec[] {
   const specs: SettingRowSpec[] = [
     {
       id: "crew-actions",
@@ -176,19 +153,6 @@ export function settingRowSpecs({
       section: "agents",
       ...agentCopy(agent, status, checking),
       keywords,
-    });
-  }
-  for (const spec of keyRow ? commandSpecs : []) {
-    const copy = keyRow?.(spec.id);
-    if (!copy) {
-      continue;
-    }
-    specs.push({
-      id: `key-${spec.id}`,
-      section: "keyboard",
-      title: copy.title,
-      sentence: copy.sentence,
-      keywords: ["keyboard", "shortcut", "key", copy.keys ?? "no key"],
     });
   }
   if (claudeSignIn === "apiKey") {

@@ -13,6 +13,7 @@ pub struct KeyBinding {
 pub struct KeyboardView {
     pub bindings: Vec<KeyBinding>,
     pub learned: Vec<String>,
+    pub shown: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

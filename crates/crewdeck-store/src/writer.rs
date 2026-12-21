@@ -405,7 +405,22 @@ impl Writer {
         self.write(move |tx, now| {
             tx.execute(
                 "INSERT INTO key_hints (command, learned_at_ms) VALUES (?1, ?2)
-                 ON CONFLICT (command) DO NOTHING",
+                 ON CONFLICT (command) DO UPDATE
+                 SET learned_at_ms = COALESCE(learned_at_ms, excluded.learned_at_ms)",
+                params![command, now],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn mark_key_shown(&self, command: String) -> Result<()> {
+        let command = key_command(command)?;
+        self.write(move |tx, now| {
+            tx.execute(
+                "INSERT INTO key_hints (command, shown_at_ms) VALUES (?1, ?2)
+                 ON CONFLICT (command) DO UPDATE
+                 SET shown_at_ms = COALESCE(shown_at_ms, excluded.shown_at_ms)",
                 params![command, now],
             )?;
             Ok(())

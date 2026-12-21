@@ -735,11 +735,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "shown": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
         "bindings",
-        "learned"
+        "learned",
+        "shown"
       ]
     },
     "LocalMergeAction": {

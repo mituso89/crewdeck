@@ -244,7 +244,7 @@ While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys 
 Other keys reach the field as usual.
 
 The first time you click something with the mouse that has a key, a small tip at the bottom names the key.
-It appears once per command each time crewdeck starts, and never again for that command after you have used its key once.
+It appears only once per command, even after crewdeck restarts, and never for a command whose key you have already used.
 
 ### Changing keys
 
