@@ -28,7 +28,6 @@ interface RecordCardProps {
   projectName: string;
   now: number;
   shownCardIds: ReadonlySet<string>;
-  initialTab?: RecordTab;
   onClose: () => void;
   onShowCard: (cardId: string) => void;
   onRequest: (request: TaskRequest) => void;
@@ -238,8 +237,8 @@ function WorkerTab({
               );
             case "steer":
               return (
-                <div className="line steer mono" role="listitem" key={line.key}>
-                  <span aria-hidden="true">&rsaquo;</span> {line.text}
+                <div className="line steer" role="listitem" key={line.key}>
+                  <span className="mark-label">STEERED</span> {line.text}
                 </div>
               );
             case "said":
@@ -310,13 +309,12 @@ export function RecordCard({
   projectName,
   now,
   shownCardIds,
-  initialTab = "info",
   onClose,
   onShowCard,
   onRequest,
   onSteer,
 }: RecordCardProps) {
-  const [tab, setTab] = useState<RecordTab>(initialTab);
+  const [tab, setTab] = useState<RecordTab>("info");
   const task = record.task;
   const status = recordStatus(task.state);
   const finished = isFinished(task.state);

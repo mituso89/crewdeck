@@ -134,10 +134,6 @@ impl Reader {
         queries::last_event_seq(&self.conn)
     }
 
-    pub fn session_messages(&self, task_id: TaskId) -> Result<Vec<InboxMessage>> {
-        queries::session_messages(&self.conn, task_id)
-    }
-
     pub fn task_record(&self, task_id: TaskId) -> Result<Option<TaskRecord>> {
         let tx = self.conn.unchecked_transaction()?;
         let Some(task) = queries::task(&tx, task_id)? else {

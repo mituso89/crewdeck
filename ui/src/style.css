@@ -1514,7 +1514,7 @@ button:focus-visible, input:focus-visible {
 }
 .line { color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
 .line.said { color: var(--text); }
-.line.steer { color: var(--accent); font-size: 12.5px; }
+.line.steer { color: var(--muted); }
 .line.status { color: var(--muted); }
 .line.stopped { color: var(--danger); }
 .mark-label {

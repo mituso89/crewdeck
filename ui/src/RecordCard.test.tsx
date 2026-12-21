@@ -234,9 +234,9 @@ describe("RecordCard", () => {
       "brief",
       "said",
       "card-mention",
-      "steer mono",
+      "steer",
     ]);
-    expect(lines[3].textContent).toContain("Keep the old API");
+    expect(lines[3].textContent).toBe("STEERED Keep the old API");
     expect(container.querySelector(".worker-status")?.textContent).toBe("Working");
     click(lines[2].querySelector("button") as HTMLButtonElement);
     expect(handlers.onShowCard).toHaveBeenCalledWith("card-open");
@@ -254,6 +254,25 @@ describe("RecordCard", () => {
     });
     expect(handlers.onSteer).toHaveBeenCalledWith("try the other fix");
     expect(input?.value).toBe("");
+  });
+
+  it("does not present a steer the assistant sent as the person's own", () => {
+    const record = sample();
+    record.messages.push({
+      id: "m-assistant",
+      seq: 99,
+      recipient: { type: "crewSession", sessionId: "s1" },
+      body: { type: "userText", text: "rebase on main first" },
+      createdAtMs: 28 * MIN,
+      deliveryAttempts: 0,
+    });
+    const { container } = render(record);
+    click(tab(container, "Worker"));
+    const steer = [...container.querySelectorAll(".transcript > .line.steer")].find((line) =>
+      line.textContent?.includes("rebase on main first"),
+    );
+    expect(steer?.textContent).toBe("STEERED rebase on main first");
+    expect(steer?.textContent).not.toContain("›");
   });
 
   it("cannot steer a finished task", () => {

@@ -5225,7 +5225,6 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
             .windows(2)
             .all(|pair| pair[0].seq < pair[1].seq)
     );
-    assert_eq!(reader.session_messages(task.id).unwrap(), record.messages);
 }
 
 #[tokio::test]

@@ -260,7 +260,7 @@ The record shows the task's status, key, and title above five tabs:
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
-- `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and your steers), a status line, and a field to steer the worker. Press Enter to send.
+- `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
 `Open card` shows the task's waiting card in the deck.
