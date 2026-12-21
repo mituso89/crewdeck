@@ -402,6 +402,34 @@ async fn task_events_are_append_only() {
     );
 }
 
+#[tokio::test]
+async fn the_agent_self_approval_warning_is_recorded_once_per_task() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Queued).await;
+    let writer = fixture.store.writer();
+
+    let first = writer
+        .record_agent_self_approval_configured(task.id)
+        .await
+        .unwrap();
+    let second = writer
+        .record_agent_self_approval_configured(task.id)
+        .await
+        .unwrap();
+
+    assert!(first.is_some());
+    assert_eq!(second, None);
+    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::AgentSelfApprovalConfigured))
+            .count(),
+        1
+    );
+    fixture.store.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_writers_are_serialized_through_the_one_owner() {
     let fixture = Fixture::new();

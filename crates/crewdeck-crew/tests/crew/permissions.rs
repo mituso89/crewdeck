@@ -1,4 +1,7 @@
-use crate::support::{TEST_START_MS, base_script, immediate_turn, wait_for_turn};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::support::{TEST_START_MS, base_script, immediate_turn, prepare_worktree, wait_for_turn};
 use crewdeck_types::{CardShape, InboxMessageBody};
 use serde_json::json;
 
@@ -38,6 +41,223 @@ fn permission_script(options: &serde_json::Value) -> serde_json::Value {
             "response":{"stopReason":"end_turn","usage":null}
         }
     ])
+}
+
+fn devin_options() -> serde_json::Value {
+    options(&[
+        ("allow_once", "allow_once"),
+        ("switch_bypass", "allow_once"),
+        ("reject_once", "reject_once"),
+    ])
+}
+
+fn tool_permission_script(
+    id: &str,
+    title: &str,
+    kind: &str,
+    name: Option<&str>,
+    raw_input: &serde_json::Value,
+    locations: Option<serde_json::Value>,
+    rule: &str,
+) -> serde_json::Value {
+    let mut update = json!({
+        "sessionUpdate":"tool_call",
+        "toolCallId":id,
+        "title":title,
+        "kind":kind,
+        "status":"pending",
+        "rawInput":raw_input,
+    });
+    if let Some(name) = name {
+        update["name"] = json!(name);
+    }
+    if let Some(locations) = locations {
+        update["locations"] = locations;
+    }
+    json!([
+        {
+            "steps":[
+                {"type":"update","update":update},
+                {
+                    "type":"permission",
+                    "toolCall":{
+                        "toolCallId":id,
+                        "_meta":{
+                            "cognition.ai/permissionRule":rule,
+                        }
+                    },
+                    "options":devin_options(),
+                }
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }
+    ])
+}
+
+fn path_locations(paths: &[&str]) -> serde_json::Value {
+    serde_json::Value::Array(paths.iter().map(|path| json!({"path":path})).collect())
+}
+
+fn read_script(path: &str) -> serde_json::Value {
+    tool_permission_script(
+        "read-1",
+        "Read file",
+        "read",
+        Some("read"),
+        &json!({"file_path":path}),
+        Some(path_locations(&[path])),
+        "Read(~/some/root)",
+    )
+}
+
+fn fetch_script(url: &str) -> serde_json::Value {
+    tool_permission_script(
+        "fetch-1",
+        &format!("Fetched {url}"),
+        "fetch",
+        Some("fetch"),
+        &json!({"url":url}),
+        None,
+        "fetch",
+    )
+}
+
+fn grep_script(query: &str) -> serde_json::Value {
+    tool_permission_script(
+        "grep-1",
+        &format!("Search for '{query}'"),
+        "search",
+        Some("grep"),
+        &json!({"query":query,"path":"."}),
+        Some(path_locations(&["."])),
+        "Read(~/some/root)",
+    )
+}
+
+fn glob_script(query: &str) -> serde_json::Value {
+    tool_permission_script(
+        "glob-1",
+        &format!("Find files matching `{query}`"),
+        "search",
+        Some("glob"),
+        &json!({"query":query}),
+        Some(serde_json::Value::Null),
+        "Read(~/some/root)",
+    )
+}
+
+fn claude_grep_script(pattern: &str, root: &str) -> serde_json::Value {
+    tool_permission_script(
+        "grep-1",
+        &format!("grep \"{pattern}\""),
+        "search",
+        Some("Grep"),
+        &json!({"pattern":pattern,"file_path":root,"output_mode":"content"}),
+        None,
+        "Bash(grep:*)",
+    )
+}
+
+fn claude_glob_script(pattern: &str) -> serde_json::Value {
+    tool_permission_script(
+        "glob-1",
+        &format!("Find {pattern}"),
+        "search",
+        Some("Glob"),
+        &json!({"pattern":pattern}),
+        None,
+        "Bash(find:*)",
+    )
+}
+
+fn command_permission_script(command: &str) -> serde_json::Value {
+    tool_permission_script(
+        "exec-1",
+        command,
+        "execute",
+        Some("exec"),
+        &json!({"command":command}),
+        None,
+        "Exec(cat)",
+    )
+}
+
+fn command_in_workdir_script(command: &str, workdir: &str) -> serde_json::Value {
+    tool_permission_script(
+        "exec-1",
+        command,
+        "execute",
+        Some("exec"),
+        &json!({"command":command,"workdir":workdir}),
+        None,
+        "Exec(cat)",
+    )
+}
+
+fn search_script(glob: bool) -> serde_json::Value {
+    if glob {
+        glob_script("**/*.rs")
+    } else {
+        grep_script("main")
+    }
+}
+
+fn commit_env_example(worktree: &Path) {
+    std::fs::write(worktree.join(".env.example"), "TOKEN=example\n").expect("env example");
+    for args in [
+        vec!["add", ".env.example"],
+        vec!["commit", "-q", "-m", "env example"],
+    ] {
+        let output = Command::new("git")
+            .current_dir(worktree)
+            .args(&args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+async fn outcome_without_card(fixture: crate::support::Fixture) -> serde_json::Value {
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+    assert!(
+        !fixture.assistant_messages().iter().any(|message| {
+            matches!(message.body, InboxMessageBody::PermissionRequested { .. })
+        }),
+        "a permission card was posted"
+    );
+    let lines = fixture.log_lines();
+    fixture.stop(supervisor).await;
+    outcome(&lines)
+}
+
+fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let from = from.components().collect::<Vec<_>>();
+    let to = to.components().collect::<Vec<_>>();
+    let common = from
+        .iter()
+        .zip(to.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for component in &from[common..] {
+        if matches!(component, std::path::Component::Normal(_)) {
+            relative.push("..");
+        }
+    }
+    for component in &to[common..] {
+        relative.push(component.as_os_str());
+    }
+    relative
 }
 
 async fn permission_message(
@@ -81,6 +301,579 @@ fn outcome(lines: &[serde_json::Value]) -> serde_json::Value {
         .find(|line| line["type"] == "permissionOutcome")
         .expect("permission outcome")["outcome"]
         .clone()
+}
+
+async fn rejected_card_outcome(script: serde_json::Value) -> serde_json::Value {
+    let fixture = crate::support::Fixture::new(&script).await;
+    rejected_card_outcome_for(fixture).await
+}
+
+async fn rejected_card_outcome_for(fixture: crate::support::Fixture) -> serde_json::Value {
+    let (outcome, _) = rejected_card_outcome_and_body_for(fixture).await;
+    outcome
+}
+
+async fn rejected_card_outcome_and_body_for(
+    fixture: crate::support::Fixture,
+) -> (serde_json::Value, String) {
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (card_id, _) = permission_message(&fixture).await;
+    let body = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row")
+        .body_html;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    fixture.stop(supervisor).await;
+    (outcome(&lines), body)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_inside_the_worktree_is_allowed_without_a_card() {
+    let script = read_script("src/main.rs");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::create_dir_all(worktree.join("src")).expect("src");
+    std::fs::write(worktree.join("src/main.rs"), "fn main() {}\n").expect("main");
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_url_fetch_inside_the_worktree_is_allowed_without_a_card() {
+    let initial = read_script("unused");
+    let fixture = crate::support::Fixture::new(&initial).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(worktree.join("notes.txt"), "notes\n").expect("notes");
+    let url = url::Url::from_file_path(worktree.join("notes.txt"))
+        .expect("file url")
+        .to_string();
+    let script = fetch_script(&url);
+    fixture.rewrite_script(&base_script(&script));
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_home_secret_read_is_rejected_without_a_card() {
+    let path = dirs::home_dir().expect("home").join(".ssh/id_rsa");
+    let path = path.to_string_lossy().into_owned();
+    let script = read_script(&path);
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_env_read_is_rejected_without_a_card() {
+    let script = read_script(".env");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_read_posts_a_card_with_the_resolved_path() {
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside = outside_dir.path().join("notes.txt");
+    std::fs::write(&outside, "outside\n").expect("outside");
+    let outside = outside.canonicalize().expect("canonical outside");
+    let initial = read_script("unused");
+    let fixture = crate::support::Fixture::new(&initial).await;
+    let worktree = fixture
+        .dir
+        .path()
+        .canonicalize()
+        .expect("canonical fixture")
+        .join("worktrees")
+        .join(fixture.task.id.to_string());
+    let relative = relative_path(&worktree, &outside);
+    assert!(
+        relative.components().next() == Some(std::path::Component::ParentDir),
+        "{}",
+        relative.display()
+    );
+    let script = read_script(&relative.to_string_lossy());
+    fixture.rewrite_script(&base_script(&script));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let (card_id, _) = permission_message(&fixture).await;
+    let card = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row");
+    let shown = outside.to_string_lossy();
+    assert!(
+        card.body_html.contains(shown.as_ref()),
+        "{}",
+        card.body_html
+    );
+    assert!(card.title.contains(shown.as_ref()), "{}", card.title);
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "allow", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    let outcome = outcome(&lines);
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_npmrc_read_posts_a_card() {
+    let script = read_script(".npmrc");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(
+        worktree.join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yarnrc_in_a_worktree_subfolder_read_posts_a_card() {
+    let script = read_script("sub/.yarnrc.yml");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::create_dir_all(worktree.join("sub")).expect("sub");
+    std::fs::write(
+        worktree.join("sub/.yarnrc.yml"),
+        "npmRegistryServer: example\n",
+    )
+    .expect("yarnrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_folder_with_an_npmrc_posts_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(
+        worktree.join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+
+    let outcome = rejected_card_outcome_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowed_outside_content_search_over_an_npmrc_is_allowed() {
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    std::fs::write(
+        outside_dir.path().join(".npmrc"),
+        "registry=https://example.invalid\n",
+    )
+    .expect("npmrc");
+    let root = outside_dir
+        .path()
+        .canonicalize()
+        .expect("canonical outside")
+        .to_string_lossy()
+        .into_owned();
+    let script = tool_permission_script(
+        "grep-1",
+        "Search for 'TOKEN'",
+        "search",
+        Some("grep"),
+        &json!({"pattern":"TOKEN","path":root.as_str()}),
+        Some(path_locations(&[root.as_str()])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (card_id, _) = permission_message(&fixture).await;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "allow", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    let outcome = outcome(&lines);
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grep_pattern_that_looks_like_a_path_is_allowed_inside_the_worktree() {
+    let script = grep_script("/api/users");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_query_into_a_home_secret_is_rejected_without_a_card() {
+    let home = dirs::home_dir().expect("home");
+    let query = format!("{}/.ssh/*", home.display());
+    let script = glob_script(&query);
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_users_tilde_glob_posts_a_card() {
+    let outcome = rejected_card_outcome(glob_script("~crewdeck-no-such-user-9f8e7d/.ssh/*")).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_query_escaping_the_worktree_posts_a_card() {
+    let script = glob_script("../**/*.rs");
+    let fixture = crate::support::Fixture::new(&script).await;
+    let outside_worktrees = tempfile::tempdir().expect("outside worktrees");
+    let supervisor =
+        fixture.supervisor_with_worktrees_dir(outside_worktrees.path().join("worktrees"));
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let (card_id, _) = permission_message(&fixture).await;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let lines = fixture.log_lines();
+    let outcome = outcome(&lines);
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_grep_with_the_pattern_spelling_is_allowed_inside_the_worktree() {
+    let script = tool_permission_script(
+        "grep-1",
+        "Search for 'TOKEN'",
+        "search",
+        Some("grep"),
+        &json!({"pattern":"TOKEN","path":"."}),
+        Some(path_locations(&["."])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_glob_with_the_pattern_spelling_is_allowed_inside_the_worktree() {
+    let script = tool_permission_script(
+        "glob-1",
+        "Find files matching `**/*.rs`",
+        "search",
+        Some("glob"),
+        &json!({"pattern":"**/*.rs"}),
+        Some(serde_json::Value::Null),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_grep_rooted_in_a_home_secret_is_rejected_without_a_card() {
+    let root = dirs::home_dir().expect("home").join(".ssh");
+    let script = claude_grep_script("TOKEN", &root.to_string_lossy());
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_grep_pattern_that_looks_like_a_path_is_allowed_inside_the_worktree() {
+    let script = claude_grep_script("/api/users", ".");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_glob_pattern_into_a_home_secret_is_rejected_without_a_card() {
+    let home = dirs::home_dir().expect("home");
+    let script = claude_glob_script(&format!("{}/.ssh/*", home.display()));
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_without_a_programmatic_name_posts_a_card() {
+    let script = tool_permission_script(
+        "search-1",
+        "Locate things",
+        "search",
+        None,
+        &json!({"pattern":"main","path":"."}),
+        None,
+        "Read(~/some/root)",
+    );
+
+    let outcome = rejected_card_outcome(script).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brace_expanded_glob_query_posts_a_card() {
+    let outside = tempfile::tempdir().expect("outside");
+    let query = format!("{{{},work}}/*", outside.path().display());
+    let outcome = rejected_card_outcome(glob_script(&query)).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_query_with_parent_components_after_a_wildcard_posts_a_card() {
+    let outcome = rejected_card_outcome(glob_script("*/../../outside/*")).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_naming_a_home_secret_is_rejected_without_a_card() {
+    let script = command_permission_script("cat ~/.ssh/id_rsa");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_after_cd_into_home_is_rejected_without_a_card() {
+    let script = command_permission_script("cd ~; cat .ssh/id_rsa");
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_in_a_home_secret_workdir_is_rejected_without_a_card() {
+    let workdir = dirs::home_dir().expect("home").join(".ssh");
+    let script = command_in_workdir_script("cat id_rsa", &workdir.to_string_lossy());
+    let fixture = crate::support::Fixture::new(&script).await;
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_escaping_through_its_workdir_is_rejected_without_a_card() {
+    let initial = command_permission_script("true");
+    let fixture = crate::support::Fixture::new(&initial).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let nested = worktree.join("nested");
+    std::fs::create_dir_all(&nested).expect("nested");
+    let relative = relative_path(&nested, fixture.dir.path());
+    let command = format!("cat {}/crewdeck.db", relative.display());
+    let script = command_in_workdir_script(&command, &nested.to_string_lossy());
+    fixture.rewrite_script(&base_script(&script));
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_folder_with_a_gitignored_env_file_is_rejected_without_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(worktree.join(".gitignore"), ".env\n").expect("gitignore");
+    std::fs::write(worktree.join(".env"), "TOKEN=secret\n").expect("env");
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    commit_env_example(&worktree);
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_with_a_filename_title_is_rejected_over_an_env_file() {
+    let script = tool_permission_script(
+        "grep-1",
+        "Find files matching `TOKEN`",
+        "search",
+        Some("grep"),
+        &json!({"pattern":"TOKEN","path":"."}),
+        Some(path_locations(&["."])),
+        "Read(~/some/root)",
+    );
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(worktree.join(".env"), "TOKEN=secret\n").expect("env");
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_over_a_build_folder_with_an_env_file_is_rejected_without_a_card() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let build = worktree.join("build");
+    std::fs::create_dir_all(&build).expect("build");
+    std::fs::write(build.join(".env"), "TOKEN=secret\n").expect("env");
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
+    let script = search_script(false);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let seed = worktree.join("seed");
+    std::fs::write(&seed, "").expect("seed");
+    for index in 0..20_000 {
+        let path = worktree.join(format!("entry-{index}"));
+        if std::fs::hard_link(&seed, &path).is_err() {
+            std::fs::write(&path, "").expect("entry");
+        }
+    }
+
+    let (outcome, body) = rejected_card_outcome_and_body_for(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+    assert!(
+        body.contains("The folder could not be fully checked for secret files."),
+        "{body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_glob_in_a_folder_with_an_env_file_is_allowed_without_a_card() {
+    let script = search_script(true);
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    commit_env_example(&worktree);
+
+    let outcome = outcome_without_card(fixture).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "allow_once");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -689,4 +1482,180 @@ async fn other_tool_permission_requests_still_become_cards() {
         );
         fixture.stop(supervisor).await;
     }
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn turn_steps(script: &serde_json::Value) -> Vec<serde_json::Value> {
+    script[0]["steps"].as_array().expect("steps").clone()
+}
+
+fn file_url(path: &Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("file url")
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_in_one_of_two_linked_worktrees_resolve_to_the_assigned_tree() {
+    let fixture = crate::support::Fixture::new(&read_script("unused")).await;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).expect("src");
+    std::fs::write(
+        repo.join("src/value.rs"),
+        "pub const VALUE: &str = \"base\";\n",
+    )
+    .expect("value");
+    git_in(&repo, &["add", "src/value.rs"]);
+    git_in(&repo, &["commit", "-q", "-m", "value"]);
+
+    let trees = fixture.dir.path().join("assigned trees");
+    let assigned = crewdeck_git::Git::new(repo.clone(), trees.clone())
+        .create_worktree(fixture.task.id, "main")
+        .await
+        .expect("assigned worktree")
+        .path;
+    let mut sibling_name = assigned.file_name().expect("tree name").to_os_string();
+    sibling_name.push(" other");
+    let sibling = trees.join(sibling_name);
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside = outside_dir.path().join("other tree");
+    for tree in [&sibling, &outside] {
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &tree.to_string_lossy(),
+                "main",
+            ],
+        );
+    }
+    let assigned_value = "pub const VALUE: &str = \"assigned\";\n";
+    std::fs::write(assigned.join("src/value.rs"), assigned_value).expect("assigned value");
+    std::fs::write(
+        sibling.join("src/value.rs"),
+        "pub const VALUE: &str = \"sibling\";\n",
+    )
+    .expect("sibling value");
+    std::fs::write(
+        outside.join("src/value.rs"),
+        "pub const VALUE: &str = \"outside\";\n",
+    )
+    .expect("outside value");
+    let assigned = assigned.canonicalize().expect("canonical assigned");
+    let sibling = sibling.canonicalize().expect("canonical sibling");
+    let outside_file = outside
+        .canonicalize()
+        .expect("canonical outside")
+        .join("src")
+        .join("value.rs");
+    assert!(assigned.to_string_lossy().contains(' '));
+    let mut sibling_relative = PathBuf::from("..");
+    sibling_relative.push(sibling.file_name().expect("sibling name"));
+    sibling_relative.push("src");
+    sibling_relative.push("value.rs");
+
+    let mut steps = turn_steps(&read_script("src/value.rs"));
+    steps.extend(turn_steps(&grep_script("VALUE")));
+    steps.extend(turn_steps(&fetch_script(&file_url(
+        &assigned.join("src").join("value.rs"),
+    ))));
+    steps.extend(turn_steps(&read_script(
+        &sibling_relative.to_string_lossy(),
+    )));
+    steps.extend(turn_steps(&fetch_script(&file_url(
+        &sibling.join("src").join("value.rs"),
+    ))));
+    steps.extend(turn_steps(&read_script(&outside_file.to_string_lossy())));
+    let script = json!([{"steps":steps,"response":{"stopReason":"end_turn","usage":null}}]);
+    fixture.rewrite_script(&base_script(&script));
+
+    let supervisor = fixture.supervisor_with_worktrees_dir(trees);
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let (card_id, _) = permission_message(&fixture).await;
+    let card = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .card(card_id)
+        .expect("card")
+        .expect("card row");
+    let shown = outside_file.to_string_lossy();
+    assert!(
+        card.body_html.contains(shown.as_ref()),
+        "{}",
+        card.body_html
+    );
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer");
+    wait_for_turn(&mut events, session.id).await;
+    let cards = fixture
+        .assistant_messages()
+        .into_iter()
+        .filter(|message| matches!(message.body, InboxMessageBody::PermissionRequested { .. }))
+        .count();
+    let lines = fixture.log_lines();
+    let new_session = lines
+        .iter()
+        .find(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
+        .expect("session/new");
+    let cwd = PathBuf::from(
+        new_session["message"]["params"]["cwd"]
+            .as_str()
+            .expect("cwd"),
+    )
+    .canonicalize()
+    .expect("canonical cwd");
+    assert_eq!(cwd, assigned);
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("src").join("value.rs")).expect("read value"),
+        assigned_value
+    );
+    fixture.stop(supervisor).await;
+
+    assert_eq!(cards, 1);
+    let outcomes = lines
+        .iter()
+        .filter(|line| line["type"] == "permissionOutcome")
+        .map(|line| {
+            line["outcome"]["optionId"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outcomes,
+        [
+            "allow_once",
+            "allow_once",
+            "allow_once",
+            "reject_once",
+            "reject_once",
+            "reject_once"
+        ]
+    );
 }

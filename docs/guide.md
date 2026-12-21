@@ -363,25 +363,45 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 The assistant does not read or edit project files itself.
 It plans, delegates, posts cards, and reads crewdeck state.
 
-A builder crewmate works in its own task worktree.
-Devin builders are configured to ask before running a command or writing or editing a file.
-Those requests become permission cards.
+crewdeck can only mediate reads that the agent asks it about.
+A builder crewmate can read, grep, glob, and open a `file://` URL inside its own task worktree without asking.
+A file name search does not show file contents and can run inside the worktree.
+Reads outside the worktree ask you with a card that shows the exact resolved path, unless they are always refused under the rules below.
+
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
+A content search over a folder that contains one is refused too.
+Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
+A content search over a folder that contains such an env file is refused too, because the search would show its contents.
+A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
+The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
+A content search over a folder that contains one of these package-manager credential files asks you with a card instead.
+A content search can also produce a card when crewdeck cannot fully check the folder for secret files.
+For a content search outside the worktree, crewdeck checks the folder after you allow the card and still refuses the search when that check finds protected files.
+
+Shell commands, edits, and web access still produce permission cards.
+A shell command that plainly names a secret path is refused without a card.
+This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
 Read each permission card before allowing it.
-Project agent configuration, including `.devin` files, can approve some tools before crewdeck is asked.
-Project or user agent hooks and skills can run or approve actions outside the crewdeck card flow.
 A permission card is a checkpoint, not a complete safety boundary.
 
-Ordinary reads, searches, and web access do not produce permission cards in v0.1.
-crewdeck also does not enforce a general worktree-only read boundary for builders.
-Secret files are not specially blocked by crewdeck for builders in v0.1.
-Do not rely on crewdeck to keep credentials, keys, browser data, or other secrets away from a builder.
-Do not allow a permission request that would expose credentials, keys, browser data, or other secrets.
-Shell commands are not path-checked by crewdeck, even when the command is shown on the card.
+Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
+An agent's own user or project configuration can approve tools without asking crewdeck.
+Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
+When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
+Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
+When the Codex profile is used, shell commands are not confined by crewdeck.
+When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
+The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
-Review crewmates are stricter.
-They can read only the review checkout and its diff, and they cannot use shell commands or web access.
-Read and search actions outside those paths are refused without a user card.
-Other file and system actions are refused as well, except for crewdeck's review reporting tool.
+Review crewmates keep their own stricter read rule; see [What the reviewer can see](#what-the-reviewer-can-see).
+
+Known read limits:
+
+- Other files that might hold secrets, beyond the listed secret stores, `.env` files and package-manager credential files, are not specially protected inside the worktree.
+- Worktree files named `_netrc` or `.yarnrc` are not specially protected.
+- npmrc files named through `npm_config_userconfig`, `NPM_CONFIG_GLOBALCONFIG` or `npm_config_globalconfig` are not specially protected.
+- `AWS_WEB_IDENTITY_TOKEN_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`, `AZURE_CLIENT_CERTIFICATE_PATH` and `AZURE_FEDERATED_TOKEN_FILE` targets inside the worktree are not specially protected.
 
 ## What happens after a crash
 
@@ -434,9 +454,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open.
 - If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
-- Builder file reads and searches are not confined to the task worktree by crewdeck in v0.1.
-- Ordinary builder reads, searches, and web access do not produce permission cards in v0.1.
-- Shell commands are not path-checked by crewdeck, so command permission cards need careful review.
+- Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
+- Shell command path checking is best effort, so command permission cards need careful review.
 - Land and Discard are carried out by the assistant.
   If it is down, the stored answer waits until it is back.
 - Rare partial cleanup of a task worktree can leave files behind.

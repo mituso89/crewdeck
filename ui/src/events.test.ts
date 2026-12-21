@@ -54,6 +54,10 @@ describe("eventWords", () => {
     expect(eventWords(event({ type: "sessionResumed", sessionId: "s" }))).toBe(
       "Crewmate resumed",
     );
+    expect(eventWords(event({ type: "agentSelfApprovalConfigured" }))).toBe(
+      "this project configures the agent to approve some tools by itself",
+    );
+    expect(eventDot(event({ type: "agentSelfApprovalConfigured" }))).toBe("hot");
     expect(eventWords(event({ type: "assistantSessionStartedFresh" }))).toBe(
       "Assistant started a fresh session",
     );

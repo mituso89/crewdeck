@@ -71,7 +71,7 @@ impl FakeFixture {
             credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         }
     }
 
@@ -128,6 +128,7 @@ pub fn update_tool_call(id: &str) -> Value {
         "sessionUpdate":"tool_call",
         "toolCallId":id,
         "title":"touch gate.txt",
+        "name":"exec",
         "kind":"execute",
         "status":"pending",
         "rawInput":{"command":"touch gate.txt"}

@@ -56,6 +56,33 @@ fn methods(fixture: &FakeFixture) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn check_launch_pins_normal_permission_mode() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime()
+        .env("DEVIN_PERMISSION_MODE", "dangerous")
+        .check(check_request(&fixture, Credentials::AgentLogin))
+        .await
+        .unwrap();
+
+    let lines = fixture.log_lines();
+    let argv: Vec<&str> = lines[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part.as_str().unwrap())
+        .collect();
+    let acp = argv.iter().position(|part| *part == "acp").unwrap();
+    assert_eq!(argv[acp - 2], "--permission-mode");
+    assert_eq!(argv[acp - 1], "normal");
+    assert_eq!(
+        lines[0]["env"]["DEVIN_PERMISSION_MODE"].as_str(),
+        Some("normal")
+    );
+}
+
+#[tokio::test]
 async fn authenticated_status_with_grouped_models_reports_the_models() {
     let grouped = json!([{
         "id":"model",

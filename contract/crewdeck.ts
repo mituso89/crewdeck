@@ -236,6 +236,7 @@ export type TaskEventKind =
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
   | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
+  | { type: "agentSelfApprovalConfigured" }
   | { type: "sessionResumed"; sessionId: AgentSessionId }
   | { type: "assistantSessionStartedFresh" }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }

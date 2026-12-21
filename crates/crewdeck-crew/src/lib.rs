@@ -1,6 +1,8 @@
+mod agent_config;
 mod driver;
 mod error;
 mod permissions;
+mod read_scope;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -23,11 +25,14 @@ use crewdeck_types::{
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
+use agent_config::project_configures_agent_approval;
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result};
 use permissions::{
-    CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE, ReviewerPermissions,
+    BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
+    ReviewerPermissions,
 };
+use read_scope::ReadScope;
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
@@ -45,6 +50,7 @@ const REVIEW_TIMEOUT_REPORT: &str =
 pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +160,17 @@ where
         &self.inner.config.worktrees_dir
     }
 
+    async fn record_agent_config_warning(&self, task_id: TaskId, worktree: &Path) -> Result<()> {
+        if project_configures_agent_approval(worktree).await {
+            self.inner
+                .store
+                .writer()
+                .record_agent_self_approval_configured(task_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn spawn(&self, request: SpawnRequest) -> Result<crewdeck_types::AgentSession> {
         self.spawn_with_action(request, None).await
     }
@@ -215,6 +232,8 @@ where
             }
         };
         let worktree_path = canonical_worktree_path(&worktree.path);
+        self.record_agent_config_warning(task_id, &worktree_path)
+            .await?;
         let session_id = AgentSessionId::new();
         let reservation = match driver::reserve(&self.inner.live, session_id) {
             Reserve::Reserved(reservation) => reservation,
@@ -939,6 +958,8 @@ where
             .await;
             return Err(error);
         }
+        self.record_agent_config_warning(row.task_id, &worktree_path)
+            .await?;
         if let Err(error) = self
             .expire_permission_cards(session_id, permission_reason)
             .await
@@ -1366,12 +1387,9 @@ where
         mode: Option<String>,
         grant: &SessionGrant,
     ) -> StartRequest {
-        StartRequest {
-            cwd,
-            state_dir: self.inner.config.state_dir.join(session_id.to_string()),
-            model: Some(model),
-            mode,
-            permissions: Arc::new(CardPermissions::new(
+        let permissions = Arc::new(BuilderPermissions::new(
+            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
                 self.inner
@@ -1388,7 +1406,14 @@ where
                     .clone(),
                 MCP_SERVER_NAME,
                 Arc::clone(&self.inner.shutting_down),
-            )),
+            ),
+        ));
+        StartRequest {
+            cwd,
+            state_dir: self.inner.config.state_dir.join(session_id.to_string()),
+            model: Some(model),
+            mode,
+            permissions,
             credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
@@ -1396,7 +1421,7 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: false,
+            review_only: false,
         }
     }
 
@@ -1426,7 +1451,7 @@ where
                 headers: grant.headers(),
             }],
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: true,
+            review_only: true,
         }
     }
 
@@ -1567,7 +1592,7 @@ where
             credentials: Credentials::default(),
             mcp_servers: Vec::new(),
             built_in_tools: BuiltInTools::Enabled,
-            ask_before_reads: true,
+            review_only: true,
         };
         let close = async {
             let started = match self.inner.runtime.load_session(start, acp_session_id).await {

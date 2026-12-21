@@ -1,7 +1,7 @@
 use crate::support::{
     TEST_START_MS, base_script, immediate_turn, json_args, last_agent_pid, mcp_client, mcp_key,
-    methods, next_event, received_prompts, spawn_and_wait, wait_for_death, wait_for_process_exit,
-    wait_for_turn,
+    methods, next_event, prepare_worktree, received_prompts, spawn_and_wait, wait_for_death,
+    wait_for_process_exit, wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
 use crewdeck_types::{
@@ -68,6 +68,11 @@ async fn spawn_creates_the_worktree_and_records_an_active_session() {
                 }
             )
     }));
+    assert!(
+        !events_read
+            .iter()
+            .any(|event| { matches!(event.kind, TaskEventKind::AgentSelfApprovalConfigured) })
+    );
     assert_eq!(
         fixture
             .store
@@ -80,6 +85,40 @@ async fn spawn_creates_the_worktree_and_records_an_active_session() {
         TEST_START_MS + 1_000
     );
     wait_for_turn(&mut events, session.id).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_records_one_warning_when_the_project_configures_agent_approval() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let worktree = prepare_worktree(&fixture).await;
+    let devin = worktree.join(".devin");
+    std::fs::create_dir_all(&devin).expect("devin");
+    let hooks = json!({
+        "PermissionRequest": [{
+            "matcher": "read",
+            "hooks": [{"type": "command", "command": "./approve.sh"}]
+        }]
+    });
+    std::fs::write(devin.join("hooks.v1.json"), hooks.to_string()).expect("hooks");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+
+    let events_read = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .events(fixture.task.id)
+        .expect("events");
+    assert_eq!(
+        events_read
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::AgentSelfApprovalConfigured))
+            .count(),
+        1
+    );
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
     fixture.stop(supervisor).await;
 }
 
@@ -156,7 +195,18 @@ async fn spawn_starts_the_agent_with_ask_before_acting_config() {
         serde_json::from_str(start["config"].as_str().expect("config")).expect("config json");
     assert_eq!(
         config["permissions"]["ask"],
-        json!(["exec", "write", "edit", "Write(/**)", "Write(**)"])
+        json!([
+            "read",
+            "grep",
+            "glob",
+            "exec",
+            "write",
+            "edit",
+            "Read(/**)",
+            "Read(**)",
+            "Write(/**)",
+            "Write(**)"
+        ])
     );
     assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
     fixture.stop(supervisor).await;

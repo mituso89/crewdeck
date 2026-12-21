@@ -969,15 +969,18 @@ dependencies = [
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
  "reqwest",
  "rmcp",
  "rusqlite",
  "serde_json",
+ "shell-words",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
 ]
 
 [[package]]

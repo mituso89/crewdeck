@@ -202,6 +202,7 @@ pub async fn start_assistant(
         CrewConfig {
             worktrees_dir: dir.join("worktrees"),
             state_dir: dir.join("crew-state"),
+            data_dir: dir.to_path_buf(),
         },
     );
     if let Err(error) = crew.reconcile_reviewers_at_startup().await {

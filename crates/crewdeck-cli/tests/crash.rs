@@ -1043,6 +1043,10 @@ fn crash_mid_spawn_after_record_starts_fresh_after_restart() {
         || core.stdout().contains("resumed crewmate"),
         "the recovered crewmate line",
     );
+    wait_for(
+        || !post_restart_prompts(&read_log_lines(&crew_log_path)).is_empty(),
+        "the stored opening prompt to be delivered",
+    );
     assert!(
         !core.stdout().contains("was stopped"),
         "a session that never reached the agent is restarted before any work is repeated"
@@ -1733,11 +1737,10 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
     wait_for(
         || {
             !tasks_json(&fixture.data).is_empty()
-                && read_log_lines(&fixture.dir.path().join("crew.jsonl"))
-                    .iter()
-                    .any(|line| line["type"] == "start")
+                && !received_prompts(&read_log_lines(&fixture.dir.path().join("crew.jsonl")))
+                    .is_empty()
         },
-        "the crewmate to be running",
+        "the crewmate opening prompt to be delivered",
     );
     let status = std::process::Command::new("kill")
         .arg("-INT")

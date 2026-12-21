@@ -227,6 +227,27 @@ describe("agent row while checking", () => {
   });
 });
 
+describe("agent shell confinement warning", () => {
+  it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
+    const shellWarning = "Shell commands for this agent are not confined by crewdeck.";
+    const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
+    for (const agent of ["devin", "claude", "codex"] as const) {
+      const markup = renderToStaticMarkup(
+        <AgentRow
+          agent={agent}
+          status={statuses.find((status) => status.agent === agent) ?? null}
+          checking={false}
+          savedModel={null}
+          onModelChange={noop}
+          onCopyCommand={noop}
+        />,
+      );
+      expect(markup.includes(shellWarning)).toBe(agent === "codex");
+      expect(markup.includes(readsWarning)).toBe(agent === "claude");
+    }
+  });
+});
+
 describe("refused project remove", () => {
   const refusal = "this project has open tasks; finish or cancel them first";
 

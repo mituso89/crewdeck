@@ -112,6 +112,7 @@ impl Fixture {
             CrewConfig {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),
+                data_dir: self.dir.path().to_path_buf(),
             },
         )
     }
@@ -541,6 +542,17 @@ pub fn crew_acknowledgements(db: &Path, session_id: AgentSessionId) -> Vec<Optio
         .expect("query inbox")
         .collect::<Result<Vec<_>, _>>()
         .expect("inbox rows")
+}
+
+pub async fn prepare_worktree(fixture: &Fixture) -> PathBuf {
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    git.create_worktree(fixture.task.id, "main")
+        .await
+        .expect("worktree")
+        .path
 }
 
 pub fn read_log_lines(path: &Path) -> Vec<Value> {

@@ -10,6 +10,8 @@ use crewdeck_acp::{
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
 
+use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
+
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
@@ -60,12 +62,7 @@ impl ReviewerPermissions {
             .as_ref()
             .is_some_and(|call| match call.kind {
                 ToolKind::Think => true,
-                ToolKind::Read => {
-                    !call.locations.is_empty() && self.locations_confined(&call.locations)
-                }
-                ToolKind::Search => {
-                    !call.locations.is_empty() && self.locations_confined(&call.locations)
-                }
+                ToolKind::Read | ToolKind::Search => self.call_targets_confined(call),
                 _ => false,
             });
         if own_tool || read_tool {
@@ -73,6 +70,11 @@ impl ReviewerPermissions {
         } else {
             PermissionDecision::RejectOnce
         }
+    }
+
+    fn call_targets_confined(&self, call: &crewdeck_acp::ToolCallInfo) -> bool {
+        explicit_target_paths(call, &["file_path", "path"])
+            .is_some_and(|targets| self.locations_confined(&targets))
     }
 
     fn locations_confined(&self, locations: &[PathBuf]) -> bool {
@@ -98,6 +100,9 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
     } else {
         workspace.join(path)
     };
+    if is_network_path(path) || is_network_path(&candidate) {
+        return false;
+    }
     if let Ok(candidate) = candidate.canonicalize() {
         return candidate.starts_with(checkout) || candidate == diff;
     }
@@ -113,21 +118,429 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
     candidate.starts_with(checkout) || candidate == diff
 }
 
-fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
-    let mut existing = path.to_path_buf();
-    let mut missing = Vec::new();
-    loop {
-        if let Ok(mut canonical) = existing.canonicalize() {
-            for part in missing.iter().rev() {
-                canonical.push(part);
+pub(crate) struct BuilderPermissions {
+    scope: ReadScope,
+    cards: CardPermissions,
+}
+
+impl BuilderPermissions {
+    pub(crate) fn new(scope: ReadScope, cards: CardPermissions) -> Self {
+        Self { scope, cards }
+    }
+
+    async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
+        let plan = content_scan_plan(classified);
+        let mut result = ContentSearchScan {
+            unproven: plan.unproven,
+            ..ContentSearchScan::default()
+        };
+        for path in &plan.roots {
+            if !path.is_dir() {
+                continue;
             }
-            return Some(canonical);
+            if let Some(configured) = self.scope.configured_credential_within(path) {
+                result.credential_files.push(configured);
+            }
+            if let Some(store) = self.scope.secret_store_within(path) {
+                result.secret_stores.push(store);
+            }
+            match crewdeck_git::sensitive_files(path).await {
+                Ok(scan) => {
+                    result.unproven |= scan.truncated;
+                    for file in scan.files {
+                        if crewdeck_git::is_env_file_name(&file) {
+                            result.env_files.push(file);
+                        } else {
+                            result.credential_files.push(file);
+                        }
+                    }
+                }
+                Err(_) => result.unproven = true,
+            }
         }
-        missing.push(existing.file_name()?.to_os_string());
-        if !existing.pop() {
-            return None;
+        result
+    }
+
+    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        let Some(call) = request.tool_call.as_ref() else {
+            return self.cards.decide_inner(request).await;
+        };
+        if call.kind == ToolKind::Execute {
+            let workdirs = raw_input_paths(call, &["workdir", "cwd"]);
+            let secret = call
+                .locations
+                .iter()
+                .chain(workdirs.iter())
+                .map(|path| self.scope.classify(path))
+                .find(|(access, _)| *access == Access::Secret)
+                .map(|(_, path)| path);
+            let command = raw_input_string(call, "command").or(request.command.as_deref());
+            let secret = secret.or_else(|| {
+                command.and_then(|command| {
+                    if workdirs.is_empty() {
+                        return self.scope.secret_path_in_command(command, None);
+                    }
+                    workdirs.iter().find_map(|workdir| {
+                        self.scope.secret_path_in_command(command, Some(workdir))
+                    })
+                })
+            });
+            if let Some(path) = secret {
+                tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder shell secret path rejected");
+                return PermissionDecision::RejectOnce;
+            }
+            return self.cards.decide_inner(request).await;
+        }
+        let Some(targets) = permission_targets(call, &self.scope) else {
+            return self.cards.decide_inner(request).await;
+        };
+        let classified = targets
+            .paths()
+            .iter()
+            .map(|target| self.scope.classify(target))
+            .collect::<Vec<_>>();
+        let shown = classified
+            .iter()
+            .map(|(_, path)| path.clone())
+            .collect::<Vec<_>>();
+        let rewritten = rewritten_request(&request, &shown);
+        if let Some((_, path)) = classified
+            .iter()
+            .find(|(access, _)| *access == Access::Secret)
+        {
+            tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder secret read rejected");
+            return PermissionDecision::RejectOnce;
+        }
+        let scan = match &targets {
+            PermissionTargets::Search(search) if search.content => {
+                let inside = classified
+                    .iter()
+                    .filter(|(access, _)| *access == Access::Inside)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let scan = self.scan_content(&inside).await;
+                if !scan.env_files.is_empty() {
+                    let paths = scan
+                        .env_files
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over env files");
+                    return PermissionDecision::RejectOnce;
+                }
+                if !scan.secret_stores.is_empty() {
+                    let paths = scan
+                        .secret_stores
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search rejected over secret stores");
+                    return PermissionDecision::RejectOnce;
+                }
+                Some(scan)
+            }
+            _ => None,
+        };
+        let scan_note = scan
+            .as_ref()
+            .is_some_and(|scan| scan.unproven)
+            .then_some("The folder could not be fully checked for secret files.");
+        if classified
+            .iter()
+            .any(|(access, _)| *access == Access::Outside)
+        {
+            let decision = self
+                .cards
+                .decide_inner_with_note(rewritten, scan_note)
+                .await;
+            if decision == PermissionDecision::AllowOnce
+                && matches!(&targets, PermissionTargets::Search(search) if search.content)
+            {
+                let outside = classified
+                    .iter()
+                    .filter(|(access, _)| *access == Access::Outside)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let scan = self.scan_content(&outside).await;
+                let hits = scan
+                    .env_files
+                    .iter()
+                    .chain(scan.secret_stores.iter())
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !hits.is_empty() {
+                    tracing::info!(session_id = %self.cards.session_id, paths = %hits, "builder content search rejected over secret files found after consent");
+                    return PermissionDecision::RejectOnce;
+                }
+            }
+            return decision;
+        }
+        if let PermissionTargets::Search(search) = &targets {
+            if search.unproven {
+                return self
+                    .cards
+                    .decide_inner_with_note(rewritten, scan_note)
+                    .await;
+            }
+            if let Some(scan) = scan {
+                if scan.unproven {
+                    return self
+                        .cards
+                        .decide_inner_with_note(rewritten, scan_note)
+                        .await;
+                }
+                if !scan.credential_files.is_empty() {
+                    let paths = scan
+                        .credential_files
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tracing::info!(session_id = %self.cards.session_id, paths = %paths, "builder content search asked over package credential files");
+                    return self.cards.decide_inner(rewritten).await;
+                }
+            }
+        }
+        if self.cards.offered_allow(&request) {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::RejectOnce
         }
     }
+}
+
+impl PermissionHandler for BuilderPermissions {
+    fn decide<'a>(
+        &'a self,
+        request: PermissionRequest,
+    ) -> Pin<Box<dyn Future<Output = PermissionDecision> + Send + 'a>> {
+        Box::pin(self.decide_inner(request))
+    }
+}
+
+enum PermissionTargets {
+    Paths(Vec<PathBuf>),
+    Search(SearchTargets),
+}
+
+impl PermissionTargets {
+    fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Paths(paths) => paths,
+            Self::Search(search) => &search.targets,
+        }
+    }
+}
+
+struct SearchTargets {
+    content: bool,
+    targets: Vec<PathBuf>,
+    unproven: bool,
+}
+
+#[derive(Default)]
+struct ContentSearchScan {
+    env_files: Vec<PathBuf>,
+    credential_files: Vec<PathBuf>,
+    secret_stores: Vec<PathBuf>,
+    unproven: bool,
+}
+
+struct ContentScanPlan {
+    roots: Vec<PathBuf>,
+    unproven: bool,
+}
+
+fn content_scan_plan(classified: &[(Access, PathBuf)]) -> ContentScanPlan {
+    let mut roots = Vec::new();
+    let mut unproven = false;
+    for (_, path) in classified {
+        if is_network_path(path) {
+            unproven = true;
+        } else {
+            roots.push(path.clone());
+        }
+    }
+    ContentScanPlan { roots, unproven }
+}
+
+fn permission_targets(
+    call: &crewdeck_acp::ToolCallInfo,
+    scope: &ReadScope,
+) -> Option<PermissionTargets> {
+    match call.kind {
+        ToolKind::Read => read_targets(call).map(PermissionTargets::Paths),
+        ToolKind::Search => search_targets(call, scope).map(PermissionTargets::Search),
+        ToolKind::Fetch => fetch_target(call).map(|path| PermissionTargets::Paths(vec![path])),
+        _ => None,
+    }
+}
+
+fn read_targets(call: &crewdeck_acp::ToolCallInfo) -> Option<Vec<PathBuf>> {
+    explicit_target_paths(call, &["file_path", "path"])
+}
+
+fn search_targets(call: &crewdeck_acp::ToolCallInfo, scope: &ReadScope) -> Option<SearchTargets> {
+    let content = search_content(call)?;
+    let mut targets = explicit_target_paths(call, &["path", "file_path"])
+        .unwrap_or_else(|| vec![scope.worktree.clone()]);
+    let mut unproven = false;
+    if !content {
+        let query = raw_input_string(call, "query").or_else(|| raw_input_string(call, "pattern"));
+        let query = query?;
+        match glob_query_target(query, &targets[0], scope) {
+            GlobTarget::Confined => {}
+            GlobTarget::Target(target) => targets.push(target),
+            GlobTarget::Unproven => unproven = true,
+        }
+    }
+    Some(SearchTargets {
+        content,
+        targets,
+        unproven,
+    })
+}
+
+fn explicit_target_paths(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Option<Vec<PathBuf>> {
+    let mut targets = raw_input_paths(call, keys);
+    for location in &call.locations {
+        push_unique_path(&mut targets, location.clone());
+    }
+    (!targets.is_empty()).then_some(targets)
+}
+
+fn raw_input_paths(call: &crewdeck_acp::ToolCallInfo, keys: &[&str]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for key in keys {
+        if let Some(path) = raw_input_string(call, key) {
+            push_unique_path(&mut paths, PathBuf::from(path));
+        }
+    }
+    paths
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.contains(&path) {
+        paths.push(path);
+    }
+}
+
+fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
+    if raw_input_string(call, "pattern").is_none() && raw_input_string(call, "query").is_none() {
+        return None;
+    }
+    let name = call.name.as_deref()?;
+    let name = name.rsplit("__").next().unwrap_or(name);
+    let normalized = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    match normalized.as_str() {
+        "grep" => Some(true),
+        "glob" => Some(false),
+        _ => None,
+    }
+}
+
+fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
+    let url = raw_input_string(call, "url")?;
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "file" {
+        return None;
+    }
+    parsed.to_file_path().ok()
+}
+
+fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Option<&'a str> {
+    call.raw_input.as_ref()?.get(key)?.as_str()
+}
+
+enum GlobTarget {
+    Confined,
+    Target(PathBuf),
+    Unproven,
+}
+
+fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget {
+    if query.chars().any(|ch| matches!(ch, '{' | '}'))
+        || glob_prefix_contains_backslash(query)
+        || Path::new(query)
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return GlobTarget::Unproven;
+    }
+    let mut prefix = PathBuf::new();
+    for component in Path::new(query).components() {
+        if component
+            .as_os_str()
+            .to_string_lossy()
+            .chars()
+            .any(|ch| matches!(ch, '*' | '?' | '['))
+        {
+            break;
+        }
+        prefix.push(component.as_os_str());
+    }
+    if prefix.as_os_str().is_empty() {
+        if explicit_glob_root(query) {
+            return GlobTarget::Unproven;
+        }
+        return GlobTarget::Confined;
+    }
+    if scope.has_unresolvable_tilde(&prefix) {
+        return GlobTarget::Unproven;
+    }
+    let tilde_relative = prefix
+        .components()
+        .next()
+        .is_some_and(|component| component.as_os_str().to_string_lossy().starts_with('~'));
+    if tilde_relative || prefix.is_absolute() {
+        GlobTarget::Target(prefix)
+    } else {
+        GlobTarget::Target(base.join(prefix))
+    }
+}
+
+#[cfg(not(windows))]
+fn glob_prefix_contains_backslash(query: &str) -> bool {
+    let wildcard = query.find(['*', '?', '[']).unwrap_or(query.len());
+    query[..wildcard].contains('\\')
+}
+
+#[cfg(windows)]
+fn glob_prefix_contains_backslash(_query: &str) -> bool {
+    false
+}
+
+fn explicit_glob_root(query: &str) -> bool {
+    query.starts_with('/')
+        || query.starts_with('\\')
+        || query.starts_with('~')
+        || windows_drive_start(query)
+}
+
+fn windows_drive_start(query: &str) -> bool {
+    let mut chars = query.chars();
+    chars.next().is_some_and(|ch| ch.is_ascii_alphabetic()) && chars.next() == Some(':')
+}
+
+fn rewritten_request(request: &PermissionRequest, shown: &[PathBuf]) -> PermissionRequest {
+    let mut rewritten = request.clone();
+    if let Some(call) = rewritten.tool_call.as_mut() {
+        call.locations = shown.to_vec();
+        let paths = shown
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        call.title = format!("{} {paths}", call.title);
+    }
+    rewritten
 }
 
 pub(crate) struct CardPermissions {
@@ -162,15 +575,27 @@ impl CardPermissions {
         }
     }
 
-    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
-        let offered_allow = request.options.iter().any(|option| {
+    pub(crate) fn offered_allow(&self, request: &PermissionRequest) -> bool {
+        request.options.iter().any(|option| {
             option.kind == PermissionOptionKind::AllowOnce
                 && self.allow_once.iter().any(|allowed| allowed == &option.id)
                 && !self
                     .forbidden
                     .iter()
                     .any(|forbidden| forbidden == &option.id)
-        });
+        })
+    }
+
+    async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        self.decide_inner_with_note(request, None).await
+    }
+
+    async fn decide_inner_with_note(
+        &self,
+        request: PermissionRequest,
+        note: Option<&str>,
+    ) -> PermissionDecision {
+        let offered_allow = self.offered_allow(&request);
         let own_tool = request
             .rule
             .as_deref()
@@ -192,7 +617,7 @@ impl CardPermissions {
             recommended: false,
         });
         let title = permission_title(&request);
-        let body = permission_body(&request);
+        let body = permission_body(&request, note);
         let card_id = CardId::new();
         let mut expiry = ExpireGuard::new(
             Arc::clone(&self.store),
@@ -340,8 +765,11 @@ fn single_line(input: &str, max_chars: usize) -> String {
     collapsed.chars().take(max_chars).collect()
 }
 
-fn permission_body(request: &PermissionRequest) -> String {
+fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
     let mut rows = Vec::new();
+    if let Some(note) = note {
+        rows.push(format!("Warning: {}", escape_html(note)));
+    }
     if let Some(call) = &request.tool_call {
         rows.push(format!(
             "Tool: {}",
@@ -389,6 +817,533 @@ fn escape_html(input: &str) -> String {
 }
 
 #[cfg(test)]
+mod builder_credential_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use crewdeck_acp::{
+        OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
+        PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
+    };
+    use crewdeck_store::{NewAgentSession, Store};
+    use crewdeck_types::{AgentKind, AgentSessionId, CardPurpose, SessionRole, TaskId};
+
+    use super::{BuilderPermissions, CardPermissions};
+    use crate::read_scope::ReadScope;
+
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        store: Arc<Store>,
+        task_id: TaskId,
+        worktree: PathBuf,
+        #[cfg(unix)]
+        home: PathBuf,
+        data_container: PathBuf,
+        permissions: BuilderPermissions,
+    }
+
+    impl Fixture {
+        async fn new(npm_config_name: Option<&str>) -> Self {
+            Self::with_env(move |worktree| {
+                npm_config_name
+                    .map(|name| ("NPM_CONFIG_USERCONFIG", worktree.join(name)))
+                    .into_iter()
+                    .collect()
+            })
+            .await
+        }
+
+        async fn with_env(env: impl Fn(&Path) -> Vec<(&'static str, PathBuf)>) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let repo = temp.path().join("repo");
+            let home = temp.path().join("home");
+            let data_container = temp.path().join("container");
+            let data = data_container.join("data");
+            let worktree = data.join("worktrees/task");
+            std::fs::create_dir_all(&repo).expect("repo");
+            std::fs::create_dir_all(&home).expect("home");
+            std::fs::create_dir_all(&worktree).expect("worktree");
+            let pairs = env(&worktree);
+            let scope = ReadScope::new(&worktree, &data, Some(home.clone()), move |key| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.as_os_str().to_owned())
+            });
+            let store = Arc::new(Store::open(data.join("crewdeck.db")).expect("store"));
+            let project = store
+                .writer()
+                .create_project("demo", repo.to_string_lossy().into_owned())
+                .await
+                .expect("project");
+            let task = store
+                .writer()
+                .create_task(project.id, "work", "brief")
+                .await
+                .expect("task");
+            let session_id = AgentSessionId::new();
+            store
+                .writer()
+                .record_session(
+                    NewAgentSession {
+                        id: session_id,
+                        task_id: task.id,
+                        agent: AgentKind::Devin,
+                        model: "test-model".to_owned(),
+                        mode: Some("ask".to_owned()),
+                        acp_session_id: format!("acp-{session_id}"),
+                        worktree_path: Some(worktree.to_string_lossy().into_owned()),
+                        role: SessionRole::Builder,
+                    },
+                    "work".to_owned(),
+                )
+                .await
+                .expect("session");
+            let cards = CardPermissions::new(
+                Arc::clone(&store),
+                session_id,
+                vec!["allow_once".to_owned()],
+                Vec::new(),
+                "crewdeck",
+                Arc::new(AtomicBool::new(false)),
+            );
+            Self {
+                _temp: temp,
+                store,
+                task_id: task.id,
+                worktree,
+                #[cfg(unix)]
+                home,
+                data_container,
+                permissions: BuilderPermissions::new(scope, cards),
+            }
+        }
+    }
+
+    fn offered_options() -> Vec<OfferedOption> {
+        vec![
+            OfferedOption {
+                id: "allow_once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: PermissionOptionKind::AllowOnce,
+            },
+            OfferedOption {
+                id: "reject_once".to_owned(),
+                name: "Reject once".to_owned(),
+                kind: PermissionOptionKind::RejectOnce,
+            },
+        ]
+    }
+
+    fn read_request(path: &str) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "read-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "read-1".to_owned(),
+                title: "Read file".to_owned(),
+                name: None,
+                kind: ToolKind::Read,
+                status: ToolStatus::Pending,
+                raw_input: Some(serde_json::json!({"file_path": path})),
+                locations: vec![PathBuf::from(path)],
+            }),
+            command: None,
+            rule: Some("Read(~/some/root)".to_owned()),
+            options: offered_options(),
+        }
+    }
+
+    fn content_search_request() -> PermissionRequest {
+        content_search_request_at(Path::new("."))
+    }
+
+    fn content_search_request_at(path: &Path) -> PermissionRequest {
+        let path = path.to_string_lossy().into_owned();
+        PermissionRequest {
+            tool_call_id: "search-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "search-1".to_owned(),
+                title: "Search for 'TOKEN'".to_owned(),
+                name: Some("grep".to_owned()),
+                kind: ToolKind::Search,
+                status: ToolStatus::Pending,
+                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":path})),
+                locations: vec![PathBuf::from(path.as_str())],
+            }),
+            command: None,
+            rule: Some("Read(~/some/root)".to_owned()),
+            options: offered_options(),
+        }
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        path.canonicalize().expect("canonical path")
+    }
+
+    async fn assert_posts_card(fixture: &Fixture, request: PermissionRequest, shown: &Path) {
+        let deciding = fixture.permissions.decide(request);
+        tokio::pin!(deciding);
+        let mut changes = fixture.store.subscribe_cards();
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let cards = fixture
+                    .store
+                    .reader()
+                    .expect("reader")
+                    .cards(fixture.task_id)
+                    .expect("cards");
+                if let Some(card) = cards
+                    .into_iter()
+                    .find(|card| card.purpose == CardPurpose::Permission)
+                {
+                    return card;
+                }
+                tokio::select! {
+                    changed = changes.changed() => changed.expect("card watch closed"),
+                    outcome = &mut deciding => {
+                        panic!("permission decision finished without a card: {outcome:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for permission card");
+        let shown = shown.to_string_lossy();
+        assert!(card.title.contains(shown.as_ref()), "{}", card.title);
+        assert!(
+            card.body_html.contains(shown.as_ref()),
+            "{}",
+            card.body_html
+        );
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, "reject", None)
+            .await
+            .expect("answer");
+        assert_eq!(deciding.await, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worktree_npmrc_read_posts_a_card_with_the_resolved_path() {
+        let fixture = Fixture::new(None).await;
+        let config = fixture.worktree.join(".npmrc");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npmrc");
+
+        assert_posts_card(&fixture, read_request(".npmrc"), &canonical(&config)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_yarnrc_in_a_subfolder_read_posts_a_card_with_the_resolved_path() {
+        let fixture = Fixture::new(None).await;
+        let sub = fixture.worktree.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let config = sub.join(".yarnrc.yml");
+        std::fs::write(&config, "npmRegistryServer: example\n").expect("yarnrc");
+
+        assert_posts_card(
+            &fixture,
+            read_request("sub/.yarnrc.yml"),
+            &canonical(&config),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn npm_config_userconfig_inside_the_worktree_posts_a_card() {
+        let fixture = Fixture::new(Some("company-npm-config")).await;
+        let config = fixture.worktree.join("company-npm-config");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npm config");
+
+        assert_posts_card(
+            &fixture,
+            read_request("company-npm-config"),
+            &canonical(&config),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_an_npmrc_posts_a_card() {
+        let fixture = Fixture::new(None).await;
+        let config = fixture.worktree.join(".npmrc");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npmrc");
+
+        assert_posts_card(
+            &fixture,
+            content_search_request(),
+            &canonical(&fixture.worktree),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_npm_config_userconfig_posts_a_card() {
+        let fixture = Fixture::new(Some("company-npm-config")).await;
+        let config = fixture.worktree.join("company-npm-config");
+        std::fs::write(&config, "registry=https://example.invalid\n").expect("npm config");
+
+        assert_posts_card(
+            &fixture,
+            content_search_request(),
+            &canonical(&fixture.worktree),
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_symlinked_home_secret_store_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let target = fixture.worktree.join("dotssh");
+        std::fs::create_dir_all(&target).expect("target");
+        std::fs::write(target.join("id_rsa"), "key\n").expect("key");
+        std::os::unix::fs::symlink(&target, fixture.home.join(".ssh")).expect("ssh symlink");
+
+        assert_rejected_without_card(&fixture, content_search_request()).await;
+    }
+
+    async fn assert_rejected_without_card(fixture: &Fixture, request: PermissionRequest) {
+        let decision =
+            tokio::time::timeout(Duration::from_secs(5), fixture.permissions.decide(request))
+                .await
+                .expect("permission decision timed out waiting for a card answer");
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+    {
+        let fixture = Fixture::new(None).await;
+        let main = fixture.worktree.join("src/main.rs");
+        std::fs::create_dir_all(main.parent().expect("src parent")).expect("src");
+        std::fs::write(&main, "fn main() {}\n").expect("main");
+        let mut request = read_request("~/.ssh/id_rsa");
+        request.tool_call.as_mut().expect("tool call").locations =
+            vec![PathBuf::from("src/main.rs")];
+
+        assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+     {
+        let fixture = Fixture::new(None).await;
+        let main = fixture.worktree.join("src/main.rs");
+        std::fs::create_dir_all(main.parent().expect("src parent")).expect("src");
+        std::fs::write(&main, "fn main() {}\n").expect("main");
+        let mut request = content_search_request_at(Path::new("~/.ssh"));
+        request.tool_call.as_mut().expect("tool call").locations =
+            vec![PathBuf::from("src/main.rs")];
+
+        assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_secret_store_inside_the_worktree_is_rejected_without_a_card() {
+        let fixture = Fixture::with_env(|worktree| {
+            vec![(
+                "AWS_SHARED_CREDENTIALS_FILE",
+                worktree.join("aws-credentials"),
+            )]
+        })
+        .await;
+        let credentials = fixture.worktree.join("aws-credentials");
+        std::fs::write(&credentials, "key=secret\n").expect("credentials");
+
+        assert_rejected_without_card(&fixture, read_request("aws-credentials")).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_content_search_over_a_folder_with_a_configured_secret_store_is_rejected_without_a_card()
+     {
+        let fixture = Fixture::with_env(|worktree| {
+            vec![(
+                "AWS_SHARED_CREDENTIALS_FILE",
+                worktree.join("aws-credentials"),
+            )]
+        })
+        .await;
+        let credentials = fixture.worktree.join("aws-credentials");
+        std::fs::write(&credentials, "key=secret\n").expect("credentials");
+
+        assert_rejected_without_card(&fixture, content_search_request()).await;
+    }
+
+    async fn answer_card_and_finish(
+        fixture: &Fixture,
+        request: PermissionRequest,
+        answer: &str,
+    ) -> PermissionDecision {
+        let deciding = fixture.permissions.decide(request);
+        tokio::pin!(deciding);
+        let mut changes = fixture.store.subscribe_cards();
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let cards = fixture
+                    .store
+                    .reader()
+                    .expect("reader")
+                    .cards(fixture.task_id)
+                    .expect("cards");
+                if let Some(card) = cards
+                    .into_iter()
+                    .find(|card| card.purpose == CardPurpose::Permission)
+                {
+                    return card;
+                }
+                tokio::select! {
+                    changed = changes.changed() => changed.expect("card watch closed"),
+                    outcome = &mut deciding => {
+                        panic!("permission decision finished without a card: {outcome:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for permission card");
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, answer, None)
+            .await
+            .expect("answer");
+        tokio::time::timeout(Duration::from_secs(5), deciding)
+            .await
+            .expect("permission decision timed out")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_an_env_folder_asks_first_and_is_rejected_after_consent()
+    {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join(".env"), "TOKEN=secret\n").expect("env");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "allow").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_a_clean_folder_is_allowed_after_consent() {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join("notes.txt"), "plain\n").expect("notes");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "allow").await;
+        assert_eq!(decision, PermissionDecision::AllowOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_rejected_at_the_card_never_scans_the_folder() {
+        let fixture = Fixture::new(None).await;
+        let outside_temp = tempfile::tempdir().expect("outside tempdir");
+        let outside = outside_temp.path().join("folder");
+        std::fs::create_dir_all(&outside).expect("outside folder");
+        std::fs::write(outside.join(".env"), "TOKEN=secret\n").expect("env");
+        let outside = outside.canonicalize().expect("canonical outside");
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&outside), "reject").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outside_content_search_over_a_folder_containing_the_data_store_is_rejected_after_consent()
+     {
+        let fixture = Fixture::new(None).await;
+        let container = canonical(&fixture.data_container);
+
+        let decision =
+            answer_card_and_finish(&fixture, content_search_request_at(&container), "allow").await;
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+    }
+}
+
+#[cfg(test)]
+mod builder_glob_tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use crewdeck_acp::{ToolCallInfo, ToolKind, ToolStatus};
+
+    use super::{Access, content_scan_plan, search_targets};
+    use crate::read_scope::ReadScope;
+
+    fn scope(root: &std::path::Path, user: &str) -> ReadScope {
+        let home = root.join("home");
+        let data = root.join("data");
+        let worktree = data.join("worktrees/task");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        let user = OsString::from(user);
+        ReadScope::new(&worktree, &data, Some(home), move |key| {
+            (key == "USER").then(|| user.clone())
+        })
+    }
+
+    fn glob_call(query: &str) -> ToolCallInfo {
+        ToolCallInfo {
+            tool_call_id: "glob".to_owned(),
+            title: format!("Find files matching `{query}`"),
+            name: Some("glob".to_owned()),
+            kind: ToolKind::Search,
+            status: ToolStatus::Pending,
+            raw_input: Some(serde_json::json!({"query":query})),
+            locations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_current_users_tilde_glob_prefix_reaches_home_secret_classification() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("~mitu/.ssh/*"), &scope).expect("targets");
+
+        assert!(!targets.unproven);
+        let target = targets.targets.last().expect("tilde target");
+        assert!(matches!(scope.classify(target), (Access::Secret, _)));
+    }
+
+    #[test]
+    fn another_users_tilde_glob_prefix_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("~other/.ssh/*"), &scope).expect("targets");
+
+        assert!(targets.unproven);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_escaped_parent_glob_prefix_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        let targets = search_targets(&glob_call("\\.\\./*"), &scope).expect("targets");
+
+        assert!(targets.unproven);
+    }
+
+    #[test]
+    fn a_network_content_search_target_is_unproven_without_a_scan_root() {
+        let plan = content_scan_plan(&[(Access::Outside, PathBuf::from("/net/fileserver/share"))]);
+
+        assert!(plan.unproven);
+        assert!(plan.roots.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod reviewer_tests {
     use std::path::{Path, PathBuf};
 
@@ -430,6 +1385,7 @@ mod reviewer_tests {
             tool_call: Some(ToolCallInfo {
                 tool_call_id: "call".to_owned(),
                 title: "call".to_owned(),
+                name: None,
                 kind,
                 status: ToolStatus::InProgress,
                 raw_input: None,
@@ -506,6 +1462,45 @@ mod reviewer_tests {
             decision(&permissions, ToolKind::Read, None).await,
             PermissionDecision::RejectOnce,
             "a read without a location cannot be proven confined"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_whose_raw_input_names_a_home_secret_is_rejected_even_when_locations_are_inside()
+    {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        let secret = dirs::home_dir().expect("home").join(".ssh/id_rsa");
+        let mut request = locate(request(ToolKind::Read, None), PathBuf::from("src/main.rs"));
+        request.tool_call.as_mut().expect("tool call").raw_input = Some(serde_json::json!({
+            "file_path": secret.to_string_lossy(),
+        }));
+
+        assert_eq!(
+            permissions.decide(request).await,
+            PermissionDecision::RejectOnce
+        );
+    }
+
+    #[cfg(unix)]
+    #[expect(
+        clippy::join_absolute_paths,
+        reason = "the test intentionally creates a Unix file name shaped like a Windows UNC path"
+    )]
+    #[tokio::test]
+    async fn windows_unc_names_are_rejected_even_when_they_name_a_local_file() {
+        let fixture = checkout();
+        let local_unc = fixture.root.join("\\\\evil\\share");
+        std::fs::write(&local_unc, "local\n").expect("local UNC-named file");
+        let permissions = reviewer(&fixture.root);
+        let read = locate(
+            request(ToolKind::Read, None),
+            PathBuf::from("\\\\evil\\share"),
+        );
+
+        assert_eq!(
+            permissions.decide(read).await,
+            PermissionDecision::RejectOnce
         );
     }
 

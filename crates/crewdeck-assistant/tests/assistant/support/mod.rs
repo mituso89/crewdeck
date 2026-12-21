@@ -126,6 +126,7 @@ impl Fixture {
             CrewConfig {
                 worktrees_dir: self.dir.path().join("worktrees"),
                 state_dir,
+                data_dir: self.dir.path().to_path_buf(),
             },
         )
     }

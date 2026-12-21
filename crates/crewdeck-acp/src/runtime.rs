@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, AuthState, AuthStatusRequest, CancelNotification, ClientCapabilities,
     CloseSessionRequest, ContentBlock, DeleteSessionRequest, FileSystemCapabilities, HttpHeader,
-    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp,
+    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp, Meta,
     NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
@@ -36,8 +36,7 @@ use crate::{
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
-const DEVIN_CONFIG: &str =
-    r#"{"version":1,"permissions":{"ask":["exec","write","edit","Write(/**)","Write(**)"]}}"#;
+const DEVIN_CONFIG: &str = r#"{"version":1,"permissions":{"ask":["read","grep","glob","exec","write","edit","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const DEVIN_READ_REVIEW_CONFIG: &str = r#"{"version":1,"permissions":{"ask":["read","grep","glob","exec","write","edit","fetch","web_search","Read(/**)","Read(**)","Write(/**)","Write(**)"]},"read_config_from":{"agents_standard":false,"cursor":false,"windsurf":false,"claude":false,"copilot":false,"codex":false,"kiro":false,"opencode":false,"zed":false,"cloud":false}}"#;
 const DEVIN_NO_TOOLS_CONFIG: &str = r#"{"version":1,"permissions":{"deny":["read","grep","glob","write","edit","exec","fetch","web_search","Read(/**)","Read(**)","Write(/**)","Write(**)"]}}"#;
 const META_EDITABLE_COMMAND: &str = "cognition.ai/editableCommand";
@@ -46,6 +45,26 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+    if profile.agent != AgentKind::Claude {
+        return None;
+    }
+    let Value::Object(meta) = serde_json::json!({
+        "claudeCode": {
+            "options": {
+                "settings": {
+                    "permissions": {
+                        "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+                    }
+                }
+            }
+        }
+    }) else {
+        return None;
+    };
+    Some(meta)
+}
 
 pub trait AgentRuntime: Send + Sync {
     type Session: AgentSession;
@@ -164,17 +183,13 @@ impl AcpRuntime {
             let config = req.state_dir.join(DEVIN_CONFIG_FILE);
             let contents = if tools_off {
                 DEVIN_NO_TOOLS_CONFIG
-            } else if req.ask_before_reads {
+            } else if req.review_only {
                 DEVIN_READ_REVIEW_CONFIG
             } else {
                 DEVIN_CONFIG
             };
             tokio::fs::write(&config, contents).await?;
-            args.extend([
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "acp".to_owned(),
-            ]);
+            extend_devin_launch_args(&mut args, &config);
             if let Some(model) = effective_model {
                 args.extend(["--model".to_owned(), model]);
             }
@@ -234,11 +249,7 @@ impl AgentRuntime for AcpRuntime {
             tokio::fs::create_dir_all(&req.state_dir).await?;
             let config = req.state_dir.join(DEVIN_CONFIG_FILE);
             tokio::fs::write(&config, DEVIN_CONFIG).await?;
-            args.extend([
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "acp".to_owned(),
-            ]);
+            extend_devin_launch_args(&mut args, &config);
         }
         check_connected(
             launch.program,
@@ -254,12 +265,25 @@ impl AgentRuntime for AcpRuntime {
     }
 }
 
+fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
+    args.extend([
+        "--config".to_owned(),
+        config.to_string_lossy().into_owned(),
+        "--permission-mode".to_owned(),
+        "normal".to_owned(),
+        "acp".to_owned(),
+    ]);
+}
+
 fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
     credentials: &Credentials,
 ) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
     let mut env = base.clone();
+    if profile.agent == AgentKind::Devin {
+        env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
+    }
     let key = match credentials {
         Credentials::AgentLogin => {
             if profile.agent == AgentKind::Claude {
@@ -754,6 +778,7 @@ fn tool_call_info(call: &WireToolCall) -> ToolCallInfo {
     ToolCallInfo {
         tool_call_id: call.tool_call_id.to_string(),
         title: call.title.clone(),
+        name: call.name.clone(),
         kind: tool_kind(call.kind),
         status: tool_status(call.status),
         raw_input: call.raw_input.clone(),
@@ -777,6 +802,9 @@ fn apply_tool_update(
     if let Some(title) = &update.title {
         call.title.clone_from(title);
     }
+    if let Some(name) = &update.name {
+        call.name = Some(name.clone());
+    }
     if let Some(kind) = update.kind {
         call.kind = kind;
     }
@@ -796,6 +824,7 @@ fn permission_tool_call(
     cached: Option<ToolCallInfo>,
 ) -> Option<ToolCallInfo> {
     let has_details = update.fields.title.is_some()
+        || update.fields.name.is_some()
         || update.fields.kind.is_some()
         || update.fields.status.is_some()
         || update.fields.raw_input.is_some()
@@ -805,6 +834,7 @@ fn permission_tool_call(
         None if has_details => ToolCallInfo {
             tool_call_id: update.tool_call_id.to_string(),
             title: String::new(),
+            name: None,
             kind: ToolKind::Other,
             status: ToolStatus::Pending,
             raw_input: None,
@@ -814,6 +844,9 @@ fn permission_tool_call(
     };
     if let Some(title) = &update.fields.title {
         call.title.clone_from(title);
+    }
+    if let Some(name) = &update.fields.name {
+        call.name = Some(name.clone());
     }
     if let Some(kind) = update.fields.kind {
         call.kind = tool_kind(kind);
@@ -839,6 +872,7 @@ fn tool_update_info(
     ToolCallUpdateInfo {
         tool_call_id: update.tool_call_id.to_string(),
         title: update.fields.title.clone(),
+        name: update.fields.name.clone(),
         kind: update.fields.kind.map(tool_kind),
         status: update.fields.status.map(tool_status),
         raw_input: update.fields.raw_input.clone(),
@@ -1249,7 +1283,8 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 startup_deadline,
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
-                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers))
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1266,7 +1301,8 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 startup_deadline,
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
-                        .mcp_servers(wire_mcp_servers(&req.mcp_servers)),
+                        .mcp_servers(wire_mcp_servers(&req.mcp_servers))
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),

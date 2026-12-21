@@ -59,6 +59,68 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
+pub fn is_env_file_name(path: &Path) -> bool {
+    let Some(base) = file_name_without_stream(path) else {
+        return false;
+    };
+    base == ".env" || base.starts_with(".env.")
+}
+
+pub fn is_package_credential_file_name(path: &Path) -> bool {
+    let Some(base) = file_name_without_stream(path) else {
+        return false;
+    };
+    matches!(
+        base.as_str(),
+        ".npmrc" | ".yarnrc.yml" | ".pypirc" | ".netrc" | ".git-credentials"
+    )
+}
+
+fn file_name_without_stream(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
+    Some(base.to_owned())
+}
+
+pub fn has_stream_suffix(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().contains(':'))
+}
+
+const SENSITIVE_FILE_SCAN_ENTRY_BUDGET: usize = 20_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SensitiveFileScan {
+    pub files: Vec<PathBuf>,
+    pub truncated: bool,
+}
+
+pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
+    let mut pending = vec![dir.to_path_buf()];
+    let mut files = Vec::new();
+    let mut entries_seen = 0usize;
+    let mut truncated = false;
+    'walk: while let Some(next) = pending.pop() {
+        let mut entries = tokio::fs::read_dir(&next).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            entries_seen += 1;
+            let path = entry.path();
+            if is_env_file_name(&path) || is_package_credential_file_name(&path) {
+                files.push(path.clone());
+            }
+            if entry.file_type().await?.is_dir() {
+                pending.push(path);
+            }
+            if entries_seen >= SENSITIVE_FILE_SCAN_ENTRY_BUDGET {
+                truncated = true;
+                break 'walk;
+            }
+        }
+    }
+    files.sort();
+    Ok(SensitiveFileScan { files, truncated })
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     repo: PathBuf,

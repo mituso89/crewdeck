@@ -30,6 +30,10 @@ Read [the user guide](docs/guide.md) for the full first run, card shortcuts, rev
 crewdeck also has a headless CLI for running and controlling the same core.
 See [the CLI reference](docs/cli.md).
 
+## What workers can read
+
+Read [the user guide](docs/guide.md#what-workers-can-read) for the builder read rules and known limits.
+
 ## Project status and safety
 
 crewdeck is at an early stage.
