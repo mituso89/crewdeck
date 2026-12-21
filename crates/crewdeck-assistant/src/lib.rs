@@ -21,7 +21,7 @@ pub use seat::{MAX_RESTART_DELAY, MAX_TURN_ATTEMPTS, TURN_RETRY_DELAY};
 pub use unhandled::{INTERRUPTED_CARD_TITLE, UNHANDLED_CARD_TITLE};
 
 #[derive(Debug, Clone)]
-pub struct MateConfig {
+pub struct AssistantConfig {
     pub cwd: PathBuf,
     pub state_dir: PathBuf,
     pub model: Option<String>,
@@ -31,8 +31,8 @@ pub struct MateConfig {
     pub restart_delay: Duration,
 }
 
-pub struct FirstMate {
-    events: broadcast::Sender<MateEvent>,
+pub struct Assistant {
+    events: broadcast::Sender<AssistantEvent>,
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     terminal: Arc<Mutex<Option<Error>>>,
@@ -40,14 +40,14 @@ pub struct FirstMate {
     initial_resumed: Option<bool>,
 }
 
-impl FirstMate {
+impl Assistant {
     pub async fn start<M, C>(
         store: Arc<Store>,
         mcp: Arc<McpServer>,
         runtime: M,
         crew: CrewSupervisor<C>,
-        config: MateConfig,
-    ) -> Result<FirstMate>
+        config: AssistantConfig,
+    ) -> Result<Assistant>
     where
         M: AgentRuntime + 'static,
         M::Session: Clone + 'static,
@@ -55,7 +55,7 @@ impl FirstMate {
         C::Session: Clone + 'static,
     {
         let parts = seat::start_seat(store, mcp, runtime, crew, config).await?;
-        Ok(FirstMate {
+        Ok(Assistant {
             events: parts.events,
             stop: parts.stop,
             task: parts.task,
@@ -71,7 +71,7 @@ impl FirstMate {
     }
 
     #[must_use]
-    pub fn unavailable(store: Arc<Store>, reason: String) -> FirstMate {
+    pub fn unavailable(store: Arc<Store>, reason: String) -> Assistant {
         let (events, _) = broadcast::channel(16);
         let (stop, shutdown) = tokio::sync::watch::channel(false);
         let terminal = Arc::new(Mutex::new(None));
@@ -81,7 +81,7 @@ impl FirstMate {
             shutdown,
             Arc::clone(&terminal),
         ));
-        FirstMate {
+        Assistant {
             events,
             stop,
             task,
@@ -96,7 +96,7 @@ impl FirstMate {
         self.down.load(Ordering::SeqCst)
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<MateEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<AssistantEvent> {
         self.events.subscribe()
     }
 
@@ -111,7 +111,7 @@ impl FirstMate {
 }
 
 #[derive(Debug, Clone)]
-pub enum MateEvent {
+pub enum AssistantEvent {
     Session(crewdeck_acp::SessionEvent),
     SessionOpened {
         resumed: bool,
@@ -151,13 +151,13 @@ pub enum Error {
     Mcp(#[from] crewdeck_mcp::Error),
     #[error(transparent)]
     Agent(#[from] crewdeck_acp::Error),
-    #[error("the first mate seat task failed: {0}")]
+    #[error("the assistant seat task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
 
 #[must_use]
 pub fn could_not_start(error: &Error) -> String {
-    explain("The first mate could not start", error)
+    explain("The assistant could not start", error)
 }
 
 fn explain(lead: &str, error: &Error) -> String {

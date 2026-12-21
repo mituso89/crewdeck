@@ -117,7 +117,7 @@ export type InboxMessageBody =
 export type InboxMessageId = string;
 
 export type InboxRecipient =
-  | { type: "firstMate" }
+  | { type: "assistant" }
   | { type: "crewSession"; sessionId: AgentSessionId };
 
 export type KeyState = "saved" | "missing" | "unavailable";
@@ -237,7 +237,7 @@ export type TaskEventKind =
   | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "sessionResumed"; sessionId: AgentSessionId }
-  | { type: "firstMateSessionStartedFresh" }
+  | { type: "assistantSessionStartedFresh" }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }
   | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }

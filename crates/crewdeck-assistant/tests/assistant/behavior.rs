@@ -35,11 +35,11 @@ async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| {
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| {
             mcp_results(lines, "create_task").len() == 1
                 && mcp_results(lines, "spawn_crewmate").len() == 1
                 && mcp_results(lines, "post_card").len() == 1
@@ -47,7 +47,7 @@ async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and
         })
         .await;
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -77,7 +77,7 @@ async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and
     assert!(crew_prompt.contains("Build the feature"));
     assert!(crew_prompt.contains("report_status"));
     assert!(crew_prompt.contains("post_card"));
-    let posts = mcp_results(&mate_lines, "post_card");
+    let posts = mcp_results(&assistant_lines, "post_card");
     assert_eq!(posts[0]["result"]["structuredContent"]["title"], "Started");
     let cards = fixture
         .store
@@ -90,7 +90,7 @@ async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and
             .iter()
             .any(|card| { card.title == "Started" && matches!(card.shape, CardShape::Note) })
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 fn asking_mcp_call(server: &str, tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
@@ -114,7 +114,7 @@ fn asking_mcp_call(server: &str, tool: &str, arguments: &serde_json::Value) -> s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_may_use_its_own_tools_when_the_agent_asks_permission_but_no_other_server() {
+async fn the_assistant_may_use_its_own_tools_when_the_agent_asks_permission_but_no_other_server() {
     let mut create = asking_mcp_call(
         "crewdeck",
         "create_task",
@@ -142,14 +142,14 @@ async fn the_first_mate_may_use_its_own_tools_when_the_agent_asks_permission_but
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| lines.iter().any(|line| line["type"] == "turnEnd"))
+        .wait_for_assistant_log(|lines| lines.iter().any(|line| line["type"] == "turnEnd"))
         .await;
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let rejected: Vec<_> = lines
         .iter()
@@ -174,7 +174,7 @@ async fn the_first_mate_may_use_its_own_tools_when_the_agent_asks_permission_but
             .iter()
             .any(|card| card.title == "Started" && matches!(card.shape, CardShape::Note))
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 fn create_spawn_turn(title: &str) -> serde_json::Value {
@@ -216,17 +216,17 @@ fn crew_reply_turn(text: &str) -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_crewmates_final_reply_reaches_the_first_mate_without_tool_calls() {
+async fn a_crewmates_final_reply_reaches_the_assistant_without_tool_calls() {
     let fixture = Fixture::new(
         &json!([create_spawn_turn("Build the feature"), immediate_turn()]),
         &json!([crew_reply_turn("the reply summary")]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| {
+        .wait_for_assistant_log(|lines| {
             received_prompts(lines).len() >= 2
                 && lines
                     .iter()
@@ -242,12 +242,12 @@ async fn a_crewmates_final_reply_reaches_the_first_mate_without_tool_calls() {
         "{}",
         prompts[1]
     );
-    fixture.wait_for_first_mate_empty().await;
-    fixture.stop(mate, crew).await;
+    fixture.wait_for_assistant_empty().await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_crew_report_wakes_the_first_mate_and_is_acknowledged_after_the_turn() {
+async fn a_crew_report_wakes_the_assistant_and_is_acknowledged_after_the_turn() {
     let fixture = Fixture::new(
         &json!([
             create_spawn_turn("Build the feature"),
@@ -257,23 +257,23 @@ async fn a_crew_report_wakes_the_first_mate_and_is_acknowledged_after_the_turn()
         &json!([report_turn("running", "work complete")]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
         .await;
     let prompts = received_prompts(&lines);
     assert!(prompts[1].contains("work complete"), "{}", prompts[1]);
     assert!(prompts[1].contains("Build the feature"), "{}", prompts[1]);
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let task = fixture.tasks().remove(0);
     assert_eq!(task.state, TaskState::Running);
     let sessions = fixture.sessions(task.id);
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].state, SessionState::Active);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 fn settle_done_turn() -> serde_json::Value {
@@ -308,7 +308,7 @@ fn state_changes(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_steer_wakes_a_waiting_task_and_the_first_mate_then_settles_it_done() {
+async fn a_steer_wakes_a_waiting_task_and_the_assistant_then_settles_it_done() {
     let steer_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"steer_crewmate","arguments":{
@@ -332,13 +332,13 @@ async fn a_steer_wakes_a_waiting_task_and_the_first_mate_then_settles_it_done() 
         ]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert_ne!(
         mcp_results(&lines, "steer_crewmate")[0]["result"]["isError"],
         true
@@ -358,11 +358,11 @@ async fn a_steer_wakes_a_waiting_task_and_the_first_mate_then_settles_it_done() 
             (TaskState::Running, TaskState::Done),
         ]
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_the_crewmate() {
+async fn answering_a_crewmates_decision_card_wakes_the_assistant_which_steers_the_crewmate() {
     let ask_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"post_card","arguments":{
@@ -402,12 +402,12 @@ async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_t
         &json!([ask_turn, crew_reply_turn("used sqlite")]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     fixture.wait_for_crew_reports(1).await;
     fixture
-        .wait_for_mate_log(|lines| {
+        .wait_for_assistant_log(|lines| {
             lines
                 .iter()
                 .filter(|line| line["type"] == "turnEnd")
@@ -415,7 +415,7 @@ async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_t
                 >= 4
         })
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let task = fixture.tasks().remove(0);
     assert_eq!(task.state, TaskState::Waiting);
     let open = fixture
@@ -434,10 +434,10 @@ async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_t
         .await
         .expect("answer decision");
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "steer_crewmate").len() == 1)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 1)
         .await;
-    let prompts = received_prompts(&mate_lines);
+    let prompts = received_prompts(&assistant_lines);
     assert!(
         prompts[4].contains("The user answered a decision card on this task."),
         "{}",
@@ -450,7 +450,7 @@ async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_t
         prompts[4]
     );
     assert_ne!(
-        mcp_results(&mate_lines, "steer_crewmate")[0]["result"]["isError"],
+        mcp_results(&assistant_lines, "steer_crewmate")[0]["result"]["isError"],
         true
     );
     let crew_lines = fixture
@@ -463,13 +463,13 @@ async fn answering_a_crewmates_decision_card_wakes_the_first_mate_which_steers_t
         crew_prompts[1]
     );
     fixture.wait_for_crew_reports(2).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert_eq!(fixture.tasks().remove(0).state, TaskState::Running);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
+async fn the_assistant_settles_a_waiting_task_with_no_open_decision_as_done() {
     let fixture = Fixture::new(
         &json!([
             create_spawn_turn("Build the feature"),
@@ -480,13 +480,13 @@ async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
         &json!([report_turn("waiting", "need the user to pick a database")]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert_ne!(
         mcp_results(&lines, "settle_task")[0]["result"]["isError"],
         true
@@ -504,11 +504,11 @@ async fn the_first_mate_settles_a_waiting_task_with_no_open_decision_as_done() {
     );
     let sessions = fixture.sessions(task.id);
     assert_eq!(sessions[0].state, SessionState::Closed);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_settles_a_task_with_an_open_crew_decision_as_done_and_expires_it() {
+async fn the_assistant_settles_a_task_with_an_open_crew_decision_as_done_and_expires_it() {
     let ask_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"post_card","arguments":{
@@ -533,13 +533,13 @@ async fn the_first_mate_settles_a_task_with_an_open_crew_decision_as_done_and_ex
         &json!([ask_turn]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert_ne!(
         mcp_results(&lines, "settle_task")[0]["result"]["isError"],
         true
@@ -564,11 +564,11 @@ async fn the_first_mate_settles_a_task_with_an_open_crew_decision_as_done_and_ex
             .expect("open decisions")
             .is_empty()
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_answer() {
+async fn a_permission_card_round_trips_from_the_crew_through_the_assistant_and_user_answer() {
     let fixture = Fixture::new(
         &json!([
             create_spawn_turn("Build the feature"),
@@ -581,11 +581,11 @@ async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_a
         }]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
         .await;
     crate::support::wait_until(|| {
         let fixture_tasks = fixture.tasks();
@@ -610,7 +610,7 @@ async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_a
         .expect("open decisions");
     assert_eq!(cards.len(), 1);
     let card = &cards[0];
-    let prompts = received_prompts(&mate_lines);
+    let prompts = received_prompts(&assistant_lines);
     assert!(prompts[1].contains(&card.title), "{}", prompts[1]);
     assert!(
         prompts[1].contains("The user answers this permission request on the card."),
@@ -637,8 +637,8 @@ async fn a_permission_card_round_trips_from_the_crew_through_the_mate_and_user_a
             .iter()
             .any(|line| line["type"] == "permissionOutcome")
     );
-    fixture.wait_for_first_mate_empty().await;
-    fixture.stop(mate, crew).await;
+    fixture.wait_for_assistant_empty().await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -662,13 +662,13 @@ async fn settling_a_task_closes_its_crew_session_and_writes_a_state_event_and_re
         &json!([report_turn("running", "implementation is ready")]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let task = fixture.tasks().remove(0);
     let sessions = fixture.sessions(task.id);
     assert_eq!(sessions.len(), 1);
@@ -707,7 +707,7 @@ async fn settling_a_task_closes_its_crew_session_and_writes_a_state_event_and_re
             })
         })
         .await;
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -731,18 +731,18 @@ async fn a_crash_mid_turn_redelivers_without_duplicate_tasks_or_sessions() {
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| {
+        .wait_for_assistant_log(|lines| {
             mcp_results(lines, "create_task").len() == 2
                 && mcp_results(lines, "spawn_crewmate").len() == 1
                 && lines.iter().any(|line| line["type"] == "turnEnd")
         })
         .await;
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
     let task = &tasks[0];
@@ -766,13 +766,13 @@ async fn a_crash_mid_turn_redelivers_without_duplicate_tasks_or_sessions() {
         "{}",
         prompts[1]
     );
-    let unacknowledged = fixture.first_mate_messages();
+    let unacknowledged = fixture.assistant_messages();
     assert!(unacknowledged.is_empty(), "{unacknowledged:?}");
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_rejects_permission_requests_from_its_own_agent() {
+async fn the_assistant_rejects_permission_requests_from_its_own_agent() {
     let fixture = Fixture::new(
         &json!([{
             "steps":[crate::support::permission_step()],
@@ -781,11 +781,11 @@ async fn the_first_mate_rejects_permission_requests_from_its_own_agent() {
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| {
+        .wait_for_assistant_log(|lines| {
             lines.iter().any(|line| {
                 line["type"] == "permissionOutcome"
                     && line["outcome"]["outcome"] == "selected"
@@ -794,8 +794,8 @@ async fn the_first_mate_rejects_permission_requests_from_its_own_agent() {
         })
         .await;
     assert!(lines.iter().any(|line| line["type"] == "permissionOutcome"));
-    fixture.wait_for_first_mate_empty().await;
-    fixture.stop(mate, crew).await;
+    fixture.wait_for_assistant_empty().await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -808,14 +808,14 @@ async fn shutdown_mid_turn_leaves_the_message_unacknowledged() {
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     fixture
-        .wait_for_mate_log(|lines| !received_prompts(lines).is_empty())
+        .wait_for_assistant_log(|lines| !received_prompts(lines).is_empty())
         .await;
 
-    mate.shutdown().await.expect("first mate shutdown");
-    let pending = fixture.first_mate_messages();
+    assistant.shutdown().await.expect("assistant shutdown");
+    let pending = fixture.assistant_messages();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].acknowledged_at_ms.is_none());
     crew.shutdown().await;
@@ -843,9 +843,9 @@ async fn the_last_line_of_a_user_message_turn_is_stored_as_the_exchange_reply() 
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let exchange = fixture
         .store
@@ -861,5 +861,5 @@ async fn the_last_line_of_a_user_message_turn_is_stored_as_the_exchange_reply() 
         exchange.reply.as_deref(),
         Some("The crew has it under way.")
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }

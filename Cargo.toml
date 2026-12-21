@@ -17,7 +17,7 @@ crewdeck-core = { path = "crates/crewdeck-core" }
 crewdeck-crew = { path = "crates/crewdeck-crew" }
 crewdeck-git = { path = "crates/crewdeck-git" }
 crewdeck-inbox = { path = "crates/crewdeck-inbox" }
-crewdeck-mate = { path = "crates/crewdeck-mate" }
+crewdeck-assistant = { path = "crates/crewdeck-assistant" }
 crewdeck-mcp = { path = "crates/crewdeck-mcp" }
 crewdeck-store = { path = "crates/crewdeck-store" }
 crewdeck-types = { path = "crates/crewdeck-types" }

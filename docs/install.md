@@ -30,7 +30,7 @@ On macOS, running `git --version` offers to install Apple's command line develop
 On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
 Open a new terminal after installing Git before checking the command.
 
-crewdeck v0.1 also needs the [Devin CLI](https://docs.devin.ai/cli) for the first mate and crewmates.
+crewdeck v0.1 also needs the [Devin CLI](https://docs.devin.ai/cli) for the assistant and crewmates.
 You can install it before or after installing crewdeck.
 The sign-in steps are in [the user guide](guide.md#first-start-and-signing-in-devin).
 

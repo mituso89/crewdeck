@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewdeck_acp::AcpRuntime;
+pub use crewdeck_assistant::AssistantEvent;
+use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
-pub use crewdeck_mate::MateEvent;
-use crewdeck_mate::{FirstMate, MateConfig};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -18,7 +18,7 @@ pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
 const CREW_MODEL: &str = "swe-2";
-const MATE_RESTART_DELAY: Duration = Duration::from_secs(1);
+const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -69,7 +69,7 @@ pub fn default_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join(APP_IDENTIFIER))
 }
 
-pub const FIRST_MATE_COMMAND_VAR: &str = "CREWDECK_FIRST_MATE_COMMAND";
+pub const ASSISTANT_COMMAND_VAR: &str = "CREWDECK_ASSISTANT_COMMAND";
 pub const CREW_COMMAND_VAR: &str = "CREWDECK_CREW_COMMAND";
 
 pub fn profile_from_env(
@@ -89,8 +89,8 @@ pub fn profile_from_env(
     Ok(profile)
 }
 
-pub struct MateSeat {
-    mate: FirstMate,
+pub struct AssistantSeat {
+    assistant: Assistant,
     crew: Option<CrewSupervisor<AcpRuntime>>,
     mcp: Option<Arc<McpServer>>,
     dir: Option<PathBuf>,
@@ -98,10 +98,10 @@ pub struct MateSeat {
     recovered: Vec<CrewRecovery>,
 }
 
-impl MateSeat {
+impl AssistantSeat {
     #[must_use]
     pub fn is_down(&self) -> bool {
-        self.mate.is_down()
+        self.assistant.is_down()
     }
 
     #[must_use]
@@ -110,8 +110,8 @@ impl MateSeat {
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<MateEvent> {
-        self.mate.subscribe()
+    pub fn subscribe(&self) -> broadcast::Receiver<AssistantEvent> {
+        self.assistant.subscribe()
     }
 
     #[must_use]
@@ -121,33 +121,39 @@ impl MateSeat {
 
     #[must_use]
     pub fn first_session_resumed(&self) -> Option<bool> {
-        self.mate.initial_session_resumed()
+        self.assistant.initial_session_resumed()
     }
 
     pub async fn retry_if_down(
         self,
         store: Arc<Store>,
-        mate_runtime: AcpRuntime,
+        assistant_runtime: AcpRuntime,
         crew_runtime: AcpRuntime,
-    ) -> MateSeat {
+    ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
         };
-        let MateSeat {
-            mate,
+        let AssistantSeat {
+            assistant,
             crew: Some(crew),
             mcp: Some(mcp),
             ..
         } = self
         else {
             self.shutdown().await;
-            return start_first_mate(store, &dir, mate_runtime, crew_runtime).await;
+            return start_assistant(store, &dir, assistant_runtime, crew_runtime).await;
         };
-        stop_mate(mate).await;
-        let (mate, down_reason) =
-            launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), &dir).await;
-        MateSeat {
-            mate,
+        stop_assistant(assistant).await;
+        let (assistant, down_reason) = launch_assistant(
+            store,
+            Arc::clone(&mcp),
+            assistant_runtime,
+            crew.clone(),
+            &dir,
+        )
+        .await;
+        AssistantSeat {
+            assistant,
             crew: Some(crew),
             mcp: Some(mcp),
             dir: Some(dir),
@@ -157,7 +163,7 @@ impl MateSeat {
     }
 
     pub async fn shutdown(self) {
-        stop_mate(self.mate).await;
+        stop_assistant(self.assistant).await;
         if let Some(crew) = self.crew {
             crew.shutdown().await;
         }
@@ -169,18 +175,18 @@ impl MateSeat {
     }
 }
 
-pub async fn start_first_mate(
+pub async fn start_assistant(
     store: Arc<Store>,
     dir: &Path,
-    mate_runtime: AcpRuntime,
+    assistant_runtime: AcpRuntime,
     crew_runtime: AcpRuntime,
-) -> MateSeat {
+) -> AssistantSeat {
     let mcp = match McpServer::start(Arc::clone(&store)).await {
         Ok(mcp) => Arc::new(mcp),
         Err(error) => {
             let reason = cannot_start(&error);
-            return MateSeat {
-                mate: FirstMate::unavailable(store, reason.clone()),
+            return AssistantSeat {
+                assistant: Assistant::unavailable(store, reason.clone()),
                 crew: None,
                 mcp: None,
                 dir: Some(dir.to_path_buf()),
@@ -204,8 +210,8 @@ pub async fn start_first_mate(
         if let Ok(mcp) = Arc::try_unwrap(mcp) {
             let _ = mcp.shutdown().await;
         }
-        return MateSeat {
-            mate: FirstMate::unavailable(store, reason.clone()),
+        return AssistantSeat {
+            assistant: Assistant::unavailable(store, reason.clone()),
             crew: None,
             mcp: None,
             dir: Some(dir.to_path_buf()),
@@ -220,10 +226,16 @@ pub async fn start_first_mate(
             Vec::new()
         }
     };
-    let (mate, down_reason) =
-        launch_mate(store, Arc::clone(&mcp), mate_runtime, crew.clone(), dir).await;
-    MateSeat {
-        mate,
+    let (assistant, down_reason) = launch_assistant(
+        store,
+        Arc::clone(&mcp),
+        assistant_runtime,
+        crew.clone(),
+        dir,
+    )
+    .await;
+    AssistantSeat {
+        assistant,
         crew: Some(crew),
         mcp: Some(mcp),
         dir: Some(dir.to_path_buf()),
@@ -232,39 +244,39 @@ pub async fn start_first_mate(
     }
 }
 
-async fn launch_mate(
+async fn launch_assistant(
     store: Arc<Store>,
     mcp: Arc<McpServer>,
-    mate_runtime: AcpRuntime,
+    assistant_runtime: AcpRuntime,
     crew: CrewSupervisor<AcpRuntime>,
     dir: &Path,
-) -> (FirstMate, Option<String>) {
-    let config = MateConfig {
-        cwd: dir.join("first-mate"),
-        state_dir: dir.join("first-mate-state"),
+) -> (Assistant, Option<String>) {
+    let config = AssistantConfig {
+        cwd: dir.join("assistant"),
+        state_dir: dir.join("assistant-state"),
         model: None,
         mode: None,
         crew_model: CREW_MODEL.to_owned(),
         crew_mode: None,
-        restart_delay: MATE_RESTART_DELAY,
+        restart_delay: ASSISTANT_RESTART_DELAY,
     };
-    match FirstMate::start(Arc::clone(&store), mcp, mate_runtime, crew, config).await {
-        Ok(mate) => (mate, None),
+    match Assistant::start(Arc::clone(&store), mcp, assistant_runtime, crew, config).await {
+        Ok(assistant) => (assistant, None),
         Err(error) => {
-            let reason = crewdeck_mate::could_not_start(&error);
-            (FirstMate::unavailable(store, reason.clone()), Some(reason))
+            let reason = crewdeck_assistant::could_not_start(&error);
+            (Assistant::unavailable(store, reason.clone()), Some(reason))
         }
     }
 }
 
-async fn stop_mate(mate: FirstMate) {
-    if let Err(error) = mate.shutdown().await {
-        eprintln!("crewdeck: the first mate stopped with an error: {error}");
+async fn stop_assistant(assistant: Assistant) {
+    if let Err(error) = assistant.shutdown().await {
+        eprintln!("crewdeck: the assistant stopped with an error: {error}");
     }
 }
 
 fn cannot_start(error: &dyn std::error::Error) -> String {
-    format!("The first mate could not start: {error}")
+    format!("The assistant could not start: {error}")
 }
 
 pub async fn ensure_project(

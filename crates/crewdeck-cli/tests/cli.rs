@@ -256,9 +256,9 @@ fn the_control_file_is_private_and_the_token_never_appears_in_output() {
     }
     captured.push_str(&core.stdout());
     captured.push_str(&core.stderr());
-    let mate_lines = support::read_log_lines(&dir.path().join("mate.jsonl"));
-    assert!(support::mcp_results(&mate_lines, "create_task").is_empty());
-    assert!(support::received_prompts(&mate_lines).is_empty());
+    let assistant_lines = support::read_log_lines(&dir.path().join("assistant.jsonl"));
+    assert!(support::mcp_results(&assistant_lines, "create_task").is_empty());
+    assert!(support::received_prompts(&assistant_lines).is_empty());
     assert!(
         !captured.contains(token),
         "the control token appeared in captured output"

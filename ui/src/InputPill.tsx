@@ -37,8 +37,8 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
         ref={ref}
         value={value}
         disabled={disabled}
-        placeholder={disabled ? "Add a project to start" : "Give your first mate a task"}
-        aria-label="Give your first mate a task"
+        placeholder={disabled ? "Add a project to start" : "Give your assistant a task"}
+        aria-label="Give your assistant a task"
         onChange={(event) => {
           onChange(event.target.value);
           onTyping(event.target.value.length > 0);

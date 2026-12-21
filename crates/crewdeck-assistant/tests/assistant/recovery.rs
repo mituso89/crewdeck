@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::AgentProfile;
-use crewdeck_mate::{
-    FirstMate, INTERRUPTED_CARD_TITLE, MAX_TURN_ATTEMPTS, MateEvent, TURN_RETRY_DELAY,
+use crewdeck_assistant::{
+    Assistant, AssistantEvent, INTERRUPTED_CARD_TITLE, MAX_TURN_ATTEMPTS, TURN_RETRY_DELAY,
     UNHANDLED_CARD_TITLE,
 };
 use crewdeck_types::{Card, CardShape, Task, TaskState};
@@ -23,11 +23,11 @@ fn delay_ms(delay: Duration) -> i64 {
     i64::try_from(delay.as_millis()).expect("delay fits in i64")
 }
 
-async fn next_failure(events: &mut broadcast::Receiver<MateEvent>) -> (String, Option<i64>) {
+async fn next_failure(events: &mut broadcast::Receiver<AssistantEvent>) -> (String, Option<i64>) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match events.recv().await.expect("mate events") {
-                MateEvent::TurnFailed {
+            match events.recv().await.expect("assistant events") {
+                AssistantEvent::TurnFailed {
                     error, retry_at_ms, ..
                 } => return (error, retry_at_ms),
                 _ => continue,
@@ -54,8 +54,8 @@ async fn a_failed_turn_is_retried_on_the_clock_with_the_preamble_and_then_handle
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
-    let mut events = mate.subscribe();
+    let (assistant, crew) = fixture.start().await;
+    let mut events = assistant.subscribe();
     fixture.post_user("please build the feature").await;
 
     let (error, retry_at_ms) = next_failure(&mut events).await;
@@ -66,33 +66,33 @@ async fn a_failed_turn_is_retried_on_the_clock_with_the_preamble_and_then_handle
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         1
     );
-    assert_eq!(fixture.first_mate_messages().len(), 1);
+    assert_eq!(fixture.assistant_messages().len(), 1);
 
     fixture.clock.advance_to(retry_at_ms.expect("a retry time"));
     let lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() == 2)
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() == 2)
         .await;
     let prompts = received_prompts(&lines);
     assert!(
-        prompts[1].starts_with("You are the first mate in crewdeck"),
+        prompts[1].starts_with("You are the assistant in crewdeck"),
         "{}",
         prompts[1]
     );
     assert!(prompts[1].contains("please build the feature"));
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert!(fixture.tasks().is_empty());
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_keeps_failing_becomes_a_note_card_for_the_user() {
     let failures = vec![failing_turn(); usize::try_from(MAX_TURN_ATTEMPTS).expect("attempts")];
     let fixture = Fixture::new(&json!(failures), &json!([immediate_turn()])).await;
-    let (mate, crew) = fixture.start().await;
-    let mut events = mate.subscribe();
+    let (assistant, crew) = fixture.start().await;
+    let mut events = assistant.subscribe();
     fixture.post_user("please build the feature").await;
 
     let mut expected_retry = TEST_START_MS;
@@ -100,13 +100,13 @@ async fn a_turn_that_keeps_failing_becomes_a_note_card_for_the_user() {
         let (_, retry_at_ms) = next_failure(&mut events).await;
         expected_retry += delay_ms(TURN_RETRY_DELAY) * 2_i64.pow(attempt - 1);
         assert_eq!(retry_at_ms, Some(expected_retry));
-        assert_eq!(fixture.first_mate_messages().len(), 1);
+        assert_eq!(fixture.assistant_messages().len(), 1);
         assert!(fixture.tasks().is_empty());
         fixture.clock.advance_to(expected_retry);
     }
     let (error, retry_at_ms) = next_failure(&mut events).await;
     assert_eq!(retry_at_ms, None);
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -123,14 +123,14 @@ async fn a_turn_that_keeps_failing_becomes_a_note_card_for_the_user() {
     );
     assert!(notes[0].body_html.contains("model overloaded"));
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         usize::try_from(MAX_TURN_ATTEMPTS).expect("attempts")
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn answering_a_first_mate_decision_wakes_it_with_the_chosen_label() {
+async fn answering_an_assistant_decision_wakes_it_with_the_chosen_label() {
     let ask_turn = json!({
         "steps":[
             {"type":"mcpCall","tool":"create_task","arguments":{
@@ -150,13 +150,13 @@ async fn answering_a_first_mate_decision_wakes_it_with_the_chosen_label() {
         "response":{"stopReason":"end_turn","usage":null}
     });
     let fixture = Fixture::new(&json!([ask_turn, immediate_turn()]), &json!([])).await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("set up storage").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "post_card").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "post_card").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let posted = &mcp_results(&lines, "post_card")[0]["result"]["structuredContent"];
     let card_id = serde_json::from_value(posted["id"].clone()).expect("card id");
     fixture
@@ -167,7 +167,7 @@ async fn answering_a_first_mate_decision_wakes_it_with_the_chosen_label() {
         .expect("answer decision");
 
     let lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() == 2)
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() == 2)
         .await;
     let prompts = received_prompts(&lines);
     assert!(
@@ -179,16 +179,16 @@ async fn answering_a_first_mate_decision_wakes_it_with_the_chosen_label() {
     assert!(prompts[1].contains("Use SQLite"), "{}", prompts[1]);
     assert!(prompts[1].contains("keep it small"), "{}", prompts[1]);
     assert!(prompts[1].contains("Pick a database"), "{}", prompts[1]);
-    fixture.wait_for_first_mate_empty().await;
-    fixture.stop(mate, crew).await;
+    fixture.wait_for_assistant_empty().await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_session_turns_off_every_built_in_tool() {
+async fn the_assistant_session_turns_off_every_built_in_tool() {
     let fixture = Fixture::new(&json!([immediate_turn()]), &json!([])).await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     let config: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture.dir.path().join("mate-state/devin-config.json"))
+        &std::fs::read_to_string(fixture.dir.path().join("assistant-state/devin-config.json"))
             .expect("devin config"),
     )
     .expect("devin config json");
@@ -211,37 +211,37 @@ async fn the_first_mate_session_turns_off_every_built_in_tool() {
         assert!(denied.contains(&tool), "{config}");
     }
     assert!(config["permissions"]["ask"].is_null(), "{config}");
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_devin_is_accepted_as_first_mate() {
+async fn only_devin_is_accepted_as_assistant() {
     for profile in [AgentProfile::claude(), AgentProfile::codex()] {
         let agent = profile.agent;
         let fixture = Fixture::new(&json!([immediate_turn()]), &json!([])).await;
         let crew = fixture.supervisor();
-        let result = FirstMate::start(
+        let result = Assistant::start(
             Arc::clone(&fixture.store),
             Arc::clone(&fixture.mcp),
-            fixture.mate_runtime_for(profile),
+            fixture.assistant_runtime_for(profile),
             crew.clone(),
-            fixture.mate_config(),
+            fixture.assistant_config(),
         )
         .await;
         let Err(error) = result else {
-            panic!("{agent} must not start as the first mate");
+            panic!("{agent} must not start as the assistant");
         };
         assert!(
             matches!(
                 error,
-                crewdeck_mate::Error::Agent(crewdeck_acp::Error::BuiltInToolsUnsupported {
+                crewdeck_assistant::Error::Agent(crewdeck_acp::Error::BuiltInToolsUnsupported {
                     agent: refused
                 }) if refused == agent
             ),
             "{error}"
         );
-        assert!(!fixture.mate_log.exists());
-        fixture.stop_without_mate(crew).await;
+        assert!(!fixture.assistant_log.exists());
+        fixture.stop_without_assistant(crew).await;
     }
 }
 
@@ -257,26 +257,27 @@ async fn a_temporary_startup_failure_is_retried_and_then_handles_the_queued_mess
         "response":{"stopReason":"end_turn","usage":null}
     });
     let fixture = Fixture::new(&json!([create_turn]), &json!([])).await;
-    let working = base_script("mate-session", &json!([create_turn]));
+    let working = base_script("assistant-session", &json!([create_turn]));
     let mut down = working.clone();
     down["sessionNew"]["error"] = json!({"code":-32603,"message":"service unavailable"});
-    fixture.replace_mate_script(&down);
+    fixture.replace_assistant_script(&down);
     let queued = fixture.post_user("fix the login page").await;
     let crew = fixture.supervisor();
-    let mate = FirstMate::start(
+    let assistant = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime(),
+        fixture.assistant_runtime(),
         crew.clone(),
-        fixture.mate_config(),
+        fixture.assistant_config(),
     )
     .await
     .expect("a temporary startup failure keeps the seat");
-    let mut events = mate.subscribe();
+    let mut events = assistant.subscribe();
 
     let reason = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let MateEvent::Restarting { reason, .. } = events.recv().await.expect("mate events")
+            if let AssistantEvent::Restarting { reason, .. } =
+                events.recv().await.expect("assistant events")
             {
                 return reason;
             }
@@ -285,53 +286,53 @@ async fn a_temporary_startup_failure_is_retried_and_then_handles_the_queued_mess
     .await
     .expect("timed out waiting for a startup retry");
     assert!(reason.contains("service unavailable"), "{reason}");
-    let pending = fixture.first_mate_messages();
+    let pending = fixture.assistant_messages();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, queued.id);
     assert!(fixture.tasks().is_empty());
-    assert!(received_prompts(&read_log_lines(&fixture.mate_log)).is_empty());
+    assert!(received_prompts(&read_log_lines(&fixture.assistant_log)).is_empty());
 
-    fixture.replace_mate_script(&working);
-    fixture.wait_for_first_mate_empty().await;
+    fixture.replace_assistant_script(&working);
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].title, "Fix the login page");
     assert_eq!(tasks[0].state, TaskState::Queued);
     assert!(cards(&fixture, &tasks[0]).is_empty());
-    let prompts = received_prompts(&read_log_lines(&fixture.mate_log));
+    let prompts = received_prompts(&read_log_lines(&fixture.assistant_log));
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("fix the login page"), "{}", prompts[0]);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_agent_at_startup_is_lasting_and_names_the_install_step() {
     let fixture = Fixture::new(&json!([]), &json!([])).await;
     let crew = fixture.supervisor();
-    let result = FirstMate::start(
+    let result = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime_at(&fixture.dir.path().join("no-such-devin")),
+        fixture.assistant_runtime_at(&fixture.dir.path().join("no-such-devin")),
         crew.clone(),
-        fixture.mate_config(),
+        fixture.assistant_config(),
     )
     .await;
     let Err(error) = result else {
-        panic!("a missing agent must not start the first mate");
+        panic!("a missing agent must not start the assistant");
     };
     assert!(
         matches!(
             error,
-            crewdeck_mate::Error::Agent(crewdeck_acp::Error::NotInstalled { .. })
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::NotInstalled { .. })
         ),
         "{error}"
     );
-    let reason = crewdeck_mate::could_not_start(&error);
+    let reason = crewdeck_assistant::could_not_start(&error);
     assert!(reason.contains("devin is not installed"), "{reason}");
     assert!(reason.contains("Install devin"), "{reason}");
     assert!(reason.contains("Check again in Settings"), "{reason}");
-    fixture.stop_without_mate(crew).await;
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,31 +344,31 @@ async fn an_agent_that_dies_and_is_then_missing_turns_the_message_into_an_instal
         .join(format!("devin-copy{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(fake_agent_path(), &agent).expect("copy fake agent");
     let crew = fixture.supervisor();
-    let mut config = fixture.mate_config();
+    let mut config = fixture.assistant_config();
     config.restart_delay = Duration::from_secs(2);
-    let mate = FirstMate::start(
+    let assistant = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime_at(&agent),
+        fixture.assistant_runtime_at(&agent),
         crew.clone(),
         config,
     )
     .await
-    .expect("start first mate");
-    let mut events = mate.subscribe();
-    assert!(!mate.is_down());
+    .expect("start assistant");
+    let mut events = assistant.subscribe();
+    assert!(!assistant.is_down());
     fixture.post_user("fix the login page").await;
 
     tokio::time::timeout(Duration::from_secs(10), async {
         while !matches!(
-            events.recv().await.expect("mate events"),
-            MateEvent::Restarting { .. }
+            events.recv().await.expect("assistant events"),
+            AssistantEvent::Restarting { .. }
         ) {}
     })
     .await
     .expect("timed out waiting for the restart");
     crate::support::wait_until(|| std::fs::remove_file(&agent).is_ok()).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -385,31 +386,31 @@ async fn an_agent_that_dies_and_is_then_missing_turns_the_message_into_an_instal
         "{}",
         notes[0].body_html
     );
-    assert!(mate.is_down());
-    let error = mate
+    assert!(assistant.is_down());
+    let error = assistant
         .shutdown()
         .await
         .expect_err("the seat stopped for the missing agent");
     assert!(
         matches!(
             error,
-            crewdeck_mate::Error::Agent(crewdeck_acp::Error::NotInstalled { .. })
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::NotInstalled { .. })
         ),
         "{error}"
     );
-    fixture.stop_without_mate(crew).await;
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unavailable_first_mate_turns_each_message_into_a_note_card() {
+async fn an_unavailable_assistant_turns_each_message_into_a_note_card() {
     let fixture = Fixture::new(&json!([]), &json!([])).await;
     let crew = fixture.supervisor();
-    let mate = FirstMate::unavailable(
+    let assistant = Assistant::unavailable(
         Arc::clone(&fixture.store),
-        "The first mate could not start: devin sign-in required".to_owned(),
+        "The assistant could not start: devin sign-in required".to_owned(),
     );
     fixture.post_user("fix the login page").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -423,10 +424,11 @@ async fn an_unavailable_first_mate_turns_each_message_into_a_note_card() {
         "{}",
         notes[0].body_html
     );
-    mate.shutdown()
+    assistant
+        .shutdown()
         .await
-        .expect("unavailable first mate shutdown");
-    fixture.stop_without_mate(crew).await;
+        .expect("unavailable assistant shutdown");
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -449,15 +451,15 @@ async fn a_turn_that_fails_after_starting_work_is_not_retried_and_leaves_one_not
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
-    let mut events = mate.subscribe();
+    let (assistant, crew) = fixture.start().await;
+    let mut events = assistant.subscribe();
     fixture.post_user("fix the login page please").await;
 
     let (error, retry_at_ms) = next_failure(&mut events).await;
     assert!(error.contains("model overloaded"), "{error}");
     assert_eq!(retry_at_ms, None);
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -469,10 +471,10 @@ async fn a_turn_that_fails_after_starting_work_is_not_retried_and_leaves_one_not
     assert!(matches!(notes[0].shape, CardShape::Note));
     assert!(notes[0].body_html.contains("model overloaded"));
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         2
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -482,11 +484,11 @@ async fn a_sign_in_failure_on_a_turn_turns_this_and_later_messages_into_note_car
         &json!([]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("fix the login page").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     fixture.post_user("add a logout button").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let mut tasks = fixture.tasks();
     tasks.sort_by_key(|task| task.number);
@@ -508,18 +510,18 @@ async fn a_sign_in_failure_on_a_turn_turns_this_and_later_messages_into_note_car
             notes[0].body_html
         );
     }
-    let error = mate
+    let error = assistant
         .shutdown()
         .await
         .expect_err("the seat stopped for sign-in");
     assert!(
         matches!(
             error,
-            crewdeck_mate::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
         ),
         "{error}"
     );
-    fixture.stop_without_mate(crew).await;
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -538,11 +540,11 @@ async fn an_unhandled_message_note_lands_on_the_task_already_made_from_it() {
         )
         .await
         .expect("task from message");
-    let mate = FirstMate::unavailable(
+    let assistant = Assistant::unavailable(
         Arc::clone(&fixture.store),
-        "The first mate stopped: provider down".to_owned(),
+        "The assistant stopped: provider down".to_owned(),
     );
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -552,10 +554,11 @@ async fn an_unhandled_message_note_lands_on_the_task_already_made_from_it() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, UNHANDLED_CARD_TITLE);
     assert!(notes[0].body_html.contains("provider down"));
-    mate.shutdown()
+    assistant
+        .shutdown()
         .await
-        .expect("unavailable first mate shutdown");
-    fixture.stop_without_mate(crew).await;
+        .expect("unavailable assistant shutdown");
+    fixture.stop_without_assistant(crew).await;
 }
 
 fn dying_turn() -> Value {
@@ -565,13 +568,13 @@ fn dying_turn() -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_dies_and_then_needs_sign_in_turns_the_message_into_a_note_card() {
     let fixture = Fixture::new(&json!([dying_turn()]), &json!([])).await;
-    let (mate, crew) = fixture.start().await;
-    let mut signed_out = base_script("mate-session", &json!([]));
+    let (assistant, crew) = fixture.start().await;
+    let mut signed_out = base_script("assistant-session", &json!([]));
     signed_out["sessionNew"]["error"] = json!({"code":-32000,"message":"sign in to devin first"});
     signed_out["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
-    fixture.replace_mate_script(&signed_out);
+    fixture.replace_assistant_script(&signed_out);
     fixture.post_user("fix the login page").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -584,29 +587,29 @@ async fn an_agent_that_dies_and_then_needs_sign_in_turns_the_message_into_a_note
         "{}",
         notes[0].body_html
     );
-    let error = mate
+    let error = assistant
         .shutdown()
         .await
         .expect_err("the seat stopped for sign-in");
     assert!(
         matches!(
             error,
-            crewdeck_mate::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
         ),
         "{error}"
     );
-    fixture.stop_without_mate(crew).await;
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_kills_the_agent_every_time_ends_in_a_note_card() {
     let fixture = Fixture::new(&json!([dying_turn()]), &json!([])).await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("paste a huge log").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         usize::try_from(MAX_TURN_ATTEMPTS).expect("attempts")
     );
     let tasks = fixture.tasks();
@@ -616,7 +619,7 @@ async fn a_message_that_kills_the_agent_every_time_ends_in_a_note_card() {
     let notes = cards(&fixture, &tasks[0]);
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, UNHANDLED_CARD_TITLE);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -657,13 +660,13 @@ async fn a_death_after_a_steer_redelivers_the_message_with_the_steer_listed() {
         ]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("fix the login page please").await;
 
     let lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 2)
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let prompts = received_prompts(&lines);
     assert!(
         prompts[1].contains("steered the crewmate"),
@@ -685,7 +688,7 @@ async fn a_death_after_a_steer_redelivers_the_message_with_the_steer_listed() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(fixture.sessions(tasks[0].id).len(), 1);
     assert!(cards(&fixture, &tasks[0]).is_empty());
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -728,23 +731,23 @@ async fn a_steer_then_a_death_then_sign_in_leaves_one_note_on_the_steered_task()
         ]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("fix the login page").await;
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "spawn_crewmate").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "spawn_crewmate").len() == 1)
         .await;
     fixture.wait_for_crew_reports(1).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let mut signed_out = base_script("mate-session", &json!([]));
+    let mut signed_out = base_script("assistant-session", &json!([]));
     signed_out["sessionNew"]["error"] = json!({"code":-32000,"message":"sign in to devin first"});
     signed_out["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
-    fixture.replace_mate_script(&signed_out);
+    fixture.replace_assistant_script(&signed_out);
     fixture.post_user("use the new login API").await;
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "steer_crewmate").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 1)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1, "{tasks:?}");
@@ -757,30 +760,30 @@ async fn a_steer_then_a_death_then_sign_in_leaves_one_note_on_the_steered_task()
         "{}",
         notes[0].body_html
     );
-    let error = mate
+    let error = assistant
         .shutdown()
         .await
         .expect_err("the seat stopped for sign-in");
     assert!(
         matches!(
             error,
-            crewdeck_mate::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::SignInRequired { .. })
         ),
         "{error}"
     );
-    fixture.stop_without_mate(crew).await;
+    fixture.stop_without_assistant(crew).await;
 }
 
 fn empty_response_error() -> Value {
     json!({"code":-32021,"message":"The model ended its turn without a response"})
 }
 
-async fn next_turn_end(events: &mut broadcast::Receiver<MateEvent>) -> Result<(), String> {
+async fn next_turn_end(events: &mut broadcast::Receiver<AssistantEvent>) -> Result<(), String> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match events.recv().await.expect("mate events") {
-                MateEvent::TurnEnded { .. } => return Ok(()),
-                MateEvent::TurnFailed { error, .. } => return Err(error),
+            match events.recv().await.expect("assistant events") {
+                AssistantEvent::TurnEnded { .. } => return Ok(()),
+                AssistantEvent::TurnFailed { error, .. } => return Err(error),
                 _ => continue,
             }
         }
@@ -790,7 +793,7 @@ async fn next_turn_end(events: &mut broadcast::Receiver<MateEvent>) -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_response_after_the_first_mate_acted_gets_a_reply_built_from_its_actions() {
+async fn an_empty_response_after_the_assistant_acted_gets_a_reply_built_from_its_actions() {
     let acted_then_empty = json!({
         "steps":[
             {"type":"mcpCall","tool":"create_task","arguments":{
@@ -811,14 +814,14 @@ async fn an_empty_response_after_the_first_mate_acted_gets_a_reply_built_from_it
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
-    let mut events = mate.subscribe();
+    let (assistant, crew) = fixture.start().await;
+    let mut events = assistant.subscribe();
     fixture.post_user("record the checkpoint").await;
 
     next_turn_end(&mut events)
         .await
         .expect("the turn ends normally");
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let tasks = fixture.tasks();
     assert_eq!(tasks.len(), 1);
@@ -826,7 +829,7 @@ async fn an_empty_response_after_the_first_mate_acted_gets_a_reply_built_from_it
     let titles: Vec<&str> = notes.iter().map(|card| card.title.as_str()).collect();
     assert_eq!(titles, ["Editing checkpoint recorded"]);
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         1
     );
     let exchange = fixture
@@ -841,7 +844,7 @@ async fn an_empty_response_after_the_first_mate_acted_gets_a_reply_built_from_it
         exchange.reply.as_deref(),
         Some("Created Record the checkpoint.")
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -851,8 +854,8 @@ async fn an_empty_response_before_any_action_is_still_a_failed_turn_that_is_retr
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
-    let mut events = mate.subscribe();
+    let (assistant, crew) = fixture.start().await;
+    let mut events = assistant.subscribe();
     fixture.post_user("please build the feature").await;
 
     let (error, retry_at_ms) = next_failure(&mut events).await;
@@ -861,43 +864,43 @@ async fn an_empty_response_before_any_action_is_still_a_failed_turn_that_is_retr
         retry_at_ms,
         Some(TEST_START_MS + delay_ms(TURN_RETRY_DELAY))
     );
-    assert_eq!(fixture.first_mate_messages().len(), 1);
+    assert_eq!(fixture.assistant_messages().len(), 1);
 
     fixture.clock.advance_to(retry_at_ms.expect("a retry time"));
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     assert_eq!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).len(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).len(),
         2
     );
     assert!(fixture.tasks().is_empty());
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_mate_loads_its_stored_session_after_a_restart() {
+async fn the_assistant_loads_its_stored_session_after_a_restart() {
     let fixture = Fixture::new(
         &json!([immediate_turn(), immediate_turn()]),
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("first message").await;
-    fixture.wait_for_first_mate_empty().await;
-    mate.shutdown().await.expect("first mate shutdown");
+    fixture.wait_for_assistant_empty().await;
+    assistant.shutdown().await.expect("assistant shutdown");
 
-    let mate = FirstMate::start(
+    let assistant = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime(),
+        fixture.assistant_runtime(),
         crew.clone(),
-        fixture.mate_config(),
+        fixture.assistant_config(),
     )
     .await
-    .expect("restart first mate");
+    .expect("restart assistant");
     fixture.post_user("second message").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let lines = read_log_lines(&fixture.mate_log);
+    let lines = read_log_lines(&fixture.assistant_log);
     let news = lines
         .iter()
         .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/new")
@@ -910,49 +913,49 @@ async fn the_first_mate_loads_its_stored_session_after_a_restart() {
     assert_eq!(loads.len(), 1, "the stored session was loaded once");
     assert_eq!(
         loads[0]["message"]["params"]["sessionId"],
-        json!("mate-session")
+        json!("assistant-session")
     );
     let prompts = received_prompts(&lines);
     assert_eq!(prompts.len(), 2);
     assert!(
-        prompts[0].starts_with("You are the first mate in crewdeck"),
+        prompts[0].starts_with("You are the assistant in crewdeck"),
         "{}",
         prompts[0]
     );
     assert!(
-        !prompts[1].starts_with("You are the first mate in crewdeck"),
+        !prompts[1].starts_with("You are the assistant in crewdeck"),
         "the resumed session must not get the preamble again: {}",
         prompts[1]
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_loaded_first_mate_session_gets_the_preamble() {
+async fn an_empty_loaded_assistant_session_gets_the_preamble() {
     let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
-    let mut script = base_script("mate-session", &json!([immediate_turn()]));
+    let mut script = base_script("assistant-session", &json!([immediate_turn()]));
     script["sessionLoad"]["requirePrompt"] = json!(false);
-    fixture.replace_mate_script(&script);
-    let (mate, crew) = fixture.start().await;
-    mate.shutdown().await.expect("first mate shutdown");
+    fixture.replace_assistant_script(&script);
+    let (assistant, crew) = fixture.start().await;
+    assistant.shutdown().await.expect("assistant shutdown");
 
-    let mate = FirstMate::start(
+    let assistant = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime(),
+        fixture.assistant_runtime(),
         crew.clone(),
-        fixture.mate_config(),
+        fixture.assistant_config(),
     )
     .await
-    .expect("restart first mate");
-    assert_eq!(mate.initial_session_resumed(), Some(true));
+    .expect("restart assistant");
+    assert_eq!(assistant.initial_session_resumed(), Some(true));
     fixture.post_user("hello after restart").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let prompts = received_prompts(&read_log_lines(&fixture.mate_log));
+    let prompts = received_prompts(&read_log_lines(&fixture.assistant_log));
     assert_eq!(prompts.len(), 1);
     assert!(
-        prompts[0].starts_with("You are the first mate in crewdeck"),
+        prompts[0].starts_with("You are the assistant in crewdeck"),
         "{}",
         prompts[0]
     );
@@ -961,24 +964,24 @@ async fn an_empty_loaded_first_mate_session_gets_the_preamble() {
         .store
         .reader()
         .expect("reader")
-        .first_mate_session()
-        .expect("first mate session read")
-        .expect("stored first mate session");
+        .assistant_session()
+        .expect("assistant session read")
+        .expect("stored assistant session");
     assert!(stored.first_prompt_done);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
+async fn an_assistant_whose_session_cannot_load_starts_fresh_with_a_summary() {
     let fixture = Fixture::new(
         &json!([immediate_turn(), immediate_turn()]),
         &json!([immediate_turn()]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("first message").await;
-    fixture.wait_for_first_mate_empty().await;
-    mate.shutdown().await.expect("first mate shutdown");
+    fixture.wait_for_assistant_empty().await;
+    assistant.shutdown().await.expect("assistant shutdown");
 
     let writer = fixture.store.writer();
     let task = writer
@@ -989,24 +992,24 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
         .emit_card(task.id, "open card title", "<p>body</p>", CardShape::Note)
         .await
         .expect("card");
-    let mut script = base_script("mate-session", &json!([immediate_turn()]));
+    let mut script = base_script("assistant-session", &json!([immediate_turn()]));
     script["sessionLoad"]["error"] = json!({"code":-32603,"message":"session storage lost"});
-    fixture.replace_mate_script(&script);
+    fixture.replace_assistant_script(&script);
 
-    let mate = FirstMate::start(
+    let assistant = Assistant::start(
         Arc::clone(&fixture.store),
         Arc::clone(&fixture.mcp),
-        fixture.mate_runtime(),
+        fixture.assistant_runtime(),
         crew.clone(),
-        fixture.mate_config(),
+        fixture.assistant_config(),
     )
     .await
-    .expect("restart first mate");
+    .expect("restart assistant");
     fixture.post_user("second message").await;
     let lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() == 2)
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() == 2)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let news = lines
         .iter()
@@ -1020,7 +1023,7 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
     assert_eq!(loads, 3, "transient load failure retries");
     let prompts = received_prompts(&lines);
     assert!(
-        prompts[1].starts_with("You are the first mate in crewdeck"),
+        prompts[1].starts_with("You are the assistant in crewdeck"),
         "the fresh session gets the preamble: {}",
         prompts[1]
     );
@@ -1043,12 +1046,12 @@ async fn a_first_mate_whose_session_cannot_load_starts_fresh_with_a_summary() {
             event.task_id.is_none()
                 && matches!(
                     event.kind,
-                    crewdeck_types::TaskEventKind::FirstMateSessionStartedFresh
+                    crewdeck_types::TaskEventKind::AssistantSessionStartedFresh
                 )
         }),
         "the fresh start is recorded as durable activity"
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1061,18 +1064,18 @@ async fn a_redelivered_message_is_marked_in_the_prompt() {
         .start_inbox_delivery(message.id)
         .await
         .expect("first delivery attempt");
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     let lines = fixture
-        .wait_for_mate_log(|lines| !received_prompts(lines).is_empty())
+        .wait_for_assistant_log(|lines| !received_prompts(lines).is_empty())
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let prompts = received_prompts(&lines);
     assert!(
         prompts[0].contains("An earlier attempt to handle this message did not finish"),
         "{}",
         prompts[0]
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1087,11 +1090,11 @@ async fn a_message_that_never_finishes_is_reported_instead_of_looped() {
             .await
             .expect("delivery attempt");
     }
-    let (mate, crew) = fixture.start().await;
-    fixture.wait_for_first_mate_empty().await;
+    let (assistant, crew) = fixture.start().await;
+    fixture.wait_for_assistant_empty().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        received_prompts(&read_log_lines(&fixture.mate_log)).is_empty(),
+        received_prompts(&read_log_lines(&fixture.assistant_log)).is_empty(),
         "the poisoned message must never be prompted"
     );
     let tasks = fixture.tasks();
@@ -1107,29 +1110,29 @@ async fn a_message_that_never_finishes_is_reported_instead_of_looped() {
             .any(|card| card.body_html.contains("never finished")),
         "cards: {notes:?}"
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_session_is_remembered_and_updated() {
     let fixture = Fixture::new(&json!([immediate_turn()]), &json!([immediate_turn()])).await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("hello").await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
     let stored = fixture
         .store
         .reader()
         .expect("reader")
-        .first_mate_session()
-        .expect("first mate session read");
+        .assistant_session()
+        .expect("assistant session read");
     assert_eq!(
         stored.as_ref().map(|stored| stored.acp_session_id.as_str()),
-        Some("mate-session"),
-        "the first mate acp session id is stored"
+        Some("assistant-session"),
+        "the assistant acp session id is stored"
     );
     assert!(
         stored.is_some_and(|stored| stored.first_prompt_done),
         "the completed first turn is durable"
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }

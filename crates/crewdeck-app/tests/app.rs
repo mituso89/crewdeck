@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, StartupAttempt, answer_card, attempt_startup, snapshot, start_first_mate, submit_text,
+    AppState, StartupAttempt, answer_card, attempt_startup, snapshot, start_assistant, submit_text,
 };
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
@@ -82,7 +82,7 @@ fn decision_shape(ids: &[&str]) -> CardShape {
 }
 
 #[tokio::test]
-async fn submit_text_posts_a_trimmed_user_message_to_the_first_mate_without_a_task() {
+async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_task() {
     let state = seeded().await;
     let before = snapshot(&state).await.unwrap();
     let project = before.projects[0].id;
@@ -96,7 +96,7 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_first_mate_without_a_ta
     )
     .await
     .unwrap();
-    assert_eq!(message.recipient, InboxRecipient::FirstMate);
+    assert_eq!(message.recipient, InboxRecipient::Assistant);
     let InboxMessageBody::UserMessage { project_id, text } = message.body else {
         panic!("submit_text must post a user message");
     };
@@ -106,7 +106,7 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_first_mate_without_a_ta
         .store
         .reader()
         .unwrap()
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap();
     assert!(pending.iter().any(|pending| pending.id == message.id));
     let after = snapshot(&state).await.unwrap();
@@ -231,7 +231,7 @@ async fn answer_card_handles_decisions_and_notes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_note_card() {
+async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_note_card() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
@@ -242,7 +242,7 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
         .unwrap();
     let mut missing = AgentProfile::devin();
     missing.launch = Launch::new(dir.path().join("no-such-agent"));
-    let seat = start_first_mate(
+    let seat = start_assistant(
         Arc::clone(&state.store),
         &dir.path().join("data"),
         AcpRuntime::new(missing.clone()),
@@ -272,10 +272,10 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
     .unwrap();
     assert_eq!(snap.open_cards.len(), 1);
     let card = &snap.open_cards[0];
-    assert_eq!(card.title, crewdeck_mate::UNHANDLED_CARD_TITLE);
+    assert_eq!(card.title, crewdeck_assistant::UNHANDLED_CARD_TITLE);
     assert!(matches!(card.shape, CardShape::Note));
     assert!(
-        card.body_html.contains("The first mate could not start"),
+        card.body_html.contains("The assistant could not start"),
         "{}",
         card.body_html
     );
@@ -303,7 +303,7 @@ async fn input_reaches_a_first_mate_that_could_not_start_and_comes_back_as_a_not
                 .store
                 .reader()
                 .unwrap()
-                .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+                .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
                 .unwrap()
                 .is_empty()
             {
@@ -373,7 +373,7 @@ fn fake_devin(dir: &std::path::Path) -> (AcpRuntime, std::path::PathBuf) {
     scripted_agent(
         &fake_agent_path(),
         dir,
-        "mate-session",
+        "assistant-session",
         &serde_json::json!([immediate_turn()]),
     )
 }
@@ -476,7 +476,7 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 struct DownSeat {
     dir: TempDir,
     state: AppState,
-    seat: crewdeck_app::MateSeat,
+    seat: crewdeck_app::AssistantSeat,
     task: Task,
     permission: Card,
     crew_log: std::path::PathBuf,
@@ -497,10 +497,10 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
         .path()
         .join(format!("devin-copy{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(fake_agent_path(), &agent).unwrap();
-    let (dying_mate, _) = scripted_agent(
+    let (dying_assistant, _) = scripted_agent(
         &agent,
-        &dir.path().join("mate-1"),
-        "mate-session",
+        &dir.path().join("assistant-1"),
+        "assistant-session",
         &serde_json::json!([{
             "steps":[
                 {"type":"mcpCall","tool":"create_task","arguments":{
@@ -543,10 +543,10 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
             "response":{"stopReason":"end_turn","usage":null}
         }]),
     );
-    let seat = start_first_mate(
+    let seat = start_assistant(
         Arc::clone(&state.store),
         &dir.path().join("data"),
-        dying_mate,
+        dying_assistant,
         crew_runtime,
     )
     .await;
@@ -734,17 +734,17 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
     )));
 }
 
-fn first_mate_inbox(state: &AppState) -> Vec<InboxMessage> {
+fn assistant_inbox(state: &AppState) -> Vec<InboxMessage> {
     state
         .store
         .reader()
         .unwrap()
-        .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
         .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_mate() {
+async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_assistant() {
     let DownSeat {
         dir,
         state,
@@ -755,15 +755,15 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
     } = down_seat_with_a_live_crewmate().await;
     let reader = state.store.reader().unwrap();
 
-    let (new_mate, new_mate_log) = scripted_agent(
+    let (new_assistant, new_assistant_log) = scripted_agent(
         &fake_agent_path(),
-        &dir.path().join("mate-2"),
-        "mate-session-2",
+        &dir.path().join("assistant-2"),
+        "assistant-session-2",
         &serde_json::Value::Array(vec![immediate_turn(); 8]),
     );
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), new_mate, unused_crew)
+        .retry_if_down(Arc::clone(&state.store), new_assistant, unused_crew)
         .await;
     assert!(!seat.is_down());
     let sessions = reader.sessions(task.id).unwrap();
@@ -785,7 +785,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
     .await
     .unwrap();
     wait_for(|| {
-        prompts(&new_mate_log)
+        prompts(&new_assistant_log)
             .iter()
             .any(|prompt| prompt.contains("work complete"))
     })
@@ -801,7 +801,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_first_ma
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn crew_reports_sent_while_the_first_mate_is_down_reach_the_next_first_mate() {
+async fn crew_reports_sent_while_the_assistant_is_down_reach_the_next_assistant() {
     let DownSeat {
         dir,
         state,
@@ -821,14 +821,14 @@ async fn crew_reports_sent_while_the_first_mate_is_down_reach_the_next_first_mat
     .await
     .unwrap();
     wait_for(|| {
-        first_mate_inbox(&state)
+        assistant_inbox(&state)
             .iter()
             .any(|message| matches!(message.body, InboxMessageBody::CrewReport { .. }))
     })
     .await;
     let crew_lines = std::fs::read_to_string(&crew_log).unwrap();
     assert!(crew_lines.contains("\"turnEnd\""), "{crew_lines}");
-    let pending = first_mate_inbox(&state);
+    let pending = assistant_inbox(&state);
     assert!(
         pending
             .iter()
@@ -848,7 +848,7 @@ async fn crew_reports_sent_while_the_first_mate_is_down_reach_the_next_first_mat
             .cards(task.id)
             .unwrap()
             .iter()
-            .all(|card| card.title != crewdeck_mate::UNHANDLED_CARD_TITLE),
+            .all(|card| card.title != crewdeck_assistant::UNHANDLED_CARD_TITLE),
         "{:?}",
         reader.cards(task.id).unwrap()
     );
@@ -865,20 +865,20 @@ async fn crew_reports_sent_while_the_first_mate_is_down_reach_the_next_first_mat
         "response":{"stopReason":"end_turn","usage":null}
     }));
     turns.extend(vec![immediate_turn(); 4]);
-    let (new_mate, new_mate_log) = scripted_agent(
+    let (new_assistant, new_assistant_log) = scripted_agent(
         &fake_agent_path(),
-        &dir.path().join("mate-2"),
-        "mate-session-2",
+        &dir.path().join("assistant-2"),
+        "assistant-session-2",
         &serde_json::Value::Array(turns),
     );
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), new_mate, unused_crew)
+        .retry_if_down(Arc::clone(&state.store), new_assistant, unused_crew)
         .await;
     assert!(!seat.is_down());
     wait_for(|| reader.task(task.id).unwrap().unwrap().state == TaskState::Done).await;
-    wait_for(|| first_mate_inbox(&state).is_empty()).await;
-    let received = prompts(&new_mate_log);
+    wait_for(|| assistant_inbox(&state).is_empty()).await;
+    let received = prompts(&new_assistant_log);
     assert!(received.len() >= pending.len(), "{received:?}");
     assert!(
         received
@@ -891,7 +891,7 @@ async fn crew_reports_sent_while_the_first_mate_is_down_reach_the_next_first_mat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_installed() {
+async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_installed() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
@@ -903,7 +903,7 @@ async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_insta
     let data = dir.path().join("data");
     let mut missing = AgentProfile::devin();
     missing.launch = Launch::new(dir.path().join("no-such-agent"));
-    let seat = start_first_mate(
+    let seat = start_assistant(
         Arc::clone(&state.store),
         &data,
         AcpRuntime::new(missing.clone()),
@@ -920,10 +920,10 @@ async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_insta
         .await;
     assert!(seat.is_down());
 
-    let (mate_runtime, log) = fake_devin(dir.path());
+    let (assistant_runtime, log) = fake_devin(dir.path());
     let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
     let seat = seat
-        .retry_if_down(Arc::clone(&state.store), mate_runtime, crew_runtime)
+        .retry_if_down(Arc::clone(&state.store), assistant_runtime, crew_runtime)
         .await;
     assert!(!seat.is_down());
     submit_text(
@@ -941,7 +941,7 @@ async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_insta
                 .store
                 .reader()
                 .unwrap()
-                .unacknowledged_inbox_messages(&InboxRecipient::FirstMate)
+                .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
                 .unwrap();
             if pending.is_empty() {
                 return;
@@ -961,7 +961,7 @@ async fn check_again_restarts_a_first_mate_that_was_down_once_its_agent_is_insta
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
+async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     init_repo(&repo);
@@ -972,10 +972,10 @@ async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
         .create_project("demo", repo.to_string_lossy().into_owned())
         .await
         .unwrap();
-    let (mate_runtime, _mate_log) = scripted_agent(
+    let (assistant_runtime, _assistant_log) = scripted_agent(
         &fake_agent_path(),
-        &dir.path().join("mate"),
-        "mate-session",
+        &dir.path().join("assistant"),
+        "assistant-session",
         &serde_json::json!([{
             "steps":[
                 {"type":"mcpCall","tool":"create_task","arguments":{
@@ -997,10 +997,10 @@ async fn a_user_message_flows_through_the_first_mate_into_the_snapshot() {
         }, immediate_turn(), immediate_turn()]),
     );
     let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
-    let seat = start_first_mate(
+    let seat = start_assistant(
         Arc::clone(&state.store),
         &dir.path().join("data"),
-        mate_runtime,
+        assistant_runtime,
         crew_runtime,
     )
     .await;

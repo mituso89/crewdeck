@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
-use crewdeck_mcp::MateToolError;
-use crewdeck_store::{FirstMateAction, LocalMergeCardDetails, LocalMergeDetails, Store};
+use crewdeck_mcp::AssistantToolError;
+use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Store};
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, CardShape, CareLevel, DecisionOption,
     LocalMergeAction, Project, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
@@ -131,8 +131,8 @@ where
     pub(crate) async fn prepare_done(
         &self,
         task_id: TaskId,
-        mate_action: Option<FirstMateAction>,
-    ) -> Result<PrepareLocalMerge, MateToolError> {
+        assistant_action: Option<AssistantAction>,
+    ) -> Result<PrepareLocalMerge, AssistantToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         if let Some(card_id) = answered_without_outcome(&state) {
@@ -148,7 +148,7 @@ where
                     .map_err(|error| map_git_error(&error))?
                     && !has_local_merge
                 {
-                    return Err(MateToolError::Refused(format!(
+                    return Err(AssistantToolError::Refused(format!(
                         "the task worktree is missing but its branch still exists for task {task_id}; restore the worktree or remove the branch before settling"
                     )));
                 }
@@ -198,7 +198,7 @@ where
                         .map_err(map_store_error)?;
                 }
             }
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "a review is needed for head {} before crewdeck can offer a local merge card; call settle_task with outcome done again so the review can run",
                 inspection.head
             )));
@@ -272,11 +272,11 @@ where
                     base_head: inspection.base_head.clone(),
                     head: inspection.head.clone(),
                 },
-                mate_action,
+                assistant_action,
             )
             .await
             .map_err(map_store_error)?;
-        crewdeck_types::crash_point("mate.settle.after-card");
+        crewdeck_types::crash_point("assistant.settle.after-card");
         let task = self.ensure_waiting(state.task.id).await?;
         Ok(PrepareLocalMerge::Waiting {
             task,
@@ -289,7 +289,7 @@ where
     async fn ready_without_merge_decision(
         &self,
         state: &LocalState,
-    ) -> Result<PrepareLocalMerge, MateToolError> {
+    ) -> Result<PrepareLocalMerge, AssistantToolError> {
         let git = self.git(&state.project);
         for record in local_merge_cards(&state.events) {
             if let Some(card) = state.cards.iter().find(|card| card.id == record.card_id)
@@ -315,7 +315,7 @@ where
         &self,
         task_id: TaskId,
         card_id: CardId,
-    ) -> Result<PrepareLocalMerge, MateToolError> {
+    ) -> Result<PrepareLocalMerge, AssistantToolError> {
         let answer = self.answer_card(card_id).await?;
         let state = self.state(task_id).await?;
         if matches!(
@@ -326,7 +326,7 @@ where
         }
         let reason = local_refusal_reason(&state.events, card_id)
             .unwrap_or_else(|| "it was not carried out".to_owned());
-        Err(MateToolError::Refused(format!(
+        Err(AssistantToolError::Refused(format!(
             "the user already answered local merge card {card_id}, but crewdeck could not do it: {reason}"
         )))
     }
@@ -334,7 +334,7 @@ where
     pub(crate) async fn cleanup_landed(
         &self,
         task_id: TaskId,
-    ) -> Result<LandedCleanup, MateToolError> {
+    ) -> Result<LandedCleanup, AssistantToolError> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let cleanup = LandedCleanup {
@@ -356,7 +356,7 @@ where
             .await
             .map_err(|error| map_git_error(&error))?;
         if !inspection.landed {
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "the target branch moved after the landed task head was verified; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
                 Git::kept_ref(task_id)
             )));
@@ -383,7 +383,7 @@ where
     pub(crate) async fn answer_card(
         &self,
         card_id: CardId,
-    ) -> Result<LocalMergeAnswer, MateToolError> {
+    ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let Some((card, state)) = self.card_state(card_id).await? else {
             return Ok(LocalMergeAnswer::NotLocal);
         };
@@ -394,7 +394,7 @@ where
             return Ok(LocalMergeAnswer::NotLocal);
         };
         let Some(answer) = decision_answer(&card) else {
-            return Err(MateToolError::Internal(format!(
+            return Err(AssistantToolError::Internal(format!(
                 "local merge card {card_id} has not been answered"
             )));
         };
@@ -404,7 +404,7 @@ where
             }
             LAND_OPTION => self.land_answered(state, &card, &record).await,
             DISCARD_OPTION => self.discard_answered(state, &card, &record).await,
-            other => Err(MateToolError::Internal(format!(
+            other => Err(AssistantToolError::Internal(format!(
                 "local merge card {card_id} has unexpected answer `{other}`"
             ))),
         }
@@ -415,7 +415,7 @@ where
         state: LocalState,
         card: &Card,
         record: &LocalMergeCard,
-    ) -> Result<LocalMergeAnswer, MateToolError> {
+    ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let git = self.git(&state.project);
         if !has_local_merged(&state.events, card.id) {
             let worktree_missing = matches!(
@@ -434,7 +434,7 @@ where
                 let (worktree, inspection) = match prepared {
                     Ok(prepared) => prepared,
                     Err(PrepareFailure::Internal(reason)) => {
-                        return Err(MateToolError::Internal(reason));
+                        return Err(AssistantToolError::Internal(reason));
                     }
                     Err(PrepareFailure::Refused {
                         reason,
@@ -490,7 +490,7 @@ where
                         );
                     }
                     if is_internal_git_error(&error) {
-                        return Err(MateToolError::Internal(reason));
+                        return Err(AssistantToolError::Internal(reason));
                     }
                     let actual_head = moved_actual_head(&error)
                         .map(str::to_owned)
@@ -508,11 +508,11 @@ where
                         .await;
                 }
             }
-            crewdeck_types::crash_point("mate.land.after-merge");
+            crewdeck_types::crash_point("assistant.land.after-merge");
             git.keep(state.task.id, &record.head)
                 .await
                 .map_err(|error| {
-                    MateToolError::Internal(format!(
+                    AssistantToolError::Internal(format!(
                         "the work merged but keeping its ref failed: {}",
                         error_chain(&error)
                     ))
@@ -527,7 +527,7 @@ where
         git.discard_task(state.task.id, &record.head, DiscardUncommitted::No)
             .await
             .map_err(|error| {
-                MateToolError::Internal(format!(
+                AssistantToolError::Internal(format!(
                     "the work merged but cleaning the task worktree failed: {}",
                     error_chain(&error)
                 ))
@@ -541,7 +541,7 @@ where
         state: LocalState,
         card: &Card,
         record: &LocalMergeCard,
-    ) -> Result<LocalMergeAnswer, MateToolError> {
+    ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let existing = local_discarded_kept_ref(&state.events, card.id);
         let kept_ref = if let Some(kept_ref) = existing {
             self.close_crew(&state.sessions).await?;
@@ -551,7 +551,7 @@ where
             if let Err(error) = git.validate_discard(state.task.id, &record.head).await {
                 let reason = error_chain(&error);
                 if is_internal_git_error(&error) {
-                    return Err(MateToolError::Internal(reason));
+                    return Err(AssistantToolError::Internal(reason));
                 }
                 let actual_head = moved_actual_head(&error).map(str::to_owned);
                 return self
@@ -575,7 +575,7 @@ where
                 Err(error) => {
                     let reason = error_chain(&error);
                     if is_internal_git_error(&error) {
-                        return Err(MateToolError::Internal(reason));
+                        return Err(AssistantToolError::Internal(reason));
                     }
                     let actual_head = moved_actual_head(&error).map(str::to_owned);
                     return self
@@ -627,7 +627,7 @@ where
             let reason = if care == CareLevel::Default {
                 "the task branch moved after this card was posted; a new review is needed for the new head before landing it; call settle_task with outcome done again so the review can run".to_owned()
             } else {
-                "the task branch moved after this card was posted; ask the first mate to review the new head before landing or discarding it".to_owned()
+                "the task branch moved after this card was posted; ask the assistant to review the new head before landing or discarding it".to_owned()
             };
             return Err(PrepareFailure::Refused {
                 reason,
@@ -637,7 +637,7 @@ where
         if inspection.base != record.base {
             return Err(PrepareFailure::Refused {
                 reason: format!(
-                    "the target branch changed from `{}` to `{}` after this card was posted; ask the first mate to review the new target before landing",
+                    "the target branch changed from `{}` to `{}` after this card was posted; ask the assistant to review the new target before landing",
                     record.base, inspection.base
                 ),
                 actual_head: Some(inspection.head),
@@ -646,7 +646,7 @@ where
         if !inspection.landed && record.base_head.as_deref() != Some(inspection.base_head.as_str())
         {
             return Err(PrepareFailure::Refused {
-                reason: "the target branch moved after this card was posted; ask the first mate to review the new target before landing".to_owned(),
+                reason: "the target branch moved after this card was posted; ask the assistant to review the new target before landing".to_owned(),
                 actual_head: Some(inspection.head),
             });
         }
@@ -662,7 +662,7 @@ where
         Ok((worktree, inspection))
     }
 
-    async fn refuse(&self, refusal: Refusal<'_>) -> Result<LocalMergeAnswer, MateToolError> {
+    async fn refuse(&self, refusal: Refusal<'_>) -> Result<LocalMergeAnswer, AssistantToolError> {
         let Refusal {
             state,
             card,
@@ -686,10 +686,10 @@ where
             .map_err(map_store_error)?;
         let state_detail = match aftermath {
             RefusalAftermath::Unchanged => {
-                "Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone. The first mate was told and will ask again once the branch is ready."
+                "Nothing was merged or deleted. The task stays waiting, and its worktree and branch were left alone. The assistant was told and will ask again once the branch is ready."
             }
             RefusalAftermath::WorktreeAlreadyRemoved => {
-                "The task stays waiting. The first mate was told that the branch and its current commits were left untouched."
+                "The task stays waiting. The assistant was told that the branch and its current commits were left untouched."
             }
         };
         let body = format!("<p>{}</p><p>{state_detail}</p>", escape_html(&reason));
@@ -711,7 +711,7 @@ where
         Ok(LocalMergeAnswer::Refused)
     }
 
-    async fn close_crew(&self, sessions: &[AgentSession]) -> Result<(), MateToolError> {
+    async fn close_crew(&self, sessions: &[AgentSession]) -> Result<(), AssistantToolError> {
         for session in sessions.iter().filter(|session| {
             matches!(
                 session.state,
@@ -726,7 +726,7 @@ where
         Ok(())
     }
 
-    async fn settle_land(&self, task_id: TaskId) -> Result<(), MateToolError> {
+    async fn settle_land(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
         let body = format!(
             "<p>The task branch is now in the target branch on this machine, and the task worktree was cleaned up.</p><p>The landed work is also kept at <code>{}</code>. Kept refs do not include ignored files; any present in the task worktree were removed with it.</p>",
             escape_html(&Git::kept_ref(task_id))
@@ -735,7 +735,11 @@ where
             .await
     }
 
-    async fn settle_discard(&self, task_id: TaskId, kept_ref: &str) -> Result<(), MateToolError> {
+    async fn settle_discard(
+        &self,
+        task_id: TaskId,
+        kept_ref: &str,
+    ) -> Result<(), AssistantToolError> {
         let body = format!(
             "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
@@ -750,7 +754,7 @@ where
         receipt_kind: &str,
         reason: &str,
         body: String,
-    ) -> Result<(), MateToolError> {
+    ) -> Result<(), AssistantToolError> {
         let task = read_store(&self.store, move |reader| {
             reader
                 .task(task_id)?
@@ -780,7 +784,7 @@ where
         Ok(())
     }
 
-    async fn ensure_waiting(&self, task_id: TaskId) -> Result<Task, MateToolError> {
+    async fn ensure_waiting(&self, task_id: TaskId) -> Result<Task, AssistantToolError> {
         let task = self.current_task(task_id).await?;
         match task.state {
             TaskState::Waiting => Ok(task),
@@ -806,13 +810,13 @@ where
                     }
                 }
             }
-            state => Err(MateToolError::Refused(format!(
+            state => Err(AssistantToolError::Refused(format!(
                 "task {task_id} is {state} and cannot wait for a local merge decision"
             ))),
         }
     }
 
-    async fn current_task(&self, task_id: TaskId) -> Result<Task, MateToolError> {
+    async fn current_task(&self, task_id: TaskId) -> Result<Task, AssistantToolError> {
         read_store(&self.store, move |reader| {
             reader
                 .task(task_id)?
@@ -824,7 +828,7 @@ where
         .await
     }
 
-    async fn state(&self, task_id: TaskId) -> Result<LocalState, MateToolError> {
+    async fn state(&self, task_id: TaskId) -> Result<LocalState, AssistantToolError> {
         read_store(&self.store, move |reader| {
             let task = reader
                 .task(task_id)?
@@ -853,7 +857,7 @@ where
     async fn card_state(
         &self,
         card_id: CardId,
-    ) -> Result<Option<(Card, LocalState)>, MateToolError> {
+    ) -> Result<Option<(Card, LocalState)>, AssistantToolError> {
         read_store(&self.store, move |reader| {
             let Some(card) = reader.card(card_id)? else {
                 return Ok(None);
@@ -1126,10 +1130,10 @@ pub(crate) fn dirty_file_list(files: &[DirtyFile]) -> String {
     shown.join(", ")
 }
 
-fn map_git_error(error: &crewdeck_git::Error) -> MateToolError {
+fn map_git_error(error: &crewdeck_git::Error) -> AssistantToolError {
     if is_internal_git_error(error) {
-        MateToolError::Internal(error_chain(error))
+        AssistantToolError::Internal(error_chain(error))
     } else {
-        MateToolError::Refused(error_chain(error))
+        AssistantToolError::Refused(error_chain(error))
     }
 }

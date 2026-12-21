@@ -17,8 +17,8 @@ use crewdeck_types::{
 use tempfile::TempDir;
 use tracing::span;
 
-fn first_mate() -> InboxRecipient {
-    InboxRecipient::FirstMate
+fn assistant() -> InboxRecipient {
+    InboxRecipient::Assistant
 }
 
 async fn crew_recipient(store: &Store) -> InboxRecipient {
@@ -128,18 +128,18 @@ async fn messages_are_delivered_per_recipient_in_fifo_order_with_explicit_ack() 
     let crew = crew_recipient(&store).await;
     let inbox = Inbox::new(store);
 
-    inbox.post_user_text(first_mate(), "one").await.unwrap();
-    inbox.post_user_text(first_mate(), "two").await.unwrap();
+    inbox.post_user_text(assistant(), "one").await.unwrap();
+    inbox.post_user_text(assistant(), "two").await.unwrap();
     inbox.post_user_text(crew.clone(), "crew").await.unwrap();
 
-    let first = inbox.wait_for_message(&first_mate()).await.unwrap();
+    let first = inbox.wait_for_message(&assistant()).await.unwrap();
     assert_eq!(user_text(&first), "one");
     assert_eq!(first.created_at_ms, 10_000);
-    let repeated = inbox.wait_for_message(&first_mate()).await.unwrap();
+    let repeated = inbox.wait_for_message(&assistant()).await.unwrap();
     assert_eq!(repeated.id, first.id);
 
     inbox.acknowledge(first.id).await.unwrap();
-    let second = inbox.wait_for_message(&first_mate()).await.unwrap();
+    let second = inbox.wait_for_message(&assistant()).await.unwrap();
     assert_eq!(user_text(&second), "two");
     assert!(second.seq > first.seq);
 
@@ -157,11 +157,11 @@ async fn waiting_for_a_message_wakes_when_one_is_posted() {
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
     let inbox = Inbox::new(Arc::clone(&store));
     let waiting_inbox = inbox.clone();
-    let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&first_mate()).await });
+    let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&assistant()).await });
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert!(!waiting.is_finished());
 
-    inbox.post_user_text(first_mate(), "wake").await.unwrap();
+    inbox.post_user_text(assistant(), "wake").await.unwrap();
     let message = waiting.await.unwrap().unwrap();
     assert_eq!(user_text(&message), "wake");
     store.close().await;
@@ -174,7 +174,7 @@ async fn waiting_for_a_message_returns_when_the_store_closes() {
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
     let inbox = Inbox::new(Arc::clone(&store));
     let waiting_inbox = inbox.clone();
-    let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&first_mate()).await });
+    let waiting = tokio::spawn(async move { waiting_inbox.wait_for_message(&assistant()).await });
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert!(!waiting.is_finished());
 
@@ -202,7 +202,7 @@ async fn the_injected_clock_stamps_store_rows_and_acknowledges() {
     assert_eq!(project.created_at_ms, 42_000);
 
     let inbox = Inbox::new(Arc::clone(&store));
-    let message = inbox.post_user_text(first_mate(), "clocked").await.unwrap();
+    let message = inbox.post_user_text(assistant(), "clocked").await.unwrap();
     assert_eq!(message.created_at_ms, 42_000);
     clock.advance_to(42_500);
     let acknowledged = inbox.acknowledge(message.id).await.unwrap();
@@ -216,7 +216,7 @@ async fn acknowledge_is_idempotent() {
     let clock = Arc::new(ManualClock::new(10_000));
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
     let inbox = Inbox::new(Arc::clone(&store));
-    let message = inbox.post_user_text(first_mate(), "ack").await.unwrap();
+    let message = inbox.post_user_text(assistant(), "ack").await.unwrap();
 
     let first = inbox.acknowledge(message.id).await.unwrap();
     let second = inbox.acknowledge(message.id).await.unwrap();
@@ -236,7 +236,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
         let store = open_store(&path, &clock);
         let inbox = Inbox::new(Arc::clone(&store));
         let message = inbox
-            .post_user_text(first_mate(), "survive restart")
+            .post_user_text(assistant(), "survive restart")
             .await
             .unwrap();
         message_id = message.id;
@@ -246,7 +246,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
     {
         let store = open_store(&path, &clock);
         let inbox = Inbox::new(Arc::clone(&store));
-        let redelivered = inbox.wait_for_message(&first_mate()).await.unwrap();
+        let redelivered = inbox.wait_for_message(&assistant()).await.unwrap();
         assert_eq!(redelivered.id, message_id);
         assert_eq!(user_text(&redelivered), "survive restart");
         inbox.acknowledge(redelivered.id).await.unwrap();
@@ -258,7 +258,7 @@ async fn unacknowledged_messages_are_delivered_again_after_reopen() {
         let inbox = Inbox::new(Arc::clone(&store));
         assert!(
             inbox
-                .oldest_unacknowledged(&first_mate())
+                .oldest_unacknowledged(&assistant())
                 .await
                 .unwrap()
                 .is_none()
@@ -277,7 +277,7 @@ async fn a_timer_that_came_due_while_closed_fires_after_reopen() {
         let store = open_store(&path, &clock);
         let inbox = Inbox::new(Arc::clone(&store));
         inbox
-            .schedule_timer(first_mate(), 2_000, "wake up")
+            .schedule_timer(assistant(), 2_000, "wake up")
             .await
             .unwrap();
         store.close().await;
@@ -289,7 +289,7 @@ async fn a_timer_that_came_due_while_closed_fires_after_reopen() {
         let store = open_store(&path, &clock);
         let inbox = Inbox::new(Arc::clone(&store));
         let driver = inbox.start_timer_driver();
-        let message = wait_for_message(&inbox, &first_mate()).await;
+        let message = wait_for_message(&inbox, &assistant()).await;
         match &message.body {
             InboxMessageBody::TimerFired { payload, .. } => {
                 assert_eq!(payload, "wake up");
@@ -310,11 +310,11 @@ async fn due_timers_fire_in_wake_order_and_never_fire_twice() {
     let inbox = Inbox::new(Arc::clone(&store));
 
     inbox
-        .schedule_timer(first_mate(), 2_500, "late")
+        .schedule_timer(assistant(), 2_500, "late")
         .await
         .unwrap();
     inbox
-        .schedule_timer(first_mate(), 2_000, "early")
+        .schedule_timer(assistant(), 2_000, "early")
         .await
         .unwrap();
     assert!(inbox.fire_due_timers().await.unwrap().is_empty());
@@ -328,7 +328,7 @@ async fn due_timers_fire_in_wake_order_and_never_fire_twice() {
     clock.advance_to(3_000);
     assert!(inbox.fire_due_timers().await.unwrap().is_empty());
 
-    let messages = inbox.unacknowledged(&first_mate()).await.unwrap();
+    let messages = inbox.unacknowledged(&assistant()).await.unwrap();
     let payloads: Vec<&str> = messages
         .iter()
         .map(|message| match &message.body {
@@ -351,12 +351,12 @@ async fn a_timer_scheduled_through_another_inbox_wakes_the_driver() {
 
     let scheduling_inbox = Inbox::new(Arc::clone(&store));
     scheduling_inbox
-        .schedule_timer(first_mate(), 1_500, "across instances")
+        .schedule_timer(assistant(), 1_500, "across instances")
         .await
         .unwrap();
     clock.advance_to(1_500);
 
-    let message = wait_for_message(&driver_inbox, &first_mate()).await;
+    let message = wait_for_message(&driver_inbox, &assistant()).await;
     match &message.body {
         InboxMessageBody::TimerFired { payload, .. } => {
             assert_eq!(payload, "across instances");
@@ -401,11 +401,11 @@ async fn crew_report_messages_carry_the_reporting_session() {
     let inbox = Inbox::new(Arc::clone(&store));
 
     inbox
-        .post_crew_report(first_mate(), session_id, "finished")
+        .post_crew_report(assistant(), session_id, "finished")
         .await
         .unwrap();
     let message = inbox
-        .oldest_unacknowledged(&first_mate())
+        .oldest_unacknowledged(&assistant())
         .await
         .unwrap()
         .unwrap();
@@ -454,7 +454,7 @@ async fn the_timer_driver_retries_after_a_failed_fire_and_keeps_firing_later_tim
         .unwrap();
 
     inbox
-        .schedule_timer(first_mate(), 1_500, "first")
+        .schedule_timer(assistant(), 1_500, "first")
         .await
         .unwrap();
     let driver = inbox.start_timer_driver();
@@ -462,7 +462,7 @@ async fn the_timer_driver_retries_after_a_failed_fire_and_keeps_firing_later_tim
     warnings.wait_for(1).await;
     assert!(
         inbox
-            .oldest_unacknowledged(&first_mate())
+            .oldest_unacknowledged(&assistant())
             .await
             .unwrap()
             .is_none()
@@ -475,24 +475,24 @@ async fn the_timer_driver_retries_after_a_failed_fire_and_keeps_firing_later_tim
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert!(
         inbox
-            .oldest_unacknowledged(&first_mate())
+            .oldest_unacknowledged(&assistant())
             .await
             .unwrap()
             .is_none()
     );
 
     clock.advance_to(2_500);
-    let first = wait_for_message(&inbox, &first_mate()).await;
+    let first = wait_for_message(&inbox, &assistant()).await;
     assert_eq!(timer_payload(&first), "first");
     assert_eq!(first.created_at_ms, 2_500);
     inbox.acknowledge(first.id).await.unwrap();
 
     inbox
-        .schedule_timer(first_mate(), 3_000, "later")
+        .schedule_timer(assistant(), 3_000, "later")
         .await
         .unwrap();
     clock.advance_to(3_000);
-    let later = wait_for_message(&inbox, &first_mate()).await;
+    let later = wait_for_message(&inbox, &assistant()).await;
     assert_eq!(timer_payload(&later), "later");
     assert_eq!(later.created_at_ms, 3_000);
     assert_eq!(warnings.count(), 1);
@@ -510,7 +510,7 @@ async fn the_timer_driver_stops_quietly_when_the_store_closes() {
     let store = open_store(&dir.path().join("crewdeck.db"), &clock);
     let inbox = Inbox::new(Arc::clone(&store));
     inbox
-        .schedule_timer(first_mate(), 1_500, "never")
+        .schedule_timer(assistant(), 1_500, "never")
         .await
         .unwrap();
     let driver = inbox.start_timer_driver();

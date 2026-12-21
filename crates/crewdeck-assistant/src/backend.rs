@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, SpawnRequest};
 use crewdeck_git::Git;
-use crewdeck_mcp::{FirstMateBackend, MateCall, MateToolError, SettleOutcome};
-use crewdeck_store::{FirstMateAction, Reader, Store};
+use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
+use crewdeck_store::{AssistantAction, Reader, Store};
 use crewdeck_types::{
     AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
     TaskState,
@@ -68,7 +68,7 @@ pub(crate) fn current_turn_slot() -> CurrentTurnSlot {
     Arc::new(Mutex::new(None))
 }
 
-pub(crate) struct MateBackend<C: AgentRuntime> {
+pub(crate) struct Backend<C: AgentRuntime> {
     store: Arc<Store>,
     crew: CrewSupervisor<C>,
     crew_model: String,
@@ -76,7 +76,7 @@ pub(crate) struct MateBackend<C: AgentRuntime> {
     current_turn: CurrentTurnSlot,
 }
 
-impl<C> MateBackend<C>
+impl<C> Backend<C>
 where
     C: AgentRuntime,
 {
@@ -97,50 +97,50 @@ where
     }
 }
 
-impl<C> FirstMateBackend for MateBackend<C>
+impl<C> AssistantBackend for Backend<C>
 where
     C: AgentRuntime + 'static,
     C::Session: Clone + 'static,
 {
     fn call(
         &self,
-        call: MateCall,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, MateToolError>> + Send + '_>> {
+        call: AssistantCall,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AssistantToolError>> + Send + '_>> {
         Box::pin(async move { self.dispatch(call).await })
     }
 }
 
-impl<C> MateBackend<C>
+impl<C> Backend<C>
 where
     C: AgentRuntime + 'static,
     C::Session: Clone + 'static,
 {
-    async fn dispatch(&self, call: MateCall) -> Result<Value, MateToolError> {
+    async fn dispatch(&self, call: AssistantCall) -> Result<Value, AssistantToolError> {
         let action = match &call {
-            MateCall::SpawnCrewmate { task_id, .. } => {
+            AssistantCall::SpawnCrewmate { task_id, .. } => {
                 Some((*task_id, ActionKind::SpawnedCrewmate))
             }
-            MateCall::SteerCrewmate { task_id, text } => {
+            AssistantCall::SteerCrewmate { task_id, text } => {
                 Some((*task_id, ActionKind::SteeredCrewmate { text: text.clone() }))
             }
-            MateCall::InterruptCrewmate { task_id } => {
+            AssistantCall::InterruptCrewmate { task_id } => {
                 Some((*task_id, ActionKind::InterruptedCrewmate))
             }
-            MateCall::RecoverCrewmate { task_id } => {
+            AssistantCall::RecoverCrewmate { task_id } => {
                 Some((*task_id, ActionKind::RecoveredCrewmate))
             }
-            MateCall::PostCard { task_id, title, .. } => Some((
+            AssistantCall::PostCard { task_id, title, .. } => Some((
                 *task_id,
                 ActionKind::PostedCard {
                     title: title.clone(),
                 },
             )),
-            MateCall::SettleTask { .. }
-            | MateCall::CreateTask { .. }
-            | MateCall::ReadState { .. } => None,
+            AssistantCall::SettleTask { .. }
+            | AssistantCall::CreateTask { .. }
+            | AssistantCall::ReadState { .. } => None,
         };
         let settle = match &call {
-            MateCall::SettleTask {
+            AssistantCall::SettleTask {
                 task_id, outcome, ..
             } => Some((*task_id, TaskState::from(*outcome))),
             _ => None,
@@ -203,7 +203,7 @@ where
         }
     }
 
-    fn journal_action(&self, task_id: TaskId, kind: &ActionKind) -> Option<FirstMateAction> {
+    fn journal_action(&self, task_id: TaskId, kind: &ActionKind) -> Option<AssistantAction> {
         self.journal_action_with_confirmation(task_id, kind, true)
     }
 
@@ -212,12 +212,12 @@ where
         task_id: TaskId,
         kind: &ActionKind,
         confirmed: bool,
-    ) -> Option<FirstMateAction> {
+    ) -> Option<AssistantAction> {
         let turn = lock(&self.current_turn);
         let message_id = turn.as_ref()?.message_id;
         serde_json::to_value(kind)
             .ok()
-            .map(|action| FirstMateAction {
+            .map(|action| AssistantAction {
                 message_id,
                 task_id,
                 action,
@@ -229,7 +229,7 @@ where
         &self,
         task_id: TaskId,
         kind: &ActionKind,
-    ) -> Result<(), MateToolError> {
+    ) -> Result<(), AssistantToolError> {
         self.journal_standalone_with_confirmation(task_id, kind, true)
             .await
     }
@@ -239,40 +239,42 @@ where
         task_id: TaskId,
         kind: &ActionKind,
         confirmed: bool,
-    ) -> Result<(), MateToolError> {
+    ) -> Result<(), AssistantToolError> {
         if let Some(action) = self.journal_action_with_confirmation(task_id, kind, confirmed) {
             self.store
                 .writer()
-                .record_first_mate_action(action)
+                .record_assistant_action(action)
                 .await
                 .map_err(map_store_error)?;
         }
         Ok(())
     }
 
-    async fn run(&self, call: MateCall) -> Result<Value, MateToolError> {
+    async fn run(&self, call: AssistantCall) -> Result<Value, AssistantToolError> {
         match call {
-            MateCall::CreateTask {
+            AssistantCall::CreateTask {
                 project_id,
                 title,
                 brief,
             } => self.create_task(project_id, title, brief).await,
-            MateCall::SpawnCrewmate {
+            AssistantCall::SpawnCrewmate {
                 task_id,
                 prompt,
                 base,
             } => self.spawn_crewmate(task_id, prompt, base).await,
-            MateCall::SteerCrewmate { task_id, text } => self.steer_crewmate(task_id, text).await,
-            MateCall::InterruptCrewmate { task_id } => self.interrupt_crewmate(task_id).await,
-            MateCall::RecoverCrewmate { task_id } => self.recover_crewmate(task_id).await,
-            MateCall::ReadState { task_id } => self.read_state(task_id).await,
-            MateCall::PostCard {
+            AssistantCall::SteerCrewmate { task_id, text } => {
+                self.steer_crewmate(task_id, text).await
+            }
+            AssistantCall::InterruptCrewmate { task_id } => self.interrupt_crewmate(task_id).await,
+            AssistantCall::RecoverCrewmate { task_id } => self.recover_crewmate(task_id).await,
+            AssistantCall::ReadState { task_id } => self.read_state(task_id).await,
+            AssistantCall::PostCard {
                 task_id,
                 title,
                 body_html,
                 shape,
             } => self.post_card(task_id, title, body_html, shape).await,
-            MateCall::SettleTask {
+            AssistantCall::SettleTask {
                 task_id,
                 outcome,
                 reason,
@@ -285,14 +287,18 @@ where
         project_id: Option<ProjectId>,
         title: String,
         brief: String,
-    ) -> Result<Value, MateToolError> {
+    ) -> Result<Value, AssistantToolError> {
         let current = lock(&self.current_turn).clone();
         let projects = read_store(&self.store, |reader| reader.projects()).await?;
         let project_id =
             match project_id.or_else(|| current.as_ref().and_then(|turn| turn.project_id)) {
                 Some(project_id) => project_id,
                 None if projects.len() == 1 => projects[0].id,
-                None => return Err(MateToolError::Refused("projectId is required".to_owned())),
+                None => {
+                    return Err(AssistantToolError::Refused(
+                        "projectId is required".to_owned(),
+                    ));
+                }
             };
         let (task, created) = if let Some(turn) = current {
             self.store
@@ -325,10 +331,10 @@ where
         task_id: TaskId,
         prompt: String,
         base: Option<String>,
-    ) -> Result<Value, MateToolError> {
+    ) -> Result<Value, AssistantToolError> {
         let (task, project, sessions) = self.task_project_sessions(task_id).await?;
         if is_finished(task.state) {
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "task {task_id} is already {}; it cannot get a crewmate",
                 task.state
             )));
@@ -337,7 +343,7 @@ where
             if session.state == SessionState::Active {
                 return Ok(json!({"session": session, "alreadyRunning": true}));
             }
-            return Err(MateToolError::Refused(
+            return Err(AssistantToolError::Refused(
                 "the crewmate on this task stopped; use recover_crewmate".to_owned(),
             ));
         }
@@ -346,9 +352,9 @@ where
             None => Git::new(project.repo_path.clone(), "")
                 .current_branch()
                 .await
-                .map_err(|error| MateToolError::Refused(error_chain(&error)))?,
+                .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?,
         };
-        let mate_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
+        let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
             .spawn_with_action(
@@ -359,26 +365,30 @@ where
                     mode: self.crew_mode.clone(),
                     prompt: crewmate_brief(&task, &prompt),
                 },
-                mate_action,
+                assistant_action,
             )
             .await
             .map_err(map_crew_error)?;
         Ok(json!({"session": session, "alreadyRunning": false}))
     }
 
-    async fn steer_crewmate(&self, task_id: TaskId, text: String) -> Result<Value, MateToolError> {
+    async fn steer_crewmate(
+        &self,
+        task_id: TaskId,
+        text: String,
+    ) -> Result<Value, AssistantToolError> {
         let session = self.required_open_session(task_id).await?;
-        let mate_action =
+        let assistant_action =
             self.journal_action(task_id, &ActionKind::SteeredCrewmate { text: text.clone() });
         let message = self
             .crew
-            .steer_with_action(session.id, text, mate_action)
+            .steer_with_action(session.id, text, assistant_action)
             .await
             .map_err(map_crew_error)?;
         Ok(json!({"message": message}))
     }
 
-    async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
+    async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, AssistantToolError> {
         let sessions = read_store(&self.store, move |reader| reader.sessions(task_id)).await?;
         if let Some(reviewer) = sessions.iter().find(|session| {
             session.role == crewdeck_types::SessionRole::Reviewer
@@ -388,7 +398,7 @@ where
                 .crew
                 .stop_unfinished_review(
                     reviewer.id,
-                    "the first mate interrupted the review; it was stopped without a verdict"
+                    "the assistant interrupted the review; it was stopped without a verdict"
                         .to_owned(),
                     None,
                 )
@@ -403,7 +413,7 @@ where
             }
         }
         let session = open_session(&sessions).cloned().ok_or_else(|| {
-            MateToolError::Refused(format!("task {task_id} has no crewmate session"))
+            AssistantToolError::Refused(format!("task {task_id} has no crewmate session"))
         })?;
         self.journal_standalone_with_confirmation(task_id, &ActionKind::InterruptedCrewmate, false)
             .await?;
@@ -411,13 +421,13 @@ where
             .interrupt(session.id)
             .await
             .map_err(map_crew_error)?;
-        crewdeck_types::crash_point("mate.interrupt.before-confirm");
+        crewdeck_types::crash_point("assistant.interrupt.before-confirm");
         self.journal_standalone(task_id, &ActionKind::InterruptedCrewmate)
             .await?;
         Ok(json!({"interrupted": true}))
     }
 
-    async fn recover_crewmate(&self, task_id: TaskId) -> Result<Value, MateToolError> {
+    async fn recover_crewmate(&self, task_id: TaskId) -> Result<Value, AssistantToolError> {
         let session = self.required_open_session(task_id).await?;
         self.journal_standalone_with_confirmation(task_id, &ActionKind::RecoveredCrewmate, false)
             .await?;
@@ -431,7 +441,7 @@ where
         Ok(json!({"session": recovered}))
     }
 
-    async fn read_state(&self, task_id: Option<TaskId>) -> Result<Value, MateToolError> {
+    async fn read_state(&self, task_id: Option<TaskId>) -> Result<Value, AssistantToolError> {
         match task_id {
             Some(task_id) => {
                 read_store(&self.store, move |reader| {
@@ -477,8 +487,8 @@ where
         title: String,
         body_html: String,
         shape: crewdeck_types::CardShape,
-    ) -> Result<Value, MateToolError> {
-        let mate_action = self.journal_action(
+    ) -> Result<Value, AssistantToolError> {
+        let assistant_action = self.journal_action(
             task_id,
             &ActionKind::PostedCard {
                 title: title.clone(),
@@ -487,10 +497,10 @@ where
         let card = self
             .store
             .writer()
-            .post_first_mate_card_with_action(task_id, title, body_html, shape, mate_action)
+            .post_assistant_card_with_action(task_id, title, body_html, shape, assistant_action)
             .await
             .map_err(map_store_error)?;
-        serde_json::to_value(card).map_err(|error| MateToolError::Internal(error.to_string()))
+        serde_json::to_value(card).map_err(|error| AssistantToolError::Internal(error.to_string()))
     }
 
     async fn settle_task(
@@ -498,7 +508,7 @@ where
         task_id: TaskId,
         outcome: SettleOutcome,
         reason: String,
-    ) -> Result<Value, MateToolError> {
+    ) -> Result<Value, AssistantToolError> {
         let (task, project, sessions, model_identities, events) =
             read_store(&self.store, move |reader| {
                 let task = require_task(reader, task_id)?;
@@ -526,7 +536,7 @@ where
             }
         }
         if is_finished(task.state) && task.state != to {
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "task {task_id} is already {}; it cannot settle as {to}",
                 task.state
             )));
@@ -535,7 +545,7 @@ where
             && !task.state.can_transition_to(to)
             && TaskState::Running.can_transition_to(to);
         if !is_finished(task.state) && !through_running && !task.state.can_transition_to(to) {
-            return Err(MateToolError::Refused(format!(
+            return Err(AssistantToolError::Refused(format!(
                 "task {task_id} is {} and cannot become {to}; cancel it instead",
                 task.state
             )));
@@ -572,7 +582,7 @@ where
                     return Ok(json!({"task": task, "finishedByLocalMerge": true}));
                 }
                 PrepareLocalMerge::DirtyWorktree { files } => {
-                    return Err(MateToolError::Refused(format!(
+                    return Err(AssistantToolError::Refused(format!(
                         "the task worktree has uncommitted changes: {}; ask the crewmate to commit or remove them before settling",
                         dirty_file_list(&files)
                     )));
@@ -635,7 +645,7 @@ where
     pub(crate) async fn answer_local_merge(
         &self,
         card_id: crewdeck_types::CardId,
-    ) -> Result<LocalMergeAnswer, MateToolError> {
+    ) -> Result<LocalMergeAnswer, AssistantToolError> {
         LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
             .answer_card(card_id)
             .await
@@ -644,7 +654,7 @@ where
     async fn task_project_sessions(
         &self,
         task_id: TaskId,
-    ) -> Result<(Task, Project, Vec<AgentSession>), MateToolError> {
+    ) -> Result<(Task, Project, Vec<AgentSession>), AssistantToolError> {
         read_store(&self.store, move |reader| {
             let task = require_task(reader, task_id)?;
             let project = reader.project(task.project_id)?.ok_or_else(|| {
@@ -659,10 +669,13 @@ where
         .await
     }
 
-    async fn required_open_session(&self, task_id: TaskId) -> Result<AgentSession, MateToolError> {
+    async fn required_open_session(
+        &self,
+        task_id: TaskId,
+    ) -> Result<AgentSession, AssistantToolError> {
         let sessions = read_store(&self.store, move |reader| reader.sessions(task_id)).await?;
         open_session(&sessions).cloned().ok_or_else(|| {
-            MateToolError::Refused(format!("task {task_id} has no crewmate session"))
+            AssistantToolError::Refused(format!("task {task_id} has no crewmate session"))
         })
     }
 }
@@ -671,7 +684,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) async fn read_store<T, F>(store: &Arc<Store>, query: F) -> Result<T, MateToolError>
+pub(crate) async fn read_store<T, F>(store: &Arc<Store>, query: F) -> Result<T, AssistantToolError>
 where
     T: Send + 'static,
     F: FnOnce(&Reader) -> crewdeck_store::Result<T> + Send + 'static,
@@ -679,7 +692,7 @@ where
     let store = Arc::clone(store);
     tokio::task::spawn_blocking(move || store.reader().and_then(|reader| query(&reader)))
         .await
-        .map_err(|error| MateToolError::Internal(format!("a blocking read failed: {error}")))?
+        .map_err(|error| AssistantToolError::Internal(format!("a blocking read failed: {error}")))?
         .map_err(map_store_error)
 }
 
@@ -726,7 +739,7 @@ pub(crate) fn error_chain(error: &(dyn StdError + 'static)) -> String {
     parts.join(": ")
 }
 
-pub(crate) fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
+pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolError {
     let chain = error_chain(&error);
     let refused = matches!(
         error,
@@ -739,13 +752,13 @@ pub(crate) fn map_store_error(error: crewdeck_store::Error) -> MateToolError {
     );
     drop(error);
     if refused {
-        MateToolError::Refused(chain)
+        AssistantToolError::Refused(chain)
     } else {
-        MateToolError::Internal(chain)
+        AssistantToolError::Internal(chain)
     }
 }
 
-pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
+pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError {
     match error {
         crewdeck_crew::Error::Worktree { .. }
         | crewdeck_crew::Error::TaskHasOpenSession { .. }
@@ -764,18 +777,18 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> MateToolError {
         | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
-            MateToolError::Refused(error_chain(&error))
+            AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
         crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
-            MateToolError::Refused(error_chain(&error))
+            AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)
         | crewdeck_crew::Error::Inbox(_)
         | crewdeck_crew::Error::Mcp(_)
         | crewdeck_crew::Error::ModelCheck { .. }
         | crewdeck_crew::Error::ModelCheckTimeout
-        | crewdeck_crew::Error::Join(_) => MateToolError::Internal(error_chain(&error)),
+        | crewdeck_crew::Error::Join(_) => AssistantToolError::Internal(error_chain(&error)),
     }
 }
 

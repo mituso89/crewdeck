@@ -650,7 +650,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "firstMate"
+              "const": "assistant"
             }
           },
           "required": [
@@ -1527,7 +1527,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "const": "firstMateSessionStartedFresh"
+              "const": "assistantSessionStartedFresh"
             }
           },
           "required": [

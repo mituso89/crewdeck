@@ -67,7 +67,7 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
-pub use crewdeck_core::{MateSeat, start_first_mate};
+pub use crewdeck_core::{AssistantSeat, start_assistant};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
@@ -531,10 +531,10 @@ fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
 }
 
 #[derive(Default)]
-struct SeatSlot(tokio::sync::Mutex<Option<MateSeat>>);
+struct SeatSlot(tokio::sync::Mutex<Option<AssistantSeat>>);
 
-struct MateProfiles {
-    mate: AgentProfile,
+struct AssistantProfiles {
+    assistant: AgentProfile,
     crew: AgentProfile,
 }
 
@@ -629,14 +629,14 @@ async fn check_agents_command(
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
     let store = Arc::clone(&state.store);
-    let mate = app.state::<MateProfiles>().mate.clone();
-    let crew = app.state::<MateProfiles>().crew.clone();
+    let assistant = app.state::<AssistantProfiles>().assistant.clone();
+    let crew = app.state::<AssistantProfiles>().crew.clone();
     tauri::async_runtime::spawn(async move {
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
             *slot = Some(
-                seat.retry_if_down(store, AcpRuntime::new(mate), AcpRuntime::new(crew))
+                seat.retry_if_down(store, AcpRuntime::new(assistant), AcpRuntime::new(crew))
                     .await,
             );
         }
@@ -688,14 +688,14 @@ fn install_ready_state(
     app.manage(state);
     let store = Arc::clone(&app.state::<AppState>().store);
     forward_store_changes(app.clone(), Arc::clone(&store));
-    let mate = app.state::<MateProfiles>().mate.clone();
-    let crew = app.state::<MateProfiles>().crew.clone();
+    let assistant = app.state::<AssistantProfiles>().assistant.clone();
+    let crew = app.state::<AssistantProfiles>().crew.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let seat = start_first_mate(
+        let seat = start_assistant(
             store,
             &data_dir,
-            AcpRuntime::new(mate),
+            AcpRuntime::new(assistant),
             AcpRuntime::new(crew),
         )
         .await;
@@ -797,10 +797,10 @@ pub fn run() -> Result<(), StartupError> {
             ));
         }
     };
-    let profiles = MateProfiles {
-        mate: crewdeck_core::profile_from_env(
+    let profiles = AssistantProfiles {
+        assistant: crewdeck_core::profile_from_env(
             AgentProfile::devin(),
-            crewdeck_core::FIRST_MATE_COMMAND_VAR,
+            crewdeck_core::ASSISTANT_COMMAND_VAR,
         )
         .map_err(StartupError::App)?,
         crew: crewdeck_core::profile_from_env(

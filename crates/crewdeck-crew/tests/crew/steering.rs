@@ -89,7 +89,7 @@ async fn steer_waits_for_the_next_turn(steer: SteerMode) {
         .await
         .expect("spawn");
     let permission = fixture
-        .wait_for_first_mate(|message| {
+        .wait_for_assistant(|message| {
             matches!(message.body, InboxMessageBody::PermissionRequested { .. })
         })
         .await;
@@ -247,7 +247,7 @@ async fn an_agent_that_dies_during_a_turn_marks_the_session_dead() {
     assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
     assert_eq!(fixture.crew_messages(session.id).len(), 1);
     let death_message = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .into_iter()
         .find(|message| {
             matches!(
@@ -292,7 +292,7 @@ async fn an_agent_that_dies_while_idle_is_marked_dead() {
     wait_for_death(&mut events, session.id).await;
     assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
     let death_message = fixture
-        .first_mate_messages()
+        .assistant_messages()
         .into_iter()
         .find(|message| {
             matches!(

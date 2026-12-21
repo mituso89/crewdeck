@@ -15,7 +15,7 @@ use crewdeck_acp::{
 use crewdeck_git::{Git, ReviewDiffGuard};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
-use crewdeck_store::{FirstMateAction, NewAgentSession, Store};
+use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
     SessionRole, SessionState, Task, TaskId, TaskState,
@@ -161,7 +161,7 @@ where
     pub async fn spawn_with_action(
         &self,
         request: SpawnRequest,
-        mate_action: Option<FirstMateAction>,
+        assistant_action: Option<AssistantAction>,
     ) -> Result<crewdeck_types::AgentSession> {
         if request.prompt.trim().is_empty() {
             return Err(
@@ -265,7 +265,7 @@ where
                     role: SessionRole::Builder,
                 },
                 request.prompt,
-                mate_action,
+                assistant_action,
             )
             .await;
         let row = match row {
@@ -683,7 +683,7 @@ where
         &self,
         session_id: AgentSessionId,
         text: impl Into<String>,
-        mate_action: Option<FirstMateAction>,
+        assistant_action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
         let session = self.session_row(session_id).await?;
         if session.state == SessionState::Closed {
@@ -692,7 +692,7 @@ where
         Ok(self
             .inner
             .inbox
-            .steer_crew_session_with_action(session_id, text, mate_action)
+            .steer_crew_session_with_action(session_id, text, assistant_action)
             .await?)
     }
 
@@ -1091,7 +1091,7 @@ where
     }
 
     pub async fn close(&self, session_id: AgentSessionId) -> Result<()> {
-        self.close_with_reason(session_id, "closed by the first mate".to_owned())
+        self.close_with_reason(session_id, "closed by the assistant".to_owned())
             .await
     }
 

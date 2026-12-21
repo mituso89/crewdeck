@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
 use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_core::{DataDirLock, MateEvent};
+use crewdeck_core::{AssistantEvent, DataDirLock};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
     AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, InboxMessage, Project, Snapshot,
@@ -184,13 +184,13 @@ async fn execute(cli: Cli) -> Result<(), String> {
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
     let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
-    let mate_profile = crewdeck_core::profile_from_env(
+    let assistant_profile = crewdeck_core::profile_from_env(
         AgentProfile::devin(),
-        crewdeck_core::FIRST_MATE_COMMAND_VAR,
+        crewdeck_core::ASSISTANT_COMMAND_VAR,
     )?;
     let crew_profile =
         crewdeck_core::profile_from_env(AgentProfile::devin(), crewdeck_core::CREW_COMMAND_VAR)?;
-    let mate_runtime = AcpRuntime::new(mate_profile);
+    let assistant_runtime = AcpRuntime::new(assistant_profile);
     let crew_runtime = AcpRuntime::new(crew_profile);
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
@@ -241,13 +241,17 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         }
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
-    let seat =
-        crewdeck_core::start_first_mate(Arc::clone(&store), data_dir, mate_runtime, crew_runtime)
-            .await;
+    let seat = crewdeck_core::start_assistant(
+        Arc::clone(&store),
+        data_dir,
+        assistant_runtime,
+        crew_runtime,
+    )
+    .await;
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
-        eprintln!("crewdeck-cli: the first mate is down: {reason}");
+        eprintln!("crewdeck-cli: the assistant is down: {reason}");
     }
     for (session_id, task_id, outcome) in seat.recovered() {
         match outcome {
@@ -269,46 +273,46 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     }
     if let Some(resumed) = seat.first_session_resumed() {
         if resumed {
-            println!("first mate resumed its session");
+            println!("assistant resumed its session");
         } else {
-            println!("first mate started a fresh session");
+            println!("assistant started a fresh session");
         }
     }
     let mut events = seat.subscribe();
     let event_printer = tokio::spawn(async move {
         loop {
             match events.recv().await {
-                Ok(MateEvent::TurnStarted { message_id }) => {
-                    println!("first mate turn started for message {message_id}");
+                Ok(AssistantEvent::TurnStarted { message_id }) => {
+                    println!("assistant turn started for message {message_id}");
                 }
-                Ok(MateEvent::TurnEnded { message_id, .. }) => {
-                    println!("first mate turn ended for message {message_id}");
+                Ok(AssistantEvent::TurnEnded { message_id, .. }) => {
+                    println!("assistant turn ended for message {message_id}");
                 }
-                Ok(MateEvent::TurnFailed {
+                Ok(AssistantEvent::TurnFailed {
                     message_id, error, ..
                 }) => {
                     println!(
-                        "first mate turn failed for message {message_id}: {}",
+                        "assistant turn failed for message {message_id}: {}",
                         one_line(&error)
                     );
                 }
-                Ok(MateEvent::Restarting { reason, .. }) => {
-                    println!("first mate restarting: {}", one_line(&reason));
+                Ok(AssistantEvent::Restarting { reason, .. }) => {
+                    println!("assistant restarting: {}", one_line(&reason));
                 }
-                Ok(MateEvent::Stopped { reason }) => {
-                    println!("first mate stopped: {}", one_line(&reason));
+                Ok(AssistantEvent::Stopped { reason }) => {
+                    println!("assistant stopped: {}", one_line(&reason));
                 }
-                Ok(MateEvent::SessionOpened { resumed }) => {
+                Ok(AssistantEvent::SessionOpened { resumed }) => {
                     if resumed {
-                        println!("first mate resumed its session");
+                        println!("assistant resumed its session");
                     } else {
-                        println!("first mate started a fresh session");
+                        println!("assistant started a fresh session");
                     }
                 }
-                Ok(MateEvent::Session(_)) => {}
+                Ok(AssistantEvent::Session(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                    println!("missed {count} first mate events");
+                    println!("missed {count} assistant events");
                 }
             }
         }
@@ -541,7 +545,7 @@ async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<()
     let response = checked_response(response).await?;
     let body: SayResponse = response.json().await.map_err(|error| error.to_string())?;
     println!(
-        "sent message {} to the first mate for project {}",
+        "sent message {} to the assistant for project {}",
         body.message.id, body.project.name
     );
     Ok(())

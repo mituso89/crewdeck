@@ -54,8 +54,8 @@ describe("eventWords", () => {
     expect(eventWords(event({ type: "sessionResumed", sessionId: "s" }))).toBe(
       "Crewmate resumed",
     );
-    expect(eventWords(event({ type: "firstMateSessionStartedFresh" }))).toBe(
-      "First mate started a fresh session",
+    expect(eventWords(event({ type: "assistantSessionStartedFresh" }))).toBe(
+      "Assistant started a fresh session",
     );
     expect(eventDot(event({ type: "sessionResumed", sessionId: "s" }))).toBe("idle");
     expect(

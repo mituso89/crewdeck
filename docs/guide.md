@@ -12,7 +12,7 @@ It also explains the unsigned-package warnings on each platform.
 crewdeck needs the system `git` command for project work.
 Install Git and make sure `git --version` works in a terminal, as described in [the install guide](install.md#other-software-needed).
 
-crewdeck also needs the Devin CLI for the first mate and crewmates in v0.1.
+crewdeck also needs the Devin CLI for the assistant and crewmates in v0.1.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
 
 ## First start and signing in Devin
@@ -46,7 +46,7 @@ If Devin is not signed in, the first session cannot start.
 Your message comes back as a note card with a `devin sign-in required` reason.
 Run the sign-in command in a terminal, finish the browser sign-in, and send the task again.
 
-If the first mate still cannot start, the note card gives the reason.
+If the assistant still cannot start, the note card gives the reason.
 After fixing that cause, send the task again or restart crewdeck.
 
 ### How crewdeck finds agent programs
@@ -65,7 +65,7 @@ When a program is found, the Agents section shows its resolved path, so you can 
 ### Claude and Codex
 
 You do not need Claude or Codex for crewdeck v0.1.
-The first mate and every crewmate use Devin in this version.
+The assistant and every crewmate use Devin in this version.
 
 The Agents section can still check Claude and Codex.
 Their sign-in commands are:
@@ -83,7 +83,7 @@ The sign-in check cannot prove that a saved API key is valid.
 A bad key is found only on first real use.
 
 The Agents section also has model pickers.
-In v0.1 these choices are saved, but crewdeck still starts the first mate with Devin's default model and builder crewmates with the `swe-2` model.
+In v0.1 these choices are saved, but crewdeck still starts the assistant with Devin's default model and builder crewmates with the `swe-2` model.
 
 ## Adding a project
 
@@ -102,12 +102,12 @@ It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
 
 The input pill has no project picker and does not show which project will receive the task.
-When you have more than one project, name the project in the task text so the first mate does not have to guess.
+When you have more than one project, name the project in the task text so the assistant does not have to guess.
 The task key on cards and the board starts with a short form of the project name.
 Check that key when work starts.
-If the first mate chooses the wrong project, send a correction at once and name the right project.
+If the assistant chooses the wrong project, send a correction at once and name the right project.
 
-## Talking to the first mate
+## Talking to the assistant
 
 Type in the input pill and press Enter or the send button.
 For example:
@@ -116,14 +116,14 @@ For example:
 Add a small command line utility that prints the project name, with tests.
 ```
 
-The first mate reads the request, plans the work, and starts one or more crewmates.
+The assistant reads the request, plans the work, and starts one or more crewmates.
 Each crewmate works in its own git worktree on its own branch.
 You do not need to create or clean up those worktrees yourself.
 
-The first mate does not edit files or run shell commands itself.
+The assistant does not edit files or run shell commands itself.
 It delegates that work to crewmates.
 
-The latest exchange with the first mate appears above the input pill.
+The latest exchange with the assistant appears above the input pill.
 This is not a full chat history.
 After a reply is handled, the line disappears after thirty minutes.
 
@@ -197,8 +197,8 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
-The first mate carries out the choice after you answer.
-If the first mate is down, your stored answer waits and is carried out when it is back.
+The assistant carries out the choice after you answer.
+If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 
 ### Keyboard shortcuts
@@ -249,8 +249,8 @@ crewdeck checks the same requirement again before carrying out Land.
 Under `Quick` care, this independent review is skipped.
 
 The reviewer only gives an opinion.
-The first mate decides what to do with it.
-A `needs changes` review does not force changes by itself, but the first mate is told to weigh the findings.
+The assistant decides what to do with it.
+A `needs changes` review does not force changes by itself, but the assistant is told to weigh the findings.
 
 Reviews time out after thirty minutes without a verdict.
 If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
@@ -310,7 +310,7 @@ It fast-forwards the branch the task started from to the task branch head.
 It then removes the task worktree and task branch.
 
 Landing only works as a fast-forward.
-If the target branch moved after the task started, the merge card offers only `Discard` until the crewmate rebases the task branch and the first mate posts a fresh card.
+If the target branch moved after the task started, the merge card offers only `Discard` until the crewmate rebases the task branch and the assistant posts a fresh card.
 Landing also refuses when the target checkout has uncommitted changes to tracked files, or when landing would overwrite or remove an untracked or ignored file there.
 
 After a successful Land, the work is in the target branch on this machine.
@@ -360,7 +360,7 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 
 ## What workers can read
 
-The first mate does not read or edit project files itself.
+The assistant does not read or edit project files itself.
 It plans, delegates, posts cards, and reads crewdeck state.
 
 A builder crewmate works in its own task worktree.
@@ -389,12 +389,12 @@ If crewdeck or the computer stops, reopen crewdeck on the same data folder.
 Tasks, cards, stored answers, and queued messages are kept in the database.
 Every committed write is synced to disk before crewdeck moves on.
 
-The first mate resumes its stored session when possible.
+The assistant resumes its stored session when possible.
 If it cannot, it starts fresh with a summary of the open tasks and cards.
 
 Builder crewmates are resumed when possible.
 If a builder cannot be resumed, crewdeck starts a replacement only when it is safe to repeat the work.
-Otherwise the builder is marked stopped with the reason, and the first mate is told.
+Otherwise the builder is marked stopped with the reason, and the assistant is told.
 
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.
@@ -418,9 +418,9 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
-- In v0.1, the first mate and every crewmate use Devin.
+- In v0.1, the assistant and every crewmate use Devin.
 - Claude and Codex can be checked in Settings, but they do not run crewdeck work in v0.1.
-- Agent model choices in Settings are saved, but v0.1 still uses Devin's default first mate model and `swe-2` for builder crewmates.
+- Agent model choices in Settings are saved, but v0.1 still uses Devin's default assistant model and `swe-2` for builder crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.1.
 - The input pill has no project picker and does not show which project will receive the task.
 - Care and reviewer model settings are command-line only.
@@ -437,13 +437,13 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Builder file reads and searches are not confined to the task worktree by crewdeck in v0.1.
 - Ordinary builder reads, searches, and web access do not produce permission cards in v0.1.
 - Shell commands are not path-checked by crewdeck, so command permission cards need careful review.
-- Land and Discard are carried out by the first mate.
+- Land and Discard are carried out by the assistant.
   If it is down, the stored answer waits until it is back.
 - Rare partial cleanup of a task worktree can leave files behind.
   The kept ref still preserves the work, but the leftover files can need manual git cleanup.
 - If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing.
-  The first mate is still told.
-- A message cut off after it started work can produce a `The first mate could not handle this` card instead of a `The first mate hit an error during this work` card.
+  The assistant is still told.
+- A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 - Project agent configuration, hooks, or skills can approve or run some builder tools without a crewdeck permission card.
 - In Claude API-key mode, the sign-in check cannot prove that the key is valid; a bad key is found only on first real use.
 - Only one app or CLI core can own a data folder at a time.

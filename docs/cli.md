@@ -1,7 +1,7 @@
 # crewdeck-cli
 
 `crewdeck-cli` is the headless command line interface to the crewdeck core.
-It starts and controls the same store, inbox, MCP tool server, crew supervisor, and first mate seat as the desktop app, without Tauri, WebKit, or a display.
+It starts and controls the same store, inbox, MCP tool server, crew supervisor, and assistant seat as the desktop app, without Tauri, WebKit, or a display.
 
 ## Installed packages
 
@@ -26,7 +26,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The first mate and the crewmates are Devin, the same as in the desktop app; builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
+The assistant and the crewmates are Devin, the same as in the desktop app; builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -38,17 +38,17 @@ crewdeck-cli --data-dir ./data run
 ```
 
 `run` starts the core and serves it until Ctrl-C.
-The control interface becomes available before the first mate finishes starting.
-It prints one ready line after the first mate seat has started or reported why it is down:
+The control interface becomes available before the assistant finishes starting.
+It prints one ready line after the assistant seat has started or reported why it is down:
 
 ```text
 crewdeck core running with data folder ./data; press Ctrl-C to stop
 ```
 
 Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
-It also prints `first mate resumed its session` or `first mate started a fresh session` for the first mate itself.
-It then prints one line for each first mate session open, turn start, turn end, turn failure, restart, or stop.
-On Ctrl-C it removes the control file, stops the control server, shuts down the first mate and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
+It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
+On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
 
@@ -56,14 +56,14 @@ On Ctrl-C it removes the control file, stops the control server, shuts down the 
 crewdeck-cli --data-dir ./data say --project ~/src/example "add hello.txt"
 ```
 
-`say` sends one user message to the first mate through the same core path as the desktop UI input.
+`say` sends one user message to the assistant through the same core path as the desktop UI input.
 The project is `--project` or the current directory.
 The CLI makes the path absolute, and the core resolves its git root and registers the project when needed.
 A running `crewdeck-cli run` process is required.
 The success output is:
 
 ```text
-sent message <message-id> to the first mate for project <name>
+sent message <message-id> to the assistant for project <name>
 ```
 
 ### `tasks [--json]`
@@ -162,7 +162,7 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
-When finished work is ready to leave its task branch, the first mate posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
+When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
 When independent review ran at that head, the local merge card starts with the review summary.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
@@ -173,13 +173,13 @@ Finishing a task locally does not support worktrees that use git submodules or c
 Settling such a task refuses before posting a merge card; if the submodule or embedded repository appears after the card is posted, `land` and `discard` refuse before changing anything.
 Finish those tasks with git by hand.
 `land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when landing would overwrite or remove an untracked or ignored file there.
-When landing would not be a fast-forward because the target branch moved, the merge card offers only `discard` until the crewmate rebases the task branch onto the current target and the first mate posts a fresh card.
-When `land` or `discard` is refused, the task stays waiting and the first mate is told why so it can recover or explain what blocks finishing.
-If the worktree was already removed and the branch has moved, the refusal names the kept ref and the first mate tells the user instead of retrying.
-When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the first mate is told the error so it can fix the cause and finish the task.
+When landing would not be a fast-forward because the target branch moved, the merge card offers only `discard` until the crewmate rebases the task branch onto the current target and the assistant posts a fresh card.
+When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
+If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
+When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
 The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.1, so crewdeck does not post GitHub merge cards.
-A local merge answer is carried out by the first mate rather than by the answering command itself.
-If the first mate is down, the answer stays stored and is carried out when the first mate is back.
+A local merge answer is carried out by the assistant rather than by the answering command itself.
+If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.
 The success output is:
 
@@ -196,7 +196,7 @@ A second `run` on a locked data folder exits with the one-line error `crewdeck i
 A second app on that folder opens its window with a notice and a retry button instead.
 Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
 While `run` owns the lock, it removes any stale control files, starts a private loopback control API, and writes `<data>/cli-control.json` with its URL and bearer token.
-The control API is available while the first mate is still starting, so messages and answers queue durably in the inbox.
+The control API is available while the assistant is still starting, so messages and answers queue durably in the inbox.
 The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
@@ -220,12 +220,12 @@ Help and version output print normally and exit with status 0.
 
 ## Test hooks
 
-`CREWDECK_FIRST_MATE_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
+`CREWDECK_ASSISTANT_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
 The desktop app honors the same two variables.
 Each value is a JSON array of strings, with the program first and its arguments after it:
 
 ```sh
-CREWDECK_FIRST_MATE_COMMAND='["/path/to/crewdeck-fake-acp-agent","--script","/tmp/mate.json","--log","/tmp/mate.jsonl"]'
+CREWDECK_ASSISTANT_COMMAND='["/path/to/crewdeck-fake-acp-agent","--script","/tmp/assistant.json","--log","/tmp/assistant.jsonl"]'
 ```
 
 These hooks exist for tests and development.
@@ -233,7 +233,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `git.worktree.before-marker`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `mate.interrupt.before-confirm`, `mate.settle.after-card`, `mate.land.after-merge`, `mate.turn.before-ack`, and `mate.answer.before-act`.
+The named points are `git.worktree.before-marker`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, and `assistant.answer.before-act`.
 Release builds do not contain the hook.
 
 ## Restart recovery
@@ -242,21 +242,21 @@ A core that is restarted on the same data folder picks up where it stopped.
 Builder crewmates that were live are resumed through ACP session loading when the agent supports it.
 Session loading is retried a few times for transient failures.
 When session loading still fails with an RPC error and the crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
-Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the first mate is told, and `run` prints the `was stopped` line.
+Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the assistant is told, and `run` prints the `was stopped` line.
 A builder crewmate that had acknowledged a message is never restarted fresh.
 Review crewmates are not resumed.
-An active review at startup is closed where possible, marked stopped with the reason, and the first mate is told to settle the task as done again for a fresh review.
-The first mate loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
+An active review at startup is closed where possible, marked stopped with the reason, and the assistant is told to settle the task as done again for a fresh review.
+The assistant loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
 Inbox messages that were being handled at the stop are delivered once more with a note that an earlier attempt did not finish.
-If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the first mate.
-A first mate interrupt or recovery request is recorded before it runs.
-When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the first mate to inspect the current session state and complete the request if it did not happen.
-For the first mate, a message that never finishes after several attempts is reported as unhandled instead of looping.
-For a crewmate, the session is marked stopped and the first mate is told instead of looping.
+If a stop interrupts worktree creation before any crewmate starts, crewdeck recreates the worktree only when the partial copy is provably untouched; otherwise it leaves everything in place and tells the assistant.
+An assistant interrupt or recovery request is recorded before it runs.
+When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the assistant to inspect the current session state and complete the request if it did not happen.
+For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
+For a crewmate, the session is marked stopped and the assistant is told instead of looping.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
-If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the first mate is still told.
-A message cut off after it started work can produce a `The first mate could not handle this` card instead of a `The first mate hit an error during this work` card.
+If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.
+A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
 If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
@@ -269,12 +269,10 @@ Build `crewdeck-cli` before starting the run, then do not build while the run is
 
 1. Create the scratch repository with `git init -b main`, add one initial commit, and do not configure a remote.
 2. Start the core with `env -u DISPLAY -u WAYLAND_DISPLAY crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> run` in the background.
-3. Wait for the ready line and check stderr for a first-mate startup failure.
+3. Wait for the ready line and check stderr for an assistant startup failure.
 4. Send one small task with `crewdeck-cli --data-dir <scratch-data> --project <scratch-repo> say "<task>"`.
 5. Poll `tasks`, `cards`, and `git -C <scratch-repo> branch --list 'crewdeck/*'` about every twenty seconds.
 6. Inspect permission cards before answering them, and answer only commands that are safe for the scratch repository.
 7. When the final local merge card is open, save the plain and JSON card output, inspect the task branch and commit, and answer `land` or `discard`.
 8. After `land` or `discard`, wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
 9. Stop the core with SIGINT, check its output and child processes, and scan the saved artifacts before writing the record.
-
-The 2026-12-18 record is in [docs/verification/2026-12-18-l3-devin-smoke.md](verification/2026-12-18-l3-devin-smoke.md).

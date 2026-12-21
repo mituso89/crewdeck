@@ -288,7 +288,7 @@ impl CrewdeckTools {
     }
 
     #[tool(
-        description = "Give a mid-work update on this task: running, or waiting for the user, with a short reason. A review crewmate instead reports its review once with a verdict and findings. Your final reply already reaches the first mate, who decides when the task is finished."
+        description = "Give a mid-work update on this task: running, or waiting for the user, with a short reason. A review crewmate instead reports its review once with a verdict and findings. Your final reply already reaches the assistant, who decides when the task is finished."
     )]
     async fn report_status(
         &self,

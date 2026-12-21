@@ -279,11 +279,11 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         )]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start_with_nested_crew_state().await;
+    let (assistant, crew) = fixture.start_with_nested_crew_state().await;
     fixture.post_user("please build the feature").await;
 
-    let first_mate_lines = fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+    let _assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
     let task = fixture.tasks().remove(0);
     wait_for_review_request(&fixture, task.id).await;
@@ -296,8 +296,8 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     assert!(waiting_sessions.iter().any(|session| {
         session.role == SessionRole::Reviewer && session.state == SessionState::Active
     }));
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
     let builder_before_merge = fixture
         .sessions(task.id)
@@ -312,8 +312,8 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     );
     let builder_head = git_output(&builder_worktree, &["rev-parse", "HEAD"]);
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
-    let first_settle = &mcp_results(&first_mate_lines, "settle_task")[0]["result"];
+    fixture.wait_for_assistant_empty().await;
+    let first_settle = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
     assert_eq!(first_settle["isError"], false);
     assert_eq!(first_settle["structuredContent"]["waitingFor"], "review");
     assert_eq!(first_settle["structuredContent"]["started"], true);
@@ -321,7 +321,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         first_settle["structuredContent"]["review"]["reviewerModel"],
         "opus"
     );
-    let second_settle = &mcp_results(&mate_lines, "settle_task")[1]["result"];
+    let second_settle = &mcp_results(&assistant_lines, "settle_task")[1]["result"];
     assert_eq!(second_settle["isError"], false);
     assert_eq!(
         second_settle["structuredContent"]["waitingFor"],
@@ -456,7 +456,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         "{reviewer_prompt}"
     );
     assert!(reviewer_prompt.contains("+change\n"), "{reviewer_prompt}");
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -480,18 +480,18 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
     );
     script["modelAliases"] = json!({"swe-2":"swe-2-1-medium"});
     fixture.replace_crew_script(&script);
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
     let task = fixture.tasks().remove(0);
     let crew_lines = fixture
         .wait_for_crew_log(|lines| launched_models(lines).len() >= 3)
         .await;
 
-    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    let settle = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
     assert_eq!(settle["isError"], false, "{settle}");
     assert_eq!(settle["structuredContent"]["waitingFor"], "review");
     assert_eq!(
@@ -533,7 +533,7 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
             && line["message"]["method"] == "session/close"
             && line["message"]["params"]["sessionId"] == aliased_acp_session
     }));
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -560,15 +560,15 @@ async fn an_empty_response_after_starting_a_review_says_the_review_started() {
         )]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     fixture.wait_for_crew_reports(1).await;
     fixture.post_user("please settle it").await;
 
     fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let exchange = fixture
         .store
@@ -585,7 +585,7 @@ async fn an_empty_response_after_starting_a_review_says_the_review_started() {
     );
     let task = fixture.tasks().remove(0);
     assert_eq!(task.state, TaskState::Running);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -605,15 +605,15 @@ async fn quick_care_skips_the_review_gate() {
         .set_project_care(fixture.project.id, CareLevel::Quick)
         .await
         .expect("quick care");
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
         .await;
     let task = fixture.tasks().remove(0);
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     assert!(
         fixture
@@ -625,12 +625,12 @@ async fn quick_care_skips_the_review_gate() {
         event.kind,
         TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
     )));
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_review() {
-    let mate_turns = json!([
+    let assistant_turns = json!([
         create_spawn_turn("Build the feature"),
         settle_done_turn(),
         steer_turn("fix the review finding and commit"),
@@ -650,7 +650,7 @@ async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_r
         ],
         "response":{"stopReason":"end_turn","usage":null}
     }]);
-    let fixture = Fixture::new(&mate_turns, &builder_turns).await;
+    let fixture = Fixture::new(&assistant_turns, &builder_turns).await;
     install_crew_script(
         &fixture,
         &builder_turns,
@@ -658,20 +658,20 @@ async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_r
         &reviewer_turns,
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
         .await;
     let task = fixture.tasks().remove(0);
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 5)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 5)
         .await;
-    let prompts = received_prompts(&mate_lines);
+    let prompts = received_prompts(&assistant_lines);
     let review_prompt = prompts
         .iter()
         .find(|prompt| prompt.contains("The review crewmate reported its independent review."))
@@ -730,7 +730,7 @@ async fn a_needs_changes_review_steers_the_builder_and_a_new_head_gets_a_fresh_r
     );
     assert_eq!(reviews[1].verdict, crewdeck_types::ReviewVerdict::LooksGood);
     assert_eq!(reviews[1].head, final_head);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -765,15 +765,15 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         &["swe-2-1-medium", "opus"],
         false,
     ));
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
     let task = fixture.tasks().remove(0);
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let events = task_events(&fixture, task.id);
     let (_, request) = latest_review_request(&events).expect("review request");
@@ -784,7 +784,7 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         .find(|session| session.role == SessionRole::Reviewer)
         .expect("reviewer");
     assert_eq!(reviewer.model, "gemini");
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -807,15 +807,15 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
         )]),
         &["swe-2-1-medium"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    let settle = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
     assert_eq!(settle["isError"], true);
     let message = settle["content"][0]["text"].as_str().expect("error text");
     assert!(
@@ -834,7 +834,7 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
         event.kind,
         TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
     )));
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -856,15 +856,15 @@ async fn when_model_discovery_fails_settle_reports_the_reason_without_starting_a
         &["swe-2-1-medium", "opus"],
         false,
     ));
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let settle = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    let settle = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
     assert_eq!(settle["isError"], true);
     let message = settle["content"][0]["text"].as_str().expect("error text");
     assert!(
@@ -886,7 +886,7 @@ async fn when_model_discovery_fails_settle_reports_the_reason_without_starting_a
         event.kind,
         TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
     )));
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -914,15 +914,15 @@ async fn a_reviewer_turn_without_a_verdict_is_rendered_as_a_failed_review() {
         }]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 3)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 3)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let prompt = received_prompts(&mate_lines)
+    let prompt = received_prompts(&assistant_lines)
         .into_iter()
         .find(|prompt| prompt.contains("without reporting a verdict"))
         .expect("review failure prompt");
@@ -944,7 +944,7 @@ async fn a_reviewer_turn_without_a_verdict_is_rendered_as_a_failed_review() {
             .as_ref()
             .is_some_and(|path| !std::path::Path::new(path).exists())
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -969,15 +969,15 @@ async fn a_reviewer_death_is_rendered_as_a_review_failure() {
         }]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| received_prompts(lines).len() >= 3)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 3)
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let prompt = received_prompts(&mate_lines)
+    let prompt = received_prompts(&assistant_lines)
         .into_iter()
         .find(|prompt| prompt.contains("The review crewmate session stopped."))
         .expect("review death prompt");
@@ -992,7 +992,7 @@ async fn a_reviewer_death_is_rendered_as_a_review_failure() {
         .find(|session| session.role == SessionRole::Reviewer)
         .expect("reviewer");
     assert_eq!(reviewer.state, SessionState::Dead);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 fn restartable_reviewer_turn() -> Value {
@@ -1057,17 +1057,17 @@ async fn interrupting_a_review_stops_it_and_settling_again_starts_a_fresh_review
         &json!([restartable_reviewer_turn()]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
         .await;
     let task = fixture.tasks().remove(0);
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let interrupt = &mcp_results(&mate_lines, "interrupt_crewmate")[0]["result"];
+    let interrupt = &mcp_results(&assistant_lines, "interrupt_crewmate")[0]["result"];
     assert_eq!(interrupt["isError"], false, "{interrupt}");
     assert_eq!(interrupt["structuredContent"]["reviewStopped"], true);
     let sessions = fixture.sessions(task.id);
@@ -1101,7 +1101,7 @@ async fn interrupting_a_review_stops_it_and_settling_again_starts_a_fresh_review
         2
     );
     assert_eq!(review_events(&fixture, task.id).len(), 1);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1124,10 +1124,10 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
         &json!([restartable_reviewer_turn()]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
         .await;
 
     let task = fixture.tasks().remove(0);
@@ -1137,7 +1137,7 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
         .advance_to(crate::support::TEST_START_MS + 30 * 60 * 1_000 + 1);
 
     land_local_merge(&fixture, task.id).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let sessions = fixture.sessions(task.id);
     let reviewers = sessions
@@ -1176,7 +1176,7 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
         2
     );
     assert_eq!(review_events(&fixture, task.id).len(), 1);
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1200,16 +1200,16 @@ async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done()
         &json!([repeated_good_reviewer_turn()]),
         &["swe-2-1-medium", "opus"],
     );
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
         .await;
 
     let task = fixture.tasks().remove(0);
     wait_for_review_request(&fixture, task.id).await;
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
     let builder = fixture
         .sessions(task.id)
@@ -1256,10 +1256,10 @@ async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done()
         .expect("answer first local merge card");
 
     fixture
-        .wait_for_mate_log(|lines| mcp_results(lines, "settle_task").len() >= 4)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 4)
         .await;
     land_local_merge_card_count(&fixture, task.id, 2).await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
     let events = task_events(&fixture, task.id);
     let requests = events
@@ -1319,7 +1319,7 @@ async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done()
         git_output(&fixture.dir.path().join("repo"), &["rev-parse", "main"]),
         new_head
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1343,15 +1343,15 @@ async fn settle_done_is_refused_while_the_builder_worktree_is_dirty() {
         &json!([dirty_turn]),
     )
     .await;
-    let (mate, crew) = fixture.start().await;
+    let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let mate_lines = fixture
-        .wait_for_mate_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
         .await;
-    fixture.wait_for_first_mate_empty().await;
+    fixture.wait_for_assistant_empty().await;
 
-    let result = &mcp_results(&mate_lines, "settle_task")[0]["result"];
+    let result = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
     assert_eq!(result["isError"], true);
     assert!(
         result["content"][0]["text"]
@@ -1368,5 +1368,5 @@ async fn settle_done_is_refused_while_the_builder_worktree_is_dirty() {
             .iter()
             .all(|session| session.role == SessionRole::Builder)
     );
-    fixture.stop(mate, crew).await;
+    fixture.stop(assistant, crew).await;
 }

@@ -248,7 +248,7 @@ async fn spawn_delivers_the_opening_prompt_and_acknowledges_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn report_status_from_the_agent_lands_in_the_store_and_first_mate_inbox() {
+async fn report_status_from_the_agent_lands_in_the_store_and_assistant_inbox() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
@@ -271,7 +271,7 @@ async fn report_status_from_the_agent_lands_in_the_store_and_first_mate_inbox() 
         crate::support::task_state(&fixture.store, fixture.task.id),
         TaskState::Waiting
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| {
+    assert!(fixture.assistant_messages().iter().any(|message| {
         message.body
             == InboxMessageBody::StatusReported {
                 session_id: session.id,
@@ -283,7 +283,7 @@ async fn report_status_from_the_agent_lands_in_the_store_and_first_mate_inbox() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_running_progress_report_from_a_spawned_agent_reaches_the_first_mate() {
+async fn a_running_progress_report_from_a_spawned_agent_reaches_the_assistant() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
@@ -310,7 +310,7 @@ async fn a_running_progress_report_from_a_spawned_agent_reaches_the_first_mate()
         crate::support::task_state(&fixture.store, fixture.task.id),
         TaskState::Running
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| {
+    assert!(fixture.assistant_messages().iter().any(|message| {
         message.body
             == InboxMessageBody::StatusReported {
                 session_id: session.id,
@@ -322,7 +322,7 @@ async fn a_running_progress_report_from_a_spawned_agent_reaches_the_first_mate()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn post_card_from_the_agent_lands_in_the_store_and_first_mate_inbox() {
+async fn post_card_from_the_agent_lands_in_the_store_and_assistant_inbox() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
@@ -354,7 +354,7 @@ async fn post_card_from_the_agent_lands_in_the_store_and_first_mate_inbox() {
             .unwrap(),
         card
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| {
+    assert!(fixture.assistant_messages().iter().any(|message| {
         message.body
             == InboxMessageBody::CardPosted {
                 session_id: session.id,
@@ -1477,7 +1477,7 @@ async fn startup_reconciliation_marks_a_crashed_reviewer_dead_and_removes_the_ch
         }),
         "reviewer reconnect did not close the stored session"
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+    assert!(fixture.assistant_messages().iter().any(|message| matches!(
         &message.body,
         InboxMessageBody::SessionDied { session_id, reason }
             if *session_id == session.id
@@ -1544,7 +1544,7 @@ async fn recover_refuses_a_reviewer_marks_it_dead_and_removes_the_checkout() {
         }),
         "reviewer reconnect did not close the stored session"
     );
-    assert!(fixture.first_mate_messages().iter().any(|message| matches!(
+    assert!(fixture.assistant_messages().iter().any(|message| matches!(
         &message.body,
         InboxMessageBody::SessionDied { session_id, reason }
             if *session_id == session.id
@@ -1727,7 +1727,7 @@ async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report(
     .expect("reported reviewer was not closed at the deadline");
 
     assert!(
-        fixture.first_mate_messages().iter().all(|message| !matches!(
+        fixture.assistant_messages().iter().all(|message| !matches!(
             &message.body,
             InboxMessageBody::CrewReport { session_id, report }
                 if *session_id == session.id
