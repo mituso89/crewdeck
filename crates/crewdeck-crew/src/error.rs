@@ -45,11 +45,17 @@ pub enum Error {
     SessionClosed(AgentSessionId),
     #[error("{0}")]
     DeliveryExhausted(String),
-    #[error("session {session_id} belongs to agent {agent}, not this runtime")]
+    #[error(
+        "session {session_id} belongs to agent {agent}, but no crew runtime is configured for it"
+    )]
     WrongAgent {
         session_id: AgentSessionId,
         agent: AgentKind,
     },
+    #[error("no crew runtime is configured for {agent}")]
+    NoRuntime { agent: AgentKind },
+    #[error("could not prepare {agent} credentials: {message}")]
+    Credentials { agent: AgentKind, message: String },
     #[error("session {session_id} worktree mismatch: stored {stored}, found {found}")]
     WorktreeMismatch {
         session_id: AgentSessionId,

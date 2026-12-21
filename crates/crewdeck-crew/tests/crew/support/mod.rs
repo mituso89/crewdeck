@@ -3,12 +3,15 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch, SteerMode};
-use crewdeck_crew::{CrewConfig, CrewEvent, CrewSupervisor, ResumeOutcome, SpawnRequest};
+use crewdeck_crew::{
+    AgentLoginCredentials, CrewConfig, CrewEvent, CrewRuntime, CrewRuntimes, CrewSupervisor,
+    ResumeOutcome, SpawnRequest,
+};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSession, AgentSessionId, InboxMessage, InboxRecipient, ManualClock, Task, TaskId,
-    TaskState,
+    AgentKind, AgentSession, AgentSessionId, InboxMessage, InboxRecipient, ManualClock, Task,
+    TaskId, TaskState,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -71,9 +74,14 @@ impl Fixture {
     }
 
     pub fn agent_runtime(&self) -> AcpRuntime {
-        let mut profile = AgentProfile::devin();
+        self.agent_runtime_for(AgentKind::Devin)
+    }
+
+    pub fn agent_runtime_for(&self, agent: AgentKind) -> AcpRuntime {
+        let mut profile = AgentProfile::for_agent(agent);
         profile.steer = self.steer;
         profile.launch = Launch::new(fake_agent_path());
+        profile.launch.args = vec![format!("--fake-agent-{agent}")];
         AcpRuntime::new(profile)
             .env(
                 "CREWDECK_FAKE_ACP_SCRIPT",
@@ -85,6 +93,20 @@ impl Fixture {
             )
     }
 
+    pub fn crew_runtimes(&self) -> CrewRuntimes<AcpRuntime> {
+        CrewRuntimes::new(AgentKind::ALL.into_iter().map(|agent| {
+            let builder_model = match agent {
+                AgentKind::Devin => Some("swe-2".to_owned()),
+                AgentKind::Claude => Some("opus".to_owned()),
+                AgentKind::Codex => None,
+            };
+            CrewRuntime {
+                runtime: self.agent_runtime_for(agent),
+                builder_model,
+            }
+        }))
+    }
+
     pub fn supervisor(&self) -> CrewSupervisor<AcpRuntime> {
         self.supervisor_with_worktrees_dir(self.dir.path().join("worktrees"))
     }
@@ -93,26 +115,54 @@ impl Fixture {
         &self,
         worktrees_dir: PathBuf,
     ) -> CrewSupervisor<AcpRuntime> {
-        self.supervisor_with_parts(self.agent_runtime(), worktrees_dir)
+        self.supervisor_with_runtimes(self.crew_runtimes(), worktrees_dir)
+    }
+
+    pub fn supervisor_with_devin_only(&self) -> CrewSupervisor<AcpRuntime> {
+        self.supervisor_with_runtimes(
+            CrewRuntimes::new([CrewRuntime {
+                runtime: self.agent_runtime(),
+                builder_model: Some("swe-2".to_owned()),
+            }]),
+            self.dir.path().join("worktrees"),
+        )
     }
 
     pub fn supervisor_with_runtime(&self, runtime: AcpRuntime) -> CrewSupervisor<AcpRuntime> {
-        self.supervisor_with_parts(runtime, self.dir.path().join("worktrees"))
+        let entries = vec![
+            CrewRuntime {
+                runtime,
+                builder_model: Some("swe-2".to_owned()),
+            },
+            CrewRuntime {
+                runtime: self.agent_runtime_for(AgentKind::Claude),
+                builder_model: Some("opus".to_owned()),
+            },
+            CrewRuntime {
+                runtime: self.agent_runtime_for(AgentKind::Codex),
+                builder_model: None,
+            },
+        ];
+        self.supervisor_with_runtimes(
+            CrewRuntimes::new(entries),
+            self.dir.path().join("worktrees"),
+        )
     }
 
-    fn supervisor_with_parts(
+    fn supervisor_with_runtimes(
         &self,
-        runtime: AcpRuntime,
+        runtimes: CrewRuntimes<AcpRuntime>,
         worktrees_dir: PathBuf,
     ) -> CrewSupervisor<AcpRuntime> {
         CrewSupervisor::new(
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
-            runtime,
+            runtimes,
             CrewConfig {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),
                 data_dir: self.dir.path().to_path_buf(),
+                credentials: Arc::new(AgentLoginCredentials),
             },
         )
     }
@@ -142,7 +192,6 @@ impl Fixture {
         SpawnRequest {
             task_id,
             base: "main".to_owned(),
-            model: "swe-2-1-medium".to_owned(),
             mode: Some("ask".to_owned()),
             prompt: prompt.to_owned(),
         }
@@ -464,6 +513,7 @@ pub fn base_script(turns: &Value) -> Value {
             "currentValue":"swe-2-1-medium",
             "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
         }],
+        "modelAliases": {"swe-2":"swe-2-1-medium"},
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
     })

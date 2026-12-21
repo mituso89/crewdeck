@@ -4,7 +4,7 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
-mod cloud;
+mod agents;
 mod lifecycle;
 mod permissions;
 mod reports;
