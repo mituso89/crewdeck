@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Task } from "@contract";
+import type { Task, TaskEvent } from "@contract";
 
-import { TasksDock } from "./Docks";
+import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { TaskBoard } from "./TaskBoard";
 
@@ -93,6 +93,33 @@ describe("TaskBoard", () => {
   });
 });
 
+describe("ActivityDock", () => {
+  it("renders single-backtick spans in the expanded feed as inline code", () => {
+    const event: TaskEvent = {
+      seq: 1,
+      taskId: "task",
+      atMs: 1_000,
+      kind: {
+        type: "statusReported",
+        sessionId: "session",
+        state: "running",
+        reason: "Checking `hello` before commit",
+      },
+    };
+    const html = renderToStaticMarkup(
+      <ActivityDock
+        activity={[event]}
+        keyOfTask={() => "DE-1"}
+        expanded={true}
+        onToggle={() => {}}
+        now={1_500}
+      />,
+    );
+    expect(html).toContain("<code>hello</code>");
+    expect(html).not.toContain("`");
+  });
+});
+
 describe("ExchangeLine", () => {
   it("renders the sent words as a bubble and the reply below", () => {
     const html = renderToStaticMarkup(
@@ -100,5 +127,24 @@ describe("ExchangeLine", () => {
     );
     expect(html).toContain("please fix the build");
     expect(html).toContain("The crew has it under way.");
+  });
+
+  it("renders single-backtick spans as inline code without showing the backticks", () => {
+    const html = renderToStaticMarkup(
+      <ExchangeLine text="add the command" reply="Use `hello` and then `crew status`." />,
+    );
+    expect(html).toContain("<code>hello</code>");
+    expect(html).toContain("<code>crew status</code>");
+    expect(html).not.toContain("`");
+  });
+
+  it("escapes every other byte of the reply instead of trusting it as HTML", () => {
+    const html = renderToStaticMarkup(
+      <ExchangeLine text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,
+    );
+    expect(html).toContain("<code>&lt;b&gt;hello&lt;/b&gt;</code>");
+    expect(html).toContain("and &lt;img src=x&gt;.");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<b>hello</b>");
   });
 });

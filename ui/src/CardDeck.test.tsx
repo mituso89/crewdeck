@@ -8,6 +8,9 @@ import type { Card, CardShape, DecisionOption } from "@contract";
 
 import { CardDeck } from "./CardDeck";
 import { cardAnswerForKey } from "./cardKeys";
+import { readFileSync } from "node:fs";
+
+const cssText = readFileSync("src/style.css", "utf8");
 
 function options(ids: string[], labels?: string[]): DecisionOption[] {
   return ids.map((id, index) => ({
@@ -80,6 +83,13 @@ function clickButton(container: HTMLElement, label: string) {
 }
 
 const originalRender = renderCard;
+
+function cssBlock(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = cssText.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  expect(match, `${selector} rule`).not.toBeNull();
+  return match?.[1] ?? "";
+}
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -171,6 +181,21 @@ describe("card bodies", () => {
     expect(frame).not.toBeNull();
     expect(frame?.srcdoc).toContain("<body>Use Vec&lt;T&gt;</body>");
     act(() => rendered.root.unmount());
+  });
+});
+
+describe("card layout", () => {
+  it("keeps the pager inside the deck stack so it aligns with the card edge away from the breathing ring", () => {
+    const rendered = originalRender(card("decision", decision(["yes", "no"])));
+    expect(rendered.container.querySelector(".stack > .pager")).not.toBeNull();
+    act(() => rendered.root.unmount());
+  });
+
+  it("reserves enough maximized-card height for the exchange and input below", () => {
+    const block = cssBlock(".card.maximized");
+    const height = block.match(/height:\s*calc\(100vh - (\d+)px\)/);
+    expect(height, "maximized card height").not.toBeNull();
+    expect(Number(height?.[1])).toBeGreaterThanOrEqual(240);
   });
 });
 

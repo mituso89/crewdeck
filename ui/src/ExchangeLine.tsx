@@ -1,3 +1,5 @@
+import { InlineText } from "./InlineText";
+
 interface ExchangeLineProps {
   text: string;
   reply: string | null;
@@ -22,7 +24,9 @@ export function ExchangeLine({ text, reply }: ExchangeLineProps) {
             <circle cx="5.5" cy="5.5" r="4.5" />
             <circle cx="5.5" cy="5.5" r="1.4" fill="currentColor" stroke="none" />
           </svg>
-          <span className="exchange-reply-text">{reply}</span>
+          <span className="exchange-reply-text">
+            <InlineText text={reply} />
+          </span>
         </div>
       )}
     </div>
