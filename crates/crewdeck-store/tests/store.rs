@@ -4896,7 +4896,10 @@ async fn migration_from_version_16_renames_the_stored_assistant_values() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(inbox_recipients, ["assistant", "crew_session", "crew_session"]);
+    assert_eq!(
+        inbox_recipients,
+        ["assistant", "crew_session", "crew_session"]
+    );
     let rebrief: (String, String) = conn
         .query_row(
             "SELECT recipient_session_id, body FROM inbox_messages ORDER BY seq DESC LIMIT 1",
