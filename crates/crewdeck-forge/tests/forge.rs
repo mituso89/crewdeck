@@ -2012,7 +2012,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
         panic!("expected a posted merge card, got {outcome:?}");
     };
     let line = format!(
-        "<p>Review: needs changes (1 finding) · opus&lt;review&gt; · head {}</p>",
+        "<p>Review: needs changes (1 finding) · opus&lt;review&gt; on Devin · head {}</p>",
         &head[..12]
     );
     assert!(card.body_html.starts_with(&line), "{}", card.body_html);

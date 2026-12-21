@@ -293,11 +293,15 @@ async fn recovery_uses_the_agent_recorded_at_spawn_after_the_project_agent_chang
     fixture.stop(supervisor).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reviewer_runs_on_the_review_spawns_agent() {
+async fn reviewer_agent_case(
+    builder_agent: AgentKind,
+    builder_model: &str,
+    reviewer_model: &str,
+    expected_agent: AgentKind,
+) {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let turns = json!([immediate_turn()]);
-    fixture.rewrite_script(&script_with_model(&turns, "fable"));
+    fixture.rewrite_script(&script_with_model(&turns, reviewer_model));
     fixture
         .store
         .writer()
@@ -311,8 +315,8 @@ async fn a_reviewer_runs_on_the_review_spawns_agent() {
             crewdeck_store::NewAgentSession {
                 id: AgentSessionId::new(),
                 task_id: fixture.task.id,
-                agent: AgentKind::Claude,
-                model: "opus".to_owned(),
+                agent: builder_agent,
+                model: builder_model.to_owned(),
                 mode: None,
                 acp_session_id: format!("builder-{}", AgentSessionId::new()),
                 worktree_path: None,
@@ -349,12 +353,12 @@ async fn a_reviewer_runs_on_the_review_spawns_agent() {
         .spawn_reviewer(ReviewSpawn {
             session_id,
             task_id: fixture.task.id,
-            agent: AgentKind::Claude,
+            builder_agent,
             request: ReviewRequest {
                 head,
                 base: "main".to_owned(),
-                builder_model: "opus".to_owned(),
-                reviewer_model: "fable".to_owned(),
+                builder_model: builder_model.to_owned(),
+                reviewer_model: reviewer_model.to_owned(),
             },
             prompt: "review this".to_owned(),
             diff_guard,
@@ -362,7 +366,27 @@ async fn a_reviewer_runs_on_the_review_spawns_agent() {
         .await
         .expect("reviewer");
 
-    assert_eq!(reviewer.agent, AgentKind::Claude);
-    assert!(start_marker(&fixture.log_lines(), "--fake-agent-claude"));
+    assert_eq!(reviewer.agent, expected_agent);
+    let lines = fixture.log_lines();
+    assert!(start_marker(
+        &lines,
+        &format!("--fake-agent-{expected_agent}")
+    ));
+    if builder_agent != expected_agent {
+        assert!(!start_marker(
+            &lines,
+            &format!("--fake-agent-{builder_agent}")
+        ));
+    }
     fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_runs_on_the_builders_agent_when_it_can_be_confined() {
+    reviewer_agent_case(AgentKind::Claude, "opus", "fable", AgentKind::Claude).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_builders_reviewer_runs_on_devin() {
+    reviewer_agent_case(AgentKind::Codex, "gpt-6-luna", "swe-2", AgentKind::Devin).await;
 }

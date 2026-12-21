@@ -25,7 +25,7 @@ pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
 pub use review::{
     Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, builder_session,
-    latest_review, latest_review_request, verified_review_at,
+    latest_review, latest_review_request, reviewer_agent_for_builder, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,

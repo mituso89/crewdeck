@@ -1113,7 +1113,8 @@ async fn task(
     .await
     .map_err(|error| error.to_string())??;
     let (task, project, sessions, events) = detail;
-    let review = latest_review(&events).map(|(_, review)| review.clone());
+    let latest_review_record = latest_review(&events, &sessions);
+    let review = latest_review_record.map(|(_, review)| review.clone());
     let review_seq = events.iter().rev().find_map(|event| match event.kind {
         TaskEventKind::Reviewed { .. } => Some(event.seq),
         _ => None,
@@ -1165,11 +1166,17 @@ async fn task(
             clean_line(&request.reviewer_model),
             head
         );
-        if let Some(review) = &review {
-            println!("previous review: {}", clean_line(&review.summary_line()));
+        if let Some((reviewer, review)) = latest_review_record {
+            println!(
+                "previous review: {}",
+                clean_line(&review.summary_line(reviewer.agent))
+            );
         }
-    } else if let Some(review) = &review {
-        println!("review: {}", clean_line(&review.summary_line()));
+    } else if let Some((reviewer, review)) = latest_review_record {
+        println!(
+            "review: {}",
+            clean_line(&review.summary_line(reviewer.agent))
+        );
     } else {
         println!("review: none");
     }

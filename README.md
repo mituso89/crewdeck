@@ -4,7 +4,7 @@ crewdeck is a desktop AI studio for supervised software work.
 You talk to one assistant.
 It plans the work and hands tasks to crewmate coding agents, each in its own git worktree.
 Work comes back as cards: a decision to make, a permission to approve, or a result to review.
-The assistant runs through the Devin CLI, and each project chooses Devin, Claude, or Codex for its crewmates.
+The assistant runs through the Devin CLI, and each project chooses Devin, Claude, or Codex for its builder crewmates.
 
 ![crewdeck main screen with a merge decision card](docs/images/crewdeck-main-decision.png)
 
@@ -21,7 +21,9 @@ The assistant runs through the Devin CLI, and each project chooses Devin, Claude
 7. Close Settings, type a task in the input pill, and press Enter.
 8. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
-   Claude builders use `opus`, Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise, and Codex shell commands are not confined by crewdeck.
+   Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+   Codex builder shell commands are not confined by crewdeck.
+   Codex work is reviewed by Devin until Codex can be confined.
 
 For Devin, Settings > Agents can show the program crewdeck will launch and the install or sign-in command needed.
 [The user guide](docs/guide.md#first-start-and-signing-in-devin) explains how crewdeck finds the Devin CLI and checks sign-in.

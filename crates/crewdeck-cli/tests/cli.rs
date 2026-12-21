@@ -491,7 +491,7 @@ fn task_prints_the_latest_review_and_json_detail() {
     assert_eq!(
         String::from_utf8_lossy(&plain.stdout),
         format!(
-            "{}  running  multi\\nline  Review me\nreview: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            "{}  running  multi\\nline  Review me\nreview: Review: needs changes (1 finding) · opus on Devin · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
             task.id
         )
     );
@@ -542,7 +542,7 @@ fn task_prints_the_latest_review_and_json_detail() {
     assert_eq!(
         String::from_utf8_lossy(&pending.stdout),
         format!(
-            "{}  running  multi\\nline  Review me\nreview: requested from gemini on head fedcba987654\nprevious review: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            "{}  running  multi\\nline  Review me\nreview: requested from gemini on head fedcba987654\nprevious review: Review: needs changes (1 finding) · opus on Devin · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
             task.id
         )
     );

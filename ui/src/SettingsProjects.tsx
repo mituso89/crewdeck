@@ -139,7 +139,10 @@ export function ProjectRow({
     >
       <div className="project-agent-status">{agentSentence}</div>
       {project.crewAgent === "codex" && (
-        <div className="agent-warning">Shell commands for this agent are not confined by crewdeck.</div>
+        <div className="agent-warning">
+          Shell commands run by Codex builders are not confined by crewdeck.<br />
+          Codex work is reviewed by Devin until Codex can be confined.
+        </div>
       )}
       <ProjectReview project={project} {...reviewProps} />
     </SettingsRow>

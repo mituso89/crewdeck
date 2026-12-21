@@ -14,7 +14,7 @@ Install Git and make sure `git --version` works in a terminal, as described in [
 
 crewdeck needs the Devin CLI for the assistant and for projects whose crew agent is Devin.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
-A project can instead use Claude or Codex for its crewmates; install and sign in to that agent before choosing it.
+A project can instead use Claude or Codex for its builder crewmates; install and sign in to that agent before choosing it.
 
 ## First start and signing in Devin
 
@@ -67,7 +67,8 @@ When a program is found, the Agents section shows its resolved path, so you can 
 ### Claude and Codex
 
 The assistant always uses Devin.
-Each project chooses the agent for its builder and review crewmates in Settings > Projects.
+Each project chooses the agent for its builder crewmates in Settings > Projects.
+Review crewmates use the builder's agent, except Codex work is reviewed by Devin until Codex can be confined.
 New projects use Devin.
 A project can use Claude or Codex when that agent is installed and signed in.
 
@@ -114,7 +115,8 @@ Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-When Codex is chosen, its shell commands are not confined by crewdeck.
+When Codex is chosen, its builder shell commands are not confined by crewdeck.
+Codex work is reviewed by Devin until Codex can be confined.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -417,7 +419,8 @@ Each project has a care level.
 New projects use `Default` care.
 
 Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
-crewdeck starts a review crewmate on the same agent as the builder, using a different model from the builder.
+crewdeck starts a review crewmate using a different model from the builder.
+The reviewer uses the builder's agent, except Codex work is reviewed by Devin until Codex can be confined.
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 
@@ -450,7 +453,7 @@ If crewdeck refuses a change, the reason appears under the project and the saved
 
 You can also change both settings from the command line.
 The crew agent can also be changed with `crewdeck-cli`.
-Replace `opus` in the example with a different model offered by the project's crew agent.
+Replace `opus` in the example with a different model offered by the agent that runs the review.
 The examples use `crewdeck-cli` as the command name.
 That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
 Otherwise start the same commands with the program for your package:
@@ -584,7 +587,7 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used, shell commands are not confined by crewdeck.
+When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -639,9 +642,9 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
-- The assistant uses Devin; projects can choose Devin, Claude, or Codex for crewmates.
+- The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-- Codex is not confined: when the Codex profile is used, crewdeck does not confine its shell commands.
+- Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.

@@ -333,7 +333,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
         "waiting"
     );
     let review_line = format!(
-        "<p>Review: looks good · opus · head {}</p>",
+        "<p>Review: looks good · opus on Devin · head {}</p>",
         &builder_head[..12]
     );
     assert!(
@@ -505,6 +505,72 @@ async fn a_claude_builders_review_runs_on_claude_with_a_different_model() {
     assert_eq!(builder.model, "opus");
     assert_eq!(reviewer.agent, AgentKind::Claude);
     assert_eq!(reviewer.model, "fable");
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_builders_review_runs_on_devin_and_the_review_line_says_so() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn()
+        ]),
+        &builder_turns,
+    )
+    .await;
+    install_crew_script(
+        &fixture,
+        &builder_turns,
+        "swe-2",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["gpt-6-luna", "swe-2"],
+    );
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.project.id, AgentKind::Codex)
+        .await
+        .expect("set codex crew agent");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let task = fixture.tasks().remove(0);
+    let sessions = fixture.sessions(task.id);
+    let builder = sessions
+        .iter()
+        .find(|session| session.role == SessionRole::Builder)
+        .expect("builder session");
+    let reviewer = sessions
+        .iter()
+        .find(|session| session.role == SessionRole::Reviewer)
+        .expect("reviewer session");
+    assert_eq!(builder.agent, AgentKind::Codex);
+    assert_eq!(builder.model, "gpt-6-luna");
+    assert_eq!(reviewer.agent, AgentKind::Devin);
+    assert_eq!(reviewer.model, "swe-2-1-medium");
+
+    let events = task_events(&fixture, task.id);
+    let (_, request) = latest_review_request(&events).expect("review request");
+    let head: String = request.head.chars().take(12).collect();
+    let second_settle = &mcp_results(&assistant_lines, "settle_task")[1]["result"];
+    let review_line = format!("<p>Review: looks good · swe-2-1-medium on Devin · head {head}</p>");
+    assert!(
+        second_settle["structuredContent"]["localMergeCard"]["bodyHtml"]
+            .as_str()
+            .expect("local merge card body")
+            .starts_with(&review_line),
+        "{}",
+        second_settle["structuredContent"]["localMergeCard"]["bodyHtml"]
+    );
     fixture.stop(assistant, crew).await;
 }
 
@@ -1098,7 +1164,7 @@ async fn when_model_discovery_fails_settle_reports_the_reason_without_starting_a
     let message = settle["content"][0]["text"].as_str().expect("error text");
     assert!(
         message.contains(
-            "the review could not run because the crew agent's models could not be discovered"
+            "the review could not run because the reviewer agent's models could not be discovered"
         ),
         "{message}"
     );

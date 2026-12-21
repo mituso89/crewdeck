@@ -9,7 +9,7 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
     SessionRole, SessionState, Task, builder_model_identity, builder_session,
-    latest_review_request, verified_review_at,
+    latest_review_request, reviewer_agent_for_builder, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -61,7 +61,7 @@ where
     ) -> Result<Vec<ModelOption>, AssistantToolError> {
         self.crew.models(agent).await.map_err(|error| {
             AssistantToolError::Refused(format!(
-                "the review could not run because the crew agent's models could not be discovered: {}",
+                "the review could not run because the reviewer agent's models could not be discovered: {}",
                 error_chain(&error)
             ))
         })
@@ -131,7 +131,8 @@ where
                     .to_owned(),
             ));
         };
-        let agent = builder.agent;
+        let builder_agent = builder.agent;
+        let reviewer_agent = reviewer_agent_for_builder(builder_agent);
         let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
@@ -150,7 +151,7 @@ where
         let mut automatic = pinned.is_none();
         let mut pin_fell_back = configured.is_some() && pinned.is_none();
         let mut advertised = if automatic {
-            self.advertised_models(agent).await?
+            self.advertised_models(reviewer_agent).await?
         } else {
             Vec::new()
         };
@@ -180,7 +181,7 @@ where
                 .spawn_reviewer(ReviewSpawn {
                     session_id: reviewer_session_id,
                     task_id: task.id,
-                    agent,
+                    builder_agent,
                     prompt: reviewer_brief(task, &request, &material),
                     request: request.clone(),
                     diff_guard,
@@ -198,7 +199,7 @@ where
                     }
                     automatic = true;
                     pin_fell_back = true;
-                    advertised = self.advertised_models(agent).await?;
+                    advertised = self.advertised_models(reviewer_agent).await?;
                     candidates = reviewer_model_candidates(&builder_model, None, &advertised)
                         .map_err(|error| with_settings_fix(error, &builder_model))?
                         .into_iter()

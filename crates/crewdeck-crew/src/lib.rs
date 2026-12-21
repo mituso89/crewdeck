@@ -23,6 +23,7 @@ use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project,
     ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState, builder_session,
+    reviewer_agent_for_builder,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -125,7 +126,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
-    pub agent: AgentKind,
+    pub builder_agent: AgentKind,
     pub request: ReviewRequest,
     pub prompt: String,
     pub diff_guard: ReviewDiffGuard,
@@ -558,11 +559,12 @@ where
         let ReviewSpawn {
             session_id,
             task_id,
-            agent,
+            builder_agent,
             mut request,
             prompt,
             diff_guard,
         } = spawn;
+        let agent = reviewer_agent_for_builder(builder_agent);
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);

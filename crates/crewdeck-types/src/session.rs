@@ -126,6 +126,15 @@ impl AgentKind {
             Self::Codex => "codex",
         }
     }
+
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Devin => "Devin",
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 impl fmt::Display for AgentKind {

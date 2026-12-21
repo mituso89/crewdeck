@@ -243,7 +243,7 @@ describe("agent row while checking", () => {
 
 describe("agent shell confinement warning", () => {
   it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands for this agent are not confined by crewdeck.";
+    const shellWarning = "Shell commands run by Codex builders are not confined by crewdeck.";
     const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
     for (const agent of ["devin", "claude", "codex"] as const) {
       const markup = renderToStaticMarkup(
@@ -280,7 +280,8 @@ describe("project crew agent control", () => {
     expect(markup).toContain('aria-label="harbor crew agent"');
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
-    expect(markup).toContain("Shell commands for this agent are not confined by crewdeck.");
+    expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).toContain("Codex work is reviewed by Devin until Codex can be confined.");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
   });
