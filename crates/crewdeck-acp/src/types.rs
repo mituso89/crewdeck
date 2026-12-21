@@ -180,11 +180,11 @@ pub enum SessionEvent {
 }
 
 pub(crate) fn message_chunks_continue(
-    last_id: Option<&str>,
+    last_explicit_id: Option<&str>,
     message_id: Option<&str>,
     interrupted: bool,
 ) -> bool {
-    match (last_id, message_id) {
+    match (last_explicit_id, message_id) {
         (Some(last), Some(id)) => last == id,
         _ => !interrupted,
     }
@@ -193,7 +193,7 @@ pub(crate) fn message_chunks_continue(
 #[derive(Debug, Default)]
 pub struct MessageText {
     text: String,
-    last_id: Option<String>,
+    last_explicit_id: Option<String>,
     interrupted: bool,
 }
 
@@ -211,8 +211,11 @@ impl MessageText {
     }
 
     pub fn push_chunk(&mut self, text: &str, message_id: Option<&str>) {
-        let boundary =
-            !message_chunks_continue(self.last_id.as_deref(), message_id, self.interrupted);
+        let boundary = !message_chunks_continue(
+            self.last_explicit_id.as_deref(),
+            message_id,
+            self.interrupted,
+        );
         if boundary && !self.text.is_empty() && !self.text.ends_with("\n\n") {
             if self.text.ends_with('\n') {
                 self.text.push('\n');
@@ -221,7 +224,11 @@ impl MessageText {
             }
         }
         self.text.push_str(text);
-        self.last_id = message_id.map(str::to_owned);
+        if let Some(message_id) = message_id {
+            self.last_explicit_id = Some(message_id.to_owned());
+        } else if boundary {
+            self.last_explicit_id = None;
+        }
         self.interrupted = false;
     }
 
@@ -231,7 +238,7 @@ impl MessageText {
     }
 
     pub fn take(&mut self) -> String {
-        self.last_id = None;
+        self.last_explicit_id = None;
         self.interrupted = false;
         std::mem::take(&mut self.text)
     }
@@ -379,6 +386,15 @@ mod tests {
         text.push_event(&usage());
         text.push_chunk("now", None);
         assert_eq!(text.as_str(), "I will check now");
+    }
+
+    #[test]
+    fn message_text_keeps_the_last_explicit_id_across_unidentified_chunks() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        text.push_chunk(" still", None);
+        text.push_chunk("Next.", Some("m2"));
+        assert_eq!(text.as_str(), "Done. still\n\nNext.");
     }
 
     #[test]

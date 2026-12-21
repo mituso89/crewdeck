@@ -93,7 +93,8 @@ struct ScanOutcome {
 
 #[derive(Debug, Default)]
 struct StreamState {
-    last_id: Option<String>,
+    last_explicit_id: Option<String>,
+    last_chunk_identified: bool,
     interrupted: bool,
     held: Vec<HeldPiece>,
 }
@@ -185,14 +186,23 @@ impl StreamRedactor {
         let index = stream.index();
         let continues = {
             let state = &self.streams[index];
-            message_chunks_continue(state.last_id.as_deref(), message_id, state.interrupted)
+            message_chunks_continue(
+                state.last_explicit_id.as_deref(),
+                message_id,
+                state.interrupted,
+            )
         };
         if !continues {
             self.settle_stream(stream, key);
         }
         let mut pieces = {
             let state = &mut self.streams[index];
-            state.last_id = message_id.map(str::to_owned);
+            state.last_chunk_identified = message_id.is_some();
+            if let Some(message_id) = message_id {
+                state.last_explicit_id = Some(message_id.to_owned());
+            } else if !continues {
+                state.last_explicit_id = None;
+            }
             state.interrupted = false;
             std::mem::take(&mut state.held)
                 .into_iter()
@@ -219,7 +229,7 @@ impl StreamRedactor {
             TextStream::UserMessage,
         ] {
             let index = stream.index();
-            if self.streams[index].last_id.is_none() {
+            if !self.streams[index].last_chunk_identified {
                 self.settle_stream(stream, key);
             }
             self.streams[index].interrupted = true;
@@ -815,6 +825,39 @@ mod tests {
     }
 
     #[test]
+    fn an_unidentified_message_after_a_tool_uses_the_tool_fallback() {
+        let mut redactor = redactor();
+        let mut events = redactor.push(agent_chunk("sk-ant-te", Some("m1")));
+        assert!(redactor.push(tool_call()).is_empty());
+        events.extend(redactor.push(agent_chunk("sk-ant-te", None)));
+        assert_eq!(
+            events,
+            vec![agent_chunk("sk-ant-te", Some("m1")), tool_call()]
+        );
+        assert_eq!(
+            redactor.push(tool_call()),
+            vec![agent_chunk("sk-ant-te", None), tool_call()]
+        );
+    }
+
+    #[test]
+    fn an_explicit_message_boundary_settles_an_unidentified_continuation_window() {
+        let mut redactor = redactor();
+        let mut events = redactor.push(agent_chunk("sk-ant-te", Some("m1")));
+        events.extend(redactor.push(agent_chunk("st-fake-0000 sk-ant-te", None)));
+        events.extend(redactor.push(agent_chunk("st-fake-0000", Some("m2"))));
+        assert_eq!(
+            events,
+            vec![
+                agent_chunk("[redacted]", Some("m1")),
+                agent_chunk(" ", None),
+                agent_chunk("sk-ant-te", None),
+                agent_chunk("st-fake-0000", Some("m2")),
+            ]
+        );
+    }
+
+    #[test]
     fn sensitive_message_ids_use_stable_collision_free_surrogates() {
         let mut redactor = redactor();
         let first = redactor.push(agent_chunk("hello", Some(KEY)));
@@ -835,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_consumed_by_redaction_keeps_the_unidentified_fallback_chain() {
+    fn a_chunk_consumed_by_redaction_preserves_the_explicit_message_identity() {
         let mut redactor = redactor();
         let mut events = redactor.push(agent_chunk("sk-ant-te", Some("m1")));
         events.extend(redactor.push(agent_chunk("st-fake-0000", None)));
@@ -852,6 +895,6 @@ mod tests {
         for event in &events {
             reply.push_event(event);
         }
-        assert_eq!(reply.as_str(), "[redacted]after");
+        assert_eq!(reply.as_str(), "[redacted]\n\nafter");
     }
 }
