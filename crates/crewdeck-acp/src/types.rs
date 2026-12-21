@@ -296,6 +296,7 @@ mod tests {
         SessionEvent::ToolCall(ToolCallInfo {
             tool_call_id: "call-1".to_owned(),
             title: "tool".to_owned(),
+            name: None,
             kind: ToolKind::Execute,
             status: ToolStatus::Completed,
             raw_input: None,
@@ -307,6 +308,7 @@ mod tests {
         SessionEvent::ToolCallUpdate(ToolCallUpdateInfo {
             tool_call_id: "call-1".to_owned(),
             title: None,
+            name: None,
             kind: None,
             status: None,
             raw_input: None,
