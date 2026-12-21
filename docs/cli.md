@@ -276,5 +276,3 @@ Build `crewdeck-cli` before starting the run, then do not build while the run is
 7. When the final local merge card is open, save the plain and JSON card output, inspect the task branch and commit, and answer `land` or `discard`.
 8. After `land` or `discard`, wait for the task to reach `done` or `failed`, save final JSON output, and acknowledge any receipt note with `answer <card-id> ack`.
 9. Stop the core with SIGINT, check its output and child processes, and scan the saved artifacts before writing the record.
-
-The 2026-12-18 record is in [docs/verification/2026-12-18-l3-devin-smoke.md](verification/2026-12-18-l3-devin-smoke.md).

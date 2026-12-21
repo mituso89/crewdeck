@@ -4909,7 +4909,7 @@ async fn migration_from_version_16_renames_the_stored_assistant_values() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(first_prompt_done);
+    assert!(!first_prompt_done);
     let action_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM assistant_actions", [], |row| {
             row.get(0)

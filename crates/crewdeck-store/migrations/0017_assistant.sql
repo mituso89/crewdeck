@@ -146,6 +146,8 @@ CREATE INDEX cards_by_task ON cards (task_id, created_at_ms);
 
 ALTER TABLE first_mate_session RENAME TO assistant_session;
 
+UPDATE assistant_session SET first_prompt_done = 0;
+
 ALTER TABLE first_mate_actions RENAME TO assistant_actions;
 
 DROP INDEX first_mate_actions_by_message;
