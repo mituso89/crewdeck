@@ -283,14 +283,26 @@ fn forward_events(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = String::new();
+        let mut separate_text = false;
         loop {
             tokio::select! {
                 biased;
                 event = input.recv() => {
                     match event {
                         Some(event) => {
-                            if let crewdeck_acp::SessionEvent::AgentMessageChunk { text } = &event {
-                                buffer.push_str(text);
+                            match &event {
+                                crewdeck_acp::SessionEvent::AgentMessageChunk { text } => {
+                                    if separate_text && !buffer.is_empty() && !buffer.ends_with("\n\n") {
+                                        if buffer.ends_with('\n') {
+                                            buffer.push('\n');
+                                        } else {
+                                            buffer.push_str("\n\n");
+                                        }
+                                    }
+                                    separate_text = false;
+                                    buffer.push_str(text);
+                                }
+                                _ => separate_text = !buffer.is_empty(),
                             }
                             let _ = events.send(AssistantEvent::Session(event));
                         }
