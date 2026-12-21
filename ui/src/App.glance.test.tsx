@@ -239,4 +239,28 @@ describe("App task summaries", () => {
     await rest();
     expect(glance()).toBeNull();
   });
+
+  it("leaves no worker summary behind after the record covers the stage and closes", async () => {
+    const container = await renderApp();
+    const dot = worker(container);
+    const orbit = container.querySelector(".orbit");
+    await enter(dot);
+    await rest();
+    expect(glance()).not.toBeNull();
+
+    await fire(dot, new MouseEvent("pointerdown", { bubbles: true }));
+    await click(dot);
+    expect(container.querySelector('[role="dialog"][aria-label="Task CR-4"]')).not.toBeNull();
+    await key("Escape");
+    await flush();
+    expect(container.querySelector('[role="dialog"][aria-label="Task CR-4"]')).toBeNull();
+    await rest();
+    expect(glance()).toBeNull();
+    expect(orbit?.classList.contains("held")).toBe(false);
+
+    await act(async () => (dot as SVGElement | null)?.focus());
+    await rest();
+    expect(glance()?.textContent).toContain("CR-4");
+    expect(orbit?.classList.contains("held")).toBe(true);
+  });
 });

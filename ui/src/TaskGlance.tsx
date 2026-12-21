@@ -40,10 +40,15 @@ export function useGlance(delayMs = GLANCE_DELAY_MS) {
     }
   }, []);
 
-  const hide = useCallback(() => {
+  const close = useCallback(() => {
     cancel();
     setShown(null);
   }, [cancel]);
+
+  const hide = useCallback(() => {
+    pressed.current = null;
+    close();
+  }, [close]);
 
   const schedule = useCallback(
     (target: GlanceTarget) => {
@@ -63,22 +68,19 @@ export function useGlance(delayMs = GLANCE_DELAY_MS) {
   const bind = useCallback(
     (taskId: string, source: GlanceSource): GlanceHandlers => ({
       onPointerEnter: (event) => schedule({ taskId, source, anchor: event.currentTarget }),
-      onPointerLeave: () => {
-        pressed.current = null;
-        hide();
-      },
+      onPointerLeave: hide,
       onPointerDown: (event) => {
         pressed.current = event.currentTarget;
-        hide();
+        close();
       },
       onFocus: (event) => {
         if (pressed.current !== event.currentTarget) {
           schedule({ taskId, source, anchor: event.currentTarget });
         }
       },
-      onBlur: hide,
+      onBlur: close,
     }),
-    [schedule, hide],
+    [schedule, hide, close],
   );
 
   return { shown, bind, hide };

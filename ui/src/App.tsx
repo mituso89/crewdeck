@@ -409,6 +409,21 @@ export function App() {
       });
   }, [input, snap]);
 
+  const deckVisible =
+    !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
+  const figureDimmed = coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null));
+  const glanceTask = glanceTarget ? tasksById.get(glanceTarget.taskId) : undefined;
+  const shownGlance =
+    glanceTarget && glanceTask && (glanceTarget.source === "row" ? overlay === "tasks" : !figureDimmed)
+      ? glanceTarget
+      : null;
+
+  useEffect(() => {
+    if (glanceTarget && !shownGlance) {
+      hideGlance();
+    }
+  }, [glanceTarget, shownGlance, hideGlance]);
+
   if (settingsOpen) {
     return <SettingsPage onClose={closeSettings} />;
   }
@@ -424,14 +439,6 @@ export function App() {
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
   const noProject = snap.projects.length === 0;
-  const deckVisible =
-    !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
-  const figureDimmed = coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null));
-  const glanceTask = glanceTarget ? tasksById.get(glanceTarget.taskId) : undefined;
-  const shownGlance =
-    glanceTarget && glanceTask && (glanceTarget.source === "row" ? overlay === "tasks" : !figureDimmed)
-      ? glanceTarget
-      : null;
   const glanceProps = (taskId: string, source: GlanceSource): GlanceProps => ({
     ...bindGlance(taskId, source),
     "aria-describedby":
