@@ -223,11 +223,22 @@ See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 | Ctrl+1 to Ctrl+9 | Answer the visible card with that numbered option |
 | Ctrl+Shift+] | Show the next card |
 | Ctrl+Shift+[ | Show the previous card |
+| Ctrl+K | Open or close command search on Linux and Windows |
+| Cmd+K | Open or close command search on macOS |
 | Ctrl+B | Open or close the task board |
 | Ctrl+L | Focus the task input |
 | Ctrl+, | Open Settings on Linux and Windows |
 | Cmd+, | Open Settings on macOS |
 | Escape | Close an overlay or Settings, or remove focus from an input |
+
+### Command search
+
+Command search lists the app's commands in one box, including the ones without a shortcut.
+Open it with Ctrl+K, or Cmd+K on macOS, from the home view or from Settings.
+Type part of a command or task name; the words can come in any order and letters can be skipped.
+Use the arrow keys to move, Enter to run, and Escape to close it and return to where you were.
+Commands that cannot run right now stay listed in grey with the reason below them.
+Each task is listed too, so typing its key, such as `CR-4`, opens its record.
 
 ## The task board and activity feed
 
