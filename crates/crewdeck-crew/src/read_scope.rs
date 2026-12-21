@@ -654,7 +654,7 @@ fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
 }
 
-fn shell_invocation<'a>(words: &'a [String]) -> Option<Vec<&'a str>> {
+fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     let words = shell_command_words(words);
     let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
     while matches!(
@@ -667,10 +667,7 @@ fn shell_invocation<'a>(words: &'a [String]) -> Option<Vec<&'a str>> {
 }
 
 fn shell_executable(command: &str) -> bool {
-    let name = command
-        .rsplit(|ch| matches!(ch, '/' | '\\'))
-        .next()
-        .unwrap_or(command);
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.strip_suffix(".exe").unwrap_or(name);
     matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
 }
@@ -685,9 +682,7 @@ fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
         if argument == "-c" {
             return arguments.get(index + 1).copied();
         }
-        let Some(options) = argument.strip_prefix('-') else {
-            return None;
-        };
+        let options = argument.strip_prefix('-')?;
         if options.is_empty() {
             return None;
         }

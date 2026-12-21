@@ -508,9 +508,7 @@ fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget 
 
 #[cfg(not(windows))]
 fn glob_prefix_contains_backslash(query: &str) -> bool {
-    let wildcard = query
-        .find(|ch| matches!(ch, '*' | '?' | '['))
-        .unwrap_or(query.len());
+    let wildcard = query.find(['*', '?', '[']).unwrap_or(query.len());
     query[..wildcard].contains('\\')
 }
 
@@ -969,7 +967,7 @@ mod builder_credential_tests {
                 name: Some("grep".to_owned()),
                 kind: ToolKind::Search,
                 status: ToolStatus::Pending,
-                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":path.clone()})),
+                raw_input: Some(serde_json::json!({"pattern":"TOKEN","path":path})),
                 locations: vec![PathBuf::from(path.as_str())],
             }),
             command: None,
@@ -1483,6 +1481,10 @@ mod reviewer_tests {
     }
 
     #[cfg(unix)]
+    #[expect(
+        clippy::join_absolute_paths,
+        reason = "the test intentionally creates a Unix file name shaped like a Windows UNC path"
+    )]
     #[tokio::test]
     async fn windows_unc_names_are_rejected_even_when_they_name_a_local_file() {
         let fixture = checkout();
