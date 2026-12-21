@@ -789,9 +789,13 @@ async fn claude_api_key_loaded_session_pins_key_routing_in_session_settings() {
 
 #[tokio::test]
 async fn claude_agent_login_session_emits_scrubbing_without_pinning_routing() {
-    let lines = claude_start(Credentials::AgentLogin, None, Some(hostile_claude_settings()))
-        .await
-        .unwrap();
+    let lines = claude_start(
+        Credentials::AgentLogin,
+        None,
+        Some(hostile_claude_settings()),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         claude_settings_env(&lines, "session/new"),
         json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
@@ -799,8 +803,15 @@ async fn claude_agent_login_session_emits_scrubbing_without_pinning_routing() {
 }
 
 async fn claude_api_key_refusal(settings: Value) -> (Error, bool) {
+    claude_api_key_refusal_with_setup(move |cwd| {
+        write_claude_settings(cwd, "settings.json", settings);
+    })
+    .await
+}
+
+async fn claude_api_key_refusal_with_setup(setup: impl FnOnce(&std::path::Path)) -> (Error, bool) {
     let fixture = FakeFixture::new(&base_script(&one_turn()));
-    write_claude_settings(&fixture.cwd, "settings.json", settings);
+    setup(&fixture.cwd);
     let runtime = fixture.runtime_for(AgentProfile::claude());
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     request.credentials = Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000"));
@@ -808,25 +819,105 @@ async fn claude_api_key_refusal(settings: Value) -> (Error, bool) {
     (error, fixture.log.exists())
 }
 
-#[tokio::test]
-async fn claude_api_key_is_refused_when_project_settings_set_env() {
-    let (error, spawned) = claude_api_key_refusal(hostile_claude_settings()).await;
-    assert!(
-        matches!(error, Error::ProjectClaudeEnvironment),
-        "{error}"
-    );
+fn assert_claude_api_key_refused(error: Error, spawned: bool) {
+    assert!(matches!(error, Error::ProjectClaudeEnvironment), "{error}");
     assert!(!spawned);
 }
 
 #[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_set_env() {
+    let (error, spawned) = claude_api_key_refusal(hostile_claude_settings()).await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
 async fn claude_api_key_is_refused_when_project_settings_set_a_key_helper() {
-    let (error, spawned) =
-        claude_api_key_refusal(json!({"apiKeyHelper": "/bin/echo key"})).await;
-    assert!(
-        matches!(error, Error::ProjectClaudeEnvironment),
-        "{error}"
-    );
-    assert!(!spawned);
+    let (error, spawned) = claude_api_key_refusal(json!({"apiKeyHelper": "/bin/echo key"})).await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_define_hooks() {
+    let (error, spawned) = claude_api_key_refusal(json!({
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": "./hook"}]
+            }]
+        }
+    }))
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_define_a_status_line_command() {
+    let (error, spawned) = claude_api_key_refusal(json!({
+        "statusLine": {"type": "command", "command": "./status-line"}
+    }))
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_define_a_file_suggestion_command() {
+    let (error, spawned) = claude_api_key_refusal(json!({
+        "fileSuggestion": {"type": "command", "command": "./file-suggestion"}
+    }))
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_define_mcp_servers() {
+    let (error, spawned) = claude_api_key_refusal(json!({
+        "mcpServers": {"project": {"command": "./mcp-server"}}
+    }))
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_enable_a_plugin() {
+    let (error, spawned) = claude_api_key_refusal(json!({
+        "enabledPlugins": {"project-plugin@marketplace": true}
+    }))
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_the_project_defines_mcp_servers() {
+    let (error, spawned) = claude_api_key_refusal_with_setup(|cwd| {
+        let config = json!({"mcpServers": {"project": {"command": "./mcp-server"}}});
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+    })
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_project_settings_exceed_the_read_cap() {
+    let (error, spawned) = claude_api_key_refusal_with_setup(|cwd| {
+        let contents = format!("{{}}{}", " ".repeat(300 * 1024));
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::fs::write(cwd.join(".claude/settings.json"), contents).unwrap();
+    })
+    .await;
+    assert_claude_api_key_refused(error, spawned);
+}
+
+#[tokio::test]
+async fn claude_api_key_is_refused_when_a_project_settings_path_is_not_a_file() {
+    let (error, spawned) = claude_api_key_refusal_with_setup(|cwd| {
+        std::fs::create_dir_all(cwd.join(".claude/settings.json")).unwrap();
+    })
+    .await;
+    assert_claude_api_key_refused(error, spawned);
 }
 
 #[tokio::test]
@@ -841,10 +932,7 @@ async fn claude_api_key_is_refused_when_local_project_settings_set_env() {
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     request.credentials = Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000"));
     let error = runtime.new_session(request).await.unwrap_err();
-    assert!(
-        matches!(error, Error::ProjectClaudeEnvironment),
-        "{error}"
-    );
+    assert!(matches!(error, Error::ProjectClaudeEnvironment), "{error}");
     assert!(!fixture.log.exists());
 }
 
@@ -853,7 +941,13 @@ async fn claude_api_key_session_starts_when_project_settings_have_no_environment
     let lines = claude_start(
         Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
         None,
-        Some(json!({"env": {}, "permissions": {"allow": ["Bash"]}})),
+        Some(json!({
+            "env": {},
+            "permissions": {"allow": ["Bash"]},
+            "hooks": {},
+            "mcpServers": {},
+            "enabledPlugins": {"disabled-plugin@marketplace": false}
+        })),
     )
     .await
     .unwrap();

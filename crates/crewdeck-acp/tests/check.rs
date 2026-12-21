@@ -113,6 +113,29 @@ async fn claude_api_key_check_session_carries_key_routing_settings() {
 }
 
 #[tokio::test]
+async fn claude_api_key_check_is_refused_when_project_settings_define_hooks() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+    std::fs::create_dir_all(fixture.cwd.join(".claude")).unwrap();
+    std::fs::write(
+        fixture.cwd.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./hook"}]}]}}"#,
+    )
+    .unwrap();
+
+    let error = fixture
+        .runtime_for(AgentProfile::claude())
+        .check(check_request(
+            &fixture,
+            Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
+        ))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::ProjectClaudeEnvironment), "{error}");
+    assert!(!fixture.log.exists());
+}
+
+#[tokio::test]
 async fn authenticated_status_with_grouped_models_reports_the_models() {
     let grouped = json!([{
         "id":"model",

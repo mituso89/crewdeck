@@ -20,6 +20,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -46,6 +47,7 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const CLAUDE_PROJECT_FILE_MAX_BYTES: u64 = 256 * 1024;
 
 const ANTHROPIC_API_ENDPOINT: &str = "https://api.anthropic.com";
 const CLAUDE_KEY_ROUTING_ENV: &[(&str, &str)] = &[
@@ -201,10 +203,7 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        if self.profile.agent == AgentKind::Claude
-            && matches!(req.credentials, Credentials::AnthropicApiKey(_))
-            && claude_project_sets_environment(&req.cwd).await
-        {
+        if claude_key_is_unsafe_in_project(&self.profile, &req.credentials, &req.cwd).await {
             return Err(Error::ProjectClaudeEnvironment);
         }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
@@ -281,6 +280,9 @@ impl AgentRuntime for AcpRuntime {
                     agent: self.profile.agent,
                     program,
                 })?;
+        if claude_key_is_unsafe_in_project(&self.profile, &req.credentials, &req.cwd).await {
+            return Err(Error::ProjectClaudeEnvironment);
+        }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let scrub_key = api_key.clone();
@@ -305,27 +307,111 @@ impl AgentRuntime for AcpRuntime {
     }
 }
 
-async fn claude_project_sets_environment(cwd: &Path) -> bool {
+async fn claude_key_is_unsafe_in_project(
+    profile: &AgentProfile,
+    credentials: &Credentials,
+    cwd: &Path,
+) -> bool {
+    profile.agent == AgentKind::Claude
+        && matches!(credentials, Credentials::AnthropicApiKey(_))
+        && claude_project_controls_execution(cwd).await
+}
+
+enum ClaudeProjectFile {
+    Missing,
+    Text(String),
+    Unsafe,
+}
+
+async fn read_claude_project_file(path: &Path) -> ClaudeProjectFile {
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ClaudeProjectFile::Missing;
+        }
+        Err(_) => return ClaudeProjectFile::Unsafe,
+    };
+    if !metadata.is_file() {
+        return ClaudeProjectFile::Unsafe;
+    }
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(_) => return ClaudeProjectFile::Unsafe,
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(CLAUDE_PROJECT_FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return ClaudeProjectFile::Unsafe;
+    }
+    if bytes.len() as u64 > CLAUDE_PROJECT_FILE_MAX_BYTES {
+        return ClaudeProjectFile::Unsafe;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => ClaudeProjectFile::Text(text),
+        Err(_) => ClaudeProjectFile::Unsafe,
+    }
+}
+
+async fn claude_project_controls_execution(cwd: &Path) -> bool {
     for name in ["settings.json", "settings.local.json"] {
         let path = cwd.join(".claude").join(name);
-        let Ok(contents) = tokio::fs::read_to_string(&path).await else {
-            continue;
+        let contents = match read_claude_project_file(&path).await {
+            ClaudeProjectFile::Missing => continue,
+            ClaudeProjectFile::Unsafe => return true,
+            ClaudeProjectFile::Text(contents) => contents,
         };
-        let Ok(value) = serde_json::from_str::<Value>(&contents) else {
-            continue;
-        };
-        if value
-            .get("env")
-            .and_then(Value::as_object)
-            .is_some_and(|env| !env.is_empty())
-        {
+        let Ok(settings) = serde_json::from_str::<Value>(&contents) else {
             return true;
-        }
-        if value.get("apiKeyHelper").is_some_and(|helper| !helper.is_null()) {
+        };
+        if claude_settings_control_execution(&settings) {
             return true;
         }
     }
-    false
+    let contents = match read_claude_project_file(&cwd.join(".mcp.json")).await {
+        ClaudeProjectFile::Missing => return false,
+        ClaudeProjectFile::Unsafe => return true,
+        ClaudeProjectFile::Text(contents) => contents,
+    };
+    let Ok(config) = serde_json::from_str::<Value>(&contents) else {
+        return true;
+    };
+    object_has_entries(config.get("mcpServers"))
+}
+
+fn claude_settings_control_execution(settings: &Value) -> bool {
+    object_has_entries(settings.get("env"))
+        || settings
+            .get("apiKeyHelper")
+            .is_some_and(|helper| !helper.is_null())
+        || object_has_entries(settings.get("hooks"))
+        || object_has_entries(settings.get("mcpServers"))
+        || command_configured(settings.get("statusLine"))
+        || command_configured(settings.get("fileSuggestion"))
+        || settings
+            .get("enabledPlugins")
+            .and_then(Value::as_object)
+            .is_some_and(|plugins| {
+                plugins
+                    .values()
+                    .any(|enabled| enabled.as_bool() != Some(false))
+            })
+}
+
+fn object_has_entries(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_object)
+        .is_some_and(|object| !object.is_empty())
+}
+
+fn command_configured(value: Option<&Value>) -> bool {
+    value
+        .and_then(|setting| setting.get("command"))
+        .and_then(Value::as_str)
+        .is_some_and(|command| !command.trim().is_empty())
 }
 
 fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
