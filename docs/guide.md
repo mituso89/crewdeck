@@ -251,6 +251,22 @@ It shows recent events such as task creation, cards, answers, crewmate starts, r
 Click it to expand the feed.
 The most recent event stays visible in the collapsed dock.
 
+### The task record
+
+Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
+The record shows the task's status, key, and title above five tabs:
+
+- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed.
+- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
+- `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
+- `Activity`: the activity feed for this task only.
+- `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and your steers), a status line, and a field to steer the worker. Press Enter to send.
+
+`Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
+`Open card` shows the task's waiting card in the deck.
+Escape or the close button closes the record.
+Worker dots fade out while a card is shown, so open the record from the board or the Tasks dock then.
+
 ## Review
 
 Each project has a care level.
