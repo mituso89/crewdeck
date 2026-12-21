@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Command, CommandGroup } from "./commands";
-import { matchScore, resultOrder, searchCommands } from "./commandSearch";
+import { matchScore, resultOrder, searchCommands } from "./commandMatch";
 
 function command(
   id: string,

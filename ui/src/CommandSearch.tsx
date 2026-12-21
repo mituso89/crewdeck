@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { type Command, commandGroupLabel } from "./commands";
-import { resultOrder, searchCommands } from "./commandSearch";
+import { resultOrder, searchCommands } from "./commandMatch";
 
 interface CommandSearchProps {
   commands: Command[];
