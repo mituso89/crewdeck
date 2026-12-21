@@ -134,7 +134,11 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
         Arc::clone(&store),
         &data,
         crewdeck_acp::AcpRuntime::new(profile.clone()),
-        crewdeck_acp::AcpRuntime::new(profile),
+        crewdeck_core::CrewRuntimes::new([crewdeck_core::CrewRuntime {
+            runtime: crewdeck_acp::AcpRuntime::new(profile),
+            builder_model: Some("swe-2".to_owned()),
+        }]),
+        Arc::new(crewdeck_core::AgentLoginCredentials),
     )
     .await;
 

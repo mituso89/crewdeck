@@ -3,25 +3,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentRuntime};
+use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, Credentials};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
+pub use crewdeck_crew::{AgentLoginCredentials, CredentialSource, CrewRuntime, CrewRuntimes};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule, InboxMessage,
-    ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot,
-    SteerTask, SubmitText, TaskId, TaskRecord,
+    AgentKind, AnswerCard, Card, CardShape, ClaudeSignIn, CommandError, Conversation,
+    CreateSchedule, InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState,
+    SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
+
+mod secrets;
+
+pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
-pub const CREW_MODEL: &str = "swe-2";
 const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -76,10 +80,78 @@ pub fn default_data_dir() -> Option<PathBuf> {
 pub const ASSISTANT_COMMAND_VAR: &str = "CREWDECK_ASSISTANT_COMMAND";
 pub const CREW_COMMAND_VAR: &str = "CREWDECK_CREW_COMMAND";
 
-pub fn profile_from_env(
-    mut profile: crewdeck_acp::AgentProfile,
-    variable: &str,
-) -> Result<crewdeck_acp::AgentProfile, String> {
+#[must_use]
+pub fn crew_model(agent: AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Devin => Some("swe-2"),
+        AgentKind::Claude => Some("opus"),
+        AgentKind::Codex => None,
+    }
+}
+
+pub fn crew_runtimes(profiles: Vec<AgentProfile>) -> CrewRuntimes<AcpRuntime> {
+    CrewRuntimes::new(profiles.into_iter().map(|profile| {
+        let builder_model = crew_model(profile.agent).map(str::to_owned);
+        CrewRuntime {
+            runtime: AcpRuntime::new(profile),
+            builder_model,
+        }
+    }))
+}
+
+pub fn crew_profiles_from_env() -> Result<Vec<AgentProfile>, String> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| profile_from_env(AgentProfile::for_agent(agent), CREW_COMMAND_VAR))
+        .collect()
+}
+
+pub struct StoreCredentials {
+    store: Arc<Store>,
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl StoreCredentials {
+    #[must_use]
+    pub fn new(store: Arc<Store>, secrets: Arc<dyn SecretStore>) -> Self {
+        Self { store, secrets }
+    }
+}
+
+impl std::fmt::Debug for StoreCredentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoreCredentials")
+            .finish_non_exhaustive()
+    }
+}
+
+impl CredentialSource for StoreCredentials {
+    fn credentials(&self, agent: AgentKind) -> Result<Credentials, String> {
+        if agent != AgentKind::Claude {
+            return Ok(Credentials::AgentLogin);
+        }
+        let sign_in = self
+            .store
+            .reader()
+            .and_then(|reader| reader.settings())
+            .map_err(|error| error.to_string())?
+            .claude_sign_in;
+        if sign_in != ClaudeSignIn::ApiKey {
+            return Ok(Credentials::AgentLogin);
+        }
+        match self.secrets.get() {
+            Ok(Some(key)) => Ok(Credentials::AnthropicApiKey(key)),
+            Ok(None) => Err(
+                "Claude is set to sign in with an Anthropic API key, but no key is saved; save one in Settings, Agents"
+                    .to_owned(),
+            ),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+pub fn profile_from_env(mut profile: AgentProfile, variable: &str) -> Result<AgentProfile, String> {
     if let Ok(command) = std::env::var(variable) {
         let parts: Vec<String> = serde_json::from_str(&command)
             .map_err(|error| format!("{variable} must be a JSON array of strings: {error}"))?;
@@ -132,7 +204,8 @@ impl AssistantSeat {
         self,
         store: Arc<Store>,
         assistant_runtime: AcpRuntime,
-        crew_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        credentials: Arc<dyn CredentialSource>,
     ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
@@ -145,7 +218,8 @@ impl AssistantSeat {
         } = self
         else {
             self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtime).await;
+            return start_assistant(store, &dir, assistant_runtime, crew_runtimes, credentials)
+                .await;
         };
         stop_assistant(assistant).await;
         let (assistant, down_reason) = launch_assistant(
@@ -186,20 +260,30 @@ pub async fn start_assistant<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
+    credentials: Arc<dyn CredentialSource>,
 ) -> AssistantSeat
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
-    start_seat(store, dir, assistant_runtime, crew_runtime, &mut None).await
+    start_seat(
+        store,
+        dir,
+        assistant_runtime,
+        crew_runtimes,
+        credentials,
+        &mut None,
+    )
+    .await
 }
 
 pub async fn start_assistant_unless_quit<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
+    credentials: Arc<dyn CredentialSource>,
     quit: impl Future<Output = ()>,
 ) -> Option<AssistantSeat>
 where
@@ -210,7 +294,7 @@ where
     tokio::select! {
         biased;
         () = quit => {}
-        seat = start_seat(store, dir, assistant_runtime, crew_runtime, &mut running_crew) => {
+        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, credentials, &mut running_crew) => {
             return Some(seat);
         }
     }
@@ -224,7 +308,8 @@ async fn start_seat<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
+    credentials: Arc<dyn CredentialSource>,
     running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
 ) -> AssistantSeat
 where
@@ -248,11 +333,12 @@ where
     let crew = CrewSupervisor::new(
         Arc::clone(&store),
         Arc::clone(&mcp),
-        crew_runtime,
+        crew_runtimes,
         CrewConfig {
             worktrees_dir: dir.join("worktrees"),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
+            credentials,
         },
     );
     if let Err(error) = crew.reconcile_reviewers_at_startup().await {
@@ -312,7 +398,6 @@ where
         state_dir: dir.join("assistant-state"),
         model: None,
         mode: None,
-        crew_model: CREW_MODEL.to_owned(),
         crew_mode: None,
         restart_delay: ASSISTANT_RESTART_DELAY,
     };
@@ -385,15 +470,15 @@ pub async fn set_care(
         .map_err(|error| command_error(&error))
 }
 
-pub async fn set_project_worker_location(
+pub async fn set_project_crew_agent(
     store: &Arc<Store>,
     path: &Path,
-    worker_location: crewdeck_types::WorkerLocation,
+    agent: AgentKind,
 ) -> Result<crewdeck_types::Project, CommandError> {
     let project = ensure_project(store, path).await?;
     store
         .writer()
-        .set_project_worker_location(project.id, worker_location)
+        .set_project_crew_agent(project.id, agent)
         .await
         .map_err(|error| command_error(&error))
 }
@@ -412,9 +497,12 @@ pub async fn set_reviewer_model(
     project_id: ProjectId,
     model: Option<String>,
 ) -> Result<crewdeck_types::Project, CommandError> {
+    let crew_model = read(store, move |reader| reader.project(project_id))
+        .await?
+        .and_then(|project| crew_model(project.crew_agent));
     store
         .writer()
-        .set_project_reviewer_model(project_id, model, CREW_MODEL)
+        .set_project_reviewer_model(project_id, model, crew_model)
         .await
         .map_err(|error| command_error(&error))
 }
