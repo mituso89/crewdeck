@@ -187,7 +187,30 @@ describe("App task summaries", () => {
     expect(dockRow(container)).toBeNull();
   });
 
-  it("shows on keyboard focus and hides on blur, but not when focus comes from a press", async () => {
+  it("hides for command search so one Escape closes the search", async () => {
+    const container = await renderApp();
+    await click(container.querySelector('button[aria-label="Tasks"]'));
+    await enter(dockRow(container));
+    await rest();
+    expect(glance()).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+    });
+    await flush();
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Command search"] input');
+    expect(input).not.toBeNull();
+    expect(glance()).toBeNull();
+
+    await act(async () => {
+      input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(document.querySelector('[aria-label="Command search"]')).toBeNull();
+    expect(dockRow(container)).not.toBeNull();
+  });
+
+    it("shows on keyboard focus and hides on blur, but not when focus comes from a press", async () => {
     const container = await renderApp();
     await click(container.querySelector('button[aria-label="Tasks"]'));
     const row = dockRow(container);

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import type { Card, Conversation, Snapshot, Task, TaskRecord } from "@contract";
 
 import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
+import { CommandSearch } from "./CommandSearch";
 import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews";
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
@@ -13,6 +14,7 @@ import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
 import { cardAnswerForKey } from "./cardKeys";
+import { buildCommands, type Command } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
@@ -47,6 +49,9 @@ export function App() {
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
   const { shown: glanceTarget, bind: bindGlance, hide: hideGlance } = useGlance();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchReturn = useRef<Element | null>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
 
   const refresher = useMemo(
     () =>
@@ -327,6 +332,40 @@ export function App() {
     [deck.aside],
   );
 
+  const putAside = useCallback((cardId: string) => {
+    setOverlay((value) => closeOverlay(value, "maximized"));
+    dispatchDeck({ type: "putAside", id: cardId });
+  }, []);
+
+  const openSearch = useCallback(() => {
+    searchReturn.current = document.activeElement;
+    hideGlance();
+    setSearchOpen(true);
+  }, [hideGlance]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    const back = searchReturn.current;
+    searchReturn.current = null;
+    if (back instanceof HTMLElement && back.isConnected) {
+      back.focus();
+    }
+  }, []);
+
+  const runCommand = useCallback(
+    (command: Command) => {
+      closeSearch();
+      command.run();
+    },
+    [closeSearch],
+  );
+
+  useEffect(() => {
+    if (focusRequest > 0) {
+      inputRef.current?.focus();
+    }
+  }, [focusRequest]);
+
   const showCard = useCallback(
     (cardId: string) => {
       openCard(cardId);
@@ -338,6 +377,18 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (searchOpen) {
+          closeSearch();
+        } else {
+          openSearch();
+        }
+        return;
+      }
+      if (searchOpen) {
+        return;
+      }
       if (mod && !event.shiftKey && event.key === ",") {
         event.preventDefault();
         setSettingsOpen(true);
@@ -387,7 +438,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [page, answerByKey, overlay, settingsOpen, view]);
+  }, [page, answerByKey, overlay, settingsOpen, view, searchOpen, openSearch, closeSearch]);
 
   const submit = useCallback(() => {
     const text = input.trim();
@@ -424,12 +475,59 @@ export function App() {
     }
   }, [glanceTarget, shownGlance, hideGlance]);
 
+  const commands = searchOpen
+    ? buildCommands(
+        {
+          settingsOpen,
+          hasProject: (snap?.projects.length ?? 0) > 0,
+          overlay,
+          view,
+          shownCard,
+          index: deck.index,
+          total: deck.order.length,
+          tasks: snap?.tasks ?? [],
+          keyOfTask,
+        },
+        {
+          closeSettings,
+          openSettings: () => setSettingsOpen(true),
+          focusInput: () => setFocusRequest((count) => count + 1),
+          setOverlay,
+          showDeck: (next) => {
+            setView(next);
+            setOverlay((value) => (value === "maximized" || coversDeck(value) ? "none" : value));
+          },
+          page: (direction) => {
+            setView("stack");
+            setOverlay((value) => (coversDeck(value) ? "none" : value));
+            page(direction);
+          },
+          setMaximized: (on) => {
+            setView("stack");
+            setOverlay((value) => (on ? "maximized" : closeOverlay(value, "maximized")));
+          },
+          putAside: (cardId) => {
+            setOverlay((value) => (coversDeck(value) ? "none" : value));
+            putAside(cardId);
+          },
+          answerKey: answerByKey,
+          openRecord,
+        },
+      )
+    : [];
+  const search = searchOpen ? <CommandSearch commands={commands} onClose={closeSearch} onRun={runCommand} /> : null;
+
   if (settingsOpen) {
-    return <SettingsPage onClose={closeSettings} />;
+    return (
+      <>
+        <SettingsPage onClose={closeSettings} />
+        {search}
+      </>
+    );
   }
 
   if (!snap) {
-    return <main className="win" />;
+    return <main className="win">{search}</main>;
   }
 
   const counts = countTasksByState(snap.tasks);
@@ -533,10 +631,7 @@ export function App() {
               onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
               onAnswer={answer}
               onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
-              onPutAside={() => {
-                setOverlay((value) => closeOverlay(value, "maximized"));
-                dispatchDeck({ type: "putAside", id: shownCard.id });
-              }}
+              onPutAside={() => putAside(shownCard.id)}
             />
           )}
           {view === "list" && (
@@ -621,6 +716,7 @@ export function App() {
           onClose={hideGlance}
         />
       )}
+      {search}
     </main>
   );
 }
