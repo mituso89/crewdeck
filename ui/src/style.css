@@ -570,11 +570,13 @@ button:focus-visible, input:focus-visible {
 
 .pager {
   position: absolute;
-  right: 0;
+  left: calc(50% + 112px);
+  right: 72px;
   top: calc(100% + 16px);
   font: 12px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
   display: flex;
+  justify-content: center;
   gap: 14px;
   align-items: center;
   z-index: 6;
