@@ -468,9 +468,9 @@ enum GlobTarget {
 fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget {
     if query.chars().any(|ch| matches!(ch, '{' | '}'))
         || glob_prefix_contains_backslash(query)
-        || Path::new(query)
-            .components()
-            .any(|component| component == Component::ParentDir)
+        || Path::new(query).components().any(|component| {
+            glob_component_can_match_parent(&component.as_os_str().to_string_lossy())
+        })
     {
         return GlobTarget::Unproven;
     }
@@ -504,6 +504,52 @@ fn glob_query_target(query: &str, base: &Path, scope: &ReadScope) -> GlobTarget 
     } else {
         GlobTarget::Target(base.join(prefix))
     }
+}
+
+fn glob_component_can_match_parent(component: &str) -> bool {
+    let mut chars = component.chars();
+    let mut dots = 0;
+    while let Some(ch) = chars.next() {
+        let matches_dot = match ch {
+            '.' => true,
+            '\\' => chars.next() == Some('.'),
+            '[' => glob_class_matches_dot(&mut chars),
+            _ => false,
+        };
+        if !matches_dot {
+            return false;
+        }
+        dots += 1;
+    }
+    dots == 2
+}
+
+fn glob_class_matches_dot(chars: &mut std::str::Chars<'_>) -> bool {
+    let mut members = Vec::new();
+    let mut negated = false;
+    loop {
+        let Some(ch) = chars.next() else {
+            return false;
+        };
+        match ch {
+            '!' | '^' if members.is_empty() && !negated => negated = true,
+            ']' if !members.is_empty() => break,
+            '\\' => members.push(chars.next().unwrap_or('\\')),
+            _ => members.push(ch),
+        }
+    }
+    let mut contains_dot = false;
+    let mut index = 0;
+    while index < members.len() {
+        if index + 2 < members.len() && members[index + 1] == '-' {
+            contains_dot |= (members[index]..=members[index + 2]).contains(&'.');
+            index += 3;
+        } else {
+            contains_dot |= members[index] == '.';
+            index += 1;
+        }
+    }
+    contains_dot != negated
 }
 
 #[cfg(not(windows))]
@@ -1332,6 +1378,48 @@ mod builder_glob_tests {
         let targets = search_targets(&glob_call("\\.\\./*"), &scope).expect("targets");
 
         assert!(targets.unproven);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_escaped_parent_after_a_wildcard_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        for query in ["*/\\.\\./\\.\\./*", "src/*/.\\./x", "*/\\.."] {
+            let targets = search_targets(&glob_call(query), &scope).expect("targets");
+
+            assert!(targets.unproven, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_bracketed_parent_after_a_wildcard_is_unproven() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        for query in ["*/[.][.]/*", "*/[!a][.]/*", "*/.[--0]/*", "*/[]a.][.]/*"] {
+            let targets = search_targets(&glob_call(query), &scope).expect("targets");
+
+            assert!(targets.unproven, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_glob_without_a_parent_component_stays_confined() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scope = scope(temp.path(), "mitu");
+        for query in [
+            "**/*.rs",
+            "*/.../*",
+            "*/.a/*",
+            "*/[!.][.]/*",
+            "*/[a][.]/*",
+            "*/.[a-c]/*",
+            "*/[.",
+        ] {
+            let targets = search_targets(&glob_call(query), &scope).expect("targets");
+
+            assert!(!targets.unproven, "{query}");
+        }
     }
 
     #[test]
