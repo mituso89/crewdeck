@@ -13,12 +13,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
 use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_core::{AssistantEvent, DataDirLock};
+use crewdeck_core::{AssistantEvent, DataDirLock, OsSecretStore, StoreCredentials};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule, InboxMessage,
-    Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText,
-    TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
+    AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
+    InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot,
+    SubmitText, TaskEventKind, TaskId, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,9 @@ enum Command {
     },
     ReviewerModel {
         model: String,
+    },
+    CrewAgent {
+        agent: Option<String>,
     },
     Cards {
         #[arg(long)]
@@ -241,6 +244,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
             worker_location(&data_dir, cli.project, &location).await
         }
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
+        Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
         Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
@@ -253,10 +257,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         AgentProfile::devin(),
         crewdeck_core::ASSISTANT_COMMAND_VAR,
     )?;
-    let crew_profile =
-        crewdeck_core::profile_from_env(AgentProfile::devin(), crewdeck_core::CREW_COMMAND_VAR)?;
+    let crew_profiles = crewdeck_core::crew_profiles_from_env()?;
     let assistant_runtime = AcpRuntime::new(assistant_profile);
-    let crew_runtime = AcpRuntime::new(crew_profile);
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
     let lock = tokio::task::spawn_blocking(move || {
@@ -295,6 +297,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/schedules/pause", post(pause_schedule_handler))
         .route("/schedules/resume", post(resume_schedule_handler))
         .route("/schedules/delete", post(delete_schedule_handler))
+        .route("/crew-agent", post(crew_agent_handler))
         .with_state(ControlState {
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
@@ -312,11 +315,16 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
+    let credentials: Arc<dyn crewdeck_core::CredentialSource> = Arc::new(StoreCredentials::new(
+        Arc::clone(&store),
+        Arc::new(OsSecretStore),
+    ));
     let seat = crewdeck_core::start_assistant(
         Arc::clone(&store),
         data_dir,
         assistant_runtime,
-        crew_runtime,
+        crewdeck_core::crew_runtimes(crew_profiles),
+        credentials,
     )
     .await;
     if seat.is_down()
@@ -589,6 +597,27 @@ async fn reviewer_model_handler(
     Ok(Json(project))
 }
 
+async fn crew_agent_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let agent = input.value.parse::<AgentKind>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    let project =
+        crewdeck_core::set_project_crew_agent(&state.store, Path::new(&input.project_path), agent)
+            .await
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn answer_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -773,6 +802,45 @@ async fn reviewer_model(
     let project = set_project_setting(data_dir, project, "reviewer-model", model).await?;
     let model = project.reviewer_model.as_deref().unwrap_or("automatic");
     println!("project {} reviewer model is now {model}", project.name);
+    Ok(())
+}
+
+async fn crew_agent(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    agent: Option<&str>,
+) -> Result<(), String> {
+    if let Some(agent) = agent {
+        agent
+            .parse::<AgentKind>()
+            .map_err(|error| format!("crew agent must be devin, claude, or codex: {error}"))?;
+        let project = set_project_setting(data_dir, project, "crew-agent", agent).await?;
+        println!(
+            "project {} crew agent is now {}",
+            project.name, project.crew_agent
+        );
+        return Ok(());
+    }
+    let path = match project {
+        Some(path) => path,
+        None => std::env::current_dir().map_err(|error| error.to_string())?,
+    };
+    let root = crewdeck_git::repo_root(&path)
+        .await
+        .map_err(|error| error.to_string())?;
+    let root = root.to_string_lossy().into_owned();
+    let snapshot = read_snapshot(data_dir).await?;
+    let Some(project) = snapshot
+        .projects
+        .iter()
+        .find(|project| project.repo_path == root)
+    else {
+        return Err(format!("no project is registered for {root}"));
+    };
+    println!(
+        "project {} crew agent is {}",
+        project.name, project.crew_agent
+    );
     Ok(())
 }
 

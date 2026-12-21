@@ -634,6 +634,39 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     let invalid = run_cli(&data, &["care", "careful", "--project", repo_arg]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("care must be quick or default"));
+
+    let agent = run_cli(&data, &["crew-agent", "claude", "--project", repo_arg]);
+    assert!(
+        agent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&agent.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&agent.stdout),
+        "project repo crew agent is now claude
+"
+    );
+    let shown = run_cli(&data, &["crew-agent", "--project", repo_arg]);
+    assert!(shown.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "project repo crew agent is claude
+"
+    );
+    let invalid_agent = run_cli(&data, &["crew-agent", "gemini", "--project", repo_arg]);
+    assert_eq!(invalid_agent.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&invalid_agent.stderr)
+            .contains("crew agent must be devin, claude, or codex")
+    );
+    let unregistered = dir.path().join("unregistered");
+    support::init_repo(&unregistered);
+    let missing = run_cli(
+        &data,
+        &["crew-agent", "--project", unregistered.to_str().unwrap()],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no project is registered"));
 }
 
 #[test]
