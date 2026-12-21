@@ -26,7 +26,10 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant and the crewmates are Devin, the same as in the desktop app; local builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
+The assistant is Devin, the same as in the desktop app.
+Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
+Review crewmates run on the builder's agent and use the project's pinned or automatic reviewer model.
+A task keeps the agent recorded when its builder starts, even if the project setting changes later.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -146,6 +149,23 @@ The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> reviewer model is now <model|automatic>`.
 
+### `crew-agent [devin|claude|codex]`
+
+```sh
+crewdeck-cli --data-dir ./data crew-agent --project ~/src/example claude
+crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
+```
+
+`crew-agent` sets or shows the agent used by new builder crewmates for the project.
+The assistant still uses Devin.
+A task keeps the agent recorded when its builder starts.
+Codex shell commands are not confined by crewdeck.
+When Claude is set to sign in with an Anthropic API key, the key must already be saved in the desktop app's Settings > Agents page.
+With an agent value, a running `crewdeck-cli run` process is required.
+Without an agent value, the CLI reads the store and does not need the core to run.
+The project is `--project` or the current directory, and an unregistered project is an error.
+The success outputs are `project <name> crew agent is now <agent>` and `project <name> crew agent is <agent>`.
+
 ### `cards [--json]`
 
 ```sh
@@ -264,8 +284,8 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
-They never open the database themselves.
+`say`, `answer`, `care`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
@@ -283,7 +303,7 @@ Help and version output print normally and exit with status 0.
 
 ## Test hooks
 
-`CREWDECK_ASSISTANT_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
+`CREWDECK_ASSISTANT_COMMAND` replaces the assistant launch command, and `CREWDECK_CREW_COMMAND` replaces the launch command for every crew agent profile.
 The desktop app honors the same two variables.
 Each value is a JSON array of strings, with the program first and its arguments after it:
 
