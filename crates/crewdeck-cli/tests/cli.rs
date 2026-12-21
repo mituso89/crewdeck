@@ -625,11 +625,15 @@ fn care_and_reviewer_model_go_through_the_running_core() {
         "project repo reviewer model is now automatic\n"
     );
     let same = run_cli(&data, &["reviewer-model", "swe-2", "--project", repo_arg]);
-    assert_eq!(same.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&same.stderr).contains(
-            "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection"
-        )
+        same.status.success(),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&same.stdout),
+        "project repo reviewer model is now swe-2
+"
     );
     let invalid = run_cli(&data, &["care", "careful", "--project", repo_arg]);
     assert_eq!(invalid.status.code(), Some(1));
@@ -661,6 +665,17 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     );
     let unregistered = dir.path().join("unregistered");
     support::init_repo(&unregistered);
+    let missing_set = run_cli(
+        &data,
+        &[
+            "crew-agent",
+            "claude",
+            "--project",
+            unregistered.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(missing_set.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing_set.stderr).contains("no project is registered"));
     let missing = run_cli(
         &data,
         &["crew-agent", "--project", unregistered.to_str().unwrap()],

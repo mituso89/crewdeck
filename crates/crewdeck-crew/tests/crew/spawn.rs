@@ -1165,11 +1165,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
     fixture
         .store
         .writer()
-        .set_project_reviewer_model(
-            fixture.task.project_id,
-            Some("swe-2".to_owned()),
-            Some("swe"),
-        )
+        .set_project_reviewer_model(fixture.task.project_id, Some("swe-2".to_owned()))
         .await
         .expect("pin reviewer model");
 

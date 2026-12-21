@@ -311,20 +311,11 @@ impl Writer {
         &self,
         project_id: ProjectId,
         model: Option<String>,
-        crew_model: Option<&str>,
     ) -> Result<Project> {
         let model = model.and_then(|model| {
             let model = model.trim().to_owned();
             (!model.is_empty()).then_some(model)
         });
-        if let Some(model) = model.as_deref()
-            && let Some(crew_model) = crew_model
-            && model == crew_model
-        {
-            return Err(Error::Invalid(format!(
-                "the reviewer model cannot be the crew model {crew_model}; choose a different model or automatic selection"
-            )));
-        }
         self.write(move |tx, _now| {
             if queries::project(tx, project_id)?.is_none() {
                 return Err(Error::NotFound {

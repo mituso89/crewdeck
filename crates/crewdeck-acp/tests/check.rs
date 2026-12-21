@@ -113,6 +113,39 @@ async fn authenticated_status_with_grouped_models_reports_the_models() {
 }
 
 #[tokio::test]
+async fn model_options_report_their_resolved_identities_from_metadata() {
+    let models = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"alpha",
+        "options":[
+            {"value":"alpha","name":"Alpha","_meta":{"resolvedModel":"alpha-full"}},
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"opus-full"}},
+            {"value":"beta","name":"Beta"}
+        ]
+    }]);
+    let fixture = FakeFixture::new(&script_with_models(models));
+
+    let report = fixture
+        .runtime()
+        .check(check_request(&fixture, Credentials::AgentLogin))
+        .await
+        .unwrap();
+
+    assert_eq!(report.models.len(), 3);
+    assert_eq!(
+        report.models[0].resolved_model.as_deref(),
+        Some("alpha-full")
+    );
+    assert_eq!(
+        report.models[1].resolved_model.as_deref(),
+        Some("opus-full")
+    );
+    assert_eq!(report.models[2].resolved_model, None);
+}
+
+#[tokio::test]
 async fn authenticated_status_with_ungrouped_models_reports_the_models() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 

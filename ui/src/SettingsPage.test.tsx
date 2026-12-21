@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { SettingsPage } from "./SettingsPage";
 
-const refusal = "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection";
+const refusal = "project p1 not found";
 
 const project: Project = {
   id: "p1",

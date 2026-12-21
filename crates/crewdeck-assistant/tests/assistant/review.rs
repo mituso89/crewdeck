@@ -793,11 +793,7 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
     fixture
         .store
         .writer()
-        .set_project_reviewer_model(
-            fixture.project.id,
-            Some("gemini".to_owned()),
-            Some("swe-2-1-medium"),
-        )
+        .set_project_reviewer_model(fixture.project.id, Some("gemini".to_owned()))
         .await
         .expect("reviewer model");
     fixture.replace_crew_script(&crew_script(
@@ -830,6 +826,83 @@ async fn the_project_reviewer_model_override_wins_over_the_advertised_models() {
         .find(|session| session.role == SessionRole::Reviewer)
         .expect("reviewer");
     assert_eq!(reviewer.model, "gemini");
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_same_model_pin_falls_back_to_an_automatic_reviewer_with_a_note() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &builder_turns,
+    )
+    .await;
+    fixture
+        .store
+        .writer()
+        .set_project_reviewer_model(fixture.project.id, Some("primary".to_owned()))
+        .await
+        .expect("reviewer model");
+    let mut script = crew_script(
+        &builder_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["primary", "opus"],
+        true,
+    );
+    script["configOptions"][0]["options"][0]["_meta"] = json!({"behavesAs":"swe-2-1-medium"});
+    fixture.replace_crew_script(&script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let task = fixture.tasks().remove(0);
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| launched_models(lines).len() >= 3)
+        .await;
+
+    let settle = &mcp_results(&assistant_lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], false, "{settle}");
+    assert_eq!(
+        settle["structuredContent"]["review"]["reviewerModel"],
+        "opus"
+    );
+    assert!(
+        settle["structuredContent"]["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("automatic selection was used")),
+        "{settle}"
+    );
+    assert_eq!(
+        launched_models(&crew_lines),
+        vec!["swe-2".to_owned(), "primary".to_owned(), "opus".to_owned()]
+    );
+    let cards = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(task.id)
+        .expect("cards");
+    assert!(
+        cards.iter().any(|card| {
+            card.title == "Reviewer model changed"
+                && card.body_html.contains("automatic selection was used")
+        }),
+        "{cards:?}"
+    );
+    let reviewers = fixture
+        .sessions(task.id)
+        .into_iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .collect::<Vec<_>>();
+    assert_eq!(reviewers.len(), 1);
+    assert_eq!(reviewers[0].model, "opus");
     fixture.stop(assistant, crew).await;
 }
 
@@ -890,8 +963,6 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
 
 async fn start_blocked_review(
     assistant_turns: &Value,
-    pinned: Option<&str>,
-    advertised: &[&str],
 ) -> (
     Fixture,
     crewdeck_assistant::Assistant,
@@ -909,14 +980,8 @@ async fn start_blocked_review(
             "the change is sound",
             &json!([])
         )]),
-        advertised,
+        &["swe-2-1-medium"],
     );
-    fixture
-        .store
-        .writer()
-        .set_project_reviewer_model(fixture.project.id, pinned.map(str::to_owned), "swe-2")
-        .await
-        .expect("initial reviewer model");
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     let lines = fixture
@@ -933,16 +998,12 @@ async fn start_blocked_review(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_switching_to_quick_care_a_user_message_settles_a_task_whose_review_could_not_run() {
-    let (fixture, assistant, crew, task_id) = start_blocked_review(
-        &json!([
-            create_spawn_turn("Build the feature"),
-            settle_done_turn(),
-            settle_done_turn(),
-            immediate_turn()
-        ]),
-        None,
-        &["swe-2-1-medium"],
-    )
+    let (fixture, assistant, crew, task_id) = start_blocked_review(&json!([
+        create_spawn_turn("Build the feature"),
+        settle_done_turn(),
+        settle_done_turn(),
+        immediate_turn()
+    ]))
     .await;
 
     fixture
@@ -965,23 +1026,30 @@ async fn after_switching_to_quick_care_a_user_message_settles_a_task_whose_revie
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_picking_an_offered_reviewer_model_a_user_message_settles_a_task_whose_review_could_not_run()
  {
-    let (fixture, assistant, crew, task_id) = start_blocked_review(
-        &json!([
-            create_spawn_turn("Build the feature"),
-            settle_done_turn(),
-            settle_done_turn(),
-            settle_done_turn(),
-            immediate_turn()
-        ]),
-        Some("swe-2-1-medium"),
-        &["swe-2-1-medium", "opus"],
-    )
+    let (fixture, assistant, crew, task_id) = start_blocked_review(&json!([
+        create_spawn_turn("Build the feature"),
+        settle_done_turn(),
+        settle_done_turn(),
+        settle_done_turn(),
+        immediate_turn()
+    ]))
     .await;
 
+    install_crew_script(
+        &fixture,
+        &json!([builder_turn("change\n", "build change", "built")]),
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        &["swe-2-1-medium", "opus"],
+    );
     fixture
         .store
         .writer()
-        .set_project_reviewer_model(fixture.project.id, Some("opus".to_owned()), "swe-2")
+        .set_project_reviewer_model(fixture.project.id, Some("opus".to_owned()))
         .await
         .expect("reviewer model");
     assert!(fixture.assistant_messages().is_empty());

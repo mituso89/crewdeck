@@ -524,9 +524,17 @@ where
             })
             .await?;
         let to = TaskState::from(outcome);
-        let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
-        let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
-        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
+        let verify_reviewed_head = outcome == SettleOutcome::Done
+            && project.care == CareLevel::Default
+            && !is_finished(task.state);
+        let gate = ReviewGate::new(
+            &self.crew,
+            &self.store,
+            &project,
+            &sessions,
+            &events,
+            &model_identities,
+        );
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}

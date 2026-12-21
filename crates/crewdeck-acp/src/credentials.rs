@@ -560,6 +560,7 @@ impl Redact for ModelOption {
             id: self.id.redact(key),
             name: self.name.redact(key),
             description: self.description.redact(key),
+            resolved_model: self.resolved_model.redact(key),
         }
     }
 }

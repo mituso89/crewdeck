@@ -431,8 +431,10 @@ The assistant decides what to do with it.
 A `needs changes` review does not force changes by itself, but the assistant is told to weigh the findings.
 
 Reviews time out after thirty minutes without a verdict.
-If automatic model selection cannot find a reviewer model different from the builder model, or the reviewer model you picked turns out to be the builder's, the review does not run and the task stays open.
-When that happens, the assistant tells you with a card, and you can fix it in the app:
+If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
+Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
+If the reviewer model you picked resolves to the builder's model when the review starts, crewdeck uses automatic selection for that review instead and posts a note to the task.
+When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
 2. Pick a model different from the builder's under **Reviewer model**.

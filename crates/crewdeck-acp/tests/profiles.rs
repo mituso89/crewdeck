@@ -285,6 +285,58 @@ async fn codex_session_load_keeps_the_adapter_model_when_the_preferred_model_is_
 }
 
 #[tokio::test]
+async fn a_config_model_reports_the_resolved_identity_from_metadata() {
+    let config_options = json!([{
+        "id":"model",
+        "name":"Model",
+        "category":"model",
+        "type":"select",
+        "currentValue":"opus",
+        "options":[
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"claude-opus-5"}},
+            {"value":"opus","name":"Opus"}
+        ]
+    }]);
+    let startup = startup_with(
+        AgentProfile::claude(),
+        Some("primary"),
+        None,
+        None,
+        config_options,
+    )
+    .await;
+
+    assert_eq!(startup.model.as_deref(), Some("claude-opus-5"));
+    let selected = method_messages(&startup.lines, "session/set_config_option");
+    assert_eq!(selected[0]["params"]["value"], "primary");
+}
+
+#[tokio::test]
+async fn a_launch_model_reports_the_resolved_identity_from_metadata() {
+    let config_options = json!([{
+        "id":"model",
+        "name":"Model",
+        "category":"model",
+        "type":"select",
+        "currentValue":"primary",
+        "options":[
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"swe-2"}},
+            {"value":"swe-2","name":"SWE-2"}
+        ]
+    }]);
+    let startup = startup_with(
+        AgentProfile::devin(),
+        Some("primary"),
+        None,
+        None,
+        config_options,
+    )
+    .await;
+
+    assert_eq!(startup.model.as_deref(), Some("swe-2"));
+}
+
+#[tokio::test]
 async fn devin_reports_the_session_model_when_the_launch_model_is_an_alias() {
     let mut script = base_script(&one_turn());
     script["configOptions"] = model_config_options(&["swe-2-high"], "swe-2-high");

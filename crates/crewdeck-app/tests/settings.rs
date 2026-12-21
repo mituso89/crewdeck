@@ -1092,22 +1092,15 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .unwrap();
     assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
 
-    let error = set_project_reviewer_model(
+    let view = set_project_reviewer_model(
         &state,
         SetProjectReviewerModel {
             project_id,
-            model: Some("swe-2".to_owned()),
+            model: None,
         },
     )
     .await
-    .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("the reviewer model cannot be the crew model"),
-        "{error:?}"
-    );
-    let view = settings(&state).await.unwrap();
-    assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
+    .unwrap();
+    assert_eq!(view.projects[0].reviewer_model, None);
     state.store.close().await;
 }

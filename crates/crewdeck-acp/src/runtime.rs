@@ -14,9 +14,9 @@ use agent_client_protocol::v1::schema::{
     NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
-    ToolCallUpdate as WireToolCallUpdate, Usage,
+    SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    TextContent, ToolCall as WireToolCall, ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -576,13 +576,14 @@ fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     let Some(select) = model_select(options) else {
         return Vec::new();
     };
-    let collect = |values: &Vec<agent_client_protocol::v1::schema::SessionConfigSelectOption>| {
+    let collect = |values: &Vec<SessionConfigSelectOption>| {
         values
             .iter()
             .map(|value| ModelOption {
                 id: value.value.0.to_string(),
                 name: value.name.clone(),
                 description: value.description.clone(),
+                resolved_model: reported_resolved_model(value),
             })
             .collect()
     };
@@ -1331,8 +1332,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         auth_methods: auth_methods.clone(),
     };
 
-    let loading = load.is_some();
-    let (session_id, config_options) = match load {
+    let (session_id, mut config_options) = match load {
         None => {
             let response = session_startup_response(
                 &connection_task,
@@ -1368,6 +1368,46 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
             (acp_session_id, response.config_options.unwrap_or_default())
         }
     };
+
+    if let Some(mode) = req.mode.clone().or_else(|| profile.ask_mode.clone()) {
+        cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
+            .block_task()
+            .await
+            .map_err(|error| {
+                startup_error("session/set_mode", error, &profile, false, &auth_methods)
+            })?;
+    }
+    let mut model = current_model(&config_options).filter(|model| !model.is_empty());
+    if let ModelSelection::ConfigOption = profile.model_selection {
+        let chosen = req.model.clone().or_else(|| {
+            profile
+                .default_model
+                .clone()
+                .filter(|preferred| offers_model(&config_options, preferred))
+        });
+        if let Some(chosen) = chosen {
+            let response = cx
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session_id.clone(),
+                    MODEL_CONFIG_ID,
+                    SessionConfigOptionValue::value_id(chosen.clone()),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| {
+                    startup_error(
+                        "session/set_config_option",
+                        error,
+                        &profile,
+                        false,
+                        &auth_methods,
+                    )
+                })?;
+            model = current_model(&response.config_options).or(Some(chosen));
+            config_options = response.config_options;
+        }
+    }
+    let model = model.map(|model| resolved_model(&config_options, &model).unwrap_or(model));
 
     let session = AcpSession {
         cx,
@@ -1491,6 +1531,34 @@ fn model_select(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect>
 
 fn current_model(options: &[SessionConfigOption]) -> Option<String> {
     model_select(options).map(|select| select.current_value.0.to_string())
+}
+
+fn resolved_model(options: &[SessionConfigOption], current: &str) -> Option<String> {
+    let select = model_select(options)?;
+    let find = |values: &[SessionConfigSelectOption]| {
+        values
+            .iter()
+            .find(|value| &*value.value.0 == current)
+            .and_then(reported_resolved_model)
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(values) => find(values),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().find_map(|group| find(&group.options))
+        }
+        _ => None,
+    }
+}
+
+fn reported_resolved_model(value: &SessionConfigSelectOption) -> Option<String> {
+    value.meta.as_ref().and_then(|meta| {
+        ["resolvedModel", "behavesAs"]
+            .iter()
+            .filter_map(|key| meta.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .find(|model| !model.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn offers_model(options: &[SessionConfigOption], model: &str) -> bool {

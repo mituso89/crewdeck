@@ -486,12 +486,29 @@ pub async fn set_project_crew_agent(
     path: &Path,
     agent: AgentKind,
 ) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
+    let project = registered_project_at_path(store, path).await?;
     store
         .writer()
         .set_project_crew_agent(project.id, agent)
         .await
         .map_err(|error| command_error(&error))
+}
+
+async fn registered_project_at_path(
+    store: &Arc<Store>,
+    path: &Path,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let root = crewdeck_git::repo_root(path)
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    let repo_path = root.to_string_lossy().into_owned();
+    registered_project(store, &repo_path)
+        .await?
+        .ok_or_else(|| CommandError {
+            message: format!("no project is registered for {repo_path}"),
+        })
 }
 
 pub async fn set_project_reviewer_model(
@@ -508,12 +525,9 @@ pub async fn set_reviewer_model(
     project_id: ProjectId,
     model: Option<String>,
 ) -> Result<crewdeck_types::Project, CommandError> {
-    let crew_model = read(store, move |reader| reader.project(project_id))
-        .await?
-        .and_then(|project| crew_model(project.crew_agent));
     store
         .writer()
-        .set_project_reviewer_model(project_id, model, crew_model)
+        .set_project_reviewer_model(project_id, model)
         .await
         .map_err(|error| command_error(&error))
 }

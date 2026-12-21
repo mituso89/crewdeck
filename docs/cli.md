@@ -141,7 +141,9 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 ```
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
-A pin equal to the crew model is rejected.
+The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
+If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
+Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
 If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
 To continue, change the pin or set `quick` care, then tell the assistant to continue.
 The desktop app has the same setting in Settings > Projects.
