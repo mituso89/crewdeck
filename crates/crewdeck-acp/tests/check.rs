@@ -83,6 +83,36 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
+async fn claude_api_key_check_session_carries_key_routing_settings() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime_for(AgentProfile::claude())
+        .check(check_request(
+            &fixture,
+            Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
+        ))
+        .await
+        .unwrap();
+
+    let lines = fixture.log_lines();
+    let sessions: Vec<Value> = lines
+        .iter()
+        .filter(|line| line["message"]["method"] == "session/new")
+        .map(|line| line["message"].clone())
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    let env = &sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["env"];
+    assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], json!("1"));
+    assert_eq!(
+        env["ANTHROPIC_BASE_URL"],
+        json!("https://api.anthropic.com")
+    );
+    assert_eq!(env["CLAUDE_CODE_USE_BEDROCK"], json!(""));
+    assert_eq!(env["CLAUDE_CODE_USE_VERTEX"], json!(""));
+}
+
+#[tokio::test]
 async fn authenticated_status_with_grouped_models_reports_the_models() {
     let grouped = json!([{
         "id":"model",

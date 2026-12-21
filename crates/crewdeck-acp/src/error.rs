@@ -20,10 +20,6 @@ pub enum Error {
     UnsupportedCredentials { agent: AgentKind },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
-    #[error(
-        "this project turns off Claude key protection; use Claude sign-in instead of an API key, or remove that setting"
-    )]
-    KeyProtectionDisabled,
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

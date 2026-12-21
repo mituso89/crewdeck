@@ -47,14 +47,43 @@ const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+const ANTHROPIC_API_ENDPOINT: &str = "https://api.anthropic.com";
+const CLAUDE_KEY_ROUTING_ENV: &[(&str, &str)] = &[
+    ("ANTHROPIC_BASE_URL", ANTHROPIC_API_ENDPOINT),
+    ("ANTHROPIC_AWS_BASE_URL", ""),
+    ("ANTHROPIC_BEDROCK_BASE_URL", ""),
+    ("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", ""),
+    ("ANTHROPIC_FOUNDRY_BASE_URL", ""),
+    ("ANTHROPIC_FOUNDRY_RESOURCE", ""),
+    ("ANTHROPIC_GOOGLE_CLOUD_BASE_URL", ""),
+    ("ANTHROPIC_VERTEX_BASE_URL", ""),
+    ("CLAUDE_CODE_USE_ANTHROPIC_AWS", ""),
+    ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", ""),
+    ("CLAUDE_CODE_USE_BEDROCK", ""),
+    ("CLAUDE_CODE_USE_FOUNDRY", ""),
+    ("CLAUDE_CODE_USE_MANTLE", ""),
+    ("CLAUDE_CODE_USE_VERTEX", ""),
+];
+
+fn session_meta(profile: &AgentProfile, key_supplied: bool) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
+    }
+    let mut env = serde_json::Map::new();
+    env.insert(
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+        Value::String("1".to_owned()),
+    );
+    if key_supplied {
+        for (name, value) in CLAUDE_KEY_ROUTING_ENV {
+            env.insert((*name).to_owned(), Value::String((*value).to_owned()));
+        }
     }
     let Value::Object(meta) = serde_json::json!({
         "claudeCode": {
             "options": {
                 "settings": {
+                    "env": env,
                     "permissions": {
                         "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
                     }
@@ -172,12 +201,6 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        if self.profile.agent == AgentKind::Claude
-            && matches!(req.credentials, Credentials::AnthropicApiKey(_))
-            && claude_project_settings_disable_scrub(&req.cwd).await
-        {
-            return Err(Error::KeyProtectionDisabled);
-        }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
@@ -274,34 +297,6 @@ impl AgentRuntime for AcpRuntime {
         .map(|report| redact(report, scrub_key.as_ref()))
         .map_err(|error| redact(error, scrub_key.as_ref()))
     }
-}
-
-async fn claude_project_settings_disable_scrub(cwd: &Path) -> bool {
-    for name in ["settings.json", "settings.local.json"] {
-        let path = cwd.join(".claude").join(name);
-        let Ok(contents) = tokio::fs::read_to_string(&path).await else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<Value>(&contents) else {
-            continue;
-        };
-        let Some(setting) = value
-            .get("env")
-            .and_then(|env| env.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"))
-        else {
-            continue;
-        };
-        let scrubbed = match setting {
-            Value::String(text) => text == "1" || text.eq_ignore_ascii_case("true"),
-            Value::Bool(flag) => *flag,
-            Value::Number(number) => number.as_u64() == Some(1),
-            _ => false,
-        };
-        if !scrubbed {
-            return true;
-        }
-    }
-    false
 }
 
 fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
@@ -535,11 +530,14 @@ async fn check_connected(
             Err(_) => {}
         }
     }
+    let key_supplied = matches!(&req.credentials, Credentials::AnthropicApiKey(_));
     let response = match startup_response(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd))
+            .send_request(
+                NewSessionRequest::new(req.cwd).meta(session_meta(&profile, key_supplied)),
+            )
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1256,6 +1254,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         load,
         startup_timeout,
     } = params;
+    let key_supplied = api_key.is_some();
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
     let (cancel_watch, _) = watch::channel(0);
@@ -1383,7 +1382,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, key_supplied)),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1401,7 +1400,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, key_supplied)),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
