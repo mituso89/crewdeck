@@ -159,12 +159,71 @@ pub struct AuthMethodInfo {
     rename_all_fields = "camelCase"
 )]
 pub enum SessionEvent {
-    AgentMessageChunk { text: String },
-    AgentThoughtChunk { text: String },
-    UserMessageChunk { text: String },
+    AgentMessageChunk {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
+    AgentThoughtChunk {
+        text: String,
+    },
+    UserMessageChunk {
+        text: String,
+    },
     ToolCall(ToolCallInfo),
     ToolCallUpdate(ToolCallUpdateInfo),
     Usage(UsageSnapshot),
+}
+
+#[derive(Debug, Default)]
+pub struct MessageText {
+    text: String,
+    last_id: Option<String>,
+    interrupted: bool,
+}
+
+impl MessageText {
+    pub fn push_event(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::AgentMessageChunk { text, message_id } => {
+                self.push_chunk(text, message_id.as_deref());
+            }
+            _ => self.interrupted = !self.text.is_empty(),
+        }
+    }
+
+    pub fn push_chunk(&mut self, text: &str, message_id: Option<&str>) {
+        let boundary = match (self.last_id.as_deref(), message_id) {
+            (Some(last), Some(id)) => last != id,
+            (None, Some(_)) => false,
+            _ => self.interrupted,
+        };
+        if boundary && !self.text.is_empty() && !self.text.ends_with("\n\n") {
+            if self.text.ends_with('\n') {
+                self.text.push('\n');
+            } else {
+                self.text.push_str("\n\n");
+            }
+        }
+        self.text.push_str(text);
+        self.last_id = message_id.map(str::to_owned);
+        self.interrupted = false;
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn take(&mut self) -> String {
+        self.last_id = None;
+        self.interrupted = false;
+        std::mem::take(&mut self.text)
+    }
+
+    pub fn clear(&mut self) {
+        let _ = self.take();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,12 +272,13 @@ pub struct TurnUsage {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionEvent, UsageSnapshot};
+    use super::{MessageText, SessionEvent, UsageSnapshot};
 
     #[test]
     fn session_events_use_camel_case_type_tags() {
         let chunk = serde_json::to_value(SessionEvent::AgentMessageChunk {
             text: "hello".to_owned(),
+            message_id: None,
         })
         .unwrap();
         assert_eq!(chunk["type"], "agentMessageChunk");
@@ -233,5 +293,45 @@ mod tests {
         assert_eq!(usage["totalAcuCost"], 0.5);
         let round_trip: SessionEvent = serde_json::from_value(usage).unwrap();
         assert!(matches!(round_trip, SessionEvent::Usage(_)));
+    }
+
+    #[test]
+    fn message_text_joins_same_id_chunks_across_other_events() {
+        let mut text = MessageText::default();
+        text.push_chunk("I will check ", Some("m1"));
+        text.push_event(&SessionEvent::UserMessageChunk {
+            text: "noise".to_owned(),
+        });
+        text.push_chunk("now", Some("m1"));
+        assert_eq!(text.as_str(), "I will check now");
+    }
+
+    #[test]
+    fn message_text_separates_chunks_when_the_id_changes() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        text.push_chunk("A crewmate is on deck now.", Some("m2"));
+        assert_eq!(text.as_str(), "Done.\n\nA crewmate is on deck now.");
+    }
+
+    #[test]
+    fn message_text_falls_back_to_event_breaks_without_ids() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", None);
+        text.push_chunk("still one message", None);
+        text.push_event(&SessionEvent::UserMessageChunk {
+            text: "noise".to_owned(),
+        });
+        text.push_chunk("Next part.", None);
+        assert_eq!(text.as_str(), "Done.still one message\n\nNext part.");
+    }
+
+    #[test]
+    fn message_text_resets_the_boundary_state_on_take() {
+        let mut text = MessageText::default();
+        text.push_chunk("Done.", Some("m1"));
+        let _ = text.take();
+        text.push_chunk("Fresh.", Some("m1"));
+        assert_eq!(text.as_str(), "Fresh.");
     }
 }

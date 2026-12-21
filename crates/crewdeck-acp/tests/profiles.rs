@@ -801,7 +801,7 @@ async fn escaped_api_key_is_redacted_from_event_strings_and_object_keys() {
         .unwrap();
     close_session(started.session.clone()).await;
 
-    let SessionEvent::AgentMessageChunk { text } = first else {
+    let SessionEvent::AgentMessageChunk { text, .. } = first else {
         panic!("unexpected first event: {first:?}");
     };
     assert!(!text.contains(key), "{text}");
@@ -998,7 +998,7 @@ fn message_text(events: &[SessionEvent]) -> String {
     events
         .iter()
         .filter_map(|event| match event {
-            SessionEvent::AgentMessageChunk { text } => Some(text.as_str()),
+            SessionEvent::AgentMessageChunk { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect()

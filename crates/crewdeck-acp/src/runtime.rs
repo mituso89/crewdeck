@@ -632,7 +632,8 @@ impl Shared {
     async fn notification(&self, notification: SessionNotification) {
         let event = match notification.update {
             SessionUpdate::AgentMessageChunk(chunk) => {
-                text(chunk.content).map(|text| SessionEvent::AgentMessageChunk { text })
+                let message_id = chunk.message_id.map(|id| id.0.to_string());
+                text(chunk.content).map(|text| SessionEvent::AgentMessageChunk { text, message_id })
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 text(chunk.content).map(|text| SessionEvent::AgentThoughtChunk { text })

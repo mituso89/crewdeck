@@ -138,6 +138,14 @@ describe("ExchangeLine", () => {
     expect(html).not.toContain("`");
   });
 
+  it("keeps multi-backtick runs literal instead of pairing single backticks", () => {
+    const html = renderToStaticMarkup(
+      <ExchangeLine text="add the command" reply={"Use ``echo `date` `` carefully."} />,
+    );
+    expect(html).toContain("Use ``echo `date` `` carefully.");
+    expect(html).not.toContain("<code>");
+  });
+
   it("escapes every other byte of the reply instead of trusting it as HTML", () => {
     const html = renderToStaticMarkup(
       <ExchangeLine text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,

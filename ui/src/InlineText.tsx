@@ -5,26 +5,62 @@ interface InlinePart {
   code: boolean;
 }
 
+function backtickRunEnd(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] === "`") {
+    end += 1;
+  }
+  return end;
+}
+
+function closingRun(text: string, start: number, run: number): number {
+  let scan = start;
+  while (scan < text.length) {
+    const next = text.indexOf("`", scan);
+    if (next === -1) {
+      return -1;
+    }
+    const end = backtickRunEnd(text, next);
+    if (end - next === run) {
+      return next;
+    }
+    scan = end;
+  }
+  return -1;
+}
+
 function inlineCodeParts(text: string): InlinePart[] {
   const parts: InlinePart[] = [];
-  let rest = text;
-  while (rest.length > 0) {
-    const open = rest.indexOf("`");
-    if (open === -1) {
-      parts.push({ text: rest, code: false });
-      break;
+  let plain = "";
+  let index = 0;
+  const flushPlain = () => {
+    if (plain.length > 0) {
+      parts.push({ text: plain, code: false });
+      plain = "";
     }
-    const close = rest.indexOf("`", open + 1);
-    if (close === -1) {
-      parts.push({ text: rest, code: false });
-      break;
+  };
+  while (index < text.length) {
+    if (text[index] !== "`") {
+      plain += text[index];
+      index += 1;
+      continue;
     }
-    if (open > 0) {
-      parts.push({ text: rest.slice(0, open), code: false });
+    const runEnd = backtickRunEnd(text, index);
+    const run = runEnd - index;
+    const close = closingRun(text, runEnd, run);
+    if (run === 1 && close !== -1) {
+      flushPlain();
+      parts.push({ text: text.slice(runEnd, close), code: true });
+      index = close + 1;
+    } else if (close !== -1) {
+      plain += text.slice(index, close + run);
+      index = close + run;
+    } else {
+      plain += text.slice(index, runEnd);
+      index = runEnd;
     }
-    parts.push({ text: rest.slice(open + 1, close), code: true });
-    rest = rest.slice(close + 1);
   }
+  flushPlain();
   return parts;
 }
 

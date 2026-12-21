@@ -306,7 +306,7 @@ where
     let mut inbox_changes = context.store.subscribe_inbox();
     let mut in_flight = Vec::<InFlight>::new();
     let mut ready = VecDeque::<Completion>::new();
-    let mut reply = String::new();
+    let mut reply = crewdeck_acp::MessageText::default();
     let recipient = InboxRecipient::CrewSession {
         session_id: context.session_id,
     };
@@ -376,10 +376,12 @@ where
     }
 }
 
-fn record_event<S>(context: &DriverContext<S>, event: SessionEvent, reply: &mut String) {
-    if let SessionEvent::AgentMessageChunk { text } = &event {
-        reply.push_str(text);
-    }
+fn record_event<S>(
+    context: &DriverContext<S>,
+    event: SessionEvent,
+    reply: &mut crewdeck_acp::MessageText,
+) {
+    reply.push_event(&event);
     emit(
         &context.crew_events,
         CrewEvent::Session {
@@ -392,7 +394,7 @@ fn record_event<S>(context: &DriverContext<S>, event: SessionEvent, reply: &mut 
 fn drain_events<S>(
     events: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
     context: &DriverContext<S>,
-    reply: &mut String,
+    reply: &mut crewdeck_acp::MessageText,
 ) {
     let Some(mut receiver) = events.take() else {
         return;
@@ -417,7 +419,7 @@ async fn handle_completion<S>(
     completion: Completion,
     context: &DriverContext<S>,
     in_flight: &mut [InFlight],
-    reply: &mut str,
+    reply: &crewdeck_acp::MessageText,
 ) -> bool
 where
     S: AgentSession + Clone + 'static,
@@ -426,7 +428,7 @@ where
         Ok(outcome) => {
             crewdeck_types::crash_point("crew.turn.before-ack");
             let acknowledged = if in_flight.is_empty() {
-                let report = report_text(reply, outcome.stop_reason);
+                let report = report_text(reply.as_str(), outcome.stop_reason);
                 context
                     .inbox
                     .acknowledge_with_crew_report(completion.message_id, context.session_id, report)
@@ -549,7 +551,7 @@ async fn try_deliver<S>(
     recipient: &InboxRecipient,
     in_flight: &mut Vec<InFlight>,
     ready: &mut VecDeque<Completion>,
-    reply: &mut String,
+    reply: &mut crewdeck_acp::MessageText,
 ) -> bool
 where
     S: AgentSession + Clone + 'static,

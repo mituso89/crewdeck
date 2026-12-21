@@ -60,18 +60,20 @@ enum TextStream {
 }
 
 impl TextStream {
-    fn of(event: &SessionEvent) -> Option<(Self, &str)> {
+    fn of(event: &SessionEvent) -> Option<(Self, &str, Option<&str>)> {
         match event {
-            SessionEvent::AgentMessageChunk { text } => Some((Self::AgentMessage, text)),
-            SessionEvent::AgentThoughtChunk { text } => Some((Self::AgentThought, text)),
-            SessionEvent::UserMessageChunk { text } => Some((Self::UserMessage, text)),
+            SessionEvent::AgentMessageChunk { text, message_id } => {
+                Some((Self::AgentMessage, text, message_id.as_deref()))
+            }
+            SessionEvent::AgentThoughtChunk { text } => Some((Self::AgentThought, text, None)),
+            SessionEvent::UserMessageChunk { text } => Some((Self::UserMessage, text, None)),
             _ => None,
         }
     }
 
-    fn event(self, text: String) -> SessionEvent {
+    fn event(self, text: String, message_id: Option<String>) -> SessionEvent {
         match self {
-            Self::AgentMessage => SessionEvent::AgentMessageChunk { text },
+            Self::AgentMessage => SessionEvent::AgentMessageChunk { text, message_id },
             Self::AgentThought => SessionEvent::AgentThoughtChunk { text },
             Self::UserMessage => SessionEvent::UserMessageChunk { text },
         }
@@ -81,7 +83,7 @@ impl TextStream {
 #[derive(Debug)]
 pub(crate) struct StreamRedactor {
     key: Option<ApiKey>,
-    held: Option<(TextStream, String)>,
+    held: Option<(TextStream, Option<String>, String)>,
 }
 
 impl StreamRedactor {
@@ -98,11 +100,15 @@ impl StreamRedactor {
         };
         let mut ready = Vec::new();
         match TextStream::of(&event) {
-            Some((stream, text)) => {
+            Some((stream, text, id)) => {
                 let mut pending = match self.held.take() {
-                    Some((held_stream, held)) if held_stream == stream => held,
-                    Some((held_stream, held)) => {
-                        ready.push(held_stream.event(redact_text(&held, &key)));
+                    Some((held_stream, held_id, held))
+                        if held_stream == stream && held_id.as_deref() == id =>
+                    {
+                        held
+                    }
+                    Some((held_stream, held_id, held)) => {
+                        ready.push(held_stream.event(redact_text(&held, &key), held_id));
                         String::new()
                     }
                     None => String::new(),
@@ -110,10 +116,10 @@ impl StreamRedactor {
                 pending.push_str(text);
                 let (safe, held) = redact_settled(&pending, key.expose());
                 if !safe.is_empty() {
-                    ready.push(stream.event(safe));
+                    ready.push(stream.event(safe, id.map(str::to_owned)));
                 }
                 if !held.is_empty() {
-                    self.held = Some((stream, held));
+                    self.held = Some((stream, id.map(str::to_owned), held));
                 }
             }
             None => {
@@ -125,12 +131,12 @@ impl StreamRedactor {
     }
 
     pub(crate) fn flush(&mut self) -> Option<SessionEvent> {
-        let (stream, held) = self.held.take()?;
+        let (stream, id, held) = self.held.take()?;
         let text = match &self.key {
             Some(key) => redact_text(&held, key),
             None => held,
         };
-        Some(stream.event(text))
+        Some(stream.event(text, id))
     }
 }
 
@@ -306,8 +312,9 @@ impl Redact for UsageSnapshot {
 impl Redact for SessionEvent {
     fn redact(self, key: &ApiKey) -> Self {
         match self {
-            Self::AgentMessageChunk { text } => Self::AgentMessageChunk {
+            Self::AgentMessageChunk { text, message_id } => Self::AgentMessageChunk {
                 text: text.redact(key),
+                message_id,
             },
             Self::AgentThoughtChunk { text } => Self::AgentThoughtChunk {
                 text: text.redact(key),
