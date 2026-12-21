@@ -723,7 +723,12 @@ impl Shared {
         let cached = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
         let tool_call = permission_tool_call(&request.tool_call, cached);
         let rule = meta_string(meta, META_PERMISSION_RULE)
-            .or_else(|| tool_call.as_ref().and_then(|call| call.name.clone()));
+            .or_else(|| tool_call.as_ref().and_then(|call| call.name.clone()))
+            .or_else(|| {
+                tool_call
+                    .as_ref()
+                    .and_then(|call| mcp_rule(call.raw_input.as_ref()))
+            });
         let options = request
             .options
             .iter()
@@ -912,6 +917,13 @@ fn text(content: ContentBlock) -> Option<String> {
 
 fn meta_string(meta: Option<&serde_json::Map<String, Value>>, key: &str) -> Option<String> {
     meta?.get(key)?.as_str().map(str::to_owned)
+}
+
+fn mcp_rule(raw_input: Option<&Value>) -> Option<String> {
+    let input = raw_input?;
+    let server = input.get("server")?.as_str()?;
+    let tool = input.get("tool")?.as_str()?;
+    Some(format!("mcp__{server}__{tool}"))
 }
 
 fn acu_cost(meta: Option<&serde_json::Map<String, Value>>) -> Option<f64> {
