@@ -201,6 +201,12 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
+        if self.profile.agent == AgentKind::Claude
+            && matches!(req.credentials, Credentials::AnthropicApiKey(_))
+            && claude_project_sets_environment(&req.cwd).await
+        {
+            return Err(Error::ProjectClaudeEnvironment);
+        }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
@@ -297,6 +303,29 @@ impl AgentRuntime for AcpRuntime {
         .map(|report| redact(report, scrub_key.as_ref()))
         .map_err(|error| redact(error, scrub_key.as_ref()))
     }
+}
+
+async fn claude_project_sets_environment(cwd: &Path) -> bool {
+    for name in ["settings.json", "settings.local.json"] {
+        let path = cwd.join(".claude").join(name);
+        let Ok(contents) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+            continue;
+        };
+        if value
+            .get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|env| !env.is_empty())
+        {
+            return true;
+        }
+        if value.get("apiKeyHelper").is_some_and(|helper| !helper.is_null()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {

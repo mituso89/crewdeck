@@ -93,6 +93,7 @@ The key is kept only in the computer's credential store and is not shown again.
 Whenever crewdeck starts Claude, it enables Claude Code subprocess environment scrubbing so project commands do not inherit Claude credentials.
 When crewdeck uses a saved Anthropic key, it also pins Claude's API endpoint to Anthropic and overrides provider-routing settings for that key.
 Claude workers still load the project Claude settings for everything else; use Claude crews only on projects you trust.
+If a project sets its own Claude environment or key helper in its Claude settings, crewdeck will not hand it the saved key: the task start fails, and you can use Claude sign-in instead or remove that setting.
 The sign-in check cannot prove that a saved API key is valid.
 A bad key is found only on first real use.
 

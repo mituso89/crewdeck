@@ -20,6 +20,10 @@ pub enum Error {
     UnsupportedCredentials { agent: AgentKind },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
+    #[error(
+        "this project sets its own Claude environment, so crewdeck will not hand it your API key; use Claude sign-in instead, or remove the env block"
+    )]
+    ProjectClaudeEnvironment,
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]
