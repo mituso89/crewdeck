@@ -688,6 +688,80 @@ async fn claude_api_key_reaches_the_adapter_with_subprocess_scrubbing() {
     );
 }
 
+fn write_claude_settings(cwd: &std::path::Path, file: &str, scrub: &Value) {
+    let dir = cwd.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(file),
+        serde_json::to_string(&json!({"env":{"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":scrub.clone()}}))
+            .unwrap(),
+    )
+    .unwrap();
+}
+
+async fn claude_start_with_settings(
+    credentials: Credentials,
+    file: Option<&str>,
+    scrub: &Value,
+) -> (Result<(), Error>, bool) {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    if let Some(file) = file {
+        write_claude_settings(&fixture.cwd, file, scrub);
+    }
+    let runtime = fixture.runtime_for(AgentProfile::claude());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.credentials = credentials;
+    match runtime.new_session(request).await {
+        Ok(started) => {
+            close_session(started.session.clone()).await;
+            (Ok(()), fixture.log.exists())
+        }
+        Err(error) => (Err(error), fixture.log.exists()),
+    }
+}
+
+#[tokio::test]
+async fn claude_api_key_session_refuses_project_settings_that_disable_scrubbing() {
+    for file in ["settings.json", "settings.local.json"] {
+        for scrub in [json!("0"), json!(false), json!("truee")] {
+            let (result, spawned) = claude_start_with_settings(
+                Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
+                Some(file),
+                &scrub,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::KeyProtectionDisabled)),
+                "{file} {scrub}: {result:?}"
+            );
+            assert!(!spawned, "{file} {scrub}: the adapter must not start");
+        }
+    }
+}
+
+#[tokio::test]
+async fn claude_api_key_session_starts_when_project_settings_keep_scrubbing() {
+    for scrub in [json!("1"), json!("true"), json!(true), json!(1)] {
+        let (result, spawned) = claude_start_with_settings(
+            Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
+            Some("settings.json"),
+            &scrub,
+        )
+        .await;
+        assert!(result.is_ok(), "{scrub}: {result:?}");
+        assert!(spawned, "{scrub}: the adapter should start");
+    }
+}
+
+#[tokio::test]
+async fn claude_agent_login_session_ignores_project_settings_that_disable_scrubbing() {
+    let (result, spawned) =
+        claude_start_with_settings(Credentials::AgentLogin, Some("settings.json"), &json!("0"))
+            .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(spawned, "agent-login sessions carry no key to protect");
+}
+
 async fn unsupported_credentials_error(profile: AgentProfile) -> (Error, bool) {
     let fixture = FakeFixture::new(&base_script(&one_turn()));
     let runtime = fixture.runtime_for(profile);

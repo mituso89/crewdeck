@@ -172,15 +172,11 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        let cloud = matches!(&req.placement, Placement::Cloud { .. });
-        if cloud && self.profile.agent != AgentKind::Devin {
-            return Err(Error::CloudUnsupported {
-                agent: self.profile.agent,
-            });
-        }
-        let mut req = req;
-        if cloud {
-            req.mcp_servers.clear();
+        if self.profile.agent == AgentKind::Claude
+            && matches!(req.credentials, Credentials::AnthropicApiKey(_))
+            && claude_project_settings_disable_scrub(&req.cwd).await
+        {
+            return Err(Error::KeyProtectionDisabled);
         }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
@@ -278,6 +274,34 @@ impl AgentRuntime for AcpRuntime {
         .map(|report| redact(report, scrub_key.as_ref()))
         .map_err(|error| redact(error, scrub_key.as_ref()))
     }
+}
+
+async fn claude_project_settings_disable_scrub(cwd: &Path) -> bool {
+    for name in ["settings.json", "settings.local.json"] {
+        let path = cwd.join(".claude").join(name);
+        let Ok(contents) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+            continue;
+        };
+        let Some(setting) = value
+            .get("env")
+            .and_then(|env| env.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"))
+        else {
+            continue;
+        };
+        let scrubbed = match setting {
+            Value::String(text) => text == "1" || text.eq_ignore_ascii_case("true"),
+            Value::Bool(flag) => *flag,
+            Value::Number(number) => number.as_u64() == Some(1),
+            _ => false,
+        };
+        if !scrubbed {
+            return true;
+        }
+    }
+    false
 }
 
 fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {

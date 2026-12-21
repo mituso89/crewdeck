@@ -20,14 +20,10 @@ pub enum Error {
     UnsupportedCredentials { agent: AgentKind },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
-    #[error("{agent} does not support cloud workers; only Devin runs in the cloud")]
-    CloudUnsupported { agent: AgentKind },
-    #[error("the repository {repo} is not connected to your Devin organization")]
-    CloudRepoNotConnected { repo: String },
     #[error(
-        "Devin refused the repository {repo}; it is most likely not connected to your Devin organization: {message}"
+        "this project turns off Claude key protection; use Claude sign-in instead of an API key, or remove that setting"
     )]
-    CloudRepoRefused { repo: String, message: String },
+    KeyProtectionDisabled,
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

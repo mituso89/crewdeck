@@ -636,14 +636,7 @@ impl Redact for Error {
             },
             Self::UnsupportedCredentials { agent } => Self::UnsupportedCredentials { agent },
             Self::BuiltInToolsUnsupported { agent } => Self::BuiltInToolsUnsupported { agent },
-            Self::CloudUnsupported { agent } => Self::CloudUnsupported { agent },
-            Self::CloudRepoNotConnected { repo } => Self::CloudRepoNotConnected {
-                repo: repo.redact(key),
-            },
-            Self::CloudRepoRefused { repo, message } => Self::CloudRepoRefused {
-                repo: repo.redact(key),
-                message: message.redact(key),
-            },
+            Self::KeyProtectionDisabled => Self::KeyProtectionDisabled,
             Self::Spawn(message) => Self::Spawn(message.redact(key)),
             Self::StartupTimeout => Self::StartupTimeout,
             Self::Closed => Self::Closed,
