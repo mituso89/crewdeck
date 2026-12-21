@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { invoke } from "@tauri-apps/api/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,8 @@ import type { Card, Snapshot, Task, TaskRecord } from "@contract";
 
 import { App } from "./App";
 import { onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
@@ -115,6 +118,7 @@ function recordDialog(container: HTMLElement): HTMLElement | null {
 }
 
 beforeEach(() => {
+  vi.mocked(invoke).mockRejectedValue(new Error("unavailable"));
   vi.mocked(snapshot).mockResolvedValue(snap);
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
   vi.mocked(taskRecord).mockResolvedValue(record);
@@ -153,6 +157,19 @@ describe("App task record", () => {
     expect(recordDialog(container)).toBeNull();
     expect(container.querySelector('article[aria-label="Another question"]')).not.toBeNull();
     expect(container.textContent).toContain("unknown task");
+  });
+
+  it("shows the backend's message when the record call is rejected with a command error", async () => {
+    const actual = await vi.importActual<typeof import("./ipc")>("./ipc");
+    vi.mocked(taskRecord).mockImplementation(actual.taskRecord);
+    vi.mocked(invoke).mockImplementation((command) =>
+      Promise.reject(command === "task_record" ? { message: "task task-1 not found" } : new Error("unavailable")),
+    );
+    const container = await renderApp();
+    await click(container.querySelector('[aria-label="Open CR-4"]'));
+    expect(invoke).toHaveBeenCalledWith("task_record", { taskId: "task-1" });
+    expect(container.textContent).toContain("task task-1 not found");
+    expect(container.textContent).not.toContain("[object Object]");
   });
 
   it("opens from the task board and from a worker on the stage", async () => {

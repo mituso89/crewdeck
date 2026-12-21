@@ -3,8 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { StartupView } from "@contract";
 
 import { App } from "./App";
-import { retryStartup, startup } from "./ipc";
-import { errorMessage } from "./useSettingsActions";
+import { errorText, retryStartup, startup } from "./ipc";
 
 export function StartupGate() {
   const [view, setView] = useState<StartupView | null>(null);
@@ -35,7 +34,7 @@ export function StartupGate() {
         setView(next);
         setStillBusy(next.kind === "busy");
       })
-      .catch((cause: unknown) => setRetryError(errorMessage(cause)))
+      .catch((cause: unknown) => setRetryError(errorText(cause)))
       .finally(() => setRetrying(false));
   }, []);
 
