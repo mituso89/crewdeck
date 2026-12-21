@@ -992,6 +992,21 @@
         }
       ]
     },
+    "SteerTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "text"
+      ]
+    },
     "StoreChanged": {
       "type": "object",
       "properties": {
@@ -1692,6 +1707,45 @@
     "TaskId": {
       "type": "string",
       "format": "uuid"
+    },
+    "TaskRecord": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Task"
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskEvent"
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentSession"
+          }
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InboxMessage"
+          }
+        }
+      },
+      "required": [
+        "task",
+        "cards",
+        "events",
+        "sessions",
+        "messages"
+      ]
     },
     "TaskState": {
       "type": "string",

@@ -5,13 +5,13 @@ use std::sync::{Arc, OnceLock};
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_app::{
     AppState, StartupAttempt, answer_card, attempt_startup, conversation, snapshot,
-    start_assistant, submit_text,
+    start_assistant, steer_task, submit_text, task_record,
 };
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
     AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
     InboxMessage, InboxMessageBody, InboxRecipient, ProjectId, SessionRole, SessionState,
-    SubmitText, Task, TaskEventKind, TaskState,
+    SteerTask, SubmitText, Task, TaskEventKind, TaskId, TaskState,
 };
 use tempfile::TempDir;
 
@@ -229,6 +229,142 @@ async fn answer_card_handles_decisions_and_notes() {
         TaskEventKind::DecisionAnswered { card_id, .. }
             if *card_id == decision_card.id
     )));
+}
+
+async fn builder(fixture: &Fixture, task: &Task, acp: &str) -> crewdeck_types::AgentSession {
+    fixture
+        .state
+        .store
+        .writer()
+        .record_session(
+            NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent: AgentKind::Devin,
+                model: "model".to_owned(),
+                mode: None,
+                acp_session_id: acp.to_owned(),
+                worktree_path: None,
+                role: SessionRole::Builder,
+            },
+            "opening prompt".to_owned(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn task_record_reads_one_task_and_refuses_an_unknown_one() {
+    let fixture = seeded().await;
+    let (task, card) = running_task_with_card(&fixture, "Record me", CardShape::Note).await;
+    let session = builder(&fixture, &task, "record-session").await;
+
+    let record = task_record(&fixture, task.id).await.unwrap();
+    assert_eq!(record.task.id, task.id);
+    assert_eq!(record.cards, vec![card]);
+    assert_eq!(record.sessions, vec![session]);
+    assert!(
+        record
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::Created { .. }))
+    );
+    assert_eq!(record.messages.len(), 1);
+
+    let unknown = TaskId::new();
+    let error = task_record(&fixture, unknown).await.unwrap_err();
+    assert_eq!(error.message, format!("task {unknown} not found"));
+}
+
+#[tokio::test]
+async fn steer_task_sends_trimmed_text_to_the_latest_open_worker() {
+    let fixture = seeded().await;
+    let (task, _) = running_task_with_card(&fixture, "Steer me", decision_shape(&["a", "b"])).await;
+    let first = builder(&fixture, &task, "first-session").await;
+    let writer = fixture.state.store.writer();
+    writer
+        .set_session_state(first.id, SessionState::Closed, None)
+        .await
+        .unwrap();
+    let second = builder(&fixture, &task, "second-session").await;
+
+    let (message, last_seq) = steer_task(
+        &fixture,
+        SteerTask {
+            task_id: task.id,
+            text: "  try the other approach  ".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        message.recipient,
+        InboxRecipient::CrewSession {
+            session_id: second.id
+        }
+    );
+    assert_eq!(
+        message.body,
+        InboxMessageBody::UserText {
+            text: "try the other approach".to_owned()
+        }
+    );
+    let snap = snapshot(&fixture).await.unwrap();
+    assert_eq!(snap.last_seq, last_seq);
+}
+
+#[tokio::test]
+async fn steer_task_refuses_empty_text_and_tasks_without_a_worker() {
+    let fixture = seeded().await;
+    let (task, _) = running_task_with_card(&fixture, "No worker", CardShape::Note).await;
+
+    let empty = steer_task(
+        &fixture,
+        SteerTask {
+            task_id: task.id,
+            text: "   ".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(empty.message, "text must not be empty");
+
+    let missing = steer_task(
+        &fixture,
+        SteerTask {
+            task_id: task.id,
+            text: "hello".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        missing.message,
+        format!("task {} has no worker to steer", task.id)
+    );
+
+    let session = builder(&fixture, &task, "closed-session").await;
+    fixture
+        .state
+        .store
+        .writer()
+        .set_session_state(session.id, SessionState::Closed, None)
+        .await
+        .unwrap();
+    let closed = steer_task(
+        &fixture,
+        SteerTask {
+            task_id: task.id,
+            text: "hello".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        closed.message,
+        format!("task {} has no worker to steer", task.id)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

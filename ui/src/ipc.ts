@@ -14,8 +14,10 @@ import type {
   SettingsView,
   Snapshot,
   StartupView,
+  SteerTask,
   StoreChanged,
   SubmitText,
+  TaskRecord,
 } from "@contract";
 
 export function startup(): Promise<StartupView> {
@@ -40,6 +42,14 @@ export function submitText(input: SubmitText): Promise<InboxMessage> {
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function taskRecord(taskId: string): Promise<TaskRecord> {
+  return invoke<TaskRecord>("task_record", { taskId });
+}
+
+export function steerTask(input: SteerTask): Promise<InboxMessage> {
+  return invoke<InboxMessage>("steer_task", { input });
 }
 
 export function settings(): Promise<SettingsView> {

@@ -16,9 +16,10 @@ interface TasksDockProps {
   keyOf: (task: Task) => string;
   expanded: boolean;
   onToggle: () => void;
+  onOpen: (task: Task) => void;
 }
 
-export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) {
+export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen }: TasksDockProps) {
   const groups = groupTasks(tasks);
   const waiting = groups.waiting.length;
   const working = groups.working.length;
@@ -46,11 +47,13 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle }: TasksDockProps) 
                 </div>
                 {list.map((task) => (
                   <div className="dock-row" key={task.id} role="listitem">
-                    <span
-                      className={`mark ${task.state === "waiting" ? "waiting" : task.state === "running" ? "working" : "queued"}`}
-                    />
-                    <span className="key">{keyOf(task)}</span>
-                    <span className="title">{task.title}</span>
+                    <button type="button" className="row-open" onClick={() => onOpen(task)}>
+                      <span
+                        className={`mark ${task.state === "waiting" ? "waiting" : task.state === "running" ? "working" : "queued"}`}
+                      />
+                      <span className="key">{keyOf(task)}</span>
+                      <span className="title">{task.title}</span>
+                    </button>
                   </div>
                 ))}
               </div>

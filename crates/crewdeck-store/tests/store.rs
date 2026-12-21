@@ -5148,3 +5148,89 @@ async fn migration_from_version_16_renames_the_stored_assistant_values() {
         .unwrap();
     store.close().await;
 }
+
+#[tokio::test]
+async fn task_record_gathers_the_task_and_its_worker_messages() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let other = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let session = recorded_session(&fixture, &task).await;
+    let other_session = recorded_session(&fixture, &other).await;
+    writer
+        .post_user_message(task.project_id, "hello assistant")
+        .await
+        .unwrap();
+    writer
+        .post_crew_report(InboxRecipient::Assistant, session.id, "first pass done")
+        .await
+        .unwrap();
+    writer
+        .post_crew_report(InboxRecipient::Assistant, other_session.id, "elsewhere")
+        .await
+        .unwrap();
+    let (card, _) = writer
+        .post_session_card(session.id, "findings", "<p>body</p>", CardShape::Note)
+        .await
+        .unwrap();
+    writer
+        .report_session_status(session.id, TaskState::Waiting, "need a choice".to_owned())
+        .await
+        .unwrap();
+    writer
+        .steer_session(session.id, "use sqlite")
+        .await
+        .unwrap();
+
+    let reader = fixture.store.reader().unwrap();
+    let record = reader.task_record(task.id).unwrap().unwrap();
+
+    assert_eq!(record.task.id, task.id);
+    assert_eq!(record.task.state, TaskState::Running);
+    assert_eq!(record.cards, vec![card.clone()]);
+    assert_eq!(record.sessions, vec![session.clone()]);
+    assert_eq!(record.events, reader.events(task.id).unwrap());
+    let bodies: Vec<InboxMessageBody> = record
+        .messages
+        .iter()
+        .map(|message| message.body.clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![
+            InboxMessageBody::UserText {
+                text: "opening prompt".to_owned()
+            },
+            InboxMessageBody::CrewReport {
+                session_id: session.id,
+                report: "first pass done".to_owned()
+            },
+            InboxMessageBody::CardPosted {
+                session_id: session.id,
+                card_id: card.id
+            },
+            InboxMessageBody::StatusReported {
+                session_id: session.id,
+                state: TaskState::Waiting,
+                reason: "need a choice".to_owned()
+            },
+            InboxMessageBody::UserText {
+                text: "use sqlite".to_owned()
+            },
+        ]
+    );
+    assert!(
+        record
+            .messages
+            .windows(2)
+            .all(|pair| pair[0].seq < pair[1].seq)
+    );
+    assert_eq!(reader.session_messages(task.id).unwrap(), record.messages);
+}
+
+#[tokio::test]
+async fn task_record_of_an_unknown_task_is_none() {
+    let fixture = Fixture::new();
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.task_record(TaskId::new()).unwrap(), None);
+}

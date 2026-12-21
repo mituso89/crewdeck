@@ -196,6 +196,11 @@ export type StartupView =
   | { kind: "ready" }
   | { kind: "busy"; folder: string };
 
+export interface SteerTask {
+  taskId: TaskId;
+  text: string;
+}
+
 export interface StoreChanged {
   lastSeq: number;
 }
@@ -251,6 +256,14 @@ export type TaskEventKind =
   | { type: "reviewed"; sessionId: AgentSessionId; review: Review };
 
 export type TaskId = string;
+
+export interface TaskRecord {
+  task: Task;
+  cards: Card[];
+  events: TaskEvent[];
+  sessions: AgentSession[];
+  messages: InboxMessage[];
+}
 
 export type TaskState = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled";
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, Snapshot, Task } from "@contract";
+import type { Card, Conversation, Snapshot, Task, TaskRecord } from "@contract";
 
 import { CardDeck, cardAcceptsNote, type EnterMotion } from "./CardDeck";
 import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews";
@@ -8,16 +8,18 @@ import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
+import { RecordCard } from "./RecordCard";
 import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
 import { cardAnswerForKey } from "./cardKeys";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
-import { answerCard, conversation, onStoreChanged, snapshot, submitText } from "./ipc";
+import { answerCard, conversation, onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
 import { projectKey, taskKey } from "./keys";
-import { closeOverlay, type Overlay, toggleOverlay } from "./overlay";
+import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
+import { type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
 
 export function App() {
@@ -40,6 +42,8 @@ export function App() {
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
+  const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
+  const [record, setRecord] = useState<TaskRecord | null>(null);
 
   const refresher = useMemo(
     () =>
@@ -153,6 +157,40 @@ export function App() {
     }
   }, [shownId]);
 
+  useEffect(() => {
+    if (overlay !== "record" || recordTaskId === null) {
+      return;
+    }
+    let live = true;
+    taskRecord(recordTaskId)
+      .then((next) => {
+        if (live) {
+          setRecord(next);
+          setNow(Date.now());
+        }
+      })
+      .catch((cause: unknown) => {
+        if (live) {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [overlay, recordTaskId, snap]);
+
+  const openRecord = useCallback((taskId: string) => {
+    setRecordTaskId(taskId);
+    setRecord((current) => (current?.task.id === taskId ? current : null));
+    setOverlay("record");
+  }, []);
+
+  const deckIds = useMemo(() => new Set([...deck.order, ...deck.aside]), [deck.order, deck.aside]);
+
   const tasksById = useMemo(() => new Map((snap?.tasks ?? []).map((task) => [task.id, task])), [snap]);
   const projectsById = useMemo(
     () => new Map((snap?.projects ?? []).map((project) => [project.id, project])),
@@ -219,6 +257,37 @@ export function App() {
     [tasksById, keyOfTask, reply, refresh],
   );
 
+  const requestTask = useCallback(
+    (request: TaskRequest, task: Task) => {
+      submitText({ projectId: task.projectId, text: taskRequest(request, task) })
+        .then(() => {
+          setReceipt({ text: taskRequestReceipt(request, keyOfTask(task)), error: false, atMs: Date.now() });
+        })
+        .catch((cause: unknown) => {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        });
+    },
+    [keyOfTask],
+  );
+
+  const steer = useCallback((taskId: string, text: string): Promise<void> => {
+    return steerTask({ taskId, text }).then(
+      () => undefined,
+      (cause: unknown) => {
+        setReceipt({
+          text: cause instanceof Error ? cause.message : String(cause),
+          error: true,
+          atMs: Date.now(),
+        });
+        throw cause;
+      },
+    );
+  }, []);
+
   const answerByKey = useCallback(
     (key: number) => {
       if (!shownCard) {
@@ -250,6 +319,14 @@ export function App() {
     [deck.aside],
   );
 
+  const showCard = useCallback(
+    (cardId: string) => {
+      openCard(cardId);
+      setOverlay("none");
+    },
+    [openCard],
+  );
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
@@ -273,21 +350,21 @@ export function App() {
       }
       if (mod && event.shiftKey && (event.key === "]" || event.key === "}")) {
         event.preventDefault();
-        if (overlay !== "board" && view === "stack") {
+        if (!coversDeck(overlay) && view === "stack") {
           page(1);
         }
         return;
       }
       if (mod && event.shiftKey && (event.key === "[" || event.key === "{")) {
         event.preventDefault();
-        if (overlay !== "board" && view === "stack") {
+        if (!coversDeck(overlay) && view === "stack") {
           page(-1);
         }
         return;
       }
       if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
         event.preventDefault();
-        if (overlay !== "board" && view === "stack") {
+        if (!coversDeck(overlay) && view === "stack") {
           answerByKey(Number(event.key));
         }
         return;
@@ -340,7 +417,7 @@ export function App() {
   const quietLine = statusLine(workingCount, projectName);
   const noProject = snap.projects.length === 0;
   const deckVisible =
-    overlay !== "board" && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
+    !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
   const cardsOf = (ids: string[]) =>
     ids.flatMap((id) => {
       const card = cardsById.get(id);
@@ -385,12 +462,33 @@ export function App() {
         <Figure
           tasks={snap.tasks}
           typing={typing}
-          dimmed={deckVisible && (view !== "stack" || shownCard !== null)}
+          dimmed={coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null))}
           pulseKey={pulseKey}
+          labelOf={keyOfTaskId}
+          onOpen={openRecord}
         />
       </div>
       {overlay === "board" && (
-        <TaskBoard tasks={snap.tasks} keyOf={keyOfTask} onClose={() => setOverlay("none")} />
+        <TaskBoard
+          tasks={snap.tasks}
+          keyOf={keyOfTask}
+          onClose={() => setOverlay("none")}
+          onOpen={(task) => openRecord(task.id)}
+        />
+      )}
+      {overlay === "record" && record && record.task.id === recordTaskId && (
+        <RecordCard
+          key={record.task.id}
+          record={record}
+          taskKey={keyOfTask(record.task)}
+          projectName={projectsById.get(record.task.projectId)?.name ?? "Unknown project"}
+          now={now}
+          shownCardIds={deckIds}
+          onClose={() => setOverlay("none")}
+          onShowCard={showCard}
+          onRequest={(request) => requestTask(request, record.task)}
+          onSteer={(text) => steer(record.task.id, text)}
+        />
       )}
       {deckVisible && (
         <div className={maximized ? "stack maximized" : "stack"}>
@@ -478,6 +576,7 @@ export function App() {
         keyOf={keyOfTask}
         expanded={overlay === "tasks"}
         onToggle={() => setOverlay((value) => toggleOverlay(value, "tasks"))}
+        onOpen={(task) => openRecord(task.id)}
       />
     </main>
   );

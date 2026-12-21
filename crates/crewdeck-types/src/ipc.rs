@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Card, CardId, InboxMessageId, Project, ProjectId, Task, TaskEvent};
+use crate::{
+    AgentSession, Card, CardId, InboxMessage, InboxMessageId, Project, ProjectId, Task, TaskEvent,
+    TaskId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +48,23 @@ pub struct AnswerCard {
     pub card_id: CardId,
     pub option_id: Option<String>,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRecord {
+    pub task: Task,
+    pub cards: Vec<Card>,
+    pub events: Vec<TaskEvent>,
+    pub sessions: Vec<AgentSession>,
+    pub messages: Vec<InboxMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerTask {
+    pub task_id: TaskId,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

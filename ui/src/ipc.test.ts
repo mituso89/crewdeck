@@ -18,7 +18,9 @@ import {
   settings,
   snapshot,
   startup,
+  steerTask,
   submitText,
+  taskRecord,
 } from "./ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -64,6 +66,15 @@ describe("ipc", () => {
     const input = { cardId: "c", optionId: "merge" };
     await answerCard(input);
     expect(invokeMock).toHaveBeenCalledWith("answer_card", { input });
+  });
+
+  it("reads a task record by task id and steers under the input key", async () => {
+    invokeMock.mockResolvedValue({});
+    await taskRecord("t");
+    const input = { taskId: "t", text: "try again" };
+    await steerTask(input);
+    expect(invokeMock).toHaveBeenCalledWith("task_record", { taskId: "t" });
+    expect(invokeMock).toHaveBeenCalledWith("steer_task", { input });
   });
 
   it("calls settings commands with the Rust argument names mapped by Tauri", async () => {

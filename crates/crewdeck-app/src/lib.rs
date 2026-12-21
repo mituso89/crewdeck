@@ -14,7 +14,7 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     ClaudeSignIn, CommandError, Conversation, InboxMessage, KeyState, RemoveProject, SetAgentModel,
-    SettingsView, Snapshot, StartupView, StoreChanged, SubmitText,
+    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -86,6 +86,17 @@ pub async fn submit_text(
 
 pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i64), CommandError> {
     crewdeck_core::answer_card(&state.store, input).await
+}
+
+pub async fn task_record(state: &AppState, task_id: TaskId) -> Result<TaskRecord, CommandError> {
+    crewdeck_core::task_record(&state.store, task_id).await
+}
+
+pub async fn steer_task(
+    state: &AppState,
+    input: SteerTask,
+) -> Result<(InboxMessage, i64), CommandError> {
+    crewdeck_core::steer_task(&state.store, input).await
 }
 
 async fn anthropic_key(state: &AppState) -> Result<Option<ApiKey>, String> {
@@ -576,6 +587,25 @@ async fn answer_card_command(
     Ok(card)
 }
 
+#[tauri::command(rename = "task_record")]
+async fn task_record_command(
+    state: tauri::State<'_, AppState>,
+    task_id: TaskId,
+) -> Result<TaskRecord, CommandError> {
+    task_record(&state, task_id).await
+}
+
+#[tauri::command(rename = "steer_task")]
+async fn steer_task_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    input: SteerTask,
+) -> Result<InboxMessage, CommandError> {
+    let (message, last_seq) = steer_task(&state, input).await?;
+    emit_changed(&app, last_seq);
+    Ok(message)
+}
+
 #[tauri::command(rename = "settings")]
 async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsView, CommandError> {
     settings(&state).await
@@ -853,6 +883,8 @@ pub fn run() -> Result<(), StartupError> {
             conversation_command,
             submit_text_command,
             answer_card_command,
+            task_record_command,
+            steer_task_command,
             settings_command,
             set_claude_sign_in_command,
             set_agent_model_command,

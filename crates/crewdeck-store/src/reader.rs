@@ -1,6 +1,6 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
-    InboxRecipient, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
+    InboxRecipient, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId, TaskRecord,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -132,6 +132,26 @@ impl Reader {
 
     pub fn last_seq(&self) -> Result<i64> {
         queries::last_event_seq(&self.conn)
+    }
+
+    pub fn session_messages(&self, task_id: TaskId) -> Result<Vec<InboxMessage>> {
+        queries::session_messages(&self.conn, task_id)
+    }
+
+    pub fn task_record(&self, task_id: TaskId) -> Result<Option<TaskRecord>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(task) = queries::task(&tx, task_id)? else {
+            return Ok(None);
+        };
+        let record = TaskRecord {
+            task,
+            cards: queries::cards(&tx, task_id)?,
+            events: queries::events(&tx, task_id)?,
+            sessions: queries::sessions(&tx, task_id)?,
+            messages: queries::session_messages(&tx, task_id)?,
+        };
+        tx.commit()?;
+        Ok(Some(record))
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {

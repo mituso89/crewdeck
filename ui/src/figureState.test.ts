@@ -43,6 +43,12 @@ describe("workerDots", () => {
     expect(dots[0].radius).toBe(4.5);
   });
 
+  it("keeps the task each dot stands for", () => {
+    const running = task("running");
+    const queued = task("queued");
+    expect(workerDots([running, queued]).map((dot) => dot.taskId)).toEqual([running.id, queued.id]);
+  });
+
   it("drops done tasks and caps at eight", () => {
     const many = Array.from({ length: 12 }, () => task("running"));
     many.push(task("done"));
