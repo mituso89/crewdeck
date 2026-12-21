@@ -2,10 +2,10 @@ import { type KeyboardEvent, useState } from "react";
 
 import { type BindingPlan, isChanged, planBind, planClear, planReset, planResetAll } from "./bindings";
 import { commandSpec, commandSpecs, type StaticCommandId } from "./commands";
+import { errorText } from "./ipc";
 import { chordFromEvent, chordProblem, formatChord } from "./keymap";
 import { SettingsRow } from "./SettingsControls";
 import { useShortcuts } from "./Shortcuts";
-import { errorMessage } from "./useSettingsActions";
 
 interface Pending {
   plan: BindingPlan;
@@ -41,7 +41,7 @@ export function KeyboardRow({ id }: { id: StaticCommandId }) {
     setPending(null);
     apply(plan.change).then(
       () => setError(null),
-      (cause: unknown) => setError(errorMessage(cause)),
+      (cause: unknown) => setError(errorText(cause)),
     );
   };
 
@@ -150,7 +150,7 @@ export function ResetAllKeysButton() {
         onClick={() => {
           apply(planResetAll(overrides).change).then(
             () => setError(null),
-            (cause: unknown) => setError(errorMessage(cause)),
+            (cause: unknown) => setError(errorText(cause)),
           );
         }}
       >

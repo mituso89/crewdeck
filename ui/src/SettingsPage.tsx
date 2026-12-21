@@ -6,7 +6,7 @@ import { AgentRow, AgentsSection, AnthropicKeyRow, ClaudeSignInRow } from "./Set
 import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
-import { checkAgents } from "./ipc";
+import { checkAgents, errorText } from "./ipc";
 import { KeyHint, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
@@ -22,7 +22,7 @@ import {
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
-import { errorMessage, useSettingsActions } from "./useSettingsActions";
+import { useSettingsActions } from "./useSettingsActions";
 
 function sectionTitle(name: SettingsSection): string {
   switch (name) {
@@ -61,7 +61,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
         if (!latest()) {
           return;
         }
-        const detail = errorMessage(cause);
+        const detail = errorText(cause);
         setStatuses(
           agentKinds.map((agent) => ({
             agent,

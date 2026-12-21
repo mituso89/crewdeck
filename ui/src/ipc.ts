@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
@@ -21,6 +21,29 @@ import type {
   SubmitText,
   TaskRecord,
 } from "@contract";
+
+export function errorText(cause: unknown): string {
+  if (cause instanceof Error && cause.message) {
+    return cause.message;
+  }
+  if (typeof cause === "string" && cause) {
+    return cause;
+  }
+  if (typeof cause === "object" && cause !== null && "message" in cause) {
+    const { message } = cause;
+    if (typeof message === "string" && message) {
+      return message;
+    }
+  }
+  return "Something went wrong.";
+}
+
+function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
+  const pending = args === undefined ? tauriInvoke<T>(command) : tauriInvoke<T>(command, args);
+  return pending.catch((cause: unknown) => {
+    throw new Error(errorText(cause));
+  });
+}
 
 export function startup(): Promise<StartupView> {
   return invoke<StartupView>("startup");

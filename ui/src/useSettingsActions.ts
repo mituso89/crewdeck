@@ -5,6 +5,7 @@ import type { AgentKind, ClaudeSignIn, Project, SettingsView } from "@contract";
 import {
   addProject,
   chooseProjectFolder,
+  errorText,
   removeAnthropicKey,
   removeProject,
   saveAnthropicKey,
@@ -13,16 +14,6 @@ import {
   settings,
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove } from "./settingsState";
-
-export function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) {
-    return cause.message;
-  }
-  if (typeof cause === "object" && cause !== null && "message" in cause) {
-    return String(cause.message);
-  }
-  return String(cause);
-}
 
 export function useSettingsActions(runChecks: () => void) {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -37,7 +28,7 @@ export function useSettingsActions(runChecks: () => void) {
   useEffect(() => {
     settings()
       .then(setView)
-      .catch((cause: unknown) => setActionError(errorMessage(cause)));
+      .catch((cause: unknown) => setActionError(errorText(cause)));
   }, []);
 
   const closeKeyEditor = useCallback(() => {
@@ -54,7 +45,7 @@ export function useSettingsActions(runChecks: () => void) {
   }, []);
 
   const reportActionError = useCallback((cause: unknown) => {
-    setActionError(errorMessage(cause));
+    setActionError(errorText(cause));
   }, []);
 
   const changeClaudeSignIn = useCallback(
@@ -91,7 +82,7 @@ export function useSettingsActions(runChecks: () => void) {
           setNewProjectPath("");
           setAddProjectError(null);
         })
-        .catch((cause: unknown) => setAddProjectError(errorMessage(cause)));
+        .catch((cause: unknown) => setAddProjectError(errorText(cause)));
     },
     [applyView],
   );
@@ -103,7 +94,7 @@ export function useSettingsActions(runChecks: () => void) {
           addProjectPath(path);
         }
       })
-      .catch((cause: unknown) => setAddProjectError(errorMessage(cause)));
+      .catch((cause: unknown) => setAddProjectError(errorText(cause)));
   }, [addProjectPath]);
 
   const confirmRemoveProject = useCallback(
@@ -114,7 +105,7 @@ export function useSettingsActions(runChecks: () => void) {
           setRemoveState(clearProjectRemove());
         })
         .catch((cause: unknown) => {
-          setRemoveState((state) => failProjectRemove(state, project.id, errorMessage(cause)));
+          setRemoveState((state) => failProjectRemove(state, project.id, errorText(cause)));
         });
     },
     [applyView],
@@ -141,7 +132,7 @@ export function useSettingsActions(runChecks: () => void) {
         setKeyError(null);
         runChecks();
       })
-      .catch((cause: unknown) => setKeyError(errorMessage(cause)));
+      .catch((cause: unknown) => setKeyError(errorText(cause)));
   }, [applyView, runChecks]);
 
   const removeKey = useCallback(() => {

@@ -8,6 +8,7 @@ import {
   checkAgents,
   chooseProjectFolder,
   conversation,
+  errorText,
   onStoreChanged,
   removeAnthropicKey,
   removeProject,
@@ -110,6 +111,18 @@ describe("ipc", () => {
     expect(invokeMock).toHaveBeenCalledWith("check_agents");
   });
 
+  it("rejects with an Error carrying the backend command error's message", async () => {
+    invokeMock.mockRejectedValue({ message: "task t not found" });
+    await expect(taskRecord("t")).rejects.toEqual(new Error("task t not found"));
+  });
+
+  it("rejects with an Error carrying a plain string rejection", async () => {
+    invokeMock.mockRejectedValue("invalid args `taskId` for command `task_record`");
+    await expect(taskRecord("t")).rejects.toEqual(
+      new Error("invalid args `taskId` for command `task_record`"),
+    );
+  });
+
   it("forwards store-changed payloads to the handler", async () => {
     listenMock.mockResolvedValue(() => {});
     const seen: number[] = [];
@@ -118,5 +131,31 @@ describe("ipc", () => {
     callback({ event: "store-changed", id: 1, payload: { lastSeq: 7 } });
     expect(seen).toEqual([7]);
     expect(listenMock.mock.calls[0][0]).toBe("store-changed");
+  });
+});
+
+describe("errorText", () => {
+  it("takes the message of a backend command error", () => {
+    expect(errorText({ message: "task t not found" })).toBe("task t not found");
+  });
+
+  it("takes the message of a real Error", () => {
+    expect(errorText(new Error("boom"))).toBe("boom");
+  });
+
+  it("keeps a plain string as is", () => {
+    expect(errorText("no such command")).toBe("no such command");
+  });
+
+  it("falls back to a readable sentence for anything else", () => {
+    const fallback = "Something went wrong.";
+    expect(errorText(undefined)).toBe(fallback);
+    expect(errorText(null)).toBe(fallback);
+    expect(errorText(42)).toBe(fallback);
+    expect(errorText({})).toBe(fallback);
+    expect(errorText({ message: 7 })).toBe(fallback);
+    expect(errorText({ message: "" })).toBe(fallback);
+    expect(errorText("")).toBe(fallback);
+    expect(errorText(new Error(""))).toBe(fallback);
   });
 });
