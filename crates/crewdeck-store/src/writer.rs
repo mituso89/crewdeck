@@ -169,7 +169,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, reviewer_model, crew_agent FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -177,15 +177,13 @@ impl Writer {
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<i64>>(2)?,
                             row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, String>(5)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model)) =
-                existing
-            {
+            if let Some((id, created_at_ms, removed_at_ms, care, reviewer_model, crew_agent)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -206,6 +204,9 @@ impl Writer {
                         .parse::<crewdeck_types::WorkerLocation>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
                     reviewer_model,
+                    crew_agent: crew_agent
+                        .parse::<AgentKind>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
                     created_at_ms,
                 });
             }
@@ -216,10 +217,11 @@ impl Writer {
                 care: CareLevel::Default,
                 worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
+                crew_agent: AgentKind::Devin,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', NULL, 'devin', ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -281,10 +283,10 @@ impl Writer {
         .await
     }
 
-    pub async fn set_project_worker_location(
+    pub async fn set_project_crew_agent(
         &self,
         project_id: ProjectId,
-        worker_location: crewdeck_types::WorkerLocation,
+        agent: AgentKind,
     ) -> Result<Project> {
         self.write(move |tx, _now| {
             if queries::project(tx, project_id)?.is_none() {
@@ -294,8 +296,8 @@ impl Writer {
                 });
             }
             tx.execute(
-                "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
-                params![worker_location.as_str(), project_id.to_string()],
+                "UPDATE projects SET crew_agent = ?1 WHERE id = ?2",
+                params![agent.as_str(), project_id.to_string()],
             )?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",
@@ -309,13 +311,14 @@ impl Writer {
         &self,
         project_id: ProjectId,
         model: Option<String>,
-        crew_model: &str,
+        crew_model: Option<&str>,
     ) -> Result<Project> {
         let model = model.and_then(|model| {
             let model = model.trim().to_owned();
             (!model.is_empty()).then_some(model)
         });
         if let Some(model) = model.as_deref()
+            && let Some(crew_model) = crew_model
             && model == crew_model
         {
             return Err(Error::Invalid(format!(
