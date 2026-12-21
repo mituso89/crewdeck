@@ -97,7 +97,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     closeKeyEditor,
     changeClaudeSignIn,
     changeModel,
-    changeWorkerLocation,
+    changeProjectAgent,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
@@ -155,7 +155,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   }, [modelsVisible, checksStarted, checking, runChecks]);
 
   const review = {
-    crewModel: view?.crewModel ?? "",
+    crewModels: view?.crewModels ?? [],
     devin: statusForAgent(statuses, "devin"),
     checking,
     settingError: projectSettingError,
@@ -166,6 +166,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   const projectRowProps = {
     review,
     removeState,
+    onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
     onCancel: cancelRemoveProject,
     onRemove: confirmRemoveProject,
@@ -230,7 +231,12 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     if (id.startsWith("project-")) {
       const project = view.projects.find((candidate: Project) => `project-${candidate.id}` === id);
       return project ? (
-        <ProjectRow key={id} project={project} {...projectRowProps} />
+        <ProjectRow
+          key={id}
+          project={project}
+          agentStatus={statusForAgent(statuses, project.crewAgent)}
+          {...projectRowProps}
+        />
       ) : null;
     }
     if (id.startsWith("agent-")) {
@@ -326,6 +332,8 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
                   review={review}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}
+                  statuses={statuses}
+                  onProjectAgentChange={changeProjectAgent}
                   onConfirmRemove={startRemoveProject}
                   onCancelRemove={cancelRemoveProject}
                   onRemoveProject={confirmRemoveProject}

@@ -34,7 +34,7 @@ const empty: Snapshot = {
 
 const withProject: Snapshot = {
   ...empty,
-  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", workerLocation: "local", createdAtMs: 0 }],
+  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", crewAgent: "devin", createdAtMs: 0 }],
 };
 
 const settingsView: SettingsView = {
@@ -42,7 +42,7 @@ const settingsView: SettingsView = {
   anthropicKey: "missing",
   agentModels: [],
   projects: [],
-  crewModel: "swe-2",
+  crewModels: [{ agent: "devin", model: "swe-2" }],
 };
 
 let root: Root | null = null;

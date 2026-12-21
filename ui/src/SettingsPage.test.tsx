@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentStatusView, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, Project, SettingsView } from "@contract";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
@@ -22,6 +22,7 @@ const project: Project = {
   care: "default",
   workerLocation: "local",
   reviewerModel: null,
+  crewAgent: "devin",
   createdAtMs: 1,
 };
 
@@ -46,18 +47,17 @@ function withProject(change: Partial<Project>): SettingsView {
   return view;
 }
 
-interface ProjectInput {
-  care?: Project["care"];
-  model?: string | null;
-  workerLocation?: Project["workerLocation"];
-}
-
-async function backend(command: string, args?: { input: ProjectInput }) {
+async function backend(command: string, args?: { input: { agent?: AgentKind; care?: Project["care"]; model?: string | null } }) {
   switch (command) {
     case "settings":
       return view;
     case "check_agents":
       return [{ ...devin, models: offered }];
+    case "set_project_agent":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      return withProject({ crewAgent: args?.input.agent });
     case "set_project_care":
       return withProject({ care: args?.input.care });
     case "set_project_reviewer_model":
@@ -93,7 +93,17 @@ async function choose(label: string, value: string) {
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  view = { claudeSignIn: "subscription", anthropicKey: null, agentModels: [], projects: [project], crewModel: "swe-2" };
+  view = {
+    claudeSignIn: "subscription",
+    anthropicKey: null,
+    agentModels: [],
+    projects: [project],
+    crewModels: [
+      { agent: "devin", model: "swe-2" },
+      { agent: "claude", model: "opus" },
+      { agent: "codex", model: null },
+    ],
+  };
   refuse = false;
   offered = devin.models;
   invokeMock.mockReset();
@@ -123,6 +133,17 @@ describe("project review settings", () => {
       "Automatic",
       "Opus",
     ]);
+  });
+
+  it("leaves out the model of the project's own crew agent", async () => {
+    const offeredModels = () => [...select("harbor reviewer model").options].map((option) => option.textContent);
+
+    await choose("harbor crew agent", "claude");
+    expect(invokeMock).toHaveBeenCalledWith("set_project_agent", { input: { projectId: "p1", agent: "claude" } });
+    expect(offeredModels()).toEqual(["Automatic", "SWE 2"]);
+
+    await choose("harbor crew agent", "codex");
+    expect(offeredModels()).toEqual(["Automatic", "SWE 2", "Opus"]);
   });
 
   it.each([

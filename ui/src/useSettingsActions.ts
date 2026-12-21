@@ -11,6 +11,7 @@ import {
   saveAnthropicKey,
   setAgentModel,
   setClaudeSignIn,
+  setProjectAgent,
   setProjectCare,
   setProjectReviewerModel,
   setProjectWorkerLocation,
@@ -129,6 +130,13 @@ export function useSettingsActions(runChecks: () => void) {
     [applyView],
   );
 
+  const changeProjectAgent = useCallback(
+    (project: Project, agent: AgentKind) => {
+      applyProjectSetting(project, setProjectAgent({ projectId: project.id, agent }));
+    },
+    [applyProjectSetting],
+  );
+
   const changeCare = useCallback(
     (project: Project, care: CareLevel) => {
       applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
@@ -216,7 +224,7 @@ export function useSettingsActions(runChecks: () => void) {
     closeKeyEditor,
     changeClaudeSignIn,
     changeModel,
-    changeWorkerLocation,
+    changeProjectAgent,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

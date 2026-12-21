@@ -1,8 +1,9 @@
-import type { AgentStatusView, CareLevel, Project } from "@contract";
+import type { AgentKind, AgentModel, AgentStatusView, CareLevel, Project } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
 import {
   addProjectCopy,
+  agentCopy,
   careChoices,
   cloudWorkerNote,
   projectCopy,
@@ -13,7 +14,7 @@ import {
 } from "./settingsState";
 
 export interface ProjectReviewProps {
-  crewModel: string;
+  crewModels: AgentModel[];
   devin: AgentStatusView | null;
   checking: boolean;
   settingError: ProjectSettingError | null;
@@ -23,13 +24,14 @@ export interface ProjectReviewProps {
 
 function ProjectReview({
   project,
-  crewModel,
+  crewModels,
   devin,
   checking,
   onCareChange,
   onReviewerModelChange,
 }: Omit<ProjectReviewProps, "settingError"> & { project: Project }) {
   const saved = project.reviewerModel ?? null;
+  const crewModel = crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
   const choices = reviewerModelChoices(saved, devin?.models ?? [], crewModel, !checking && devin !== null);
   return (
     <>
@@ -69,6 +71,8 @@ function ProjectReview({
 export function ProjectRow({
   project,
   removeState,
+  agentStatus,
+  onAgentChange,
   onConfirm,
   onCancel,
   onRemove,
@@ -77,6 +81,8 @@ export function ProjectRow({
 }: {
   project: Project;
   removeState: ProjectRemoveState;
+  agentStatus: AgentStatusView | null;
+  onAgentChange: (project: Project, agent: AgentKind) => void;
   onConfirm: (project: Project) => void;
   onCancel: () => void;
   onRemove: (project: Project) => void;
@@ -105,6 +111,7 @@ export function ProjectRow({
   }
   const copy = projectCopy(project);
   const { settingError, ...reviewProps } = review;
+  const agentSentence = agentCopy(project.crewAgent, agentStatus, review.checking).sentence;
   return (
     <SettingsRow
       key={project.id}
@@ -114,13 +121,15 @@ export function ProjectRow({
       error={settingError?.projectId === project.id ? settingError.message : null}
       control={
         <>
+          <span className="control-label">Crew agent</span>
           <SettingsSelect
-            ariaLabel={`${project.name} worker location`}
-            value={project.workerLocation}
-            onChange={(value) => onWorkerLocationChange(project, value)}
+            value={project.crewAgent}
+            ariaLabel={`${project.name} crew agent`}
+            onChange={(value) => onAgentChange(project, value as AgentKind)}
           >
-            <option value="local">Devin local</option>
-            <option value="cloud">Devin cloud</option>
+            <option value="devin">Devin</option>
+            <option value="claude">Claude</option>
+            <option value="codex">Codex</option>
           </SettingsSelect>
           <button type="button" className="btn ghost" onClick={() => onConfirm(project)}>
             Remove
@@ -128,7 +137,10 @@ export function ProjectRow({
         </>
       }
     >
-      {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
+      <div className="project-agent-status">{agentSentence}</div>
+      {project.crewAgent === "codex" && (
+        <div className="agent-warning">Shell commands for this agent are not confined by crewdeck.</div>
+      )}
       <ProjectReview project={project} {...reviewProps} />
     </SettingsRow>
   );
@@ -185,6 +197,8 @@ export interface ProjectsSectionProps {
   review: ProjectReviewProps;
   newProjectPath: string;
   addProjectError: string | null;
+  statuses: AgentStatusView[] | null;
+  onProjectAgentChange: (project: Project, agent: AgentKind) => void;
   onConfirmRemove: (project: Project) => void;
   onCancelRemove: () => void;
   onRemoveProject: (project: Project) => void;
@@ -200,6 +214,8 @@ export function ProjectsSection({
   review,
   newProjectPath,
   addProjectError,
+  statuses,
+  onProjectAgentChange,
   onConfirmRemove,
   onCancelRemove,
   onRemoveProject,
@@ -210,6 +226,7 @@ export function ProjectsSection({
 }: ProjectsSectionProps) {
   const rowProps = {
     removeState,
+    onAgentChange: onProjectAgentChange,
     onConfirm: onConfirmRemove,
     onCancel: onCancelRemove,
     onRemove: onRemoveProject,
@@ -220,7 +237,12 @@ export function ProjectsSection({
     <>
       <p className="settings-intro">Projects are local git folders. Removing one never deletes files.</p>
       {projects.length ? projects.map((project) => (
-        <ProjectRow key={project.id} project={project} {...rowProps} />
+        <ProjectRow
+          key={project.id}
+          project={project}
+          agentStatus={statuses?.find((status) => status.agent === project.crewAgent) ?? null}
+          {...rowProps}
+        />
       )) : (
         <div className="settings-row quiet-row">No projects yet</div>
       )}

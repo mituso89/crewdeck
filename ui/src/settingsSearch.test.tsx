@@ -18,10 +18,10 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", workerLocation: "local", reviewerModel: null, createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, crewAgent: "devin", createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
-  crewModel: "swe-2",
+  crewModels: [{ agent: "devin", model: "swe-2" }],
   devin: null,
   checking: false,
   settingError: null,
@@ -65,6 +65,8 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
         review={review}
         newProjectPath=""
         addProjectError={null}
+        statuses={statuses}
+        onProjectAgentChange={noop}
         onConfirmRemove={noop}
         onCancelRemove={noop}
         onRemoveProject={noop}
@@ -260,13 +262,46 @@ describe("agent shell confinement warning", () => {
   });
 });
 
+describe("project crew agent control", () => {
+  it("shows the select, the chosen agent status, and the Codex shell warning", () => {
+    const codexProject = { ...project, crewAgent: "codex" as const };
+    const markup = renderToStaticMarkup(
+      <ProjectRow
+        project={codexProject}
+        removeState={clearProjectRemove()}
+        agentStatus={statuses.find((status) => status.agent === "codex") ?? null}
+        onAgentChange={noop}
+        onConfirm={noop}
+        onCancel={noop}
+        onRemove={noop}
+        review={{ ...review, settingError: { projectId: project.id, message: "could not save" } }}
+      />,
+    );
+    expect(markup).toContain('aria-label="harbor crew agent"');
+    expect(markup).toContain("Crew agent");
+    expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
+    expect(markup).toContain("Shell commands for this agent are not confined by crewdeck.");
+    expect(markup).toContain("could not save");
+    expect(markup).toContain('<option value="codex" selected=""');
+  });
+});
+
 describe("refused project remove", () => {
   const refusal = "this project has open tasks; finish or cancel them first";
 
   function renderProject(removeState: ProjectRemoveState): string {
     return decode(
       renderToStaticMarkup(
-        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+        <ProjectRow
+          project={project}
+          removeState={removeState}
+          agentStatus={statuses.find((status) => status.agent === project.crewAgent) ?? null}
+          onAgentChange={noop}
+          onConfirm={noop}
+          onCancel={noop}
+          onRemove={noop}
+          review={review}
+        />,
       ),
     );
   }

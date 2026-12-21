@@ -1119,6 +1119,13 @@ button:focus-visible, input:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.project-agent-status {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .agent-warning {
   margin-top: 8px;
   color: var(--hot);

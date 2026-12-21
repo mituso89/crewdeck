@@ -139,9 +139,20 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
     specs.push({
       id: `project-${project.id}`,
       section: "projects",
-      ...copy,
-      sentence: project.workerLocation === "cloud" ? `${copy.sentence} ${cloudWorkerNote}` : copy.sentence,
-      keywords: ["project", "folder", "git", "remove", "care", "quick", "default", "review", "reviewer model", "worker", "cloud", "local", "devin cloud"],
+      ...projectCopy(project),
+      keywords: [
+        "project",
+        "folder",
+        "git",
+        "remove",
+        "crew agent",
+        project.crewAgent,
+        "care",
+        "quick",
+        "default",
+        "review",
+        "reviewer model",
+      ],
     });
   }
   for (const agent of agentKinds) {
@@ -249,7 +260,7 @@ export function modelChoices(
 export function reviewerModelChoices(
   saved: string | null | undefined,
   offered: AgentModelOption[],
-  crewModel: string,
+  crewModel: string | null,
   checked: boolean,
 ): ModelChoice[] {
   const accepted = offered.filter((model) => model.id !== crewModel);
@@ -265,7 +276,7 @@ export const careChoices: { value: CareLevel; label: string }[] = [
 export function reviewHelp(
   { care, workerLocation }: Pick<Project, "care" | "workerLocation">,
   devin: AgentStatusView | null,
-  crewModel: string,
+  crewModel: string | null,
   checking: boolean,
 ): string {
   if (care === "quick") {
