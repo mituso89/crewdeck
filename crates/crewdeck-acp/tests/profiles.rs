@@ -668,7 +668,7 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
 }
 
 #[tokio::test]
-async fn claude_api_key_reaches_only_the_api_key_environment_variable() {
+async fn claude_api_key_reaches_the_adapter_with_subprocess_scrubbing() {
     let key = "sk-ant-test-fake-0000";
     let lines =
         claude_environment_with_credentials(Credentials::AnthropicApiKey(ApiKey::new(key)), false)
@@ -677,6 +677,10 @@ async fn claude_api_key_reaches_only_the_api_key_environment_variable() {
     assert_eq!(
         start_env(&lines, "ANTHROPIC_AUTH_TOKEN").as_deref(),
         Some("")
+    );
+    assert_eq!(
+        start_env(&lines, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").as_deref(),
+        Some("1")
     );
 }
 

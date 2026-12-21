@@ -315,6 +315,10 @@ fn prepare_environment(
             }
             env.insert("ANTHROPIC_API_KEY".to_owned(), key.expose().to_owned());
             env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
+            env.insert(
+                "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+                "1".to_owned(),
+            );
             Some(key.clone())
         }
     };
@@ -716,9 +720,10 @@ impl Shared {
         let tool_call_id = request.tool_call.tool_call_id.to_string();
         let meta = request.tool_call.meta.as_ref();
         let command = meta_string(meta, META_EDITABLE_COMMAND);
-        let rule = meta_string(meta, META_PERMISSION_RULE);
         let cached = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
         let tool_call = permission_tool_call(&request.tool_call, cached);
+        let rule = meta_string(meta, META_PERMISSION_RULE)
+            .or_else(|| tool_call.as_ref().and_then(|call| call.name.clone()));
         let options = request
             .options
             .iter()

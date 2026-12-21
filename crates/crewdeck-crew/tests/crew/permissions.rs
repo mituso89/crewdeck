@@ -1492,8 +1492,9 @@ fn asking_mcp_turn(server: &str, tool: &str, rule: &str) -> serde_json::Value {
             "permission":{
                 "toolCall":{
                     "toolCallId":format!("call-{tool}"),
+                    "name":rule,
                     "title":format!("Calling {tool} from {server}"),
-                    "_meta":{"cognition.ai/permissionRule":rule}
+                    "_meta":{"claudeCode":{"toolName":rule}}
                 },
                 "options":options(&[("allow_once", "allow_once"), ("reject_once", "reject_once")])
             }

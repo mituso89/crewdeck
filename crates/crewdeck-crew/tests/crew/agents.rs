@@ -23,16 +23,22 @@ fn permission_script(options: &Value) -> Value {
                 {"type":"update","update":{
                     "sessionUpdate":"tool_call",
                     "toolCallId":"call-1",
+                    "name":"Bash",
                     "title":"touch gate.txt",
                     "kind":"execute",
                     "status":"pending",
-                    "rawInput":{"command":"touch gate.txt"}
+                    "rawInput":{"command":"touch gate.txt"},
+                    "_meta":{"claudeCode":{"toolName":"Bash"}}
                 }},
                 {
                     "type":"permission",
                     "toolCall":{
                         "toolCallId":"call-1",
-                        "_meta":{"cognition.ai/permissionRule":"Exec(touch)"}
+                        "name":"Bash",
+                        "status":"pending",
+                        "rawInput":{"command":"touch gate.txt"},
+                        "title":"touch gate.txt",
+                        "kind":"execute"
                     },
                     "options":options,
                 }

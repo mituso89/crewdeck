@@ -27,7 +27,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
 The assistant is Devin, the same as in the desktop app.
-Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
+Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 Review crewmates run on the builder's agent and use the project's pinned or automatic reviewer model.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 The global flags may be placed before or after the subcommand.

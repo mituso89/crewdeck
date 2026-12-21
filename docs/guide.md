@@ -88,13 +88,14 @@ Claude has two sign-in choices in Settings.
 `Claude subscription` uses your Claude Code login.
 `Anthropic API key` uses a key you paste into crewdeck.
 The key is kept only in the computer's credential store and is not shown again.
+When crewdeck starts Claude with a saved API key, it enables Claude Code subprocess environment scrubbing so project commands do not inherit the key.
 The sign-in check cannot prove that a saved API key is valid.
 A bad key is found only on first real use.
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
 The assistant uses Devin's default model.
-Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
+Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 
 ## Adding a project
 
@@ -112,7 +113,7 @@ The project then appears in the Projects list.
 Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
-Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use the Codex default model.
+Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 When Codex is chosen, its shell commands are not confined by crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
@@ -639,7 +640,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for crewmates.
-- Claude builders use `opus`, and Codex builders use the Codex default model.
+- Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 - Codex is not confined: when the Codex profile is used, crewdeck does not confine its shell commands.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
