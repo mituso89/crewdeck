@@ -1,6 +1,7 @@
 import type { Task } from "@contract";
 
 import { figureState, workerDots } from "./figureState";
+import type { GlanceProps } from "./TaskGlance";
 
 interface FigureProps {
   tasks: Task[];
@@ -9,11 +10,13 @@ interface FigureProps {
   pulseKey: number;
   labelOf: (taskId: string) => string;
   onOpen: (taskId: string) => void;
+  glance: (taskId: string) => GlanceProps;
+  held: boolean;
 }
 
 const TRACK = 92;
 
-export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen }: FigureProps) {
+export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen, glance, held }: FigureProps) {
   const state = figureState(tasks, typing);
   const dots = workerDots(tasks);
   return (
@@ -37,7 +40,7 @@ export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen }: Fig
           <circle className="ringA" r="38" />
           <circle className="coreA" r="5" />
         </g>
-        <g className="orbit">
+        <g className={held ? "orbit held" : "orbit"}>
           {dots.map((dot) => {
             const cx = TRACK * Math.cos(dot.angle);
             const cy = TRACK * Math.sin(dot.angle);
@@ -55,6 +58,7 @@ export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen }: Fig
                     onOpen(dot.taskId);
                   }
                 }}
+                {...(dimmed ? {} : glance(dot.taskId))}
               >
                 <circle className="worker-hit" cx={cx} cy={cy} r="11" />
                 <circle

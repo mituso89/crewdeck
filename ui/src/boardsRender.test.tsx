@@ -22,6 +22,14 @@ function task(state: Task["state"], number: number, title = `Task ${number}`, up
 
 const keyOf = (task: Task) => `CR-${task.number}`;
 
+const noGlance = () => ({
+  onPointerEnter: () => {},
+  onPointerLeave: () => {},
+  onPointerDown: () => {},
+  onFocus: () => {},
+  onBlur: () => {},
+});
+
 const fleet = [
   task("waiting", 2),
   task("running", 1),
@@ -35,7 +43,7 @@ const fleet = [
 describe("TasksDock", () => {
   it("renders group labels with live counts and the folded done group", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={fleet} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} />,
+      <TasksDock tasks={fleet} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
     expect(html).toContain("WAITING ON YOU · 1");
     expect(html).toContain("WORKING · 1");
@@ -48,7 +56,7 @@ describe("TasksDock", () => {
 
   it("hides empty groups", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={[task("running", 1)]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} />,
+      <TasksDock tasks={[task("running", 1)]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
     expect(html).not.toContain("WAITING ON YOU");
     expect(html).not.toContain("QUEUED");
@@ -58,7 +66,7 @@ describe("TasksDock", () => {
 
   it("shows a faint empty row when there are no tasks", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={[]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} />,
+      <TasksDock tasks={[]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
     expect(html).toContain("No tasks yet");
   });

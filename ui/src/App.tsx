@@ -11,10 +11,12 @@ import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
 import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
+import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
 import { cardAnswerForKey } from "./cardKeys";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
+import type { GlanceSource } from "./glance";
 import { answerCard, conversation, onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
 import { projectKey, taskKey } from "./keys";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
@@ -44,6 +46,7 @@ export function App() {
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
+  const { shown: glanceTarget, bind: bindGlance, hide: hideGlance } = useGlance();
 
   const refresher = useMemo(
     () =>
@@ -184,11 +187,15 @@ export function App() {
     };
   }, [overlay, recordTaskId, snap]);
 
-  const openRecord = useCallback((taskId: string) => {
-    setRecordTaskId(taskId);
-    setRecord((current) => (current?.task.id === taskId ? current : null));
-    setOverlay("record");
-  }, []);
+  const openRecord = useCallback(
+    (taskId: string) => {
+      hideGlance();
+      setRecordTaskId(taskId);
+      setRecord((current) => (current?.task.id === taskId ? current : null));
+      setOverlay("record");
+    },
+    [hideGlance],
+  );
 
   const deckIds = useMemo(() => new Set([...deck.order, ...deck.aside]), [deck.order, deck.aside]);
 
@@ -402,6 +409,21 @@ export function App() {
       });
   }, [input, snap]);
 
+  const deckVisible =
+    !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
+  const figureDimmed = coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null));
+  const glanceTask = glanceTarget ? tasksById.get(glanceTarget.taskId) : undefined;
+  const shownGlance =
+    glanceTarget && glanceTask && (glanceTarget.source === "row" ? overlay === "tasks" : !figureDimmed)
+      ? glanceTarget
+      : null;
+
+  useEffect(() => {
+    if (glanceTarget && !shownGlance) {
+      hideGlance();
+    }
+  }, [glanceTarget, shownGlance, hideGlance]);
+
   if (settingsOpen) {
     return <SettingsPage onClose={closeSettings} />;
   }
@@ -417,8 +439,11 @@ export function App() {
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
   const noProject = snap.projects.length === 0;
-  const deckVisible =
-    !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
+  const glanceProps = (taskId: string, source: GlanceSource): GlanceProps => ({
+    ...bindGlance(taskId, source),
+    "aria-describedby":
+      shownGlance?.taskId === taskId && shownGlance.source === source ? GLANCE_ID : undefined,
+  });
   const cardsOf = (ids: string[]) =>
     ids.flatMap((id) => {
       const card = cardsById.get(id);
@@ -463,10 +488,12 @@ export function App() {
         <Figure
           tasks={snap.tasks}
           typing={typing}
-          dimmed={coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null))}
+          dimmed={figureDimmed}
           pulseKey={pulseKey}
           labelOf={keyOfTaskId}
           onOpen={openRecord}
+          glance={(taskId) => glanceProps(taskId, "worker")}
+          held={shownGlance?.source === "worker"}
         />
       </div>
       {overlay === "board" && (
@@ -578,7 +605,22 @@ export function App() {
         expanded={overlay === "tasks"}
         onToggle={() => setOverlay((value) => toggleOverlay(value, "tasks"))}
         onOpen={(task) => openRecord(task.id)}
+        glance={(task) => glanceProps(task.id, "row")}
       />
+      {shownGlance && glanceTask && (
+        <TaskGlance
+          key={`${shownGlance.source}:${shownGlance.taskId}`}
+          task={glanceTask}
+          taskKey={keyOfTask(glanceTask)}
+          projectName={projectsById.get(glanceTask.projectId)?.name ?? "Unknown project"}
+          source={shownGlance.source}
+          anchor={shownGlance.anchor}
+          activity={snap.activity}
+          version={snap.lastSeq}
+          now={now}
+          onClose={hideGlance}
+        />
+      )}
     </main>
   );
 }
