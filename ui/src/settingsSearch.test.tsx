@@ -281,9 +281,28 @@ describe("project crew agent control", () => {
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
     expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
-    expect(markup).toContain("Codex work is reviewed by Devin until Codex can be confined.");
+    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
+  });
+
+  it("shows the review routing warning for a Claude project without the Codex shell warning", () => {
+    const claudeProject = { ...project, crewAgent: "claude" as const };
+    const markup = renderToStaticMarkup(
+      <ProjectRow
+        project={claudeProject}
+        removeState={clearProjectRemove()}
+        agentStatus={statuses.find((status) => status.agent === "claude") ?? null}
+        checking={false}
+        agentError={null}
+        onAgentChange={noop}
+        onConfirm={noop}
+        onCancel={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
+    expect(markup).not.toContain("Shell commands run by Codex builders are not confined by crewdeck.");
   });
 });
 

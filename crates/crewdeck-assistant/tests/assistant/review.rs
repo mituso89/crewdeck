@@ -461,7 +461,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_builders_review_runs_on_claude_with_a_different_model() {
+async fn a_claude_builders_review_runs_on_devin_with_a_different_model() {
     let fixture = Fixture::new(
         &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
         &json!([builder_turn("change\n", "build change", "built")]),
@@ -470,13 +470,13 @@ async fn a_claude_builders_review_runs_on_claude_with_a_different_model() {
     install_crew_script(
         &fixture,
         &json!([builder_turn("change\n", "build change", "built")]),
-        "fable",
+        "swe-2",
         &json!([reviewer_turn(
             "looksGood",
             "the change is sound",
             &json!([])
         )]),
-        &["opus", "fable"],
+        &["opus", "swe-2"],
     );
     fixture
         .store
@@ -503,8 +503,8 @@ async fn a_claude_builders_review_runs_on_claude_with_a_different_model() {
         .expect("reviewer session");
     assert_eq!(builder.agent, AgentKind::Claude);
     assert_eq!(builder.model, "opus");
-    assert_eq!(reviewer.agent, AgentKind::Claude);
-    assert_eq!(reviewer.model, "fable");
+    assert_eq!(reviewer.agent, AgentKind::Devin);
+    assert_eq!(reviewer.model, "swe-2-1-medium");
     fixture.stop(assistant, crew).await;
 }
 

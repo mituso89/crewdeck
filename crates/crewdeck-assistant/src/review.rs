@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn the_claude_default_alias_is_never_an_automatic_reviewer() {
+    fn a_default_alias_is_never_an_automatic_reviewer() {
         let advertised = vec![
             model("default", "Default (recommended)", Some("Opus 5.5")),
             model("opus", "Opus 5.5", None),

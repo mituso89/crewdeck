@@ -665,6 +665,10 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
         start_env(&lines, "ANTHROPIC_AUTH_TOKEN").as_deref(),
         Some("")
     );
+    assert_eq!(
+        start_env(&lines, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").as_deref(),
+        Some("1")
+    );
 }
 
 #[tokio::test]

@@ -138,10 +138,14 @@ export function ProjectRow({
       }
     >
       <div className="project-agent-status">{agentSentence}</div>
-      {project.crewAgent === "codex" && (
+      {(project.crewAgent === "claude" || project.crewAgent === "codex") && (
         <div className="agent-warning">
-          Shell commands run by Codex builders are not confined by crewdeck.<br />
-          Codex work is reviewed by Devin until Codex can be confined.
+          {project.crewAgent === "codex" && (
+            <>
+              Shell commands run by Codex builders are not confined by crewdeck.<br />
+            </>
+          )}
+          Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
         </div>
       )}
       <ProjectReview project={project} {...reviewProps} />

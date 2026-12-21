@@ -299,6 +299,12 @@ fn prepare_environment(
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }
+    if profile.agent == AgentKind::Claude {
+        env.insert(
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+            "1".to_owned(),
+        );
+    }
     let key = match credentials {
         Credentials::AgentLogin => {
             if profile.agent == AgentKind::Claude {
@@ -315,10 +321,6 @@ fn prepare_environment(
             }
             env.insert("ANTHROPIC_API_KEY".to_owned(), key.expose().to_owned());
             env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
-            env.insert(
-                "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
-                "1".to_owned(),
-            );
             Some(key.clone())
         }
     };

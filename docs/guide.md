@@ -68,7 +68,8 @@ When a program is found, the Agents section shows its resolved path, so you can 
 
 The assistant always uses Devin.
 Each project chooses the agent for its builder crewmates in Settings > Projects.
-Review crewmates use the builder's agent, except Codex work is reviewed by Devin until Codex can be confined.
+Review crewmates use the builder's agent for Devin work.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 New projects use Devin.
 A project can use Claude or Codex when that agent is installed and signed in.
 
@@ -89,7 +90,7 @@ Claude has two sign-in choices in Settings.
 `Claude subscription` uses your Claude Code login.
 `Anthropic API key` uses a key you paste into crewdeck.
 The key is kept only in the computer's credential store and is not shown again.
-When crewdeck starts Claude with a saved API key, it enables Claude Code subprocess environment scrubbing so project commands do not inherit the key.
+Whenever crewdeck starts Claude, it enables Claude Code subprocess environment scrubbing so project commands do not inherit Claude credentials.
 The sign-in check cannot prove that a saved API key is valid.
 A bad key is found only on first real use.
 
@@ -116,7 +117,7 @@ This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 When Codex is chosen, its builder shell commands are not confined by crewdeck.
-Codex work is reviewed by Devin until Codex can be confined.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -420,7 +421,8 @@ New projects use `Default` care.
 
 Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
 crewdeck starts a review crewmate using a different model from the builder.
-The reviewer uses the builder's agent, except Codex work is reviewed by Devin until Codex can be confined.
+The reviewer uses the builder's agent for Devin work.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 

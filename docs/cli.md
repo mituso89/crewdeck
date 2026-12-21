@@ -28,7 +28,8 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 When `--data-dir` is not given, the desktop app's data folder is used.
 The assistant is Devin, the same as in the desktop app.
 Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-Review crewmates use the builder's agent, except Codex work is reviewed by Devin until Codex can be confined.
+Review crewmates use the builder's agent for Devin work.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 They use the project's pinned or automatic reviewer model.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 The global flags may be placed before or after the subcommand.
@@ -142,7 +143,7 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 ```
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
-For a Codex builder, the pin names a Devin model because Devin runs the review.
+For a Claude or Codex builder, the pin names a Devin model because Devin runs the review.
 The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
 If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
 Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
@@ -164,7 +165,7 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 The assistant still uses Devin.
 A task keeps the agent of its first builder for every later builder.
 Codex builder shell commands are not confined by crewdeck.
-Codex work is reviewed by Devin until Codex can be confined.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 When Claude is set to sign in with an Anthropic API key, the key must already be saved in the desktop app's Settings > Agents page.
 With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.

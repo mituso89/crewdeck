@@ -382,8 +382,8 @@ async fn reviewer_agent_case(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reviewer_runs_on_the_builders_agent_when_it_can_be_confined() {
-    reviewer_agent_case(AgentKind::Claude, "opus", "fable", AgentKind::Claude).await;
+async fn a_claude_builders_reviewer_runs_on_devin() {
+    reviewer_agent_case(AgentKind::Claude, "opus", "swe-2", AgentKind::Devin).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

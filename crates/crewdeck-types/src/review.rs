@@ -124,8 +124,8 @@ pub fn builder_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
 #[must_use]
 pub fn reviewer_agent_for_builder(builder: AgentKind) -> AgentKind {
     match builder {
-        AgentKind::Codex => AgentKind::Devin,
-        AgentKind::Devin | AgentKind::Claude => builder,
+        AgentKind::Claude | AgentKind::Codex => AgentKind::Devin,
+        AgentKind::Devin => builder,
     }
 }
 
@@ -213,14 +213,14 @@ mod tests {
     }
 
     #[test]
-    fn codex_builders_are_reviewed_by_devin() {
+    fn claude_and_codex_builders_are_reviewed_by_devin() {
         assert_eq!(
             reviewer_agent_for_builder(AgentKind::Devin),
             AgentKind::Devin
         );
         assert_eq!(
             reviewer_agent_for_builder(AgentKind::Claude),
-            AgentKind::Claude
+            AgentKind::Devin
         );
         assert_eq!(
             reviewer_agent_for_builder(AgentKind::Codex),
@@ -348,38 +348,44 @@ mod tests {
     }
 
     #[test]
-    fn verified_review_rejects_a_codex_reviewer_for_codex_work() {
-        let task_id = TaskId::new();
-        let mut builder = session(task_id, SessionRole::Builder);
-        builder.agent = AgentKind::Codex;
-        let mut reviewer = session(task_id, SessionRole::Reviewer);
-        reviewer.agent = AgentKind::Codex;
-        let found_review = review("head", ReviewVerdict::LooksGood, 0);
-        let events = vec![event(
-            1,
-            TaskEventKind::Reviewed {
-                session_id: reviewer.id,
-                review: found_review.clone(),
-            },
-        )];
-        let identities = std::collections::HashMap::from([
-            (builder.id, "gpt-6-luna".to_owned()),
-            (reviewer.id, "opus".to_owned()),
-        ]);
+    fn verified_review_rejects_a_claude_or_codex_reviewer_for_that_work() {
+        for (builder_agent, builder_model) in [
+            (AgentKind::Claude, "opus"),
+            (AgentKind::Codex, "gpt-6-luna"),
+        ] {
+            let task_id = TaskId::new();
+            let mut builder = session(task_id, SessionRole::Builder);
+            builder.agent = builder_agent;
+            let mut reviewer = session(task_id, SessionRole::Reviewer);
+            reviewer.agent = builder_agent;
+            let mut found_review = review("head", ReviewVerdict::LooksGood, 0);
+            found_review.reviewer_model = "swe-2".to_owned();
+            let events = vec![event(
+                1,
+                TaskEventKind::Reviewed {
+                    session_id: reviewer.id,
+                    review: found_review.clone(),
+                },
+            )];
+            let identities = std::collections::HashMap::from([
+                (builder.id, builder_model.to_owned()),
+                (reviewer.id, "swe-2".to_owned()),
+            ]);
 
-        let sessions = vec![builder.clone(), reviewer.clone()];
-        assert_eq!(
-            verified_review_at(&events, &sessions, &identities, "head"),
-            None
-        );
+            let sessions = vec![builder.clone(), reviewer.clone()];
+            assert_eq!(
+                verified_review_at(&events, &sessions, &identities, "head"),
+                None
+            );
 
-        let mut confined = reviewer;
-        confined.agent = AgentKind::Devin;
-        let sessions = vec![builder, confined.clone()];
-        assert_eq!(
-            verified_review_at(&events, &sessions, &identities, "head"),
-            Some((&confined, &found_review))
-        );
+            let mut confined = reviewer;
+            confined.agent = AgentKind::Devin;
+            let sessions = vec![builder, confined.clone()];
+            assert_eq!(
+                verified_review_at(&events, &sessions, &identities, "head"),
+                Some((&confined, &found_review))
+            );
+        }
     }
 
     #[test]
