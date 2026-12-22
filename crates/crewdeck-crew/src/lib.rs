@@ -2109,7 +2109,7 @@ fn missing_session(error: &crewdeck_acp::Error) -> bool {
     matches!(error, crewdeck_acp::Error::Rpc { code: -32002, .. })
         || matches!(
             error,
-            crewdeck_acp::Error::Rpc { code: -32016, message }
+            crewdeck_acp::Error::Rpc { code: -32016, message, .. }
                 if message.eq_ignore_ascii_case("session not found")
         )
 }

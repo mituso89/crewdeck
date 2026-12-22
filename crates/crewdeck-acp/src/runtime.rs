@@ -1580,8 +1580,15 @@ fn acp_error(error: agent_client_protocol::Error) -> Error {
         Error::Rpc {
             code: i32::from(error.code),
             message: error.message,
+            details: error.data.as_ref().and_then(error_details),
         }
     }
+}
+
+fn error_details(data: &Value) -> Option<String> {
+    data.as_str()
+        .or_else(|| data.get("details").and_then(Value::as_str))
+        .map(str::to_owned)
 }
 
 fn map_rpc_error(

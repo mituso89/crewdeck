@@ -26,8 +26,18 @@ pub enum Error {
     Closed,
     #[error("the agent did not answer session/close in time")]
     CloseTimeout,
-    #[error("agent RPC error {code}: {message}")]
-    Rpc { code: i32, message: String },
+    #[error("agent RPC error {code}: {message}{}", details_suffix(.details.as_deref()))]
+    Rpc {
+        code: i32,
+        message: String,
+        details: Option<String>,
+    },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+fn details_suffix(details: Option<&str>) -> String {
+    details
+        .map(|details| format!(": {details}"))
+        .unwrap_or_default()
 }
