@@ -30,6 +30,17 @@ describe("decisionOptions", () => {
     expect(views.map((view) => view.style)).toEqual(["outlined", "primary"]);
   });
 
+  it("keeps Ctrl+1 for a recommended choice on a merge card", () => {
+    const landable = decisionOptions([option("land", true), option("discard")], "merge");
+    expect(landable.map((view) => [view.id, view.key])).toEqual([
+      ["discard", 2],
+      ["land", 1],
+    ]);
+    expect(decisionOptions([option("discard")], "merge")).toEqual([
+      { id: "discard", label: "discard", key: 2, style: "outlined" },
+    ]);
+  });
+
   it("returns an empty list for no options", () => {
     expect(decisionOptions([])).toEqual([]);
   });

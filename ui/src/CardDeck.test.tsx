@@ -133,12 +133,12 @@ describe("CardDeck purposes", () => {
     act(() => rendered.root.unmount());
   });
 
-  it("renders a discard-only local merge with Discard as Ctrl+1", () => {
+  it("renders a discard-only local merge with Discard kept off Ctrl+1", () => {
     const rendered = originalRender(card("merge", decision(["discard"], ["Discard"])));
     const buttons = rendered.container.querySelectorAll(".acts button");
     expect(buttons).toHaveLength(1);
     expect(buttons[0].textContent).toContain("Discard");
-    expect(buttons[0].textContent).toContain("Ctrl+1");
+    expect(buttons[0].textContent).toContain("Ctrl+2");
     act(() => rendered.root.unmount());
   });
 
@@ -206,12 +206,24 @@ describe("cardAnswerForKey", () => {
   it("maps Ctrl keys for decision permission merge and note cards", () => {
     const plain = card("decision", decision(["yes", "no"]));
     const permission = card("permission", decision(["allow", "reject"]));
-    const merge = card("merge", decision(["merge", "decline"]));
+    const merge = card("merge", {
+      kind: "decision",
+      options: [
+        { id: "land", label: "Land", recommended: true },
+        { id: "discard", label: "Discard", recommended: false },
+      ],
+      answer: null,
+      expiredAtMs: null,
+    });
+    const discardOnly = card("merge", decision(["discard"]));
     const note = card("note", { kind: "note" });
     expect(cardAnswerForKey(plain, 1)).toEqual({ optionId: "yes" });
     expect(cardAnswerForKey(plain, 2)).toEqual({ optionId: "no" });
     expect(cardAnswerForKey(permission, 1)).toEqual({ optionId: "allow" });
-    expect(cardAnswerForKey(merge, 1)).toEqual({ optionId: "merge" });
+    expect(cardAnswerForKey(merge, 1)).toEqual({ optionId: "land" });
+    expect(cardAnswerForKey(merge, 2)).toEqual({ optionId: "discard" });
+    expect(cardAnswerForKey(discardOnly, 1)).toBeNull();
+    expect(cardAnswerForKey(discardOnly, 2)).toEqual({ optionId: "discard" });
     expect(cardAnswerForKey(note, 1)).toEqual({ optionId: null });
     expect(cardAnswerForKey(note, 2)).toBeNull();
   });

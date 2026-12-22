@@ -1567,6 +1567,11 @@ impl Git {
         })
     }
 
+    pub async fn base_head(&self, base: &str) -> Result<Option<String>> {
+        self.validate_base_name(base).await?;
+        self.commit_of(&Self::base_ref(base)).await
+    }
+
     pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
         self.validate_base_name(base).await?;
         if !(4..=64).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {

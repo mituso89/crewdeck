@@ -15,8 +15,10 @@ use crewdeck_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::finish::{LocalFinish, LocalMergeAnswer, PrepareLocalMerge, dirty_file_list};
-use crate::prompt::crewmate_brief;
+use crate::finish::{
+    LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
+};
+use crate::prompt::{crewmate_brief, overtaken_guidance};
 use crate::review::{GateOutcome, ReviewGate};
 
 #[derive(Debug, Clone)]
@@ -578,8 +580,12 @@ where
                     }
                     return Ok(result);
                 }
-                PrepareLocalMerge::Finished { task } => {
-                    return Ok(json!({"task": task, "finishedByLocalMerge": true}));
+                PrepareLocalMerge::Finished { task, overtaken } => {
+                    let mut result = json!({"task": task, "finishedByLocalMerge": true});
+                    if !overtaken.is_empty() {
+                        result["overtakenTasks"] = json!(overtaken_guidance(&overtaken));
+                    }
+                    return Ok(result);
                 }
                 PrepareLocalMerge::DirtyWorktree { files } => {
                     return Err(AssistantToolError::Refused(format!(
@@ -651,6 +657,15 @@ where
             .await
     }
 
+    pub(crate) async fn tasks_overtaken_by(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Vec<OvertakenTask> {
+        LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+            .tasks_overtaken_by(card_id)
+            .await
+    }
+
     async fn task_project_sessions(
         &self,
         task_id: TaskId,
@@ -703,7 +718,7 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     })
 }
 
-fn is_finished(state: TaskState) -> bool {
+pub(crate) fn is_finished(state: TaskState) -> bool {
     matches!(
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled

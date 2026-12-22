@@ -1638,6 +1638,102 @@ async fn answering_a_local_merge_card_leaves_the_task_waiting() {
     )));
 }
 
+fn local_merge_card(base_head: &str) -> LocalMergeCardDetails {
+    LocalMergeCardDetails {
+        branch: "crewdeck/task/test".to_owned(),
+        base: "main".to_owned(),
+        base_head: base_head.to_owned(),
+        head: "0123456789abcdef".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn replacing_an_open_local_merge_card_expires_it_and_posts_the_new_choices() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let old = writer
+        .emit_local_merge_card(
+            task.id,
+            "Merge Fix the bug?",
+            "<p>ready</p>",
+            decision(&["land", "discard"]),
+            local_merge_card("old-base"),
+        )
+        .await
+        .unwrap();
+
+    let new = writer
+        .replace_open_local_merge_card(
+            old.id,
+            "<p>rebase first</p>",
+            decision(&["discard"]),
+            local_merge_card("new-base"),
+            "the target moved",
+        )
+        .await
+        .unwrap()
+        .expect("a replacement card");
+
+    assert_eq!(new.title, old.title);
+    assert_eq!(new.shape, decision(&["discard"]));
+    assert_eq!(new.purpose, CardPurpose::Merge);
+    assert!(matches!(
+        reader.card(old.id).unwrap().unwrap().shape,
+        CardShape::Decision {
+            answer: None,
+            expired_at_ms: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(
+        reader.task(task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    assert!(reader.events(task.id).unwrap().iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::LocalMergeCardPosted {
+            card_id,
+            base_head: Some(base_head),
+            ..
+        } if *card_id == new.id && base_head == "new-base"
+    )));
+}
+
+#[tokio::test]
+async fn an_answered_local_merge_card_is_not_replaced() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Waiting).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let card = writer
+        .emit_local_merge_card(
+            task.id,
+            "Merge Fix the bug?",
+            "<p>ready</p>",
+            decision(&["land", "discard"]),
+            local_merge_card("old-base"),
+        )
+        .await
+        .unwrap();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+
+    let replaced = writer
+        .replace_open_local_merge_card(
+            card.id,
+            "<p>rebase first</p>",
+            decision(&["discard"]),
+            local_merge_card("new-base"),
+            "the target moved",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(replaced, None);
+    assert_eq!(reader.cards(task.id).unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn acknowledging_a_card_marked_not_to_resume_leaves_the_task_waiting() {
     let fixture = Fixture::new();

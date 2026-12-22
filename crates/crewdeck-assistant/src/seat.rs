@@ -568,6 +568,7 @@ where
 
         let mut local_merge_failure = None;
         let mut local_merge_outcome = None;
+        let mut overtaken_tasks = Vec::new();
         if let InboxMessageBody::DecisionAnswered {
             card_id,
             task_id,
@@ -577,7 +578,9 @@ where
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             crewdeck_types::crash_point("assistant.answer.before-act");
-            match backend.answer_local_merge(*card_id).await {
+            let answered = backend.answer_local_merge(*card_id).await;
+            overtaken_tasks = backend.tasks_overtaken_by(*card_id).await;
+            match answered {
                 Ok(answer) => {
                     let outcome = match answer {
                         LocalMergeAnswer::Landed => Some(LocalMergeOutcome::Landed {
@@ -589,7 +592,7 @@ where
                         LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused => None,
                     };
                     if let Some(outcome) = outcome {
-                        if has_note {
+                        if has_note || !overtaken_tasks.is_empty() {
                             local_merge_outcome = Some(outcome);
                         } else {
                             if let Err(error) = inbox.acknowledge(message.id).await {
@@ -626,6 +629,7 @@ where
         context.redelivered = redelivered;
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
+        context.overtaken_tasks = overtaken_tasks;
         if let Some(entry) = pending
             .as_ref()
             .filter(|entry| entry.message.id == message.id)
@@ -1066,6 +1070,7 @@ async fn gather_context(
             local_merge_refusal,
             local_merge_failure: None,
             local_merge_outcome: None,
+            overtaken_tasks: Vec::new(),
             prior_tasks,
             earlier_actions,
             redelivered: false,

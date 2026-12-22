@@ -5,6 +5,7 @@ use crewdeck_types::{
 };
 
 use crate::backend::{ActionKind, TurnAction};
+use crate::finish::OvertakenTask;
 
 pub(crate) enum LocalMergeOutcome {
     Landed { kept_ref: String },
@@ -21,6 +22,7 @@ pub(crate) struct RenderContext {
     pub(crate) local_merge_refusal: Option<String>,
     pub(crate) local_merge_failure: Option<String>,
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
+    pub(crate) overtaken_tasks: Vec<OvertakenTask>,
     pub(crate) prior_tasks: Vec<Task>,
     pub(crate) earlier_actions: Vec<TurnAction>,
     pub(crate) redelivered: bool,
@@ -148,6 +150,24 @@ fn render_review_files(material: &ReviewMaterial) -> String {
         );
     }
     rendered
+}
+
+pub(crate) fn overtaken_guidance(tasks: &[OvertakenTask]) -> String {
+    let mut text = "That Land moved the target branch, so crewdeck withdrew Land from the open merge cards of these tasks:\n".to_owned();
+    for overtaken in tasks {
+        let task = &overtaken.task;
+        let next_step = if overtaken.rebase_needed {
+            "its branch needs a rebase; use steer_crewmate (or recover_crewmate if the crewmate stopped, or spawn_crewmate if the task has no open crewmate session) to have the crewmate rebase its task branch onto the current target branch in its own worktree, and call settle_task with outcome done for it when the crewmate reports back"
+        } else {
+            "its branch already contains the current target branch; call settle_task with outcome done for it now"
+        };
+        text.push_str(&format!(
+            "- #{} \"{}\" ({}): {next_step}\n",
+            task.number, task.title, task.id
+        ));
+    }
+    text.push_str("That settle_task call posts a fresh merge card, after a new review when the project asks for one.");
+    text
 }
 
 pub(crate) fn render_message(context: &RenderContext) -> String {
@@ -313,7 +333,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                         ),
                     };
                     format!(
-                        "The user answered the local merge card on this task, and crewdeck carried it out.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nOutcome: {outcome}.\nThe task is done. Act on any follow-up in the user's note.",
+                        "The user answered the local merge card on this task, and crewdeck carried it out.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nOutcome: {outcome}.\nThe task is done.",
                         task_context(context)
                     )
                 }
@@ -324,6 +344,13 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             };
             if let Some(note) = note {
                 text.push_str(&format!("\nThe user added this note:\n{note}"));
+                if context.local_merge_outcome.is_some() {
+                    text.push_str("\nAct on any follow-up in the user's note.");
+                }
+            }
+            if !context.overtaken_tasks.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&overtaken_guidance(&context.overtaken_tasks));
             }
             text
         }
@@ -539,6 +566,7 @@ mod tests {
             local_merge_refusal: None,
             local_merge_failure: None,
             local_merge_outcome: None,
+            overtaken_tasks: Vec::new(),
             prior_tasks: Vec::new(),
             earlier_actions: Vec::new(),
             redelivered: false,

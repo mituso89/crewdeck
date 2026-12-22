@@ -603,10 +603,7 @@ impl Writer {
         merge: LocalMergeCardDetails,
         assistant_action: Option<AssistantAction>,
     ) -> Result<Card> {
-        let branch = required("local merge branch", merge.branch)?;
-        let base = required("local merge base", merge.base)?;
-        let base_head = required("local merge base head", merge.base_head)?;
-        let head = required("local merge head", merge.head)?;
+        let record = local_merge_card_record(merge)?;
         self.insert_task_card(
             task_id,
             CardContent {
@@ -615,14 +612,57 @@ impl Writer {
                 shape,
             },
             CardOrigin::Assistant,
-            Some(MergeCardRecord::Local {
-                branch,
-                base,
-                base_head,
-                head,
-            }),
+            Some(record),
             false,
             assistant_action,
+        )
+        .await
+    }
+
+    pub async fn replace_open_local_merge_card(
+        &self,
+        card_id: CardId,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        merge: LocalMergeCardDetails,
+        reason: impl Into<String>,
+    ) -> Result<Option<Card>> {
+        let reason = required("expiry reason", reason.into())?;
+        let body_html = body_html.into();
+        let record = local_merge_card_record(merge)?;
+        let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, CardOrigin::Assistant, Some(&record));
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let (old, expired) = expire_decision_in_tx(tx, card_id, &reason, now)?;
+                if !expired {
+                    return Ok(None);
+                }
+                insert_task_card_in_tx(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id: old.task_id,
+                        title: old.title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                        posted_by: CardOrigin::Assistant,
+                        purpose,
+                        resume_on_resolve: false,
+                    },
+                    Some(record),
+                    now,
+                )
+                .map(Some)
+            },
+            move |replaced| {
+                if replaced.is_some() {
+                    cards_version.send_modify(|version| *version += 1);
+                }
+            },
         )
         .await
     }
@@ -648,7 +688,7 @@ impl Writer {
         self.write_with_hook(
             move |tx, now| {
                 queries::require_task(tx, task_id)?;
-                let card = insert_card(
+                let card = insert_task_card_in_tx(
                     tx,
                     CardDraft {
                         id: CardId::new(),
@@ -662,32 +702,9 @@ impl Writer {
                         purpose,
                         resume_on_resolve,
                     },
+                    merge_record,
                     now,
                 )?;
-                if let Some(record) = merge_record {
-                    let kind = match record {
-                        MergeCardRecord::PullRequest { url, head } => {
-                            TaskEventKind::PullRequestMergeCardPosted {
-                                card_id: card.id,
-                                url,
-                                head,
-                            }
-                        }
-                        MergeCardRecord::Local {
-                            branch,
-                            base,
-                            base_head,
-                            head,
-                        } => TaskEventKind::LocalMergeCardPosted {
-                            card_id: card.id,
-                            branch,
-                            base,
-                            base_head: Some(base_head),
-                            head,
-                        },
-                    };
-                    queries::append_event(tx, task_id, now, kind)?;
-                }
                 insert_assistant_action_in_tx(tx, assistant_action.as_ref(), task_id, now)?;
                 Ok(card)
             },
@@ -2679,6 +2696,49 @@ struct CardDraft {
     posted_by: CardOrigin,
     purpose: CardPurpose,
     resume_on_resolve: bool,
+}
+
+fn local_merge_card_record(merge: LocalMergeCardDetails) -> Result<MergeCardRecord> {
+    Ok(MergeCardRecord::Local {
+        branch: required("local merge branch", merge.branch)?,
+        base: required("local merge base", merge.base)?,
+        base_head: required("local merge base head", merge.base_head)?,
+        head: required("local merge head", merge.head)?,
+    })
+}
+
+fn insert_task_card_in_tx(
+    tx: &Transaction<'_>,
+    draft: CardDraft,
+    merge_record: Option<MergeCardRecord>,
+    now: i64,
+) -> Result<Card> {
+    let card = insert_card(tx, draft, now)?;
+    if let Some(record) = merge_record {
+        let kind = match record {
+            MergeCardRecord::PullRequest { url, head } => {
+                TaskEventKind::PullRequestMergeCardPosted {
+                    card_id: card.id,
+                    url,
+                    head,
+                }
+            }
+            MergeCardRecord::Local {
+                branch,
+                base,
+                base_head,
+                head,
+            } => TaskEventKind::LocalMergeCardPosted {
+                card_id: card.id,
+                branch,
+                base,
+                base_head: Some(base_head),
+                head,
+            },
+        };
+        queries::append_event(tx, card.task_id, now, kind)?;
+    }
+    Ok(card)
 }
 
 fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {

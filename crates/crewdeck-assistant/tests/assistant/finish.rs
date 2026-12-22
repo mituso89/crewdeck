@@ -7,8 +7,8 @@ use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardShape, CareLevel, LocalMergeAction, SessionState, Task, TaskEvent, TaskEventKind,
-    TaskId, TaskState,
+    Card, CardId, CardShape, CareLevel, LocalMergeAction, SessionState, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -1986,14 +1986,66 @@ fn crew_commit_second_turn() -> Value {
     })
 }
 
+fn steer_second_rebase_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{second.task.id}}",
+                "text":"rebase your task branch onto main"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn crew_rebase_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"run","program":"git","args":[
+                "-c","user.name=crewdeck-test",
+                "-c","user.email=test@example.invalid",
+                "rebase","main"
+            ]},
+            {"type":"update","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"rebased onto main"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+const MOVED_TARGET_PROMPT: &str = "That Land moved the target branch";
+
+fn local_merge_card_ids(fixture: &Fixture, task_id: TaskId) -> Vec<CardId> {
+    events(fixture, task_id)
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(*card_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn option_ids(card: &Card) -> Vec<&str> {
+    match &card.shape {
+        CardShape::Decision { options, .. } => {
+            options.iter().map(|option| option.id.as_str()).collect()
+        }
+        CardShape::Note => Vec::new(),
+    }
+}
+
 #[tokio::test]
-async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_assistant_about_the_other() {
+async fn landing_one_of_two_tasks_withdraws_land_from_the_other_and_offers_it_again_after_a_rebase()
+{
     let assistant_turns = json!([
         create_spawn_turn(),
         settle_turn(),
         create_spawn_second_turn(),
         settle_second_turn(),
-        immediate_turn(),
+        steer_second_rebase_turn(),
+        settle_second_turn(),
         immediate_turn(),
         immediate_turn()
     ]);
@@ -2008,7 +2060,7 @@ async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_assistant_about_t
         "crew-session-second",
         &json!([
             crew_commit_second_turn(),
-            immediate_turn(),
+            crew_rebase_turn(),
             immediate_turn()
         ]),
     ));
@@ -2036,35 +2088,347 @@ async fn landing_one_of_two_tasks_from_the_same_base_wakes_the_assistant_about_t
         first_head
     );
 
-    answer(&fixture, &second_card, "land").await;
-    let prompt = wait_for_refusal_prompt(&fixture, second.id).await;
-
-    let refusal = events(&fixture, second.id)
+    let withdrawn = cards(&fixture, second.id)
         .into_iter()
-        .find_map(|event| match event.kind {
-            TaskEventKind::LocalMergeRefused { reason, .. } => Some(reason),
-            _ => None,
-        })
-        .expect("refusal event");
+        .find(|card| card.id == second_card.id)
+        .expect("the replaced merge card");
     assert!(
-        refusal.contains("the target branch moved after this card was posted"),
-        "{refusal}"
+        matches!(
+            withdrawn.shape,
+            CardShape::Decision {
+                answer: None,
+                expired_at_ms: Some(_),
+                ..
+            }
+        ),
+        "{withdrawn:?}"
     );
-    assert!(prompt.contains("Add second.txt"), "{prompt}");
-    assert!(prompt.contains("Chosen option: Land (land)"), "{prompt}");
-    assert!(prompt.contains(&format!("Reason: {refusal}")), "{prompt}");
+    let posted = local_merge_card_ids(&fixture, second.id);
+    let discard_only = cards(&fixture, second.id)
+        .into_iter()
+        .find(|card| card.id == posted[1])
+        .expect("the refreshed merge card");
+    assert_eq!(option_ids(&discard_only), vec!["discard"]);
+    assert_eq!(discard_only.title, second_card.title);
+    assert!(
+        discard_only.body_html.contains("Rebase onto main"),
+        "{}",
+        discard_only.body_html
+    );
+
+    let lines = fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains(MOVED_TARGET_PROMPT))
+        })
+        .await;
+    let prompt = received_prompts(&lines)
+        .into_iter()
+        .find(|prompt| prompt.contains(MOVED_TARGET_PROMPT))
+        .expect("moved target prompt");
+    assert!(
+        prompt.contains(&format!("\"Add second.txt\" ({})", second.id)),
+        "{prompt}"
+    );
     assert!(prompt.contains("rebase"), "{prompt}");
-    assert_eq!(task(&fixture, second.id).state, TaskState::Waiting);
+
+    wait_until(
+        || local_merge_card_ids(&fixture, second.id).len() == 3,
+        "the merge card after the rebase",
+    )
+    .await;
+    let rebased_head = git_output(&repo, &["rev-parse", &second_branch]);
+    assert_ne!(rebased_head, second_head);
+    let fresh_id = local_merge_card_ids(&fixture, second.id)[2];
+    let fresh = cards(&fixture, second.id)
+        .into_iter()
+        .find(|card| card.id == fresh_id)
+        .expect("the fresh merge card");
+    assert_eq!(option_ids(&fresh), vec!["land", "discard"]);
+
+    answer(&fixture, &fresh, "land").await;
+    wait_until(
+        || task(&fixture, second.id).state == TaskState::Done,
+        "the second task to land",
+    )
+    .await;
     assert_eq!(
         git_output(&repo, &["rev-parse", "refs/heads/main"]),
-        first_head
+        rebased_head
+    );
+    assert!(
+        events(&fixture, second.id)
+            .iter()
+            .all(|event| !matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+    );
+
+    fixture.stop(assistant, crew).await;
+}
+
+struct TwoMergeCards {
+    fixture: Fixture,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+    repo: PathBuf,
+    first: Task,
+    first_card: Card,
+    first_head: String,
+    second: Task,
+    second_card: Card,
+    second_worktree: PathBuf,
+}
+
+async fn start_two_merge_cards(next_turn: Value) -> TwoMergeCards {
+    start_two_merge_cards_with(next_turn, json!({})).await
+}
+
+async fn start_two_merge_cards_with(next_turn: Value, first_session_close: Value) -> TwoMergeCards {
+    let assistant_turns = json!([
+        create_spawn_turn(),
+        settle_turn(),
+        create_spawn_second_turn(),
+        settle_second_turn(),
+        next_turn,
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
+    let fixture = quick_fixture(&assistant_turns, &crew_turns).await;
+    let mut first_script = base_script("crew-session", &crew_turns);
+    first_script["sessionClose"] = first_session_close;
+    fixture.replace_crew_script(&first_script);
+    let (assistant, crew) = fixture.start().await;
+    let repo = fixture.dir.path().join("repo");
+    fixture.post_user("add hello.txt").await;
+    let (first, first_card) = wait_for_task_merge_card(&fixture, "Add hello.txt").await;
+    fixture.replace_crew_script(&base_script(
+        "crew-session-second",
+        &json!([crew_commit_second_turn(), immediate_turn()]),
+    ));
+    fixture.post_user("add second.txt").await;
+    let (second, second_card) = wait_for_task_merge_card(&fixture, "Add second.txt").await;
+    let first_head = git_output(
+        &repo,
+        &["rev-parse", &format!("crewdeck/task/{}", first.id)],
+    );
+    let second_worktree = PathBuf::from(
+        fixture.sessions(second.id)[0]
+            .worktree_path
+            .clone()
+            .expect("worktree path"),
+    );
+    TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        repo,
+        first,
+        first_card,
+        first_head,
+        second,
+        second_card,
+        second_worktree,
+    }
+}
+
+async fn overtaken_line(fixture: &Fixture, task: &Task) -> String {
+    let lines = fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains(MOVED_TARGET_PROMPT))
+        })
+        .await;
+    let marker = format!("\"{}\" ({}): ", task.title, task.id);
+    received_prompts(&lines)
+        .iter()
+        .filter_map(|prompt| prompt.split_once(MOVED_TARGET_PROMPT))
+        .flat_map(|(_, guidance)| guidance.lines())
+        .find(|line| line.contains(&marker))
+        .expect("guidance for the overtaken task")
+        .to_owned()
+}
+
+fn assert_withdrawn_without_replacement(started: &TwoMergeCards) {
+    let card = cards(&started.fixture, started.second.id)
+        .into_iter()
+        .find(|card| card.id == started.second_card.id)
+        .expect("the overtaken merge card");
+    assert!(
+        matches!(
+            card.shape,
+            CardShape::Decision {
+                answer: None,
+                expired_at_ms: Some(_),
+                ..
+            }
+        ),
+        "{card:?}"
     );
     assert_eq!(
-        git_output(&repo, &["rev-parse", &second_branch]),
-        second_head
+        local_merge_card_ids(&started.fixture, started.second.id),
+        vec![started.second_card.id]
     );
-    assert_eq!(fixture.sessions(second.id)[0].state, SessionState::Active);
+}
 
+#[tokio::test]
+async fn landing_withdraws_the_other_merge_card_while_its_worktree_head_is_detached() {
+    let started = start_two_merge_cards(immediate_turn()).await;
+    let fixture = &started.fixture;
+    git_output(&started.second_worktree, &["checkout", "-q", "--detach"]);
+
+    answer(fixture, &started.first_card, "land").await;
+    let line = overtaken_line(fixture, &started.second).await;
+
+    assert_eq!(task(fixture, started.first.id).state, TaskState::Done);
+    assert_withdrawn_without_replacement(&started);
+    assert!(line.contains("rebase"), "{line}");
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn landing_withdraws_an_unreviewed_card_that_can_still_fast_forward() {
+    let started = start_two_merge_cards(immediate_turn()).await;
+    let fixture = &started.fixture;
+    git_output(
+        &started.second_worktree,
+        &[
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "rebase",
+            "-q",
+            &started.first_head,
+        ],
+    );
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+    git_output(&started.repo, &["merge", "--ff-only", &started.first_head]);
+
+    answer(fixture, &started.first_card, "land").await;
+    let line = overtaken_line(fixture, &started.second).await;
+
+    assert_withdrawn_without_replacement(&started);
+    assert!(line.contains("settle_task"), "{line}");
+    assert!(!line.contains("rebase"), "{line}");
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+fn retry_first_settle_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"sleepMs","ms":3000},
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"done",
+                "reason":"finish the answered land"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+async fn settle_first_after_a_blocked_land(started: &TwoMergeCards) -> Value {
+    let fixture = &started.fixture;
+    let lock = started.repo.join(".git").join("index.lock");
+    std::fs::write(&lock, "").expect("lock the index");
+
+    answer(fixture, &started.first_card, "land").await;
+    fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("crewdeck could not finish it"))
+        })
+        .await;
+    std::fs::remove_file(&lock).expect("unlock the index");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .await;
+    mcp_results(&lines, "settle_task")[2]["result"].clone()
+}
+
+#[tokio::test]
+async fn a_settle_that_fails_after_the_merge_still_reports_the_overtaken_task() {
+    let started =
+        start_two_merge_cards_with(retry_first_settle_turn(), json!({"exitFirst": true})).await;
+    let fixture = &started.fixture;
+
+    let settled = settle_first_after_a_blocked_land(&started).await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    assert!(
+        events(fixture, started.first.id)
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+    );
+    let message = settled["content"][0]["text"].as_str().expect("error text");
+    assert!(
+        message.contains(&started.second.id.to_string()),
+        "{message}"
+    );
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
+    let started = start_two_merge_cards(retry_first_settle_turn()).await;
+    let fixture = &started.fixture;
+
+    let settled = settle_first_after_a_blocked_land(&started).await;
+
+    assert_eq!(
+        settled["structuredContent"]["finishedByLocalMerge"], true,
+        "{settled}"
+    );
+    let overtaken = settled["structuredContent"]["overtakenTasks"]
+        .as_str()
+        .expect("overtaken tasks");
+    assert!(
+        overtaken.contains(&started.second.id.to_string()),
+        "{overtaken}"
+    );
+    assert!(overtaken.contains("rebase"), "{overtaken}");
+    let posted = local_merge_card_ids(fixture, started.second.id);
+    let discard_only = cards(fixture, started.second.id)
+        .into_iter()
+        .find(|card| Some(&card.id) == posted.last())
+        .expect("the refreshed merge card");
+    assert_eq!(option_ids(&discard_only), vec!["discard"]);
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
     fixture.stop(assistant, crew).await;
 }
 

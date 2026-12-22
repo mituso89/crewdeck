@@ -53,7 +53,7 @@ export function CardDeck({
   onPutAside,
 }: CardDeckProps) {
   const isDecision = card.shape.kind === "decision";
-  const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options) : [];
+  const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options, card.purpose) : [];
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
