@@ -245,7 +245,7 @@ where
                 {
                     return Err(Error::Worktree { task_id, source });
                 }
-                match git.create_worktree(task_id, request.base).await {
+                match git.create_worktree(task_id, &request.base).await {
                     Ok(worktree) => worktree,
                     Err(crewdeck_git::Error::AlreadyExists(_)) => git
                         .open_worktree(task_id)
@@ -254,6 +254,13 @@ where
                     Err(source) => return Err(Error::Worktree { task_id, source }),
                 }
             }
+        };
+        let worktree = if session_was_started {
+            worktree
+        } else {
+            git.move_unstarted_worktree(&worktree, &request.base)
+                .await
+                .map_err(|source| Error::Worktree { task_id, source })?
         };
         let sync = CloudSync {
             git,

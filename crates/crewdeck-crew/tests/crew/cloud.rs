@@ -335,6 +335,65 @@ async fn a_base_rewritten_after_a_refusal_is_the_new_start() {
     fixture.stop(supervisor).await;
 }
 
+async fn spawn_on_main_after_an_unpushed_base_was_refused(location: WorkerLocation) {
+    let fixture = Fixture::new(&json!([immediate_turn()])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    let repo = fixture.dir.path().join("repo");
+    let main = run_git(&repo, &["rev-parse", "main"]);
+    run_git(&repo, &["checkout", "-q", "-b", "feature-x"]);
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "feature"]);
+    let supervisor = fixture.supervisor();
+    let mut request = fixture.spawn_request("open");
+    request.base = "feature-x".to_owned();
+    let refused = supervisor
+        .spawn(request)
+        .await
+        .expect_err("feature-x is not pushed")
+        .to_string();
+    assert!(
+        refused.contains("push feature-x to origin first"),
+        "{refused}"
+    );
+
+    if location == WorkerLocation::Local {
+        fixture
+            .store
+            .writer()
+            .set_project_worker_location(fixture.task.project_id, location)
+            .await
+            .expect("worker location");
+        fixture.rewrite_script(&base_script(&json!([immediate_turn()])));
+    }
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+
+    assert_eq!(session.worker_location, location);
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree"));
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), main);
+    let reopened = crewdeck_git::Git::new(repo, fixture.dir.path().join("worktrees"))
+        .open_worktree(fixture.task.id)
+        .await
+        .expect("task worktree");
+    assert_eq!(reopened.base, "main");
+    if location == WorkerLocation::Cloud {
+        let prompts = received_prompts(&fixture.log_lines());
+        assert!(prompts[0].contains("(branch main)"), "{}", prompts[0]);
+        assert!(prompts[0].contains(&main), "{}", prompts[0]);
+    }
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_worker_starts_on_the_new_base_after_a_refused_one() {
+    spawn_on_main_after_an_unpushed_base_was_refused(WorkerLocation::Cloud).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_worker_starts_on_the_new_base_after_a_refused_cloud_one() {
+    spawn_on_main_after_an_unpushed_base_was_refused(WorkerLocation::Local).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_cloud_worker_continues_the_task_branch() {
     let fixture = Fixture::new(&json!([])).await;

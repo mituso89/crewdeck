@@ -3140,7 +3140,7 @@ async fn an_unstarted_worktree_moves_to_a_rewritten_base() {
 
     fixture
         .git
-        .move_unstarted_worktree(&worktree)
+        .move_unstarted_worktree(&worktree, "main")
         .await
         .unwrap();
 
@@ -3152,4 +3152,40 @@ async fn an_unstarted_worktree_moves_to_a_rewritten_base() {
         ),
         old
     );
+}
+
+#[tokio::test]
+async fn an_unstarted_worktree_with_changes_is_not_moved_to_another_base() {
+    let fixture = Fixture::new();
+    let main = fixture.head();
+    git(&fixture.repo, &argv!["checkout", "-q", "-b", "feature-x"]);
+    let feature = fixture.commit_file(&fixture.repo, "feature.txt", "feature\n", "feature");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "feature-x")
+        .await
+        .unwrap();
+    let notes = worktree.path.join("notes.txt");
+    fs::write(&notes, "notes\n").unwrap();
+
+    let error = fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::WorktreeDirty { .. }), "{error}");
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), feature);
+    let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
+    assert_eq!(reopened.base, "feature-x");
+
+    fs::remove_file(notes).unwrap();
+    fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap();
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), main);
+    let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
+    assert_eq!(reopened.base, "main");
 }

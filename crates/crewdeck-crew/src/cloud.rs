@@ -68,11 +68,6 @@ impl CloudSync {
     ) -> Result<RemoteStart> {
         if session_was_started {
             self.sync(store).await?;
-        } else {
-            self.git
-                .move_unstarted_worktree(&self.worktree)
-                .await
-                .map_err(|source| self.error(source))?;
         }
         let start = self
             .git

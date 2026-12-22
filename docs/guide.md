@@ -135,6 +135,7 @@ From there review, the merge card, and Land work as with a local worker.
 When the assistant settles the task as done, crewdeck first fetches the branch again, so work that did not come back earlier is not lost.
 If the fetch keeps failing, or the branch on `origin` was rewritten in a way crewdeck did not ask for, the task stays open, its worktree is kept, and the assistant gets the reason.
 Land merges exactly the commit shown on the merge card and does not fetch again.
+Land, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
 
 If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
 crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.

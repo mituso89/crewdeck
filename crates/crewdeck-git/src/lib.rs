@@ -1660,19 +1660,46 @@ impl Git {
         Ok(!output.stdout.is_empty())
     }
 
-    pub async fn move_unstarted_worktree(&self, worktree: &TaskWorktree) -> Result<()> {
+    pub async fn move_unstarted_worktree(
+        &self,
+        worktree: &TaskWorktree,
+        base: &str,
+    ) -> Result<TaskWorktree> {
         let _writing = self.lock_writes().await?;
         self.verify(worktree).await?;
-        let base = self.require_base_head(&worktree.base).await?;
+        let base_head = self.require_base_head(base).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
-        if head == base || !self.dirty_files(&worktree.path).await?.is_empty() {
-            return Ok(());
+        if head != base_head {
+            let files = self.dirty_files(&worktree.path).await?;
+            if !files.is_empty() {
+                if worktree.base == base {
+                    return Ok(worktree.clone());
+                }
+                return Err(Error::WorktreeDirty {
+                    task_id: worktree.task_id,
+                    files,
+                });
+            }
+            if !self.base_contains(&worktree.base, &head).await? {
+                self.keep_head(worktree.task_id, &head).await?;
+            }
+            process::run(
+                &worktree.path,
+                argv!["reset", "--quiet", "--keep", base_head],
+            )
+            .await?;
         }
-        if !self.is_ancestor(&self.repo, &head, &base).await? {
-            self.keep_head(worktree.task_id, &head).await?;
+        if worktree.base != base {
+            process::run(
+                &self.repo,
+                argv!["config", Self::base_key(&worktree.branch), base.to_owned()],
+            )
+            .await?;
         }
-        process::run(&worktree.path, argv!["reset", "--quiet", "--keep", base]).await?;
-        Ok(())
+        Ok(TaskWorktree {
+            base: base.to_owned(),
+            ..worktree.clone()
+        })
     }
 
     pub async fn fetch_task_branch(&self, worktree: &TaskWorktree) -> Result<Option<String>> {
