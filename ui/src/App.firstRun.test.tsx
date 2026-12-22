@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsView, Snapshot } from "@contract";
 
 import { App } from "./App";
-import { onStoreChanged, settings, snapshot, submitText } from "./ipc";
+import { onNotificationsChanged, onStoreChanged, settings, snapshot, submitText } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
   return {
     ...original,
     snapshot: vi.fn(),
+    onNotificationsChanged: vi.fn(),
     onStoreChanged: vi.fn(),
     settings: vi.fn(),
     submitText: vi.fn(),
@@ -93,6 +94,7 @@ function activeSection(container: HTMLElement): string | null | undefined {
 
 beforeEach(() => {
   vi.mocked(snapshot).mockResolvedValue(empty);
+  vi.mocked(onNotificationsChanged).mockResolvedValue(() => {});
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
   vi.mocked(settings).mockResolvedValue(settingsView);
   vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);

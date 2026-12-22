@@ -369,7 +369,9 @@ Cards that are already waiting when crewdeck starts are not notified either: the
 To turn notifications off, open Settings > General and switch off `Card notifications`.
 They are on by default.
 If crewdeck cannot reach a notification service on the computer, that row says so and cards show only in the window.
-WSL usually has no notification service.
+On Linux, crewdeck checks for the service when you open Settings; WSL usually has none.
+On macOS and Windows, crewdeck only knows after a notification has failed to send, and macOS may not report every failure.
+The message goes away after a notification is sent, or on Linux after a check that succeeds.
 Your system's own settings, such as Do Not Disturb, can still hide a notification, and crewdeck cannot see that.
 
 ### Keyboard shortcuts

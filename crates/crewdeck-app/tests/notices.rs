@@ -2,33 +2,47 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewdeck_app::{
     AppState, CardWatch, MemorySecretStore, Notice, NoticeError, NoticeService, Notices,
-    set_app_switch, settings,
+    open_settings, set_app_switch, settings,
 };
 use crewdeck_store::Store;
 use crewdeck_types::{AppSwitch, CardShape, DecisionOption, SetAppSwitch, TaskId};
 use tempfile::TempDir;
 
+const HANG_LIMIT: Duration = Duration::from_secs(5);
+
 #[derive(Default)]
 struct RecordingService {
     shown: Mutex<Vec<String>>,
     broken: AtomicBool,
+    checkable: AtomicBool,
+    hanging: AtomicBool,
 }
 
 impl NoticeService for RecordingService {
-    fn check(&self) -> Result<(), NoticeError> {
-        if self.broken.load(Ordering::SeqCst) {
-            return Err(NoticeError("no service".to_owned()));
+    fn check(&self) -> Option<Result<(), NoticeError>> {
+        let started = Instant::now();
+        while self.hanging.load(Ordering::SeqCst) && started.elapsed() < HANG_LIMIT {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(())
+        self.checkable.load(Ordering::SeqCst).then(|| self.answer())
     }
 
     fn show(&self, notice: &Notice) -> Result<(), NoticeError> {
         self.shown.lock().unwrap().push(notice.title.clone());
-        self.check()
+        self.answer()
+    }
+}
+
+impl RecordingService {
+    fn answer(&self) -> Result<(), NoticeError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(NoticeError("no service".to_owned()));
+        }
+        Ok(())
     }
 }
 
@@ -109,6 +123,20 @@ impl Fixture {
                 .is_empty()
         })
         .await;
+    }
+
+    async fn fail_a_notification(&self) {
+        self.watch().await;
+        self.service.broken.store(true, Ordering::SeqCst);
+        self.post("Lost?").await;
+        wait_until(&self.state.notices, |notices| notices.unavailable()).await;
+    }
+
+    async fn reported_unavailable(&self) -> bool {
+        settings(&self.state)
+            .await
+            .unwrap()
+            .notifications_unavailable
     }
 
     async fn shown(&self, count: usize) -> Vec<String> {
@@ -205,33 +233,66 @@ async fn a_card_posted_while_switched_off_is_not_notified_after_switching_on() {
 }
 
 #[tokio::test]
-async fn a_failing_service_is_reported_in_settings_and_leaves_the_cards_alone() {
+async fn a_failed_notification_stays_reported_until_one_is_sent() {
     let fixture = Fixture::new().await;
-    fixture.watch().await;
-    fixture.service.broken.store(true, Ordering::SeqCst);
-    fixture.post("First?").await;
-    fixture.shown(1).await;
-    wait_until(&fixture.state.notices, |notices| notices.unavailable()).await;
-    assert!(
-        settings(&fixture.state)
-            .await
-            .unwrap()
-            .notifications_unavailable
-    );
+    fixture.fail_a_notification().await;
     let open = fixture.state.store.reader().unwrap().open_cards().unwrap();
     assert_eq!(open.len(), 1);
 
     fixture.service.broken.store(false, Ordering::SeqCst);
-    fixture.state.notices.check().await;
     assert!(
-        !settings(&fixture.state)
+        open_settings(&fixture.state)
             .await
             .unwrap()
             .notifications_unavailable
     );
-    fixture.post("Second?").await;
+    fixture.state.notices.check().await;
+    assert!(fixture.reported_unavailable().await);
+
+    fixture.post("Sent?").await;
     assert_eq!(
         fixture.shown(2).await,
-        ["HA-1: First?".to_owned(), "HA-1: Second?".to_owned()]
+        ["HA-1: Lost?".to_owned(), "HA-1: Sent?".to_owned()]
     );
+    wait_until(&fixture.state.notices, |notices| !notices.unavailable()).await;
+    assert!(!fixture.reported_unavailable().await);
+}
+
+#[tokio::test]
+async fn opening_settings_announces_what_a_real_check_finds() {
+    let fixture = Fixture::new().await;
+    fixture.service.checkable.store(true, Ordering::SeqCst);
+    let mut changes = fixture.state.notices.subscribe();
+    for unavailable in [true, false] {
+        fixture.service.broken.store(unavailable, Ordering::SeqCst);
+        open_settings(&fixture.state).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*changes.borrow_and_update(), unavailable);
+        assert_eq!(fixture.reported_unavailable().await, unavailable);
+    }
+}
+
+#[tokio::test]
+async fn a_hanging_check_neither_delays_settings_nor_changes_what_is_known() {
+    let fixture = Fixture::new().await;
+    fixture.service.checkable.store(true, Ordering::SeqCst);
+    fixture.service.hanging.store(true, Ordering::SeqCst);
+    let view = tokio::time::timeout(Duration::from_millis(800), open_settings(&fixture.state))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!view.notifications_unavailable);
+    let started = Instant::now();
+    fixture.state.notices.check().await;
+    assert!(started.elapsed() < HANG_LIMIT);
+    assert!(!fixture.reported_unavailable().await);
+
+    fixture.fail_a_notification().await;
+    fixture.service.broken.store(false, Ordering::SeqCst);
+    fixture.state.notices.check().await;
+    assert!(fixture.reported_unavailable().await);
+    fixture.service.hanging.store(false, Ordering::SeqCst);
 }

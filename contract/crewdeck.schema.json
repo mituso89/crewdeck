@@ -782,6 +782,17 @@
         "discard"
       ]
     },
+    "NotificationsChanged": {
+      "type": "object",
+      "properties": {
+        "unavailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unavailable"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {

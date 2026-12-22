@@ -148,6 +148,10 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
+export interface NotificationsChanged {
+  unavailable: boolean;
+}
+
 export interface Project {
   id: ProjectId;
   name: string;

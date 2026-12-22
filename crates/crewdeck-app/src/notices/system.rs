@@ -44,7 +44,7 @@ mod bus {
             builder.method_timeout(CALL_TIMEOUT).build()
         }
 
-        fn call<B>(&self, method: &str, body: &B) -> Result<(), NoticeError>
+        fn send<B>(&self, body: &B) -> Result<(), NoticeError>
         where
             B: serde::Serialize + DynamicType,
         {
@@ -58,34 +58,42 @@ mod bus {
                     .connect()
                     .map_err(|error| NoticeError(error.to_string()))?,
             };
-            connection
-                .call_method(Some(SERVICE), PATH, Some(SERVICE), method, body)
-                .map_err(|error| NoticeError(error.to_string()))?;
+            call(&connection, "Notify", body).map_err(|error| NoticeError(error.to_string()))?;
             *slot = Some(connection);
             Ok(())
         }
     }
 
+    fn call<B>(connection: &Connection, method: &str, body: &B) -> zbus::Result<()>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        connection
+            .call_method(Some(SERVICE), PATH, Some(SERVICE), method, body)
+            .map(drop)
+    }
+
     impl NoticeService for SystemNotices {
-        fn check(&self) -> Result<(), NoticeError> {
-            self.call("GetServerInformation", &())
+        fn check(&self) -> Option<Result<(), NoticeError>> {
+            Some(
+                self.connect()
+                    .and_then(|connection| call(&connection, "GetServerInformation", &()))
+                    .map_err(|error| NoticeError(error.to_string())),
+            )
         }
 
         fn show(&self, notice: &Notice) -> Result<(), NoticeError> {
             let hints = HashMap::from([("suppress-sound", Value::from(true))]);
-            self.call(
-                "Notify",
-                &(
-                    "crewdeck",
-                    0_u32,
-                    "crewdeck",
-                    notice.title.as_str(),
-                    notice.body.as_str(),
-                    Vec::<&str>::new(),
-                    hints,
-                    -1_i32,
-                ),
-            )
+            self.send(&(
+                "crewdeck",
+                0_u32,
+                "crewdeck",
+                notice.title.as_str(),
+                notice.body.as_str(),
+                Vec::<&str>::new(),
+                hints,
+                -1_i32,
+            ))
         }
     }
 }
@@ -133,8 +141,8 @@ mod native {
     }
 
     impl NoticeService for SystemNotices {
-        fn check(&self) -> Result<(), NoticeError> {
-            Ok(())
+        fn check(&self) -> Option<Result<(), NoticeError>> {
+            None
         }
 
         fn show(&self, notice: &Notice) -> Result<(), NoticeError> {

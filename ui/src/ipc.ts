@@ -10,6 +10,7 @@ import type {
   CreateSchedule,
   InboxMessage,
   KeyboardView,
+  NotificationsChanged,
   RemoveProject,
   Schedule,
   SetAgentModel,
@@ -168,4 +169,10 @@ export function onStoreChanged(
   handler: (payload: StoreChanged) => void,
 ): Promise<() => void> {
   return listen<StoreChanged>("store-changed", (event) => handler(event.payload));
+}
+
+export function onNotificationsChanged(
+  handler: (payload: NotificationsChanged) => void,
+): Promise<() => void> {
+  return listen<NotificationsChanged>("notifications-changed", (event) => handler(event.payload));
 }

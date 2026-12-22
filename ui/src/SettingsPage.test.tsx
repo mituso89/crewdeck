@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentKind, AgentStatusView, AppSwitch, Project, SettingsView } from "@contract";
 
-const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
 import { notificationsUnavailableNote } from "./settingsState";
@@ -126,6 +126,8 @@ beforeEach(async () => {
   offered = devin.models;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
+  listenMock.mockReset();
+  listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -193,6 +195,47 @@ describe("general switches", () => {
 
     await act(async () => toggle("Card notifications").click());
     expect(notes()).toEqual([]);
+  });
+});
+
+describe("a change in the notification service", () => {
+  const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+
+  async function announce(unavailable: boolean) {
+    const [name, handler] = listenMock.mock.lastCall ?? [];
+    expect(name).toBe("notifications-changed");
+    await act(async () => handler({ payload: { unavailable } }));
+  }
+
+  async function reopen() {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
+  }
+
+  it("shows and clears the note on the open page", async () => {
+    await reopen();
+    expect(notes()).toEqual([]);
+    await announce(true);
+    expect(notes()).toEqual([notificationsUnavailableNote]);
+    await announce(false);
+    expect(notes()).toEqual([]);
+  });
+
+  it("is kept when it arrives before the settings", async () => {
+    let answer: (settings: SettingsView) => void = () => {};
+    invokeMock.mockImplementation(() => new Promise<SettingsView>((resolve) => (answer = resolve)));
+    await reopen();
+    await announce(true);
+    await act(async () => answer(view));
+    expect(notes()).toEqual([notificationsUnavailableNote]);
+  });
+
+  it("still opens the settings when changes cannot be followed", async () => {
+    listenMock.mockRejectedValue(new Error("no events"));
+    await reopen();
+    expect(container.querySelector(".settings-error")?.textContent).toBe("no events");
+    expect(container.querySelectorAll('button[role="switch"]')).toHaveLength(2);
   });
 });
 

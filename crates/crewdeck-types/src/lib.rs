@@ -18,8 +18,8 @@ pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
-    AnswerCard, CommandError, Conversation, Exchange, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskKey, TaskRecord,
+    AnswerCard, CommandError, Conversation, Exchange, NotificationsChanged, Snapshot, StartupView,
+    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};

@@ -6,6 +6,7 @@ import {
   addProject,
   chooseProjectFolder,
   errorText,
+  onNotificationsChanged,
   removeAnthropicKey,
   removeProject,
   setAgentModel,
@@ -19,7 +20,8 @@ import {
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
 
 export function useSettingsActions() {
-  const [view, setView] = useState<SettingsView | null>(null);
+  const [loadedView, setView] = useState<SettingsView | null>(null);
+  const [notificationsUnavailable, setNotificationsUnavailable] = useState<boolean | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [newProjectPath, setNewProjectPath] = useState("");
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
@@ -28,10 +30,32 @@ export function useSettingsActions() {
   const [keyError, setKeyError] = useState<string | null>(null);
 
   useEffect(() => {
-    settings()
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const reportError = (cause: unknown) => setActionError(errorText(cause));
+    onNotificationsChanged(({ unavailable }) => setNotificationsUnavailable(unavailable))
+      .then((off) => {
+        if (disposed) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      })
+      .catch(reportError)
+      .then(settings)
       .then(setView)
-      .catch((cause: unknown) => setActionError(errorText(cause)));
+      .catch(reportError);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
+
+  const view = useMemo(
+    () =>
+      loadedView && notificationsUnavailable !== null ? { ...loadedView, notificationsUnavailable } : loadedView,
+    [loadedView, notificationsUnavailable],
+  );
 
   const applyView = useCallback((next: SettingsView) => {
     setView(next);

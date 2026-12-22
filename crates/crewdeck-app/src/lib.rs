@@ -17,12 +17,14 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, AppSwitch,
     Card, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetKeyBindings,
-    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation,
-    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch,
+    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
+    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
+    TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::watch;
 
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use notices::{
@@ -160,6 +162,12 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         stay_awake: stored.stay_awake,
         notifications_unavailable: state.notices.unavailable(),
     })
+}
+
+pub async fn open_settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    let notices = Arc::clone(&state.notices);
+    tokio::spawn(async move { notices.check().await });
+    settings(state).await
 }
 
 pub async fn set_app_switch(
@@ -582,6 +590,20 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     }
 }
 
+fn forward_notification_changes(app: AppHandle, mut changes: watch::Receiver<bool>) {
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let unavailable = *changes.borrow_and_update();
+            if let Err(error) = app.emit(
+                "notifications-changed",
+                NotificationsChanged { unavailable },
+            ) {
+                eprintln!("failed to emit notifications-changed: {error}");
+            }
+        }
+    });
+}
+
 fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
     tauri::async_runtime::spawn(async move {
         let mut changes = store.subscribe_changes();
@@ -703,8 +725,7 @@ async fn delete_schedule_command(
 
 #[tauri::command(rename = "settings")]
 async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsView, CommandError> {
-    state.notices.check().await;
-    settings(&state).await
+    open_settings(&state).await
 }
 
 #[tauri::command(rename = "set_app_switch")]
@@ -883,6 +904,7 @@ fn install_ready_state(
     let store = Arc::clone(&app.state::<AppState>().store);
     let notices = Arc::clone(&app.state::<AppState>().notices);
     forward_store_changes(app.clone(), Arc::clone(&store));
+    forward_notification_changes(app.clone(), notices.subscribe());
     match AwakeKeeper::start(SystemAwake) {
         Ok(keeper) => {
             tauri::async_runtime::spawn(watch_work(Arc::clone(&store), keeper.clone()));

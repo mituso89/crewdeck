@@ -1,7 +1,6 @@
 mod system;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_core::{command_error, read};
@@ -12,6 +11,7 @@ use tokio::sync::watch;
 pub use system::SystemNotices;
 
 const TITLE_MAX_CHARS: usize = 80;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,54 +25,70 @@ pub struct Notice {
 pub struct NoticeError(pub String);
 
 pub trait NoticeService: Send + Sync {
-    fn check(&self) -> Result<(), NoticeError>;
+    fn check(&self) -> Option<Result<(), NoticeError>>;
     fn show(&self, notice: &Notice) -> Result<(), NoticeError>;
 }
 
 pub struct Notices {
     service: Arc<dyn NoticeService>,
-    unavailable: AtomicBool,
+    unavailable: watch::Sender<bool>,
 }
 
 impl Notices {
     pub fn new(service: Arc<dyn NoticeService>) -> Self {
         Self {
             service,
-            unavailable: AtomicBool::new(false),
+            unavailable: watch::Sender::new(false),
         }
     }
 
     #[must_use]
     pub fn unavailable(&self) -> bool {
-        self.unavailable.load(Ordering::SeqCst)
+        *self.unavailable.borrow()
     }
 
-    pub async fn check(self: &Arc<Self>) {
-        self.run("the notification service could not be reached", |service| {
-            service.check()
-        })
-        .await;
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.unavailable.subscribe()
     }
 
-    async fn show(self: &Arc<Self>, notice: Notice) {
-        self.run("a notification could not be shown", move |service| {
-            service.show(&notice)
-        })
-        .await;
+    pub async fn check(&self) {
+        match self.call(CHECK_TIMEOUT, |service| service.check()).await {
+            Ok(Some(result)) => {
+                self.record("the notification service could not be reached", result);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("crewdeck: the notification service check did not finish: {error}");
+            }
+        }
     }
 
-    async fn run<F>(self: &Arc<Self>, failure: &str, call: F)
+    async fn show(&self, notice: Notice) {
+        let result = self
+            .call(SEND_TIMEOUT, move |service| service.show(&notice))
+            .await
+            .and_then(|sent| sent);
+        self.record("a notification could not be shown", result);
+    }
+
+    async fn call<T, F>(&self, limit: Duration, call: F) -> Result<T, NoticeError>
     where
-        F: FnOnce(&dyn NoticeService) -> Result<(), NoticeError> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&dyn NoticeService) -> T + Send + 'static,
     {
-        let notices = Arc::clone(self);
-        let running = tokio::task::spawn_blocking(move || call(notices.service.as_ref()));
-        let result = match tokio::time::timeout(SEND_TIMEOUT, running).await {
-            Ok(Ok(result)) => result.map_err(|error| error.to_string()),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
-        self.unavailable.store(result.is_err(), Ordering::SeqCst);
+        let service = Arc::clone(&self.service);
+        let running = tokio::task::spawn_blocking(move || call(service.as_ref()));
+        tokio::time::timeout(limit, running)
+            .await
+            .map_err(|error| NoticeError(error.to_string()))?
+            .map_err(|error| NoticeError(error.to_string()))
+    }
+
+    fn record(&self, failure: &str, result: Result<(), NoticeError>) {
+        let failed = result.is_err();
+        self.unavailable
+            .send_if_modified(|unavailable| std::mem::replace(unavailable, failed) != failed);
         if let Err(error) = result {
             eprintln!("crewdeck: {failure}: {error}");
         }

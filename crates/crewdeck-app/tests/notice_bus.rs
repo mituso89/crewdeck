@@ -100,7 +100,7 @@ fn a_notice_reaches_the_notification_service_of_the_bus() {
         .unwrap();
     let notices = SystemNotices::on_bus(bus.address.clone());
 
-    notices.check().unwrap();
+    notices.check().unwrap().unwrap();
     notices
         .show(&Notice {
             title: "HA-1: Run a shell command".to_owned(),
@@ -124,11 +124,11 @@ fn a_notice_reaches_the_notification_service_of_the_bus() {
 fn a_bus_without_a_notification_service_is_an_error() {
     let bus = PrivateBus::start();
     let notices = SystemNotices::on_bus(bus.address.clone());
-    assert!(notices.check().is_err());
+    assert!(notices.check().unwrap().is_err());
 }
 
 #[test]
 fn a_missing_bus_is_an_error() {
     let notices = SystemNotices::on_bus("unix:path=/nonexistent/crewdeck-bus".to_owned());
-    assert!(notices.check().is_err());
+    assert!(notices.check().unwrap().is_err());
 }
