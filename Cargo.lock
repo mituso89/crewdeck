@@ -890,6 +890,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "keyring",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

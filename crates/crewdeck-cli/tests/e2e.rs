@@ -12,13 +12,15 @@ use crewdeck_acp::{
     AcpRuntime, AgentInfo, AgentProfile, AgentRuntime, AgentSession, CheckReport, CheckRequest,
     CloseOutcome, Launch, StartRequest, Started, SteerMode, TurnOutcome,
 };
-use crewdeck_crew::ResumeOutcome;
+use crewdeck_crew::{CrewRuntime, CrewRuntimes, ResumeOutcome};
 use crewdeck_store::Store;
-use crewdeck_types::{Card, InboxMessage, InboxRecipient, SessionState, SteerTask, SubmitText};
+use crewdeck_types::{
+    AgentKind, Card, InboxMessage, InboxRecipient, SessionRole, SessionState, SteerTask, SubmitText,
+};
 use serde_json::{Value, json};
 use support::{
     fake_agent_path, git_output, immediate_turn, init_repo, mcp_results, read_log_lines,
-    received_prompts, run_cli, start_core, wait_for, write_script,
+    received_prompts, run_cli, start_core, start_core_with_crew_models, wait_for, write_script,
 };
 use tokio::sync::Notify;
 
@@ -279,6 +281,86 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
 }
 
 #[test]
+fn a_claude_project_builds_with_opus_and_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    let assistant_turns = json!([
+        create_spawn_turn(),
+        settle_done_turn(),
+        immediate_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
+    let mut core = start_core_with_crew_models(
+        dir.path(),
+        &data,
+        &assistant_turns,
+        &crew_turns,
+        &["default", "sonnet", "opus"],
+    );
+    let repo_arg = repo.to_string_lossy().into_owned();
+    for args in [["care", "quick"], ["crew-agent", "claude"]] {
+        let output = run_cli(&data, &[args[0], args[1], "--project", &repo_arg]);
+        assert!(
+            output.status.success(),
+            "{args:?} failed\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    say(&data, &repo, "add hello.txt");
+    wait_for(|| !cards_json(&data, &repo).is_empty(), "the merge card");
+    let cards = cards_json(&data, &repo);
+    assert_eq!(cards[0]["title"], "Merge \"Add hello.txt\"?", "{cards:?}");
+    let task_id = tasks_json(&data, &repo)[0]["id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
+    let worktree = data.join("worktrees").join(&task_id);
+    answer(&data, cards[0]["id"].as_str().expect("card id"), "land");
+    wait_for(
+        || {
+            tasks_json(&data, &repo)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to settle",
+    );
+    assert!(!worktree.exists());
+    assert_eq!(
+        git_output(&repo, &["ls-tree", "--name-only", "main"]),
+        "README.md\nhello.txt"
+    );
+
+    let crew_lines = read_log_lines(&dir.path().join("crew.jsonl"));
+    let selected = crew_lines
+        .iter()
+        .filter(|line| line["message"]["method"] == "session/set_config_option")
+        .map(|line| &line["message"]["params"])
+        .filter(|params| params["configId"] == "model")
+        .map(|params| params["value"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(selected, vec![json!("opus")]);
+
+    interrupt_core(&mut core);
+    drop(core);
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).expect("open store");
+    let reader = store.reader().expect("store reader");
+    let sessions = reader
+        .sessions(task_id.parse().expect("task id"))
+        .expect("sessions");
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(sessions[0].role, SessionRole::Builder);
+    assert_eq!(sessions[0].agent, AgentKind::Claude);
+    drop(reader);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(store.close());
+}
+
+#[test]
 fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_task() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -507,11 +589,13 @@ impl WaitingCrewmate {
         write_script(
             &assistant_script,
             "assistant-session",
+            &[],
             &json!([create_spawn_turn(), immediate_turn(), immediate_turn()]),
         );
         write_script(
             &dir.path().join("crew-script.json"),
             "crew-session",
+            &["swe-2"],
             &json!([{
                 "steps":[{
                     "type":"permission",
@@ -537,7 +621,7 @@ impl WaitingCrewmate {
             Arc::clone(&store),
             &data,
             scripted_runtime(&assistant_script, &dir.path().join("assistant.jsonl")),
-            crew_runtime(dir.path()),
+            crew_runtimes(dir.path()),
         )
         .await;
         assert_eq!(seat.down_reason(), None);
@@ -601,8 +685,11 @@ impl WaitingCrewmate {
     }
 }
 
-fn crew_runtime(dir: &std::path::Path) -> AcpRuntime {
-    scripted_runtime(&dir.join("crew-script.json"), &dir.join("crew.jsonl"))
+fn crew_runtimes(dir: &std::path::Path) -> CrewRuntimes<AcpRuntime> {
+    CrewRuntimes::new([CrewRuntime {
+        runtime: scripted_runtime(&dir.join("crew-script.json"), &dir.join("crew.jsonl")),
+        builder_model: Some("swe-2".to_owned()),
+    }])
 }
 
 fn first_open_card(store: &Store) -> Option<Card> {
@@ -634,7 +721,7 @@ async fn a_queued_crew_message_is_not_delivered_while_the_assistant_is_stopping(
         Arc::clone(&crewmate.store),
         &crewmate.data(),
         HeldAssistant::new(Some(held.clone())),
-        crew_runtime(crewmate.dir.path()),
+        crew_runtimes(crewmate.dir.path()),
     )
     .await;
     assert_eq!(seat.down_reason(), None);
@@ -692,7 +779,7 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         let (quit_tx, quit_rx) = tokio::sync::oneshot::channel::<()>();
         let store = Arc::clone(&crewmate.store);
         let data = crewmate.data();
-        let crew = crew_runtime(crewmate.dir.path());
+        let crew = crew_runtimes(crewmate.dir.path());
         let startup = tokio::spawn(async move {
             crewdeck_core::start_assistant_unless_quit(store, &data, assistant, crew, async {
                 let _ = quit_rx.await;
@@ -728,7 +815,7 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         Arc::clone(&crewmate.store),
         &crewmate.data(),
         HeldAssistant::new(Some(held)),
-        crew_runtime(crewmate.dir.path()),
+        crew_runtimes(crewmate.dir.path()),
     )
     .await;
     assert!(

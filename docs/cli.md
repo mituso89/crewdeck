@@ -26,7 +26,9 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant and the crewmates are Devin, the same as in the desktop app; local builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
+The assistant is Devin, the same as in the desktop app.
+Each project chooses the agent for its builder crewmates; see [`crew-agent`](#crew-agent-devinclaudecodex).
+Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -125,6 +127,7 @@ crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
 
 `worker-location` chooses where the project's Devin builder crewmates run.
 `local` runs them on this computer, which is the default.
+`cloud` needs Devin as the project's crew agent, and `crew-agent claude` or `crew-agent codex` sets the location back to `local`.
 `cloud` runs them in Devin's cloud; see [Devin cloud workers](guide.md#devin-cloud-workers) for the requirements and what comes back.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
@@ -138,13 +141,33 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 ```
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
-A pin equal to the crew model is rejected.
+For a Claude or Codex builder, the pin names a Devin model because Devin runs the review.
+The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
+If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
+Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
 If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
 To continue, change the pin or set `quick` care, then tell the assistant to continue.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> reviewer model is now <model|automatic>`.
+
+### `crew-agent [devin|claude|codex]`
+
+```sh
+crewdeck-cli --data-dir ./data crew-agent --project ~/src/example claude
+crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
+```
+
+`crew-agent` sets or shows the agent used by new builder crewmates for the project.
+The assistant still uses Devin.
+A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
+Codex builder shell commands are not confined by crewdeck.
+The user guide lists [the model each agent uses](guide.md#claude-and-codex) and [which agent reviews the work](guide.md#review).
+With an agent value, a running `crewdeck-cli run` process is required.
+Without an agent value, the CLI reads the store and does not need the core to run.
+The project is `--project` or the current directory, and an unregistered project is an error.
+The success outputs are `project <name> crew agent is now <agent>` and `project <name> crew agent is <agent>`.
 
 ### `cards [--json]`
 
@@ -264,15 +287,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
-They never open the database themselves.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, `cards`, and `schedule list` never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list and `task` reports that the task was not found; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, and `crew-agent` without an agent value reports that no project is registered; none of them creates the data folder or the database.
 
 ## Exit codes
 
@@ -283,7 +306,7 @@ Help and version output print normally and exit with status 0.
 
 ## Test hooks
 
-`CREWDECK_ASSISTANT_COMMAND` and `CREWDECK_CREW_COMMAND` replace the launch command for that role.
+`CREWDECK_ASSISTANT_COMMAND` replaces the assistant launch command, and `CREWDECK_CREW_COMMAND` replaces the launch command for every crew agent profile.
 The desktop app honors the same two variables.
 Each value is a JSON array of strings, with the program first and its arguments after it:
 

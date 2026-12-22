@@ -27,7 +27,6 @@ pub struct AssistantConfig {
     pub state_dir: PathBuf,
     pub model: Option<String>,
     pub mode: Option<String>,
-    pub crew_model: String,
     pub crew_mode: Option<String>,
     pub restart_delay: Duration,
 }

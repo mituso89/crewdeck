@@ -597,7 +597,7 @@ impl Forge {
             let model_identities = reader.session_model_identities(task_id)?;
             Ok(
                 crewdeck_types::verified_review_at(&events, &sessions, &model_identities, &head)
-                    .map(|(_, review)| review.summary_html()),
+                    .map(|(reviewer, review)| review.summary_html(reviewer.agent)),
             )
         })
         .await

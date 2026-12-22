@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, AgentSession, Credentials, PermissionDecision,
-    PermissionOptionKind, PermissionRequest, SessionEvent, StartRequest, StopReason,
+    AcpRuntime, AgentProfile, AgentRuntime, AgentSession, PermissionDecision, PermissionOptionKind,
+    PermissionRequest, SessionEvent, StartRequest, StopReason,
 };
 
 fn git_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -57,7 +57,6 @@ async fn live_codex_prompt_returns_end_turn_and_token_usage() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -99,7 +98,6 @@ async fn live_codex_workspace_write_sandbox_blocks_an_outside_workspace_write() 
             model: None,
             mode: Some("workspace-write".to_owned()),
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -146,7 +144,6 @@ async fn live_codex_default_mode_writes_a_workspace_file_only_after_approval() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,

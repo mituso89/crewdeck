@@ -5,6 +5,7 @@ mod error;
 mod permissions;
 mod read_scope;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,17 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, Credentials,
-    McpServerSpec, ModelOption, Placement, StartRequest,
+    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, McpServerSpec,
+    ModelOption, Placement, StartRequest, SteerMode,
 };
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
+    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
     InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
-    WorkerLocation,
+    WorkerLocation, reviewer_agent_for_builder,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -53,7 +54,48 @@ const CLOUD_RETRY_OPTION: &str = "retry";
 const CLOUD_NEW_OPTION: &str = "newWorker";
 const CLOUD_STOP_OPTION: &str = "stop";
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+pub struct CrewRuntime<R> {
+    pub runtime: R,
+    pub builder_model: Option<String>,
+}
+
+#[derive(Debug)]
+struct StoredCrewRuntime<R> {
+    runtime: Arc<R>,
+    builder_model: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct CrewRuntimes<R> {
+    entries: HashMap<AgentKind, StoredCrewRuntime<R>>,
+}
+
+impl<R: AgentRuntime> CrewRuntimes<R> {
+    pub fn new(entries: impl IntoIterator<Item = CrewRuntime<R>>) -> Self {
+        Self {
+            entries: entries
+                .into_iter()
+                .map(|entry| {
+                    let agent = entry.runtime.profile().agent;
+                    (
+                        agent,
+                        StoredCrewRuntime {
+                            runtime: Arc::new(entry.runtime),
+                            builder_model: entry.builder_model,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn get(&self, agent: AgentKind) -> Option<&StoredCrewRuntime<R>> {
+        self.entries.get(&agent)
+    }
+}
+
+#[derive(Debug)]
 pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -64,7 +106,6 @@ pub struct CrewConfig {
 pub struct SpawnRequest {
     pub task_id: TaskId,
     pub base: String,
-    pub model: String,
     pub mode: Option<String>,
     pub prompt: String,
 }
@@ -75,6 +116,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
+    pub builder_agent: AgentKind,
     pub request: ReviewRequest,
     pub prompt: String,
     pub diff_guard: ReviewDiffGuard,
@@ -138,7 +180,7 @@ struct Inner<R: AgentRuntime> {
     store: Arc<Store>,
     inbox: Inbox,
     mcp: Arc<McpServer>,
-    runtime: Arc<R>,
+    runtimes: CrewRuntimes<R>,
     config: CrewConfig,
     events: broadcast::Sender<CrewEvent>,
     live: LiveMap<R::Session>,
@@ -150,14 +192,19 @@ where
     R: AgentRuntime + 'static,
     R::Session: Clone + 'static,
 {
-    pub fn new(store: Arc<Store>, mcp: Arc<McpServer>, runtime: R, config: CrewConfig) -> Self {
+    pub fn new(
+        store: Arc<Store>,
+        mcp: Arc<McpServer>,
+        runtimes: CrewRuntimes<R>,
+        config: CrewConfig,
+    ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
             inner: Arc::new(Inner {
                 inbox: Inbox::new(Arc::clone(&store)),
                 store,
                 mcp,
-                runtime: Arc::new(runtime),
+                runtimes,
                 config,
                 events,
                 live: Arc::new(Registry::new()),
@@ -173,6 +220,13 @@ where
     #[must_use]
     pub fn worktrees_dir(&self) -> &Path {
         &self.inner.config.worktrees_dir
+    }
+
+    fn runtime_entry(&self, agent: AgentKind) -> Result<&StoredCrewRuntime<R>> {
+        self.inner
+            .runtimes
+            .get(agent)
+            .ok_or(Error::NoRuntime { agent })
     }
 
     async fn record_agent_config_warning(&self, task_id: TaskId, worktree: &Path) -> Result<()> {
@@ -209,6 +263,8 @@ where
             });
         }
         let sessions = self.sessions_for_task(task_id).await?;
+        let (agent, worker_location) = project.next_builder(&sessions);
+        let crew_runtime = self.runtime_entry(agent)?;
         if let Some(existing) = sessions.iter().find(|session| {
             session.role == SessionRole::Builder
                 && matches!(session.state, SessionState::Active | SessionState::Dead)
@@ -225,7 +281,7 @@ where
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
-        let cloud = project.worker_location == WorkerLocation::Cloud;
+        let cloud = worker_location == WorkerLocation::Cloud;
         let cloud_repo = if cloud {
             match git.remote_repo_id().await {
                 Ok(repo) => Some(repo),
@@ -289,19 +345,18 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
-        let placement = match &cloud_repo {
-            Some(repo) => Placement::Cloud { repo: repo.clone() },
-            None => Placement::Local,
-        };
-        let start = self.start_request(
+        let mut start = self.start_request(
             session_id,
             worktree_path.clone(),
-            request.model,
+            crew_runtime.builder_model.clone(),
             request.mode,
             &grant,
-            placement,
+            crew_runtime,
         );
-        let started = match self.inner.runtime.new_session(start).await {
+        if let Some(repo) = cloud_repo {
+            start = in_cloud(start, repo);
+        }
+        let started = match crew_runtime.runtime.new_session(start).await {
             Ok(started) => started,
             Err(source) => {
                 self.inner.mcp.revoke(grant.id);
@@ -325,13 +380,13 @@ where
                 NewAgentSession {
                     id: session_id,
                     task_id,
-                    agent: self.inner.runtime.profile().agent,
+                    agent: crew_runtime.runtime.profile().agent,
                     model,
                     mode,
                     acp_session_id: started.session.acp_session_id().to_owned(),
                     worktree_path: Some(worktree_path.to_string_lossy().into_owned()),
                     role: SessionRole::Builder,
-                    worker_location: project.worker_location,
+                    worker_location,
                 },
                 prompt,
                 assistant_action,
@@ -362,24 +417,27 @@ where
             reservation,
             started,
             &grant,
-            SessionRole::Builder,
             Refusal::MarkDead(
                 "the crew supervisor shut down before the session started".to_owned(),
             ),
-            cloud_sync,
+            DriverSetup {
+                role: SessionRole::Builder,
+                steer: crew_runtime.runtime.profile().steer,
+                cloud_sync,
+            },
         )
         .await?;
         Ok(row)
     }
 
-    pub async fn models(&self) -> Result<Vec<ModelOption>> {
+    pub async fn models(&self, agent: AgentKind) -> Result<Vec<ModelOption>> {
+        let crew_runtime = self.runtime_entry(agent)?;
         let dir = create_controlled_state_dir("model-check", AgentSessionId::new()).await?;
         let request = CheckRequest {
             cwd: dir.clone(),
             state_dir: dir.clone(),
-            credentials: Credentials::default(),
         };
-        let runtime = Arc::clone(&self.inner.runtime);
+        let runtime = Arc::clone(&crew_runtime.runtime);
         let check = tokio::spawn(async move {
             let result = runtime.check(request).await;
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await
@@ -475,14 +533,23 @@ where
         let ReviewSpawn {
             session_id,
             task_id,
+            builder_agent,
             mut request,
             prompt,
             diff_guard,
         } = spawn;
+        let agent = reviewer_agent_for_builder(builder_agent);
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);
         }
+        let crew_runtime = match self.runtime_entry(agent) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.remove_review_diff(session_id).await;
+                return Err(error);
+            }
+        };
         let (task, project) = match self.task_and_project(task_id).await {
             Ok(found) => found,
             Err(error) => {
@@ -577,7 +644,7 @@ where
             Finished(T),
             Cancelled,
         }
-        let new_session = self.inner.runtime.new_session(start);
+        let new_session = crew_runtime.runtime.new_session(start);
         tokio::pin!(new_session);
         let wait = tokio::select! {
             started = &mut new_session => StartWait::Finished(started),
@@ -603,7 +670,7 @@ where
         };
         if let Some(error) = interruption {
             if let Err(close_error) = self
-                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
             {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after interrupted startup failed");
@@ -614,7 +681,7 @@ where
         }
         if cancellation.is_cancelled() {
             if let Err(close_error) = self
-                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
             {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after startup cancellation failed");
@@ -625,7 +692,7 @@ where
         }
         let Some(reviewer_model) = started.model.clone() else {
             if let Err(close_error) = self
-                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
             {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after unknown model refusal failed");
@@ -636,7 +703,7 @@ where
         };
         if Some(&reviewer_model) == request.builder_model.as_ref() {
             if let Err(close_error) = self
-                .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
             {
                 tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after same-model refusal failed");
@@ -656,7 +723,7 @@ where
                 NewAgentSession {
                     id: session_id,
                     task_id,
-                    agent: self.inner.runtime.profile().agent,
+                    agent: crew_runtime.runtime.profile().agent,
                     model: Some(reviewer_model),
                     mode: None,
                     acp_session_id: started.session.acp_session_id().to_owned(),
@@ -671,7 +738,7 @@ where
             Ok(row) => row,
             Err(error) => {
                 if let Err(close_error) = self
-                    .close_untracked_reviewer_session(session_id, started.session, &checkout)
+                    .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                     .await
                 {
                     tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after session record failure failed");
@@ -726,11 +793,14 @@ where
                 reservation,
                 started,
                 &grant,
-                SessionRole::Reviewer,
                 Refusal::MarkDead(
                     "the crew supervisor shut down before the review session started".to_owned(),
                 ),
-                None,
+                DriverSetup {
+                    role: SessionRole::Reviewer,
+                    steer: crew_runtime.runtime.profile().steer,
+                    cloud_sync: None,
+                },
             )
             .await
         {
@@ -836,9 +906,6 @@ where
         };
         let mut results = Vec::new();
         for row in rows {
-            if row.agent != self.inner.runtime.profile().agent {
-                continue;
-            }
             if driver::lock(&self.inner.live)
                 .sessions
                 .contains_key(&row.id)
@@ -884,7 +951,7 @@ where
             {
                 continue;
             }
-            if row.agent != self.inner.runtime.profile().agent {
+            if self.inner.runtimes.get(row.agent).is_none() {
                 let reason = format!("crewdeck restarted without a {} crew runtime", row.agent);
                 self.mark_dead(row.id, reason.clone(), PERMISSION_ENDED_AT_STOP)
                     .await;
@@ -933,12 +1000,12 @@ where
         if row.state == SessionState::Closed {
             return Err(Error::SessionClosed(session_id));
         }
-        if row.agent != self.inner.runtime.profile().agent {
+        let Some(crew_runtime) = self.inner.runtimes.get(row.agent) else {
             return Err(Error::WrongAgent {
                 session_id,
                 agent: row.agent,
             });
-        }
+        };
         let permission_reason = if restart {
             PERMISSION_ENDED_AT_STOP
         } else {
@@ -1054,10 +1121,10 @@ where
                 return Err(error);
             }
         };
-        let (placement, cloud_sync) = match row.worker_location {
+        let (cloud_repo, cloud_sync) = match row.worker_location {
             WorkerLocation::Cloud => match git.remote_repo_id().await {
                 Ok(repo) => (
-                    Placement::Cloud { repo },
+                    Some(repo),
                     Some(CloudSync {
                         git: git.clone(),
                         worktree: worktree.clone(),
@@ -1077,18 +1144,21 @@ where
                     return Err(error);
                 }
             },
-            WorkerLocation::Local => (Placement::Local, None),
+            WorkerLocation::Local => (None, None),
         };
-        let start = self.start_request(
+        let mut start = self.start_request(
             session_id,
             worktree_path.clone(),
-            row.model.clone(),
+            Some(row.model.clone()),
             row.mode.clone(),
             &grant,
-            placement,
+            crew_runtime,
         );
+        if let Some(repo) = cloud_repo {
+            start = in_cloud(start, repo);
+        }
         let loaded = self
-            .load_session_with_retries(start, row.acp_session_id.clone())
+            .load_session_with_retries(start, row.acp_session_id.clone(), &crew_runtime.runtime)
             .await;
         let mut fresh = false;
         let started = match loaded {
@@ -1099,7 +1169,7 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant)
+                        self.start_fresh(session_id, &row, worktree_path, &grant, crew_runtime)
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1198,9 +1268,12 @@ where
             reservation,
             started,
             &grant,
-            SessionRole::Builder,
             Refusal::Detach,
-            cloud_sync,
+            DriverSetup {
+                role: SessionRole::Builder,
+                steer: crew_runtime.runtime.profile().steer,
+                cloud_sync,
+            },
         )
         .await?;
         driver::emit(&self.inner.events, CrewEvent::SessionResumed { session_id });
@@ -1391,14 +1464,13 @@ where
         &self,
         start: StartRequest,
         acp_session_id: String,
+        runtime: &R,
     ) -> crewdeck_acp::Result<crewdeck_acp::Started<R::Session>> {
         let mut delay = SESSION_LOAD_RETRY_DELAY;
         let mut attempt = 0;
         loop {
             attempt += 1;
-            match self
-                .inner
-                .runtime
+            match runtime
                 .load_session(start.clone(), acp_session_id.clone())
                 .await
             {
@@ -1429,17 +1501,17 @@ where
         row: &crewdeck_types::AgentSession,
         cwd: PathBuf,
         grant: &SessionGrant,
+        crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
         let start = self.start_request(
             session_id,
             cwd,
-            row.model.clone(),
+            Some(row.model.clone()),
             row.mode.clone(),
             grant,
-            Placement::Local,
+            crew_runtime,
         );
-        let started = self
-            .inner
+        let started = crew_runtime
             .runtime
             .new_session(start)
             .await
@@ -1608,23 +1680,23 @@ where
         &self,
         session_id: AgentSessionId,
         cwd: PathBuf,
-        model: String,
+        model: Option<String>,
         mode: Option<String>,
         grant: &SessionGrant,
-        placement: Placement,
+        crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
         let permissions = Arc::new(BuilderPermissions::new(
             ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
-                self.inner
+                crew_runtime
                     .runtime
                     .profile()
                     .permission_options
                     .allow_once
                     .clone(),
-                self.inner
+                crew_runtime
                     .runtime
                     .profile()
                     .permission_options
@@ -1634,26 +1706,20 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
         ));
-        let cloud = matches!(&placement, Placement::Cloud { .. });
         StartRequest {
             cwd,
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
-            model: (!cloud).then_some(model),
+            model,
             mode,
             permissions,
-            credentials: Credentials::default(),
-            mcp_servers: if cloud {
-                Vec::new()
-            } else {
-                vec![McpServerSpec {
-                    name: MCP_SERVER_NAME.to_owned(),
-                    url: grant.url.clone(),
-                    headers: grant.headers(),
-                }]
-            },
+            mcp_servers: vec![McpServerSpec {
+                name: MCP_SERVER_NAME.to_owned(),
+                url: grant.url.clone(),
+                headers: grant.headers(),
+            }],
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
-            placement,
+            placement: Placement::Local,
         }
     }
 
@@ -1676,7 +1742,6 @@ where
                 state_dir,
                 diff_path,
             )),
-            credentials: Credentials::default(),
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
                 url: grant.url.clone(),
@@ -1761,6 +1826,7 @@ where
         session_id: AgentSessionId,
         session: R::Session,
         checkout: &Path,
+        agent: AgentKind,
     ) -> Result<()> {
         let acp_session_id = session.acp_session_id().to_owned();
         let direct_error = match session.close().await {
@@ -1772,8 +1838,13 @@ where
         if let Some(error) = direct_error {
             tracing::warn!(%error, session_id = %session_id, "untracked reviewer close failed; reconnecting");
         }
-        self.close_reviewer_acp_session(session_id, acp_session_id, Some(checkout.to_path_buf()))
-            .await
+        self.close_reviewer_acp_session(
+            session_id,
+            acp_session_id,
+            Some(checkout.to_path_buf()),
+            agent,
+        )
+        .await
     }
 
     async fn close_stored_reviewer_session(
@@ -1787,6 +1858,7 @@ where
             row.id,
             row.acp_session_id.clone(),
             row.worktree_path.as_deref().map(PathBuf::from),
+            row.agent,
         )
         .await
     }
@@ -1796,7 +1868,11 @@ where
         session_id: AgentSessionId,
         acp_session_id: String,
         checkout: Option<PathBuf>,
+        agent: AgentKind,
     ) -> Result<()> {
+        let Some(crew_runtime) = self.inner.runtimes.get(agent) else {
+            return Err(Error::WrongAgent { session_id, agent });
+        };
         let state_dir = controlled_state_path("review-close", session_id)?;
         if let Err(error) = tokio::fs::remove_dir_all(&state_dir).await
             && error.kind() != std::io::ErrorKind::NotFound
@@ -1822,14 +1898,17 @@ where
                 &state_dir,
                 &diff,
             )),
-            credentials: Credentials::default(),
             mcp_servers: Vec::new(),
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
         };
         let close = async {
-            let started = match self.inner.runtime.load_session(start, acp_session_id).await {
+            let started = match crew_runtime
+                .runtime
+                .load_session(start, acp_session_id)
+                .await
+            {
                 Ok(started) => started,
                 Err(error) if missing_session(&error) => return Ok(true),
                 Err(error) => return Err(error),
@@ -1926,10 +2005,14 @@ where
         reservation: Reservation<R::Session>,
         started: crewdeck_acp::Started<R::Session>,
         grant: &SessionGrant,
-        role: SessionRole,
         refusal: Refusal,
-        cloud_sync: Option<CloudSync>,
+        setup: DriverSetup,
     ) -> Result<()> {
+        let DriverSetup {
+            role,
+            steer,
+            cloud_sync,
+        } = setup;
         let session_id = reservation.session_id();
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
@@ -1949,7 +2032,7 @@ where
             mcp: Arc::clone(&self.inner.mcp),
             live: Arc::clone(&self.inner.live),
             crew_events: self.inner.events.clone(),
-            steer: self.inner.runtime.profile().steer,
+            steer,
             cloud_sync,
         };
         let driver = tokio::spawn(driver::run_driver(parts));
@@ -2070,9 +2153,15 @@ fn missing_session(error: &crewdeck_acp::Error) -> bool {
     matches!(error, crewdeck_acp::Error::Rpc { code: -32002, .. })
         || matches!(
             error,
-            crewdeck_acp::Error::Rpc { code: -32016, message }
+            crewdeck_acp::Error::Rpc { code: -32016, message, .. }
                 if message.eq_ignore_ascii_case("session not found")
         )
+}
+
+struct DriverSetup {
+    role: SessionRole,
+    steer: SteerMode,
+    cloud_sync: Option<CloudSync>,
 }
 
 enum Refusal {
@@ -2085,6 +2174,15 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+fn in_cloud(start: StartRequest, repo: String) -> StartRequest {
+    StartRequest {
+        model: None,
+        mcp_servers: Vec::new(),
+        placement: Placement::Cloud { repo },
+        ..start
+    }
 }
 
 fn latest_builder_ran_in_cloud(sessions: &[crewdeck_types::AgentSession]) -> bool {

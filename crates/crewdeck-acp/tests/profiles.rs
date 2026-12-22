@@ -3,8 +3,8 @@
 mod support;
 
 use crewdeck_acp::{
-    AgentProfile, AgentRuntime, AgentSession, ApiKey, BuiltInTools, Credentials, Error,
-    MessageText, PermissionDecision, SessionEvent, StopReason,
+    AgentProfile, AgentRuntime, AgentSession, BuiltInTools, Error, MessageText, PermissionDecision,
+    SessionEvent, StopReason,
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
@@ -282,6 +282,58 @@ async fn codex_session_load_keeps_the_adapter_model_when_the_preferred_model_is_
     .await;
     assert!(method_messages(&startup.lines, "session/set_config_option").is_empty());
     assert_eq!(startup.model.as_deref(), Some("gpt-5-codex"));
+}
+
+#[tokio::test]
+async fn a_config_model_reports_the_resolved_identity_from_metadata() {
+    let config_options = json!([{
+        "id":"model",
+        "name":"Model",
+        "category":"model",
+        "type":"select",
+        "currentValue":"opus",
+        "options":[
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"claude-opus-5"}},
+            {"value":"opus","name":"Opus"}
+        ]
+    }]);
+    let startup = startup_with(
+        AgentProfile::claude(),
+        Some("primary"),
+        None,
+        None,
+        config_options,
+    )
+    .await;
+
+    assert_eq!(startup.model.as_deref(), Some("claude-opus-5"));
+    let selected = method_messages(&startup.lines, "session/set_config_option");
+    assert_eq!(selected[0]["params"]["value"], "primary");
+}
+
+#[tokio::test]
+async fn a_launch_model_reports_the_resolved_identity_from_metadata() {
+    let config_options = json!([{
+        "id":"model",
+        "name":"Model",
+        "category":"model",
+        "type":"select",
+        "currentValue":"primary",
+        "options":[
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"swe-2"}},
+            {"value":"swe-2","name":"SWE-2"}
+        ]
+    }]);
+    let startup = startup_with(
+        AgentProfile::devin(),
+        Some("primary"),
+        None,
+        None,
+        config_options,
+    )
+    .await;
+
+    assert_eq!(startup.model.as_deref(), Some("swe-2"));
 }
 
 #[tokio::test]
@@ -586,85 +638,25 @@ async fn devin_first_prompt_sign_in_error_is_typed_as_devin() {
     close_session(started.session.clone()).await;
 }
 
-async fn claude_environment_with_credentials(credentials: Credentials, stray: bool) -> Vec<Value> {
-    let fixture = FakeFixture::new(&base_script(&one_turn()));
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let runtime = if stray {
-        runtime.env("ANTHROPIC_API_KEY", "stray")
-    } else {
-        runtime
-    };
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = credentials;
-    let started = runtime.new_session(request).await.unwrap();
-    close_session(started.session.clone()).await;
-    fixture.log_lines()
-}
-
 fn start_env(lines: &[Value], name: &str) -> Option<String> {
     lines[0]["env"][name].as_str().map(str::to_owned)
 }
 
 #[tokio::test]
 async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
-    let lines = claude_environment_with_credentials(Credentials::AgentLogin, true).await;
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let runtime = fixture
+        .runtime_for(AgentProfile::claude())
+        .env("ANTHROPIC_API_KEY", "stray");
+    let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    let started = runtime.new_session(request).await.unwrap();
+    close_session(started.session.clone()).await;
+    let lines = fixture.log_lines();
     assert_eq!(start_env(&lines, "ANTHROPIC_API_KEY").as_deref(), Some(""));
     assert_eq!(
         start_env(&lines, "ANTHROPIC_AUTH_TOKEN").as_deref(),
         Some("")
     );
-}
-
-#[tokio::test]
-async fn claude_api_key_reaches_only_the_api_key_environment_variable() {
-    let key = "sk-ant-test-fake-0000";
-    let lines =
-        claude_environment_with_credentials(Credentials::AnthropicApiKey(ApiKey::new(key)), false)
-            .await;
-    assert_eq!(start_env(&lines, "ANTHROPIC_API_KEY").as_deref(), Some(key));
-    assert_eq!(
-        start_env(&lines, "ANTHROPIC_AUTH_TOKEN").as_deref(),
-        Some("")
-    );
-}
-
-async fn unsupported_credentials_error(profile: AgentProfile) -> (Error, bool) {
-    let fixture = FakeFixture::new(&base_script(&one_turn()));
-    let runtime = fixture.runtime_for(profile);
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000"));
-    let error = runtime.new_session(request).await.unwrap_err();
-    (error, fixture.log.exists())
-}
-
-#[tokio::test]
-async fn devin_rejects_api_key_credentials_before_spawning() {
-    let (error, spawned) = unsupported_credentials_error(AgentProfile::devin()).await;
-    assert!(
-        matches!(
-            error,
-            Error::UnsupportedCredentials {
-                agent: AgentKind::Devin
-            }
-        ),
-        "{error}"
-    );
-    assert!(!spawned);
-}
-
-#[tokio::test]
-async fn codex_rejects_api_key_credentials_before_spawning() {
-    let (error, spawned) = unsupported_credentials_error(AgentProfile::codex()).await;
-    assert!(
-        matches!(
-            error,
-            Error::UnsupportedCredentials {
-                agent: AgentKind::Codex
-            }
-        ),
-        "{error}"
-    );
-    assert!(!spawned);
 }
 
 struct ToolStartup {
@@ -769,219 +761,12 @@ async fn claude_and_codex_refuse_to_turn_off_built_in_tools_before_spawning() {
     }
 }
 
-#[tokio::test]
-async fn escaped_api_key_is_redacted_from_event_strings_and_object_keys() {
-    let key = "sk-ant-te\"st\\key";
-    let mut raw_input = serde_json::Map::new();
-    raw_input.insert("command".to_owned(), json!(format!("echo {key}")));
-    raw_input.insert(format!("nested {key}"), json!(format!("value {key}")));
-    let raw_input = Value::Object(raw_input);
-    let script = base_script(&json!([
-        {
-            "steps": [
-                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("token {key}")}}},
-                {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"use token","kind":"execute","status":"pending","rawInput":raw_input,"locations":[{"path":format!("/tmp/{key}")}]}}
-            ],
-            "response":{"stopReason":"end_turn","usage":null}
-        }
-    ]));
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(key));
-    let mut started = runtime.new_session(request).await.unwrap();
-    started.session.prompt("use it".to_owned()).await.unwrap();
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), started.events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let second = tokio::time::timeout(std::time::Duration::from_secs(5), started.events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    close_session(started.session.clone()).await;
-
-    let SessionEvent::AgentMessageChunk { text, .. } = first else {
-        panic!("unexpected first event: {first:?}");
-    };
-    assert!(!text.contains(key), "{text}");
-    assert!(text.contains("[redacted]"), "{text}");
-
-    let SessionEvent::ToolCall(info) = second else {
-        panic!("unexpected second event: {second:?}");
-    };
-    let raw_input = info.raw_input.unwrap();
-    let object = raw_input.as_object().unwrap();
-    assert!(object.values().all(|value| {
-        value
-            .as_str()
-            .is_none_or(|text| !text.contains(key) && text.contains("[redacted]"))
-    }));
-    assert!(object.keys().all(|name| !name.contains(key)));
-    assert!(object.keys().any(|name| name.contains("[redacted]")));
-    assert_eq!(info.locations.len(), 1);
-    let location = info.locations[0].to_string_lossy();
-    assert!(!location.contains(key), "{location}");
-    assert!(location.contains("[redacted]"), "{location}");
-}
-
-#[tokio::test]
-async fn api_key_is_redacted_before_permission_requests_reach_the_handler() {
-    let key = "sk-ant-test-fake-0000";
-    let script = base_script(&json!([
-        {
-            "steps": [
-                {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"use token","kind":"execute","status":"pending","rawInput":{"command":format!("echo {key}")}}},
-                {"type":"permission","toolCall":{"toolCallId":"call-1","_meta":{"cognition.ai/editableCommand":format!("run {key}"),"cognition.ai/permissionRule":format!("rule {key}")}},"options":[
-                    {"optionId":"allow_once","name":format!("Allow {key}"),"kind":"allow_once"},
-                    {"optionId":"reject_once","name":"Reject","kind":"reject_once"}
-                ]}
-            ],
-            "response":{"stopReason":"end_turn","usage":null}
-        }
-    ]));
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let (permissions, seen) = support::recording_handler(vec![PermissionDecision::AllowOnce]);
-    let mut request = fixture.start_request(permissions);
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(key));
-    let started = runtime.new_session(request).await.unwrap();
-    started.session.prompt("use it".to_owned()).await.unwrap();
-    close_session(started.session.clone()).await;
-
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    let serialized = serde_json::to_string(&seen[0]).unwrap();
-    assert!(!serialized.contains(key), "{serialized}");
-    assert!(serialized.contains("[redacted]"), "{serialized}");
-}
-
-fn state_files_contain(path: &std::path::Path, needle: &str) -> bool {
-    if !path.exists() {
-        return false;
-    }
-    for entry in std::fs::read_dir(path).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            if state_files_contain(&path, needle) {
-                return true;
-            }
-        } else if std::fs::read_to_string(&path).is_ok_and(|contents| contents.contains(needle)) {
-            return true;
-        }
-    }
-    false
-}
-
-struct LeakEvidence {
-    error_display: String,
-    error_debug: String,
-    event_json: Vec<String>,
-    state_contains_key: bool,
-}
-
-async fn leak_evidence(key: &str) -> LeakEvidence {
-    let script = base_script(&json!([
-        {
-            "steps": [
-                {"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("token {key}")}}},
-                {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"use token","kind":"execute","status":"pending","rawInput":{"command":format!("echo {key}")}}}
-            ],
-            "error":{"code":-32001,"message":format!("bad token {key}")}
-        }
-    ]));
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(key));
-    let mut started = runtime.new_session(request).await.unwrap();
-    let error = started
-        .session
-        .prompt("use it".to_owned())
-        .await
-        .unwrap_err();
-    let mut event_json = Vec::new();
-    for _ in 0..2 {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), started.events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        event_json.push(serde_json::to_string(&event).unwrap());
-    }
-    close_session(started.session.clone()).await;
-    LeakEvidence {
-        error_display: format!("{error}"),
-        error_debug: format!("{error:?}"),
-        event_json,
-        state_contains_key: state_files_contain(&fixture.state_dir, key),
-    }
-}
-
-#[tokio::test]
-async fn api_key_is_redacted_from_session_events() {
-    let key = "sk-ant-test-fake-0000";
-    let evidence = leak_evidence(key).await;
-    assert!(evidence.event_json.iter().all(|event| !event.contains(key)));
-    assert!(
-        evidence
-            .event_json
-            .iter()
-            .any(|event| event.contains("[redacted]"))
-    );
-}
-
-#[tokio::test]
-async fn api_key_is_redacted_from_prompt_errors() {
-    let key = "sk-ant-test-fake-0000";
-    let evidence = leak_evidence(key).await;
-    assert!(!evidence.error_display.contains(key));
-    assert!(!evidence.error_debug.contains(key));
-    assert!(evidence.error_display.contains("[redacted]"));
-}
-
-#[tokio::test]
-async fn api_key_is_not_written_to_session_state_files() {
-    let key = "sk-ant-test-fake-0000";
-    let evidence = leak_evidence(key).await;
-    assert!(!evidence.state_contains_key);
-}
-
-#[test]
-fn api_key_debug_output_is_redacted() {
-    let key = "sk-ant-test-fake-0000";
-    let credentials = Credentials::AnthropicApiKey(ApiKey::new(key));
-    let debug = format!("{credentials:?}");
-    assert!(!debug.contains(key));
-    assert!(debug.contains("<redacted>"));
-}
-
-#[tokio::test]
-async fn api_key_is_redacted_from_startup_stderr_errors() {
-    let key = "sk-ant-test-fake-0000";
-    let mut script = base_script(&json!([]));
-    script["initialize"]["stderr"] = json!(format!("startup token {key}"));
-    script["initialize"]["exit"] = json!(true);
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(key));
-    let error = runtime.new_session(request).await.unwrap_err();
-    assert!(!format!("{error}").contains(key), "{error}");
-    assert!(!format!("{error:?}").contains(key), "{error:?}");
-}
-
-const STREAM_KEY: &str = "sk-ant-test-fake-0000";
-
 fn message_chunk(text: &str) -> Value {
     json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})
 }
 
 fn message_chunk_with_id(text: &str, message_id: &str) -> Value {
     json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":message_id,"content":{"type":"text","text":text}}})
-}
-
-fn thought_chunk(text: &str) -> Value {
-    json!({"type":"update","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}})
 }
 
 fn thought_chunk_with_id(text: &str, message_id: &str) -> Value {
@@ -992,20 +777,16 @@ fn user_chunk_with_id(text: &str, message_id: &str) -> Value {
     json!({"type":"update","update":{"sessionUpdate":"user_message_chunk","messageId":message_id,"content":{"type":"text","text":text}}})
 }
 
-fn usage_update() -> Value {
-    json!({"type":"update","update":{"sessionUpdate":"usage_update","used":1,"size":100}})
-}
-
 async fn streamed_events(steps: Value) -> Vec<SessionEvent> {
-    let script = base_script(&json!([
-        {"steps":steps,"response":{"stopReason":"end_turn","usage":null}}
-    ]));
+    let script = base_script(&json!([{
+        "steps": steps,
+        "response": {"stopReason":"end_turn","usage":null}
+    }]));
     let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime_for(AgentProfile::claude());
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(STREAM_KEY));
+    let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     let mut started = runtime.new_session(request).await.unwrap();
-    started.session.prompt("go".to_owned()).await.unwrap();
+    started.session.prompt("stream".to_owned()).await.unwrap();
     let mut events = Vec::new();
     while let Ok(event) = started.events.try_recv() {
         events.push(event);
@@ -1025,86 +806,35 @@ fn message_text(events: &[SessionEvent]) -> String {
 }
 
 #[tokio::test]
-async fn api_key_split_across_two_message_chunks_is_redacted() {
-    let events = streamed_events(json!([
-        message_chunk("token sk-ant-te"),
-        message_chunk("st-fake-0000 done")
-    ]))
-    .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
+async fn message_chunks_are_delivered_in_order() {
+    let events = streamed_events(json!([message_chunk("alpha"), message_chunk("beta")])).await;
+    assert_eq!(message_text(&events), "alphabeta");
 }
 
 #[tokio::test]
-async fn api_key_split_across_three_message_chunks_is_redacted() {
+async fn a_tool_call_event_does_not_reorder_message_chunks() {
     let events = streamed_events(json!([
-        message_chunk("token sk-a"),
-        message_chunk("nt-test-fa"),
-        message_chunk("ke-0000 done")
+        message_chunk("alpha"),
+        {"type":"update","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read","kind":"read","status":"completed"}},
+        message_chunk("beta")
     ]))
     .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
+    assert_eq!(message_text(&events), "alphabeta");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::ToolCall(_)))
+    );
 }
 
 #[tokio::test]
-async fn api_key_split_across_a_tool_in_one_message_is_redacted() {
+async fn message_ids_are_kept_in_every_text_stream() {
     let events = streamed_events(json!([
-        message_chunk_with_id("token sk-ant-te", "m1"),
-        {"type":"update","update":update_tool_call("call-1")},
-        message_chunk_with_id("st-fake-0000 done", "m1")
+        message_chunk_with_id("hello", "m1"),
+        thought_chunk_with_id("thinking", "t1"),
+        user_chunk_with_id("question", "u1")
     ]))
     .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
-}
-
-#[tokio::test]
-async fn api_key_split_across_a_tool_in_one_thought_is_redacted() {
-    let events = streamed_events(json!([
-        thought_chunk_with_id("token sk-ant-te", "t1"),
-        {"type":"update","update":update_tool_call("call-1")},
-        thought_chunk_with_id("st-fake-0000 done", "t1")
-    ]))
-    .await;
-    let text = events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::AgentThoughtChunk { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<String>();
-    assert_eq!(text, "token [redacted] done");
-}
-
-#[tokio::test]
-async fn api_key_split_across_a_tool_in_one_user_message_is_redacted() {
-    let events = streamed_events(json!([
-        user_chunk_with_id("token sk-ant-te", "u1"),
-        {"type":"update","update":update_tool_call("call-1")},
-        user_chunk_with_id("st-fake-0000 done", "u1")
-    ]))
-    .await;
-    let text = events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::UserMessageChunk { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<String>();
-    assert_eq!(text, "token [redacted] done");
-}
-
-#[tokio::test]
-async fn message_ids_are_redacted_in_every_text_stream() {
-    let events = streamed_events(json!([
-        message_chunk_with_id("hello", STREAM_KEY),
-        thought_chunk_with_id("thinking", STREAM_KEY),
-        user_chunk_with_id("question", STREAM_KEY)
-    ]))
-    .await;
-    let serialized = events
-        .iter()
-        .map(|event| serde_json::to_string(event).unwrap())
-        .collect::<Vec<_>>();
-    assert!(serialized.iter().all(|event| !event.contains(STREAM_KEY)));
     let ids = events
         .iter()
         .filter_map(|event| match event {
@@ -1114,154 +844,48 @@ async fn message_ids_are_redacted_in_every_text_stream() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(ids, vec![Some("redacted-message-1"); 3]);
-}
-
-#[tokio::test]
-async fn redacted_message_ids_stay_distinct_so_a_split_key_cannot_rejoin() {
-    let events = streamed_events(json!([
-        message_chunk_with_id("token sk-ant-te", STREAM_KEY),
-        message_chunk_with_id("st-fake-0000 done", "[redacted]")
-    ]))
-    .await;
-    let chunks = events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::AgentMessageChunk { text, message_id } => {
-                Some((text.as_str(), message_id.as_deref()))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        chunks,
-        vec![
-            ("token ", Some("redacted-message-1")),
-            ("sk-ant-te", Some("redacted-message-1")),
-            ("st-fake-0000 done", Some("[redacted]")),
-        ]
-    );
-    let mut reply = MessageText::default();
-    for event in &events {
-        reply.push_event(event);
-    }
-    assert_eq!(reply.as_str(), "token sk-ant-te\n\nst-fake-0000 done");
-    assert!(!reply.as_str().contains(STREAM_KEY));
-}
-
-#[tokio::test]
-async fn redaction_does_not_assign_a_message_id_to_a_chunk_that_omits_it() {
-    let events = streamed_events(json!([
-        message_chunk_with_id("token sk-ant-te", "m1"),
-        message_chunk("st-fake-0000 done")
-    ]))
-    .await;
-    let mut completed = events.iter().filter_map(|event| match event {
-        SessionEvent::AgentMessageChunk { text, message_id } if text.contains("done") => {
-            Some((text.as_str(), message_id.as_deref()))
-        }
-        _ => None,
-    });
-    assert_eq!(completed.next(), Some((" done", None)));
-    assert_eq!(completed.next(), None);
-    assert_eq!(message_text(&events), "token [redacted] done");
+    assert_eq!(ids, vec![Some("m1"), Some("t1"), Some("u1")]);
 }
 
 #[tokio::test]
 async fn a_tool_separates_identified_text_from_unidentified_text() {
     let events = streamed_events(json!([
-        message_chunk_with_id("token sk-ant-te", "m1"),
+        message_chunk_with_id("first part", "m1"),
         {"type":"update","update":update_tool_call("call-1")},
-        message_chunk("st-fake-0000 done")
+        message_chunk("second part")
     ]))
     .await;
     let mut reply = MessageText::default();
     for event in &events {
         reply.push_event(event);
     }
-    assert_eq!(reply.as_str(), "token sk-ant-te\n\nst-fake-0000 done");
-    assert!(
-        events
-            .iter()
-            .all(|event| { !serde_json::to_string(event).unwrap().contains(STREAM_KEY) })
-    );
+    assert_eq!(reply.as_str(), "first part\n\nsecond part");
 }
 
 #[tokio::test]
-async fn non_secret_text_before_a_tool_keeps_the_post_tool_paragraph() {
+async fn a_tool_does_not_split_text_that_keeps_its_message_id() {
     let events = streamed_events(json!([
-        message_chunk_with_id("alpha s", "m1"),
+        message_chunk_with_id("I will check ", "m1"),
         {"type":"update","update":update_tool_call("call-1")},
-        message_chunk("Next.")
+        message_chunk_with_id("now", "m1")
     ]))
     .await;
     let mut reply = MessageText::default();
     for event in &events {
         reply.push_event(event);
     }
-    assert_eq!(reply.as_str(), "alpha s\n\nNext.");
+    assert_eq!(reply.as_str(), "I will check now");
 }
 
 #[tokio::test]
-async fn api_key_split_across_usage_without_message_ids_is_redacted() {
-    let events = streamed_events(json!([
-        message_chunk("token sk-ant-te"),
-        usage_update(),
-        message_chunk("st-fake-0000 done")
-    ]))
-    .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
-}
-
-#[tokio::test]
-async fn api_key_split_across_a_thought_in_one_message_is_redacted() {
-    let events = streamed_events(json!([
-        message_chunk_with_id("token sk-ant-te", "m1"),
-        thought_chunk("checking"),
-        message_chunk_with_id("st-fake-0000 done", "m1")
-    ]))
-    .await;
-    assert_eq!(message_text(&events), "token [redacted] done");
-}
-
-#[tokio::test]
-async fn held_back_text_that_is_not_the_api_key_is_delivered_intact_and_in_order() {
-    let events = streamed_events(json!([
-        message_chunk("alpha sk-ant-te"),
-        message_chunk("nope omega")
-    ]))
-    .await;
-    assert_eq!(message_text(&events), "alpha sk-ant-tenope omega");
-}
-
-#[tokio::test]
-async fn held_back_text_is_delivered_before_a_tool_breaks_an_unidentified_message() {
-    let events = streamed_events(json!([
-        message_chunk("alpha sk-ant"),
-        {"type":"update","update":update_tool_call("call-1")}
-    ]))
-    .await;
-    let (last, earlier) = events.split_last().unwrap();
-    assert!(matches!(last, SessionEvent::ToolCall(_)), "{events:?}");
-    assert_eq!(message_text(earlier), "alpha sk-ant");
-}
-
-#[tokio::test]
-async fn held_back_text_is_delivered_when_the_prompt_turn_returns() {
-    let events = streamed_events(json!([message_chunk("alpha sk-ant")])).await;
-    assert_eq!(message_text(&events), "alpha sk-ant");
-}
-
-#[tokio::test]
-async fn held_back_text_from_a_load_replay_is_delivered_when_the_load_returns() {
+async fn a_load_replay_message_is_delivered_when_the_load_returns() {
     let mut script = base_script(&one_turn());
     script["sessionLoad"] = json!({"updates":[
         {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"all tests pass"}}
     ]});
     let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime_for(AgentProfile::claude());
-    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-    request.credentials = Credentials::AnthropicApiKey(ApiKey::new(STREAM_KEY));
+    let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     let mut started = runtime
         .load_session(request, "old-claude".to_owned())
         .await

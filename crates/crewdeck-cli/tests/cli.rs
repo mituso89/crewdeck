@@ -491,7 +491,7 @@ fn task_prints_the_latest_review_and_json_detail() {
     assert_eq!(
         String::from_utf8_lossy(&plain.stdout),
         format!(
-            "{}  running  multi\\nline  Review me\nreview: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            "{}  running  multi\\nline  Review me\nreview: Review: needs changes (1 finding) · opus on Devin · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
             task.id
         )
     );
@@ -542,7 +542,7 @@ fn task_prints_the_latest_review_and_json_detail() {
     assert_eq!(
         String::from_utf8_lossy(&pending.stdout),
         format!(
-            "{}  running  multi\\nline  Review me\nreview: requested from gemini on head fedcba987654\nprevious review: Review: needs changes (1 finding) · opus · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
+            "{}  running  multi\\nline  Review me\nreview: requested from gemini on head fedcba987654\nprevious review: Review: needs changes (1 finding) · opus on Devin · head 0123456789ab\n  summary: one problem\\nneeds fixing\n  finding: src/lib.rs:7 this unwraps\\ninput\n",
             task.id
         )
     );
@@ -625,15 +625,63 @@ fn care_and_reviewer_model_go_through_the_running_core() {
         "project repo reviewer model is now automatic\n"
     );
     let same = run_cli(&data, &["reviewer-model", "swe-2", "--project", repo_arg]);
-    assert_eq!(same.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&same.stderr).contains(
-            "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection"
-        )
+        same.status.success(),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&same.stdout),
+        "project repo reviewer model is now swe-2
+"
     );
     let invalid = run_cli(&data, &["care", "careful", "--project", repo_arg]);
     assert_eq!(invalid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("care must be quick or default"));
+
+    let agent = run_cli(&data, &["crew-agent", "claude", "--project", repo_arg]);
+    assert!(
+        agent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&agent.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&agent.stdout),
+        "project repo crew agent is now claude
+"
+    );
+    let shown = run_cli(&data, &["crew-agent", "--project", repo_arg]);
+    assert!(shown.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "project repo crew agent is claude
+"
+    );
+    let invalid_agent = run_cli(&data, &["crew-agent", "gemini", "--project", repo_arg]);
+    assert_eq!(invalid_agent.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&invalid_agent.stderr)
+            .contains("crew agent must be devin, claude, or codex")
+    );
+    let unregistered = dir.path().join("unregistered");
+    support::init_repo(&unregistered);
+    let missing_set = run_cli(
+        &data,
+        &[
+            "crew-agent",
+            "claude",
+            "--project",
+            unregistered.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(missing_set.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing_set.stderr).contains("no project is registered"));
+    let missing = run_cli(
+        &data,
+        &["crew-agent", "--project", unregistered.to_str().unwrap()],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no project is registered"));
 }
 
 #[test]

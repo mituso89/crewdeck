@@ -179,6 +179,48 @@ async fn sign_in_error_maps_at_session_new_first_prompt_and_not_later() {
 }
 
 #[tokio::test]
+async fn rpc_errors_show_the_reason_the_agent_sends_in_error_data() {
+    for data in [
+        json!({"details":"install the missing helper"}),
+        json!("install the missing helper"),
+    ] {
+        let failure = json!({"code":-32603,"message":"Internal error","data":data});
+        let mut script = base_script(&json!([]));
+        script["sessionNew"] = json!({"error":failure});
+        let fixture = FakeFixture::new(&script);
+        let startup = fixture
+            .runtime()
+            .new_session(fixture.start_request(decision_handler(
+                crewdeck_acp::PermissionDecision::AllowOnce,
+            )))
+            .await
+            .unwrap_err();
+
+        let fixture = FakeFixture::new(&base_script(&json!([{"steps":[],"error":failure}])));
+        let started = fixture
+            .runtime()
+            .new_session(fixture.start_request(decision_handler(
+                crewdeck_acp::PermissionDecision::AllowOnce,
+            )))
+            .await
+            .unwrap();
+        let prompt = started.session.prompt("one".to_owned()).await.unwrap_err();
+        close_session(started.session.clone()).await;
+
+        for error in [startup, prompt] {
+            assert!(
+                matches!(error, Error::Rpc { code: -32603, ref message, .. } if message == "Internal error"),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "agent RPC error -32603: Internal error: install the missing helper"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn agent_exit_at_initialize_is_a_startup_error() {
     let mut script = base_script(&json!([]));
     script["initialize"]["exit"] = json!(true);

@@ -8,44 +8,22 @@ use std::sync::Arc;
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
-    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, save_anthropic_key,
-    set_agent_model, set_claude_sign_in, set_key_bindings, set_project_care,
-    set_project_reviewer_model, set_project_worker_location, settings, snapshot, submit_text,
+    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, set_agent_model,
+    set_key_bindings, set_project_agent, set_project_care, set_project_reviewer_model,
+    set_project_worker_location, settings,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentStatus, CareLevel, ClaudeSignIn, KeyBinding, KeyState,
-    RemoveProject, SetAgentModel, SetKeyBindings, SetProjectCare, SetProjectReviewerModel,
-    SetWorkerLocation, SubmitText,
+    AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState, RemoveProject,
+    SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
+    SetWorkerLocation,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-struct EchoingSecretStore;
-
-impl SecretStore for EchoingSecretStore {
-    fn get(&self) -> Result<Option<crewdeck_acp::ApiKey>, SecretError> {
-        Ok(None)
-    }
-
-    fn set(&self, key: &str) -> Result<(), SecretError> {
-        Err(SecretError::Store(format!("backend rejected {key}")))
-    }
-
-    fn delete(&self) -> Result<(), SecretError> {
-        Ok(())
-    }
-}
-
 struct UnavailableSecretStore;
 
 impl SecretStore for UnavailableSecretStore {
-    fn get(&self) -> Result<Option<crewdeck_acp::ApiKey>, SecretError> {
-        Err(SecretError::Store(
-            "no secret service on this session".to_owned(),
-        ))
-    }
-
-    fn set(&self, _key: &str) -> Result<(), SecretError> {
+    fn has_key(&self) -> Result<bool, SecretError> {
         Err(SecretError::Store(
             "no secret service on this session".to_owned(),
         ))
@@ -176,9 +154,9 @@ fn all_fake_profiles(dir: &Path, script: &Value) -> HashMap<AgentKind, AgentProf
 fn memory_and_state(
     dir: &TempDir,
     profiles: HashMap<AgentKind, AgentProfile>,
-) -> (Arc<dyn SecretStore>, AppState) {
-    let memory: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
-    let secrets = Arc::clone(&memory);
+) -> (Arc<MemorySecretStore>, AppState) {
+    let memory = Arc::new(MemorySecretStore::default());
+    let secrets: Arc<dyn SecretStore> = Arc::<MemorySecretStore>::clone(&memory);
     let state = AppState::open_with_parts(
         &dir.path().join("crewdeck.db"),
         secrets,
@@ -209,11 +187,6 @@ fn git_repo(dir: &Path) -> PathBuf {
     repo
 }
 
-fn assert_no_key(value: &impl serde::Serialize, key: &str) {
-    let serialized = serde_json::to_string(value).unwrap();
-    assert!(!serialized.contains(key), "{serialized}");
-}
-
 #[tokio::test]
 async fn settings_round_trip_persists_across_app_state_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,20 +195,15 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     let (memory, state) = memory_and_state(&dir, profiles.clone());
 
     let initial = settings(&state).await.unwrap();
-    assert_eq!(initial.claude_sign_in, ClaudeSignIn::Subscription);
     assert_eq!(initial.anthropic_key, None);
     assert_eq!(initial.agent_models.len(), AgentKind::ALL.len());
     assert!(initial.projects.is_empty());
 
-    let updated = set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    assert_eq!(updated.claude_sign_in, ClaudeSignIn::ApiKey);
-    assert_eq!(updated.anthropic_key, Some(KeyState::Missing));
-    let saved = save_anthropic_key(&state, "sk-ant-round-trip".to_owned())
-        .await
-        .unwrap();
-    assert_eq!(saved.anthropic_key, Some(KeyState::Saved));
+    memory.set_saved(true);
+    assert_eq!(
+        settings(&state).await.unwrap().anthropic_key,
+        Some(KeyState::Saved)
+    );
     let updated = set_agent_model(
         &state,
         SetAgentModel {
@@ -261,7 +229,6 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     let reopened =
         AppState::open_with_parts(&path, memory, profiles, dir.path().join("cache")).unwrap();
     let persisted = settings(&reopened).await.unwrap();
-    assert_eq!(persisted.claude_sign_in, ClaudeSignIn::ApiKey);
     assert_eq!(persisted.anthropic_key, Some(KeyState::Saved));
     assert_eq!(
         persisted
@@ -289,55 +256,8 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
             .all(|model| model.model.is_none())
     );
     let removed = remove_anthropic_key(&reopened).await.unwrap();
-    assert_eq!(removed.anthropic_key, Some(KeyState::Missing));
-    let subscription = set_claude_sign_in(&reopened, ClaudeSignIn::Subscription)
-        .await
-        .unwrap();
-    assert_eq!(subscription.anthropic_key, None);
+    assert_eq!(removed.anthropic_key, None);
     reopened.store.close().await;
-}
-
-#[tokio::test]
-async fn saving_a_blank_or_whitespace_key_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let signed_in = script(Some("authenticated"), model_select());
-    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
-    set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-
-    for key in ["   ", "sk ant with spaces"] {
-        let error = save_anthropic_key(&state, key.to_owned())
-            .await
-            .unwrap_err();
-        assert!(error.message.contains("whitespace"), "{}", error.message);
-    }
-    assert_eq!(
-        settings(&state).await.unwrap().anthropic_key,
-        Some(KeyState::Missing)
-    );
-}
-
-#[tokio::test]
-async fn a_secret_store_error_never_echoes_the_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets: Arc<dyn SecretStore> = Arc::new(EchoingSecretStore);
-    let state = AppState::open_with_parts(
-        &dir.path().join("crewdeck.db"),
-        secrets,
-        HashMap::new(),
-        dir.path().join("cache"),
-    )
-    .unwrap();
-    let key = "sk-ant-error-echo-check";
-
-    let error = save_anthropic_key(&state, key.to_owned())
-        .await
-        .unwrap_err();
-
-    assert!(!error.message.contains(key), "{}", error.message);
-    assert!(error.message.contains("[redacted]"), "{}", error.message);
-    state.store.close().await;
 }
 
 #[tokio::test]
@@ -385,6 +305,36 @@ async fn add_project_validates_git_folders_and_remove_hides_it() {
     .await
     .unwrap();
     assert!(removed.projects.is_empty());
+}
+
+#[tokio::test]
+async fn set_project_agent_updates_the_project_settings_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = script(Some("authenticated"), model_select());
+    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+    let repo = git_repo(dir.path());
+    let added = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.projects[0].crew_agent, AgentKind::Devin);
+
+    let updated = set_project_agent(
+        &state,
+        SetProjectAgent {
+            project_id: added.projects[0].id,
+            agent: AgentKind::Codex,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(updated.projects[0].crew_agent, AgentKind::Codex);
+    state.store.close().await;
 }
 
 #[tokio::test]
@@ -774,14 +724,18 @@ fn an_adapter_that_fails_on_a_new_or_unreadable_node_keeps_its_own_message() {
     }
 }
 
+fn claude_launch_env(dir: &Path) -> Value {
+    let log = std::fs::read_to_string(dir.join("claude-log.jsonl")).unwrap();
+    let first = log.lines().next().unwrap();
+    serde_json::from_str::<Value>(first).unwrap()["env"].clone()
+}
+
 #[tokio::test]
-async fn claude_api_key_mode_without_a_key_needs_a_key_without_spawning() {
+async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
     let dir = tempfile::tempdir().unwrap();
     let signed_in = script(Some("authenticated"), model_select());
-    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
-    set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
+    let (memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+    memory.set_saved(true);
 
     let statuses = check_agents(&state).await;
     let claude = statuses
@@ -789,89 +743,15 @@ async fn claude_api_key_mode_without_a_key_needs_a_key_without_spawning() {
         .find(|status| status.agent == AgentKind::Claude)
         .unwrap();
 
-    assert_eq!(claude.status, AgentStatus::NeedsSignIn);
-    assert_eq!(
-        claude.detail.as_deref(),
-        Some("Add an Anthropic API key below.")
-    );
-    assert_eq!(claude.sign_in_command, None);
-    let log = dir.path().join("claude-log.jsonl");
-    assert!(!log.exists() || std::fs::read_to_string(log).unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn an_unverified_anthropic_key_is_not_reported_as_signed_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let signed_in = script(Some("authenticated"), model_select());
-    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
-    set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    save_anthropic_key(&state, "sk-ant-api03-fakeTESTkey123".to_owned())
-        .await
-        .unwrap();
-
-    let statuses = check_agents(&state).await;
-    let claude = statuses
-        .iter()
-        .find(|status| status.agent == AgentKind::Claude)
-        .unwrap();
-
-    assert_eq!(claude.status, AgentStatus::Unknown, "{claude:?}");
-    assert_eq!(
-        claude.detail.as_deref(),
-        Some("Unknown - open a session to check")
-    );
-    assert_eq!(claude.models.len(), 2);
+    assert_eq!(claude.status, AgentStatus::SignedIn, "{claude:?}");
+    let env = claude_launch_env(dir.path());
+    assert_eq!(env["ANTHROPIC_API_KEY"], json!(""));
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], json!(""));
     state.store.close().await;
 }
 
-async fn claude_with_a_saved_key(script: &Value) -> crewdeck_types::AgentStatusView {
-    let dir = tempfile::tempdir().unwrap();
-    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), script));
-    set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    save_anthropic_key(&state, "sk-ant-api03-fakeTESTkey123".to_owned())
-        .await
-        .unwrap();
-    let statuses = check_agents(&state).await;
-    state.store.close().await;
-    statuses
-        .into_iter()
-        .find(|status| status.agent == AgentKind::Claude)
-        .unwrap()
-}
-
 #[tokio::test]
-async fn a_saved_key_is_not_judged_by_the_claude_code_login() {
-    let claude = claude_with_a_saved_key(&script(Some("unauthenticated"), model_select())).await;
-
-    assert_eq!(claude.status, AgentStatus::Unknown, "{claude:?}");
-    assert_eq!(
-        claude.detail.as_deref(),
-        Some("Unknown - open a session to check")
-    );
-    assert_eq!(claude.models.len(), 2);
-}
-
-#[tokio::test]
-async fn a_rejected_saved_key_says_the_key_was_not_accepted() {
-    let mut rejecting = script(None, model_select());
-    rejecting["sessionNew"] = json!({"error":{"code":-32000,"message":"Invalid API key"}});
-
-    let claude = claude_with_a_saved_key(&rejecting).await;
-
-    assert_eq!(claude.status, AgentStatus::NeedsSignIn, "{claude:?}");
-    assert_eq!(
-        claude.detail.as_deref(),
-        Some("The saved Anthropic API key was not accepted.")
-    );
-    assert_eq!(claude.sign_in_command, None);
-}
-
-#[tokio::test]
-async fn an_unavailable_credential_store_is_reported_not_treated_as_no_key() {
+async fn an_unavailable_credential_store_hides_the_key_and_does_not_affect_sign_in_checks() {
     let dir = tempfile::tempdir().unwrap();
     let signed_in = script(Some("authenticated"), model_select());
     let state = AppState::open_with_parts(
@@ -883,33 +763,12 @@ async fn an_unavailable_credential_store_is_reported_not_treated_as_no_key() {
     .unwrap();
 
     assert_eq!(settings(&state).await.unwrap().anthropic_key, None);
-    let subscription = check_agents(&state).await;
-    let claude = subscription
-        .iter()
-        .find(|status| status.agent == AgentKind::Claude)
-        .unwrap();
-    assert_eq!(claude.status, AgentStatus::SignedIn, "{claude:?}");
-    std::fs::remove_file(dir.path().join("claude-log.jsonl")).unwrap();
-    let view = set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    assert_eq!(view.anthropic_key, Some(KeyState::Unavailable));
-
     let statuses = check_agents(&state).await;
     let claude = statuses
         .iter()
         .find(|status| status.agent == AgentKind::Claude)
         .unwrap();
-    assert_eq!(claude.status, AgentStatus::CheckFailed);
-    assert_eq!(
-        claude.detail.as_deref(),
-        Some(
-            "the operating system credential store is unavailable: no secret service on this session"
-        )
-    );
-    assert_eq!(claude.sign_in_command, None);
-    let log = dir.path().join("claude-log.jsonl");
-    assert!(!log.exists() || std::fs::read_to_string(log).unwrap().is_empty());
+    assert_eq!(claude.status, AgentStatus::SignedIn, "{claude:?}");
     let devin = statuses
         .iter()
         .find(|status| status.agent == AgentKind::Devin)
@@ -919,81 +778,30 @@ async fn an_unavailable_credential_store_is_reported_not_treated_as_no_key() {
 }
 
 #[tokio::test]
-async fn the_anthropic_key_never_leaves_the_secret_store_except_to_the_agent() {
-    let key = "sk-ant-distinctive-9f8e7d6c5b4a";
+async fn an_unavailable_credential_store_is_reported_after_api_key_sign_in_was_chosen() {
     let dir = tempfile::tempdir().unwrap();
-    let signed_in = script(Some("authenticated"), model_select());
-    let profiles = all_fake_profiles(dir.path(), &signed_in);
-    let (memory, state) = memory_and_state(&dir, profiles);
-
-    set_claude_sign_in(&state, ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    let saved = save_anthropic_key(&state, key.to_owned()).await.unwrap();
-    assert_eq!(saved.anthropic_key, Some(KeyState::Saved));
-    assert!(memory.get().unwrap().is_some());
-    assert_no_key(&saved, key);
-    assert_no_key(&settings(&state).await.unwrap(), key);
-    assert_no_key(
-        &set_agent_model(
-            &state,
-            SetAgentModel {
-                agent: AgentKind::Claude,
-                model: Some("claude-best".to_owned()),
-            },
-        )
-        .await
-        .unwrap(),
-        key,
-    );
-
-    let project = state
-        .store
-        .writer()
-        .create_project("secret-test", "/repos/secret-test")
-        .await
-        .unwrap();
-    let (_task, _) = submit_text(
-        &state,
-        SubmitText {
-            project_id: project.id,
-            text: "check the secret boundary".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    let snap = snapshot(&state).await.unwrap();
-    assert_no_key(&snap, key);
-    let reader = state.store.reader().unwrap();
-    for task in reader.tasks(project.id).unwrap() {
-        assert_no_key(&reader.events(task.id).unwrap(), key);
-    }
-    drop(reader);
-
-    let statuses = check_agents(&state).await;
-    assert_no_key(&statuses, key);
-    let claude_log = std::fs::read_to_string(dir.path().join("claude-log.jsonl")).unwrap();
-    assert!(claude_log.contains(key), "{claude_log}");
-
-    let db_path = dir.path().join("crewdeck.db");
-    for suffix in ["", "-wal", "-shm"] {
-        let path = PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy()));
-        if path.exists() {
-            let bytes = std::fs::read(&path).unwrap();
-            assert!(
-                !bytes
-                    .windows(key.len())
-                    .any(|window| window == key.as_bytes()),
-                "{} contains the key",
-                path.display()
-            );
-        }
-    }
-
-    let removed = remove_anthropic_key(&state).await.unwrap();
-    assert_eq!(removed.anthropic_key, Some(KeyState::Missing));
-    assert!(memory.get().unwrap().is_none());
+    let path = dir.path().join("crewdeck.db");
+    let (memory, state) = memory_and_state(&dir, HashMap::new());
     state.store.close().await;
+    drop(state);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE app_settings SET claude_sign_in = 'api_key'", [])
+        .unwrap();
+    let open = |secrets: Arc<dyn SecretStore>| {
+        AppState::open_with_parts(&path, secrets, HashMap::new(), dir.path().join("cache")).unwrap()
+    };
+
+    let unavailable = open(Arc::new(UnavailableSecretStore));
+    assert_eq!(
+        settings(&unavailable).await.unwrap().anthropic_key,
+        Some(KeyState::Unavailable)
+    );
+    unavailable.store.close().await;
+
+    let available = open(memory);
+    assert_eq!(settings(&available).await.unwrap().anthropic_key, None);
+    available.store.close().await;
 }
 
 #[tokio::test]
@@ -1081,6 +889,18 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .unwrap();
     let project_id = view.projects[0].id;
     assert_eq!(view.projects[0].care, CareLevel::Default);
+    assert_eq!(
+        view.crew_models,
+        [
+            (AgentKind::Devin, Some("swe-2")),
+            (AgentKind::Claude, Some("opus")),
+            (AgentKind::Codex, None),
+        ]
+        .map(|(agent, model)| AgentModel {
+            agent,
+            model: model.map(str::to_owned),
+        })
+    );
 
     let view = set_project_care(
         &state,
@@ -1103,22 +923,15 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .unwrap();
     assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
 
-    let error = set_project_reviewer_model(
+    let view = set_project_reviewer_model(
         &state,
         SetProjectReviewerModel {
             project_id,
-            model: Some(view.crew_model.clone()),
+            model: None,
         },
     )
     .await
-    .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("the reviewer model cannot be the crew model"),
-        "{error:?}"
-    );
-    let view = settings(&state).await.unwrap();
-    assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
+    .unwrap();
+    assert_eq!(view.projects[0].reviewer_model, None);
     state.store.close().await;
 }

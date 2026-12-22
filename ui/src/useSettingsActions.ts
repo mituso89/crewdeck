@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AgentKind, CareLevel, ClaudeSignIn, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -8,9 +8,8 @@ import {
   errorText,
   removeAnthropicKey,
   removeProject,
-  saveAnthropicKey,
   setAgentModel,
-  setClaudeSignIn,
+  setProjectAgent,
   setProjectCare,
   setProjectReviewerModel,
   setProjectWorkerLocation,
@@ -18,29 +17,19 @@ import {
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
 
-export function useSettingsActions(runChecks: () => void) {
+export function useSettingsActions() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [newProjectPath, setNewProjectPath] = useState("");
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const [removeState, setRemoveState] = useState(clearProjectRemove());
   const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
-  const [keyEditorOpen, setKeyEditorOpen] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
-  const keyInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     settings()
       .then(setView)
       .catch((cause: unknown) => setActionError(errorText(cause)));
-  }, []);
-
-  const closeKeyEditor = useCallback(() => {
-    if (keyInputRef.current) {
-      keyInputRef.current.value = "";
-    }
-    setKeyEditorOpen(false);
-    setKeyError(null);
   }, []);
 
   const applyView = useCallback((next: SettingsView) => {
@@ -51,21 +40,6 @@ export function useSettingsActions(runChecks: () => void) {
   const reportActionError = useCallback((cause: unknown) => {
     setActionError(errorText(cause));
   }, []);
-
-  const changeClaudeSignIn = useCallback(
-    (value: string) => {
-      setClaudeSignIn(value as ClaudeSignIn)
-        .then((next) => {
-          applyView(next);
-          if (next.claudeSignIn === "subscription") {
-            closeKeyEditor();
-          }
-          runChecks();
-        })
-        .catch(reportActionError);
-    },
-    [applyView, closeKeyEditor, reportActionError, runChecks],
-  );
 
   const changeModel = useCallback(
     (agent: AgentKind, value: string) => {
@@ -129,6 +103,13 @@ export function useSettingsActions(runChecks: () => void) {
     [applyView],
   );
 
+  const changeProjectAgent = useCallback(
+    (project: Project, agent: AgentKind) => {
+      applyProjectSetting(project, setProjectAgent({ projectId: project.id, agent }));
+    },
+    [applyProjectSetting],
+  );
+
   const changeCare = useCallback(
     (project: Project, care: CareLevel) => {
       applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
@@ -161,37 +142,18 @@ export function useSettingsActions(runChecks: () => void) {
     setRemoveState(clearProjectRemove());
   }, []);
 
-  const saveKey = useCallback(() => {
-    const input = keyInputRef.current;
-    const key = input?.value ?? "";
-    saveAnthropicKey(key)
-      .then((next) => {
-        applyView(next);
-        if (input) {
-          input.value = "";
-        }
-        setKeyEditorOpen(false);
-        setKeyError(null);
-        runChecks();
-      })
-      .catch((cause: unknown) => setKeyError(errorText(cause)));
-  }, [applyView, runChecks]);
-
   const removeKey = useCallback(() => {
+    setKeyError(null);
     removeAnthropicKey()
       .then((next) => {
         applyView(next);
-        runChecks();
+        setKeyError(null);
       })
-      .catch(reportActionError);
-  }, [applyView, reportActionError, runChecks]);
+      .catch((cause: unknown) => setKeyError(errorText(cause)));
+  }, [applyView]);
 
   const copySignInCommand = useCallback((command: string) => {
     void navigator.clipboard.writeText(command);
-  }, []);
-
-  const openKeyEditor = useCallback(() => {
-    setKeyEditorOpen(true);
   }, []);
 
   const savedModels = useMemo(() => {
@@ -209,13 +171,10 @@ export function useSettingsActions(runChecks: () => void) {
     addProjectError,
     removeState,
     projectSettingError,
-    keyEditorOpen,
     keyError,
-    keyInputRef,
     savedModels,
-    closeKeyEditor,
-    changeClaudeSignIn,
     changeModel,
+    changeProjectAgent,
     changeWorkerLocation,
     addProjectPath,
     pickProjectFolder,
@@ -224,10 +183,8 @@ export function useSettingsActions(runChecks: () => void) {
     changeReviewerModel,
     startRemoveProject,
     cancelRemoveProject,
-    saveKey,
     removeKey,
     copySignInCommand,
-    openKeyEditor,
     setNewProjectPath,
   };
 }

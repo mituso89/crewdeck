@@ -169,7 +169,7 @@ pub fn git_output(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-pub fn write_script(path: &Path, session_id: &str, turns: &Value) {
+pub fn write_script(path: &Path, session_id: &str, models: &[&str], turns: &Value) {
     let script = json!({
         "initialize": {
             "loadSession": true,
@@ -182,8 +182,8 @@ pub fn write_script(path: &Path, session_id: &str, turns: &Value) {
             "id":"model",
             "name":"Model",
             "type":"select",
-            "currentValue":"swe-2-1-medium",
-            "options":[{"value":"swe-2-1-medium","name":"swe-2-1-medium"}]
+            "currentValue":models.first(),
+            "options":models.iter().map(|model| json!({"value":model,"name":model})).collect::<Vec<_>>()
         }],
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
@@ -205,12 +205,33 @@ pub fn start_core(
     assistant_turns: &Value,
     crew_turns: &Value,
 ) -> CoreRun {
+    start_core_with_crew_models(
+        dir,
+        data_dir,
+        assistant_turns,
+        crew_turns,
+        &["swe-2-1-medium"],
+    )
+}
+
+pub fn start_core_with_crew_models(
+    dir: &Path,
+    data_dir: &Path,
+    assistant_turns: &Value,
+    crew_turns: &Value,
+    crew_models: &[&str],
+) -> CoreRun {
     let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
     let assistant_log = dir.join("assistant.jsonl");
     let crew_log = dir.join("crew.jsonl");
-    write_script(&assistant_script, "assistant-session", assistant_turns);
-    write_script(&crew_script, "crew-session", crew_turns);
+    write_script(
+        &assistant_script,
+        "assistant-session",
+        &["swe-2-1-medium"],
+        assistant_turns,
+    );
+    write_script(&crew_script, "crew-session", crew_models, crew_turns);
     let fake = fake_agent_path();
     let assistant_command = serde_json::to_string(&json!([
         fake.to_string_lossy(),

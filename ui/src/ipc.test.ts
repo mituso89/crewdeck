@@ -12,9 +12,7 @@ import {
   onStoreChanged,
   removeAnthropicKey,
   removeProject,
-  saveAnthropicKey,
   setAgentModel,
-  setClaudeSignIn,
   retryStartup,
   settings,
   snapshot,
@@ -81,19 +79,15 @@ describe("ipc", () => {
   it("calls settings commands with the Rust argument names mapped by Tauri", async () => {
     invokeMock.mockResolvedValue({});
     await settings();
-    await setClaudeSignIn("apiKey");
     const model = { agent: "claude" as const, model: "opus" };
     await setAgentModel(model);
     expect(invokeMock).toHaveBeenCalledWith("settings");
-    expect(invokeMock).toHaveBeenCalledWith("set_claude_sign_in", { signIn: "apiKey" });
     expect(invokeMock).toHaveBeenCalledWith("set_agent_model", { input: model });
   });
 
-  it("passes the API key as a plain key argument and removal with no arguments", async () => {
+  it("calls legacy key removal with no arguments", async () => {
     invokeMock.mockResolvedValue({});
-    await saveAnthropicKey("secret");
     await removeAnthropicKey();
-    expect(invokeMock).toHaveBeenCalledWith("save_anthropic_key", { key: "secret" });
     expect(invokeMock).toHaveBeenCalledWith("remove_anthropic_key");
   });
 

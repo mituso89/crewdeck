@@ -170,8 +170,7 @@ async fn resume_records_the_model_reported_by_a_loaded_session() {
     fixture.rewrite_script(&aliased_model_script());
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
-    let mut request = fixture.spawn_request("open");
-    request.model = "swe-2".to_owned();
+    let request = fixture.spawn_request("open");
     let session = supervisor.spawn(request).await.expect("spawn");
     wait_for_turn(&mut events, session.id).await;
     assert_eq!(session.model, "swe-2-high");
@@ -949,7 +948,7 @@ async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
         )
         .await
         .expect("record foreign session");
-    let supervisor = fixture.supervisor();
+    let supervisor = fixture.supervisor_with_devin_only();
     let results = supervisor
         .recover_after_restart()
         .await

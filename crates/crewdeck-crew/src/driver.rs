@@ -886,7 +886,7 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
-    use crate::{CrewConfig, CrewSupervisor, Refusal};
+    use crate::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor, DriverSetup, Refusal};
 
     #[derive(Clone)]
     struct FakeSession {
@@ -1024,7 +1024,10 @@ mod tests {
             let supervisor = CrewSupervisor::new(
                 Arc::clone(&store),
                 Arc::clone(&mcp),
-                FakeRuntime(AgentProfile::devin()),
+                CrewRuntimes::new([CrewRuntime {
+                    runtime: FakeRuntime(AgentProfile::devin()),
+                    builder_model: Some("test-model".to_owned()),
+                }]),
                 CrewConfig {
                     worktrees_dir: temp.path().join("worktrees"),
                     state_dir: temp.path().join("state"),
@@ -1073,9 +1076,12 @@ mod tests {
                         model: None,
                     },
                     &grant,
-                    SessionRole::Builder,
                     Refusal::Detach,
-                    None,
+                    DriverSetup {
+                        role: SessionRole::Builder,
+                        steer: SteerMode::Merge,
+                        cloud_sync: None,
+                    },
                 )
                 .await
                 .expect("driver");

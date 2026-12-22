@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    AcpRuntime, AgentRuntime, AgentSession, ApiKey, Credentials, PermissionDecision,
-    PermissionRequest, SessionEvent, StartRequest, StopReason,
+    AcpRuntime, AgentRuntime, AgentSession, PermissionDecision, PermissionRequest, SessionEvent,
+    StartRequest, StopReason,
 };
 
 fn git_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -57,7 +57,6 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -97,7 +96,6 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -135,7 +133,6 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -162,52 +159,4 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
         "read inside the worktree did not request permission: {requests:?}"
     );
     started.session.close().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore]
-async fn live_claude_fake_api_key_never_leaks() {
-    let key = "sk-ant-test-fake-0000";
-    let (_temp, cwd, state_dir) = git_repo();
-    let (permissions, _) = rejecting_permissions();
-    let runtime = AcpRuntime::claude();
-    let started = runtime
-        .new_session(StartRequest {
-            cwd,
-            state_dir,
-            model: None,
-            mode: None,
-            permissions,
-            credentials: Credentials::AnthropicApiKey(ApiKey::new(key)),
-            mcp_servers: Vec::new(),
-            built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
-            review_only: false,
-            placement: crewdeck_acp::Placement::Local,
-        })
-        .await;
-    match started {
-        Ok(mut started) => {
-            match started.session.prompt("Reply OK".to_owned()).await {
-                Ok(outcome) => {
-                    println!("fake key outcome: {outcome:?}");
-                    assert!(!format!("{outcome:?}").contains(key));
-                }
-                Err(error) => {
-                    println!("fake key error: {error}");
-                    assert!(!format!("{error}").contains(key));
-                    assert!(!format!("{error:?}").contains(key));
-                }
-            }
-            while let Ok(event) = started.events.try_recv() {
-                let serialized = serde_json::to_string(&event).unwrap();
-                assert!(!serialized.contains(key), "{serialized}");
-            }
-            started.session.close().await.unwrap();
-        }
-        Err(error) => {
-            println!("fake key startup error: {error}");
-            assert!(!format!("{error}").contains(key));
-            assert!(!format!("{error:?}").contains(key));
-        }
-    }
 }

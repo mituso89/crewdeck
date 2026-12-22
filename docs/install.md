@@ -54,9 +54,12 @@ On macOS, running `git --version` offers to install Apple's command line develop
 On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
 Open a new terminal after installing Git before checking the command.
 
-crewdeck v0.2 also needs the [Devin CLI](https://docs.devin.ai/cli) for the assistant and crewmates.
+crewdeck also needs the [Devin CLI](https://docs.devin.ai/cli) for the assistant, for Devin builder crewmates, and for reviews of Claude and Codex work.
 You can install it before or after installing crewdeck.
 The sign-in steps are in [the user guide](guide.md#first-start-and-signing-in-devin).
+
+Projects that use Claude or Codex builder crewmates also need [Node.js](https://nodejs.org/en/download), because crewdeck starts both agents through `npx`.
+Check it with `npx --version`, and sign in to the agent as described in [the user guide](guide.md#claude-and-codex).
 
 ## Linux
 

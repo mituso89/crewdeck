@@ -17,6 +17,7 @@ const project: Project = {
   care: "default",
   reviewerModel: null,
   workerLocation: "local",
+  crewAgent: "devin",
   createdAtMs: 0,
 };
 

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind,
+    AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind,
     WorkerLocation,
 };
 
@@ -59,7 +59,7 @@ pub struct Review {
 
 impl Review {
     #[must_use]
-    pub fn summary_line(&self) -> String {
+    pub fn summary_line(&self, reviewer_agent: AgentKind) -> String {
         let verdict = match self.verdict {
             ReviewVerdict::LooksGood => "looks good".to_owned(),
             ReviewVerdict::NeedsChanges => {
@@ -69,7 +69,11 @@ impl Review {
             }
         };
         let head: String = self.head.chars().take(12).collect();
-        let line = format!("Review: {verdict} · {} · head {head}", self.reviewer_model);
+        let line = format!(
+            "Review: {verdict} · {} on {} · head {head}",
+            self.reviewer_model,
+            reviewer_agent.title()
+        );
         if self.builder_model_unknown {
             format!("{line} · {UNKNOWN_BUILDER_MODEL_NOTE}")
         } else {
@@ -78,8 +82,8 @@ impl Review {
     }
 
     #[must_use]
-    pub fn summary_html(&self) -> String {
-        format!("<p>{}</p>", escape_html(&self.summary_line()))
+    pub fn summary_html(&self, reviewer_agent: AgentKind) -> String {
+        format!("<p>{}</p>", escape_html(&self.summary_line(reviewer_agent)))
     }
 }
 
@@ -98,11 +102,16 @@ fn escape_html(text: &str) -> String {
     escaped
 }
 
-pub fn latest_review(events: &[TaskEvent]) -> Option<(AgentSessionId, &Review)> {
-    events.iter().rev().find_map(|event| match &event.kind {
+pub fn latest_review<'a>(
+    events: &'a [TaskEvent],
+    sessions: &'a [AgentSession],
+) -> Option<(&'a AgentSession, &'a Review)> {
+    let (session_id, review) = events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::Reviewed { session_id, review } => Some((*session_id, review)),
         _ => None,
-    })
+    })?;
+    let reviewer = sessions.iter().find(|session| session.id == session_id)?;
+    Some((reviewer, review))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,11 +130,8 @@ impl<'a> BuilderModel<'a> {
     }
 }
 
-pub fn builder_model_identity<'a>(
-    sessions: &[AgentSession],
-    model_identities: &'a HashMap<AgentSessionId, String>,
-) -> Option<BuilderModel<'a>> {
-    let builder = sessions
+pub fn builder_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
+    sessions
         .iter()
         .rev()
         .find(|session| {
@@ -137,7 +143,22 @@ pub fn builder_model_identity<'a>(
                 .iter()
                 .rev()
                 .find(|session| session.role == SessionRole::Builder)
-        })?;
+        })
+}
+
+#[must_use]
+pub fn reviewer_agent_for_builder(builder: AgentKind) -> AgentKind {
+    match builder {
+        AgentKind::Claude | AgentKind::Codex => AgentKind::Devin,
+        AgentKind::Devin => builder,
+    }
+}
+
+pub fn builder_model_identity<'a>(
+    sessions: &[AgentSession],
+    model_identities: &'a HashMap<AgentSessionId, String>,
+) -> Option<BuilderModel<'a>> {
+    let builder = builder_session(sessions)?;
     match model_identities.get(&builder.id) {
         Some(model) => Some(BuilderModel::Known(model)),
         None if builder.worker_location == WorkerLocation::Cloud => {
@@ -149,10 +170,10 @@ pub fn builder_model_identity<'a>(
 
 pub fn verified_review_at<'a>(
     events: &'a [TaskEvent],
-    sessions: &[AgentSession],
+    sessions: &'a [AgentSession],
     model_identities: &HashMap<AgentSessionId, String>,
     head: &str,
-) -> Option<(AgentSessionId, &'a Review)> {
+) -> Option<(&'a AgentSession, &'a Review)> {
     let (reviewer_id, review) = events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::Reviewed { session_id, review } if review.head == head => {
             Some((*session_id, review))
@@ -163,12 +184,16 @@ pub fn verified_review_at<'a>(
     if reviewer.role != SessionRole::Reviewer {
         return None;
     }
+    let builder = builder_session(sessions)?;
+    if reviewer.agent != reviewer_agent_for_builder(builder.agent) {
+        return None;
+    }
     let reviewer_model = model_identities.get(&reviewer_id)?;
     if reviewer_model != &review.reviewer_model {
         return None;
     }
     let builder_model = builder_model_identity(sessions, model_identities)?;
-    (Some(reviewer_model.as_str()) != builder_model.known()).then_some((reviewer_id, review))
+    (Some(reviewer_model.as_str()) != builder_model.known()).then_some((reviewer, review))
 }
 
 pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &ReviewRequest)> {
@@ -185,7 +210,7 @@ pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &R
 mod tests {
     use super::{
         Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_request,
-        verified_review_at,
+        reviewer_agent_for_builder, verified_review_at,
     };
     use crate::{
         AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent,
@@ -219,11 +244,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_and_codex_builders_are_reviewed_by_devin() {
+        assert_eq!(
+            reviewer_agent_for_builder(AgentKind::Devin),
+            AgentKind::Devin
+        );
+        assert_eq!(
+            reviewer_agent_for_builder(AgentKind::Claude),
+            AgentKind::Devin
+        );
+        assert_eq!(
+            reviewer_agent_for_builder(AgentKind::Codex),
+            AgentKind::Devin
+        );
+    }
+
+    #[test]
     fn summary_line_states_the_verdict_model_and_short_head() {
         let review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
         assert_eq!(
-            review.summary_line(),
-            "Review: looks good · opus · head 1234567890ab"
+            review.summary_line(AgentKind::Devin),
+            "Review: looks good · opus on Devin · head 1234567890ab"
         );
     }
 
@@ -232,8 +273,8 @@ mod tests {
         let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
         review.builder_model_unknown = true;
         assert_eq!(
-            review.summary_line(),
-            "Review: looks good · opus · head 1234567890ab · builder model unknown (cloud), different model not proven"
+            review.summary_line(AgentKind::Devin),
+            "Review: looks good · opus on Devin · head 1234567890ab · builder model unknown (cloud), different model not proven"
         );
     }
 
@@ -262,8 +303,8 @@ mod tests {
         let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
         review.reviewer_model = "op&us<'\"".to_owned();
         assert_eq!(
-            review.summary_html(),
-            "<p>Review: looks good · op&amp;us&lt;&#39;&quot; · head 1234567890ab</p>"
+            review.summary_html(AgentKind::Devin),
+            "<p>Review: looks good · op&amp;us&lt;&#39;&quot; on Devin · head 1234567890ab</p>"
         );
     }
 
@@ -271,13 +312,13 @@ mod tests {
     fn summary_line_counts_findings() {
         let one = review("1234567890abcdef", ReviewVerdict::NeedsChanges, 1);
         assert_eq!(
-            one.summary_line(),
-            "Review: needs changes (1 finding) · opus · head 1234567890ab"
+            one.summary_line(AgentKind::Devin),
+            "Review: needs changes (1 finding) · opus on Devin · head 1234567890ab"
         );
         let two = review("1234567890abcdef", ReviewVerdict::NeedsChanges, 2);
         assert_eq!(
-            two.summary_line(),
-            "Review: needs changes (2 findings) · opus · head 1234567890ab"
+            two.summary_line(AgentKind::Devin),
+            "Review: needs changes (2 findings) · opus on Devin · head 1234567890ab"
         );
     }
 
@@ -317,7 +358,7 @@ mod tests {
         ]);
 
         let verified = verified_review_at(&events, &sessions, &identities, "head");
-        assert_eq!(verified, Some((reviewer.id, &found_review)));
+        assert_eq!(verified, Some((&reviewer, &found_review)));
 
         identities.insert(reviewer.id, "swe-2-1-medium".to_owned());
         assert_eq!(
@@ -335,6 +376,47 @@ mod tests {
             verified_review_at(&events, &sessions, &identities, "head"),
             None
         );
+    }
+
+    #[test]
+    fn verified_review_rejects_a_claude_or_codex_reviewer_for_that_work() {
+        for (builder_agent, builder_model) in [
+            (AgentKind::Claude, "opus"),
+            (AgentKind::Codex, "gpt-6-luna"),
+        ] {
+            let task_id = TaskId::new();
+            let mut builder = session(task_id, SessionRole::Builder);
+            builder.agent = builder_agent;
+            let mut reviewer = session(task_id, SessionRole::Reviewer);
+            reviewer.agent = builder_agent;
+            let mut found_review = review("head", ReviewVerdict::LooksGood, 0);
+            found_review.reviewer_model = "swe-2".to_owned();
+            let events = vec![event(
+                1,
+                TaskEventKind::Reviewed {
+                    session_id: reviewer.id,
+                    review: found_review.clone(),
+                },
+            )];
+            let identities = std::collections::HashMap::from([
+                (builder.id, builder_model.to_owned()),
+                (reviewer.id, "swe-2".to_owned()),
+            ]);
+
+            let sessions = vec![builder.clone(), reviewer.clone()];
+            assert_eq!(
+                verified_review_at(&events, &sessions, &identities, "head"),
+                None
+            );
+
+            let mut confined = reviewer;
+            confined.agent = AgentKind::Devin;
+            let sessions = vec![builder, confined.clone()];
+            assert_eq!(
+                verified_review_at(&events, &sessions, &identities, "head"),
+                Some((&confined, &found_review))
+            );
+        }
     }
 
     #[test]
@@ -371,8 +453,14 @@ mod tests {
                 },
             ),
         ];
-        let (session_id, found) = latest_review(&events).unwrap();
-        assert_eq!(session_id, second);
+        let task_id = TaskId::new();
+        let mut first_session = session(task_id, SessionRole::Reviewer);
+        first_session.id = first;
+        let mut second_session = session(task_id, SessionRole::Reviewer);
+        second_session.id = second;
+        let sessions = vec![first_session, second_session.clone()];
+        let (reviewer, found) = latest_review(&events, &sessions).unwrap();
+        assert_eq!(reviewer, &second_session);
         assert_eq!(found, &second_review);
         let (session_id, request) = latest_review_request(&events).unwrap();
         assert_eq!(session_id, first);

@@ -1,16 +1,13 @@
 mod support;
 
-use crewdeck_acp::{
-    AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, Error, SignInState,
-};
+use crewdeck_acp::{AgentProfile, AgentRuntime, CheckRequest, Error, SignInState};
 use serde_json::{Value, json};
 use support::{FakeFixture, base_script};
 
-fn check_request(fixture: &FakeFixture, credentials: Credentials) -> CheckRequest {
+fn check_request(fixture: &FakeFixture) -> CheckRequest {
     CheckRequest {
         cwd: fixture.cwd.clone(),
         state_dir: fixture.state_dir.clone(),
-        credentials,
     }
 }
 
@@ -62,7 +59,7 @@ async fn check_launch_pins_normal_permission_mode() {
     fixture
         .runtime()
         .env("DEVIN_PERMISSION_MODE", "dangerous")
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -83,6 +80,21 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
+async fn claude_check_blanks_a_stray_anthropic_key() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime_for(AgentProfile::claude())
+        .env("ANTHROPIC_API_KEY", "stray")
+        .check(check_request(&fixture))
+        .await
+        .unwrap();
+
+    let lines = fixture.log_lines();
+    assert_eq!(lines[0]["env"]["ANTHROPIC_API_KEY"], json!(""));
+}
+
+#[tokio::test]
 async fn authenticated_status_with_grouped_models_reports_the_models() {
     let grouped = json!([{
         "id":"model",
@@ -98,7 +110,7 @@ async fn authenticated_status_with_grouped_models_reports_the_models() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -113,12 +125,45 @@ async fn authenticated_status_with_grouped_models_reports_the_models() {
 }
 
 #[tokio::test]
+async fn model_options_report_their_resolved_identities_from_metadata() {
+    let models = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"alpha",
+        "options":[
+            {"value":"alpha","name":"Alpha","_meta":{"resolvedModel":"alpha-full"}},
+            {"value":"primary","name":"Primary","_meta":{"behavesAs":"opus-full"}},
+            {"value":"beta","name":"Beta"}
+        ]
+    }]);
+    let fixture = FakeFixture::new(&script_with_models(models));
+
+    let report = fixture
+        .runtime()
+        .check(check_request(&fixture))
+        .await
+        .unwrap();
+
+    assert_eq!(report.models.len(), 3);
+    assert_eq!(
+        report.models[0].resolved_model.as_deref(),
+        Some("alpha-full")
+    );
+    assert_eq!(
+        report.models[1].resolved_model.as_deref(),
+        Some("opus-full")
+    );
+    assert_eq!(report.models[2].resolved_model, None);
+}
+
+#[tokio::test]
 async fn authenticated_status_with_ungrouped_models_reports_the_models() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -134,7 +179,7 @@ async fn unauthenticated_status_is_sign_in_required() {
 
     let error = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap_err();
 
@@ -155,7 +200,7 @@ async fn session_new_sign_in_error_is_sign_in_required() {
 
     let error = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap_err();
 
@@ -173,7 +218,7 @@ async fn not_required_auth_status_confirms_sign_in() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -188,7 +233,7 @@ async fn an_empty_devin_model_list_leaves_sign_in_unconfirmed() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -205,7 +250,7 @@ async fn an_empty_claude_or_codex_model_list_leaves_sign_in_unconfirmed() {
 
         let report = fixture
             .runtime_for(profile)
-            .check(check_request(&fixture, Credentials::AgentLogin))
+            .check(check_request(&fixture))
             .await
             .unwrap();
 
@@ -222,7 +267,7 @@ async fn models_without_auth_status_leave_sign_in_unconfirmed() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -238,7 +283,7 @@ async fn unknown_auth_status_with_models_leaves_sign_in_unconfirmed() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -252,7 +297,7 @@ async fn no_auth_status_and_no_model_select_leave_sign_in_unconfirmed() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -269,7 +314,7 @@ async fn auth_status_method_not_found_with_models_leaves_sign_in_unconfirmed() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -282,7 +327,7 @@ async fn the_agent_launch_path_preserves_the_inherited_path_order() {
 
     fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -333,10 +378,7 @@ async fn a_missing_program_is_not_installed() {
     profile.launch = crewdeck_acp::Launch::new(fixture.dir.path().join("missing-devin"));
     let runtime = crewdeck_acp::AcpRuntime::new(profile);
 
-    let error = runtime
-        .check(check_request(&fixture, Credentials::AgentLogin))
-        .await
-        .unwrap_err();
+    let error = runtime.check(check_request(&fixture)).await.unwrap_err();
 
     assert!(
         matches!(error, Error::NotInstalled { ref program, .. } if program.ends_with("missing-devin")),
@@ -350,7 +392,7 @@ async fn the_scratch_session_is_deleted_closed_and_never_prompted() {
 
     fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
@@ -377,56 +419,10 @@ async fn a_session_update_notification_during_the_check_is_ignored() {
 
     let report = fixture
         .runtime()
-        .check(check_request(&fixture, Credentials::AgentLogin))
+        .check(check_request(&fixture))
         .await
         .unwrap();
 
     assert_eq!(report.signed_in, SignInState::Confirmed);
     assert!(!report.models.is_empty());
-}
-
-#[tokio::test]
-async fn an_api_key_check_ignores_the_agent_login_status() {
-    for state in ["unauthenticated", "authenticated"] {
-        let mut script = script_with_models(ungrouped_models());
-        script["authStatus"] = json!({"state":state});
-        let fixture = FakeFixture::new(&script);
-        let runtime = fixture.runtime_for(AgentProfile::claude());
-
-        let report = runtime
-            .check(check_request(
-                &fixture,
-                Credentials::AnthropicApiKey(ApiKey::new("sk-ant-login-status")),
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(report.signed_in, SignInState::Unconfirmed, "{state}");
-        assert_eq!(report.models.len(), 2);
-        assert!(!methods(&fixture).contains(&"auth/status".to_owned()));
-    }
-}
-
-#[tokio::test]
-async fn an_api_key_reaches_the_agent_but_is_redacted_from_the_report() {
-    let key = "sk-ant-test-7f4c9d2b-very-distinctive";
-    let mut script = script_with_models(ungrouped_models());
-    script["initialize"]["agentInfo"]["title"] = json!("$ANTHROPIC_API_KEY");
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-
-    let report = runtime
-        .check(check_request(
-            &fixture,
-            Credentials::AnthropicApiKey(ApiKey::new(key)),
-        ))
-        .await
-        .unwrap();
-
-    let lines = fixture.log_lines();
-    assert_eq!(lines[0]["env"]["ANTHROPIC_API_KEY"], json!(key));
-    assert_eq!(report.agent.title.as_deref(), Some("[redacted]"));
-    let serialized = serde_json::to_string(&report).unwrap();
-    assert!(!serialized.contains(key), "{serialized}");
-    assert!(serialized.contains("[redacted]"), "{serialized}");
 }

@@ -1,4 +1,4 @@
-use crewdeck_types::{CardShape, SessionState, TaskState};
+use crewdeck_types::{AgentKind, CardShape, SessionState, TaskState};
 use serde_json::json;
 
 use crate::support::{
@@ -215,6 +215,36 @@ fn crew_reply_turn(text: &str) -> serde_json::Value {
         }}],
         "response":{"stopReason":"end_turn","usage":null}
     })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_crewmate_that_cannot_start_tells_the_assistant_why() {
+    let turns = json!([create_spawn_turn("Build the feature")]);
+    let fixture = Fixture::new(&turns, &json!([])).await;
+    let reason = "Claude Code could not start: the settings file is not valid JSON";
+    let mut script = base_script("crew-session", &json!([]));
+    script["sessionNew"] = json!({"error":{
+        "code":-32603,
+        "message":"Internal error",
+        "data":{"details":reason}
+    }});
+    fixture.replace_crew_script(&script);
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.project.id, AgentKind::Claude)
+        .await
+        .unwrap();
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "spawn_crewmate").len() == 1)
+        .await;
+    fixture.stop(assistant, crew).await;
+
+    let result = &mcp_results(&lines, "spawn_crewmate")[0];
+    assert!(result.to_string().contains(reason), "{result}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

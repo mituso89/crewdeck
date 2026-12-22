@@ -4,10 +4,10 @@ use std::thread;
 
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
-    ClaudeSignIn, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
-    InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review,
-    ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole,
-    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
+    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
+    ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState,
+    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -169,7 +169,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -179,13 +179,12 @@ impl Writer {
                             row.get::<_, String>(3)?,
                             row.get::<_, String>(4)?,
                             row.get::<_, Option<String>>(5)?,
+                            row.get::<_, String>(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model)) =
-                existing
-            {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -206,6 +205,9 @@ impl Writer {
                         .parse::<crewdeck_types::WorkerLocation>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
                     reviewer_model,
+                    crew_agent: crew_agent
+                        .parse::<AgentKind>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
                     created_at_ms,
                 });
             }
@@ -216,10 +218,11 @@ impl Writer {
                 care: CareLevel::Default,
                 worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
+                crew_agent: AgentKind::Devin,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, 'devin', ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -281,10 +284,10 @@ impl Writer {
         .await
     }
 
-    pub async fn set_project_worker_location(
+    pub async fn set_project_crew_agent(
         &self,
         project_id: ProjectId,
-        worker_location: crewdeck_types::WorkerLocation,
+        agent: AgentKind,
     ) -> Result<Project> {
         self.write(move |tx, _now| {
             if queries::project(tx, project_id)?.is_none() {
@@ -292,6 +295,38 @@ impl Writer {
                     kind: "project",
                     id: project_id.to_string(),
                 });
+            }
+            tx.execute(
+                "UPDATE projects SET crew_agent = ?1,
+                     worker_location = CASE ?1 WHEN 'devin' THEN worker_location ELSE 'local' END
+                 WHERE id = ?2",
+                params![agent.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_worker_location(
+        &self,
+        project_id: ProjectId,
+        worker_location: crewdeck_types::WorkerLocation,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            let project = queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })?;
+            if worker_location == crewdeck_types::WorkerLocation::Cloud
+                && project.crew_agent != AgentKind::Devin
+            {
+                return Err(Error::Invalid(format!(
+                    "cloud workers need Devin, but this project's crew agent is {}",
+                    project.crew_agent
+                )));
             }
             tx.execute(
                 "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
@@ -309,19 +344,11 @@ impl Writer {
         &self,
         project_id: ProjectId,
         model: Option<String>,
-        crew_model: &str,
     ) -> Result<Project> {
         let model = model.and_then(|model| {
             let model = model.trim().to_owned();
             (!model.is_empty()).then_some(model)
         });
-        if let Some(model) = model.as_deref()
-            && model == crew_model
-        {
-            return Err(Error::Invalid(format!(
-                "the reviewer model cannot be the crew model {crew_model}; choose a different model or automatic selection"
-            )));
-        }
         self.write(move |tx, _now| {
             if queries::project(tx, project_id)?.is_none() {
                 return Err(Error::NotFound {
@@ -337,17 +364,6 @@ impl Writer {
                 kind: "project",
                 id: project_id.to_string(),
             })
-        })
-        .await
-    }
-
-    pub async fn set_claude_sign_in(&self, sign_in: ClaudeSignIn) -> Result<()> {
-        self.write(move |tx, _now| {
-            tx.execute(
-                "UPDATE app_settings SET claude_sign_in = ?1 WHERE id = 1",
-                [sign_in.as_str()],
-            )?;
-            Ok(())
         })
         .await
     }

@@ -33,7 +33,6 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
             model: Some("swe-2-1-medium".to_owned()),
             mode: None,
             permissions,
-            credentials: crewdeck_acp::Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,

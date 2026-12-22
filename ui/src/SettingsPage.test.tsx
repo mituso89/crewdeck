@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentStatusView, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, Project, SettingsView } from "@contract";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { SettingsPage } from "./SettingsPage";
 
-const refusal = "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection";
+const refusal = "project p1 not found";
 
 const project: Project = {
   id: "p1",
@@ -22,6 +22,7 @@ const project: Project = {
   care: "default",
   workerLocation: "local",
   reviewerModel: null,
+  crewAgent: "devin",
   createdAtMs: 1,
 };
 
@@ -47,6 +48,7 @@ function withProject(change: Partial<Project>): SettingsView {
 }
 
 interface ProjectInput {
+  agent?: AgentKind;
   care?: Project["care"];
   model?: string | null;
   workerLocation?: Project["workerLocation"];
@@ -58,6 +60,11 @@ async function backend(command: string, args?: { input: ProjectInput }) {
       return view;
     case "check_agents":
       return [{ ...devin, models: offered }];
+    case "set_project_agent":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      return withProject({ crewAgent: args?.input.agent });
     case "set_project_care":
       return withProject({ care: args?.input.care });
     case "set_project_reviewer_model":
@@ -93,7 +100,16 @@ async function choose(label: string, value: string) {
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  view = { claudeSignIn: "subscription", anthropicKey: null, agentModels: [], projects: [project], crewModel: "swe-2" };
+  view = {
+    anthropicKey: null,
+    agentModels: [],
+    projects: [project],
+    crewModels: [
+      { agent: "devin", model: "swe-2" },
+      { agent: "claude", model: "opus" },
+      { agent: "codex", model: null },
+    ],
+  };
   refuse = false;
   offered = devin.models;
   invokeMock.mockReset();
@@ -123,6 +139,17 @@ describe("project review settings", () => {
       "Automatic",
       "Opus",
     ]);
+  });
+
+  it("leaves out the model of the project's own crew agent", async () => {
+    const offeredModels = () => [...select("harbor reviewer model").options].map((option) => option.textContent);
+
+    await choose("harbor crew agent", "claude");
+    expect(invokeMock).toHaveBeenCalledWith("set_project_agent", { input: { projectId: "p1", agent: "claude" } });
+    expect(offeredModels()).toEqual(["Automatic", "SWE 2"]);
+
+    await choose("harbor crew agent", "codex");
+    expect(offeredModels()).toEqual(["Automatic", "SWE 2", "Opus"]);
   });
 
   it.each([
@@ -200,5 +227,16 @@ describe("project worker location", () => {
     });
     expect(container.querySelector(".settings-error")).toBeNull();
     expect(select("harbor worker location").value).toBe("cloud");
+  });
+
+  it("is offered only while the crew agent is Devin", async () => {
+    const offersLocation = () => container.querySelector('select[aria-label="harbor worker location"]') !== null;
+    expect(offersLocation()).toBe(true);
+
+    await choose("harbor crew agent", "claude");
+    expect(offersLocation()).toBe(false);
+
+    await choose("harbor crew agent", "devin");
+    expect(offersLocation()).toBe(true);
   });
 });

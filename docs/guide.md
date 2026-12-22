@@ -12,8 +12,9 @@ It also explains the unsigned-package warnings on each platform.
 crewdeck needs the system `git` command for project work.
 Install Git and make sure `git --version` works in a terminal, as described in [the install guide](install.md#other-software-needed).
 
-crewdeck also needs the Devin CLI for the assistant and crewmates in v0.2.
+crewdeck needs the Devin CLI for the assistant, for Devin builder crewmates, and for reviews of Claude and Codex work.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
+A project can instead use Claude or Codex for its builder crewmates; before choosing it, sign in to that agent and install the software listed in [the install guide](install.md#other-software-needed).
 
 ## First start and signing in Devin
 
@@ -65,10 +66,13 @@ When a program is found, the Agents section shows its resolved path, so you can 
 
 ### Claude and Codex
 
-You do not need Claude or Codex for crewdeck v0.2.
-The assistant and every crewmate use Devin in this version.
+The assistant always uses Devin.
+Each project chooses the agent for its builder crewmates in Settings > Projects.
+[Review](#review) explains which agent reviews the work.
+New projects use Devin.
+A project can use Claude or Codex when that agent is installed and signed in.
 
-The Agents section can still check Claude and Codex.
+The Agents section checks Claude and Codex.
 Both checks start an adapter through `npx`, so they need Node.js: version 22 or newer for Claude, and version 20 or newer for Codex.
 crewdeck finds `node` as described in [How crewdeck finds agent programs](#how-crewdeck-finds-agent-programs).
 When an adapter does not start and that Node.js is too old, the row says which version it found, where it is, and which version the adapter needs.
@@ -81,15 +85,18 @@ claude auth login
 codex login
 ```
 
-Claude has two sign-in choices in Settings.
-`Claude subscription` uses your Claude Code login.
-`Anthropic API key` uses a key you paste into crewdeck.
-The key is kept only in the computer's credential store and is not shown again.
-The sign-in check cannot prove that a saved API key is valid.
-A bad key is found only on first real use.
+Claude workers always use your Claude Code account sign-in.
+crewdeck does not use a saved Anthropic API key for Claude workers.
+If you saved a key in an earlier version, Settings > Agents says that it is no longer used and offers Remove.
+Claude builder commands are guarded like Devin builder commands, by permission cards and the secret-file guard described in [What workers can read](#what-workers-can-read).
+Claude workers load your own and the project's Claude settings, and those settings can approve tools without asking crewdeck.
+One risk remains: a command could read the Claude login token from the running Claude process.
+Use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.
-In v0.2 these choices are saved, but crewdeck still starts the assistant with Devin's default model and local builder crewmates with the `swe-2` model.
+In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
+The assistant uses Devin's default model.
+Local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 
 ## Adding a project
 
@@ -103,6 +110,14 @@ A project is a folder on this computer that is a git repository.
 
 If the folder is inside a repository rather than at its root, crewdeck uses the repository root.
 The project then appears in the Projects list.
+
+Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
+This choice applies to new builder crewmates for that project.
+The assistant still uses Devin.
+The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
+When Codex is chosen, its builder shell commands are not confined by crewdeck.
+The row also shows the sign-in or install status for the chosen agent.
+A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
@@ -118,6 +133,9 @@ If the assistant chooses the wrong project, send a correction at once and name t
 
 By default every crewmate runs on this computer.
 A project can instead run its Devin builder crewmates in Devin's cloud.
+Only Devin runs in the cloud, so this choice is there only while the project's crew agent is Devin.
+Choosing Claude or Codex sets the project back to local builders.
+A task that started with a Claude or Codex builder keeps running on this computer, even if its project later moves to Devin's cloud.
 To turn it on, open Settings, open the Projects section, and choose `Devin cloud` on the project's row, or run `crewdeck-cli worker-location --project <dir> cloud`.
 Choose `Devin local` to run builders on this computer again.
 
@@ -403,7 +421,9 @@ Each project has a care level.
 New projects use `Default` care.
 
 Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
-crewdeck starts a review crewmate, which is a second Devin session using a different model from the builder.
+crewdeck starts a review crewmate using a different model from the builder.
+The reviewer uses the builder's agent for Devin work.
+Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 
@@ -418,8 +438,10 @@ The assistant decides what to do with it.
 A `needs changes` review does not force changes by itself, but the assistant is told to weigh the findings.
 
 Reviews time out after thirty minutes without a verdict.
-If automatic model selection cannot find a reviewer model different from the builder model, or the reviewer model you picked turns out to be the builder's, the review does not run and the task stays open.
-When that happens, the assistant tells you with a card, and you can fix it in the app:
+If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
+Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
+If the reviewer model you picked resolves to the builder's model when the review starts, crewdeck uses automatic selection for that review instead and posts a note to the task.
+When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
 2. Pick a model different from the builder's under **Reviewer model**.
@@ -428,12 +450,14 @@ When that happens, the assistant tells you with a card, and you can fix it in th
 
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
-The list shows the models your Devin login offers, without `swe-2`, which local builder crewmates use.
+The list shows the models your Devin login offers.
+It leaves out the model the project's local builders use: `swe-2` for Devin projects and `opus` for Claude projects.
 For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.
-Replace `opus` in the example with a model from the [Devin model list](https://docs.devin.ai/cli/models) that is not `swe-2`.
+The crew agent can also be changed with `crewdeck-cli`.
+Replace `opus` in the example with a different model offered by the agent that runs the review.
 The examples use `crewdeck-cli` as the command name.
 That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
 Otherwise start the same commands with the program for your package:
@@ -449,11 +473,14 @@ crewdeck-cli care --project /path/to/repo quick
 crewdeck-cli care --project /path/to/repo default
 crewdeck-cli reviewer-model --project /path/to/repo opus
 crewdeck-cli reviewer-model --project /path/to/repo auto
+crewdeck-cli crew-agent --project /path/to/repo claude
+crewdeck-cli crew-agent --project /path/to/repo
 ```
 
 Without `--data-dir`, these commands use the normal desktop data folder.
-They need a running `crewdeck-cli run` core on that same data folder.
+The setting commands need a running `crewdeck-cli run` core on that same data folder.
 They do not work while the desktop app owns that folder; use Settings > Projects there.
+`crewdeck-cli crew-agent` without an agent value reads the store directly and does not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
@@ -564,7 +591,7 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used, shell commands are not confined by crewdeck.
+When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -619,10 +646,9 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
-- In v0.2, the assistant and every crewmate use Devin.
-- Codex is not confined: when the Codex profile is used, crewdeck does not confine its shell commands.
-- Claude and Codex can be checked in Settings, but they do not run crewdeck work in v0.2.
-- Agent model choices in Settings are saved, but v0.2 still uses Devin's default assistant model and `swe-2` for local builder crewmates.
+- The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
+- Codex builder shell commands are not confined by crewdeck.
+- Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -651,13 +677,12 @@ A second `crewdeck-cli run` exits with an already-running error.
   The assistant is still told.
 - A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 - Project agent configuration, hooks, or skills can approve or run some builder tools without a crewdeck permission card.
-- In Claude API-key mode, the sign-in check cannot prove that the key is valid; a bad key is found only on first real use.
 - Only one app or CLI core can own a data folder at a time.
 
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew agent, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
@@ -666,5 +691,5 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
-`tasks`, `task`, `cards`, and `schedule list` are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value are read-only and also work while the desktop app owns the folder.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.

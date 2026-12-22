@@ -1073,7 +1073,6 @@ button:focus-visible, input:focus-visible {
 }
 
 .project-path { width: 190px; }
-.key-input { width: 210px; }
 .key-state,
 .setting-value {
   color: var(--muted);
@@ -1117,6 +1116,13 @@ button:focus-visible, input:focus-visible {
   font-size: 11.5px;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.project-agent-status {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .agent-warning {
@@ -1185,7 +1191,6 @@ button:focus-visible, input:focus-visible {
   }
   .settings-control { max-width: 62%; }
   .project-path { width: 150px; }
-  .key-input { width: 170px; }
 }
 
 .agent-heading {
@@ -1207,6 +1212,11 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: 8px;
   margin-top: 10px;
+}
+.project-review-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .project-review-help {
   margin-top: 6px;

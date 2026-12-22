@@ -309,13 +309,6 @@
         "default"
       ]
     },
-    "ClaudeSignIn": {
-      "type": "string",
-      "enum": [
-        "subscription",
-        "apiKey"
-      ]
-    },
     "CommandError": {
       "type": "object",
       "properties": {
@@ -744,7 +737,6 @@
       "type": "string",
       "enum": [
         "saved",
-        "missing",
         "unavailable"
       ]
     },
@@ -807,6 +799,9 @@
             "null"
           ]
         },
+        "crewAgent": {
+          "$ref": "#/$defs/AgentKind"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -818,6 +813,7 @@
         "repoPath",
         "care",
         "workerLocation",
+        "crewAgent",
         "createdAtMs"
       ]
     },
@@ -1064,6 +1060,21 @@
         "reset"
       ]
     },
+    "SetProjectAgent": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        }
+      },
+      "required": [
+        "projectId",
+        "agent"
+      ]
+    },
     "SetProjectCare": {
       "type": "object",
       "properties": {
@@ -1129,9 +1140,6 @@
     "SettingsView": {
       "type": "object",
       "properties": {
-        "claudeSignIn": {
-          "$ref": "#/$defs/ClaudeSignIn"
-        },
         "anthropicKey": {
           "anyOf": [
             {
@@ -1154,15 +1162,17 @@
             "$ref": "#/$defs/Project"
           }
         },
-        "crewModel": {
-          "type": "string"
+        "crewModels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          }
         }
       },
       "required": [
-        "claudeSignIn",
         "agentModels",
         "projects",
-        "crewModel"
+        "crewModels"
       ]
     },
     "Snapshot": {

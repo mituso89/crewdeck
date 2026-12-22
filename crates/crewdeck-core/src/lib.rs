@@ -3,25 +3,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentRuntime};
+use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
+pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule, InboxMessage,
-    ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot,
-    SteerTask, SubmitText, TaskId, TaskRecord,
+    AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
+    InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused,
+    Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
-pub const CREW_MODEL: &str = "swe-2";
 const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -76,10 +76,44 @@ pub fn default_data_dir() -> Option<PathBuf> {
 pub const ASSISTANT_COMMAND_VAR: &str = "CREWDECK_ASSISTANT_COMMAND";
 pub const CREW_COMMAND_VAR: &str = "CREWDECK_CREW_COMMAND";
 
-pub fn profile_from_env(
-    mut profile: crewdeck_acp::AgentProfile,
-    variable: &str,
-) -> Result<crewdeck_acp::AgentProfile, String> {
+#[must_use]
+pub fn crew_model(agent: AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Devin => Some("swe-2"),
+        AgentKind::Claude => Some("opus"),
+        AgentKind::Codex => None,
+    }
+}
+
+#[must_use]
+pub fn crew_models() -> Vec<AgentModel> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| AgentModel {
+            agent,
+            model: crew_model(agent).map(str::to_owned),
+        })
+        .collect()
+}
+
+pub fn crew_runtimes(profiles: Vec<AgentProfile>) -> CrewRuntimes<AcpRuntime> {
+    CrewRuntimes::new(profiles.into_iter().map(|profile| {
+        let builder_model = crew_model(profile.agent).map(str::to_owned);
+        CrewRuntime {
+            runtime: AcpRuntime::new(profile),
+            builder_model,
+        }
+    }))
+}
+
+pub fn crew_profiles_from_env() -> Result<Vec<AgentProfile>, String> {
+    AgentKind::ALL
+        .into_iter()
+        .map(|agent| profile_from_env(AgentProfile::for_agent(agent), CREW_COMMAND_VAR))
+        .collect()
+}
+
+pub fn profile_from_env(mut profile: AgentProfile, variable: &str) -> Result<AgentProfile, String> {
     if let Ok(command) = std::env::var(variable) {
         let parts: Vec<String> = serde_json::from_str(&command)
             .map_err(|error| format!("{variable} must be a JSON array of strings: {error}"))?;
@@ -132,7 +166,7 @@ impl AssistantSeat {
         self,
         store: Arc<Store>,
         assistant_runtime: AcpRuntime,
-        crew_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
     ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
@@ -145,7 +179,7 @@ impl AssistantSeat {
         } = self
         else {
             self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtime).await;
+            return start_assistant(store, &dir, assistant_runtime, crew_runtimes).await;
         };
         stop_assistant(assistant).await;
         let (assistant, down_reason) = launch_assistant(
@@ -186,20 +220,20 @@ pub async fn start_assistant<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
 ) -> AssistantSeat
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
-    start_seat(store, dir, assistant_runtime, crew_runtime, &mut None).await
+    start_seat(store, dir, assistant_runtime, crew_runtimes, &mut None).await
 }
 
 pub async fn start_assistant_unless_quit<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
     quit: impl Future<Output = ()>,
 ) -> Option<AssistantSeat>
 where
@@ -210,7 +244,7 @@ where
     tokio::select! {
         biased;
         () = quit => {}
-        seat = start_seat(store, dir, assistant_runtime, crew_runtime, &mut running_crew) => {
+        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, &mut running_crew) => {
             return Some(seat);
         }
     }
@@ -224,7 +258,7 @@ async fn start_seat<M>(
     store: Arc<Store>,
     dir: &Path,
     assistant_runtime: M,
-    crew_runtime: AcpRuntime,
+    crew_runtimes: CrewRuntimes<AcpRuntime>,
     running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
 ) -> AssistantSeat
 where
@@ -248,7 +282,7 @@ where
     let crew = CrewSupervisor::new(
         Arc::clone(&store),
         Arc::clone(&mcp),
-        crew_runtime,
+        crew_runtimes,
         CrewConfig {
             worktrees_dir: dir.join("worktrees"),
             state_dir: dir.join("crew-state"),
@@ -312,7 +346,6 @@ where
         state_dir: dir.join("assistant-state"),
         model: None,
         mode: None,
-        crew_model: CREW_MODEL.to_owned(),
         crew_mode: None,
         restart_delay: ASSISTANT_RESTART_DELAY,
     };
@@ -385,6 +418,36 @@ pub async fn set_care(
         .map_err(|error| command_error(&error))
 }
 
+pub async fn set_project_crew_agent(
+    store: &Arc<Store>,
+    path: &Path,
+    agent: AgentKind,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = registered_project_at_path(store, path).await?;
+    store
+        .writer()
+        .set_project_crew_agent(project.id, agent)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+async fn registered_project_at_path(
+    store: &Arc<Store>,
+    path: &Path,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let root = crewdeck_git::repo_root(path)
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })?;
+    let repo_path = root.to_string_lossy().into_owned();
+    registered_project(store, &repo_path)
+        .await?
+        .ok_or_else(|| CommandError {
+            message: format!("no project is registered for {repo_path}"),
+        })
+}
+
 pub async fn set_project_worker_location(
     store: &Arc<Store>,
     path: &Path,
@@ -414,7 +477,7 @@ pub async fn set_reviewer_model(
 ) -> Result<crewdeck_types::Project, CommandError> {
     store
         .writer()
-        .set_project_reviewer_model(project_id, model, CREW_MODEL)
+        .set_project_reviewer_model(project_id, model)
         .await
         .map_err(|error| command_error(&error))
 }

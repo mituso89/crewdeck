@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, ClaudeSignIn, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, KeyState, Project } from "@contract";
 
 export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
 
@@ -51,14 +51,9 @@ export const addProjectCopy: RowCopy = {
   sentence: "A folder on this computer that is a git repository.",
 };
 
-export const claudeSignInCopy: RowCopy = {
-  title: "Claude sign-in",
-  sentence: "Choose whether Claude uses your Claude login or an Anthropic API key.",
-};
-
 export const anthropicKeyCopy: RowCopy = {
   title: "Anthropic API key",
-  sentence: "Kept only in this computer's credential store, never shown again.",
+  sentence: "A saved key is no longer used for Claude workers. Remove it from this computer's credential store.",
 };
 
 export const cloudWorkerNote =
@@ -108,12 +103,12 @@ export function statusForAgent(statuses: AgentStatusView[] | null, agent: AgentK
 
 export interface SettingRowsInput {
   projects: Project[];
-  claudeSignIn: ClaudeSignIn;
+  anthropicKey: KeyState | null;
   statuses: AgentStatusView[] | null;
   checking: boolean;
 }
 
-export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: SettingRowsInput): SettingRowSpec[] {
+export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: SettingRowsInput): SettingRowSpec[] {
   const specs: SettingRowSpec[] = [
     {
       id: "crew-actions",
@@ -127,12 +122,6 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
       ...addProjectCopy,
       keywords: ["folder", "git", "path", "choose"],
     },
-    {
-      id: "claude-sign-in",
-      section: "agents",
-      ...claudeSignInCopy,
-      keywords: ["subscription", "api key", "anthropic"],
-    },
   ];
   for (const project of projects) {
     const copy = projectCopy(project);
@@ -141,7 +130,20 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
       section: "projects",
       ...copy,
       sentence: project.workerLocation === "cloud" ? `${copy.sentence} ${cloudWorkerNote}` : copy.sentence,
-      keywords: ["project", "folder", "git", "remove", "care", "quick", "default", "review", "reviewer model", "worker", "cloud", "local", "devin cloud"],
+      keywords: [
+        "project",
+        "folder",
+        "git",
+        "remove",
+        "crew agent",
+        project.crewAgent,
+        "care",
+        "quick",
+        "default",
+        "review",
+        "reviewer model",
+        ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
+      ],
     });
   }
   for (const agent of agentKinds) {
@@ -160,7 +162,7 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
       keywords,
     });
   }
-  if (claudeSignIn === "apiKey") {
+  if (anthropicKey !== null) {
     specs.push({
       id: "anthropic-key",
       section: "agents",
@@ -184,12 +186,6 @@ export function selectSection(state: SettingsUiState, section: SettingsSection):
 
 export function setSettingsQuery(state: SettingsUiState, query: string): SettingsUiState {
   return { ...state, query };
-}
-
-export type EscapeAction = "close-editor" | "close-settings";
-
-export function escapeAction(keyEditorOpen: boolean): EscapeAction {
-  return keyEditorOpen ? "close-editor" : "close-settings";
 }
 
 export type ChipTone = "accent" | "hot" | "faint" | "danger" | "muted";
@@ -249,7 +245,7 @@ export function modelChoices(
 export function reviewerModelChoices(
   saved: string | null | undefined,
   offered: AgentModelOption[],
-  crewModel: string,
+  crewModel: string | null,
   checked: boolean,
 ): ModelChoice[] {
   const accepted = offered.filter((model) => model.id !== crewModel);
@@ -265,7 +261,7 @@ export const careChoices: { value: CareLevel; label: string }[] = [
 export function reviewHelp(
   { care, workerLocation }: Pick<Project, "care" | "workerLocation">,
   devin: AgentStatusView | null,
-  crewModel: string,
+  crewModel: string | null,
   checking: boolean,
 ): string {
   if (care === "quick") {

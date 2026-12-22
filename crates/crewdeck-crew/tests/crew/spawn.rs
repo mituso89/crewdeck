@@ -169,8 +169,7 @@ async fn spawn_records_the_session_model_instead_of_a_launch_alias() {
     fixture.rewrite_script(&script);
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
-    let mut request = fixture.spawn_request("open");
-    request.model = "swe-2".to_owned();
+    let request = fixture.spawn_request("open");
 
     let session = supervisor.spawn(request).await.expect("spawn");
 
@@ -720,6 +719,7 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
     ReviewSpawn {
         session_id,
         task_id: fixture.task.id,
+        builder_agent: crewdeck_types::AgentKind::Devin,
         request: ReviewRequest {
             head,
             base: "main".to_owned(),
@@ -1165,7 +1165,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
     fixture
         .store
         .writer()
-        .set_project_reviewer_model(fixture.task.project_id, Some("swe-2".to_owned()), "swe")
+        .set_project_reviewer_model(fixture.task.project_id, Some("swe-2".to_owned()))
         .await
         .expect("pin reviewer model");
 
@@ -1815,7 +1815,10 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
     fixture.rewrite_script(&script);
     let supervisor = fixture.supervisor();
 
-    let models = supervisor.models().await.expect("models");
+    let models = supervisor
+        .models(crewdeck_types::AgentKind::Devin)
+        .await
+        .expect("models");
 
     assert_eq!(
         models

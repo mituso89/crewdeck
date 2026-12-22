@@ -4,7 +4,6 @@ import {
   agentStatusChip,
   clearProjectRemove,
   confirmProjectRemove,
-  escapeAction,
   failProjectRemove,
   filterSettings,
   modelChoices,
@@ -43,16 +42,16 @@ const rows: SettingRowSpec[] = [
 ];
 
 describe("setting row specs", () => {
-  it("includes project rows and the key row only in API-key mode", () => {
-    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, workerLocation: "local" as const, reviewerModel: null, createdAtMs: 1 };
+  it("includes project rows and the key row only when a legacy key is present", () => {
+    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, workerLocation: "local" as const, crewAgent: "devin" as const, createdAtMs: 1 };
     const input = { projects: [project], statuses: null, checking: false };
-    const ids = settingRowSpecs({ ...input, claudeSignIn: "apiKey" }).map((row) => row.id);
+    const ids = settingRowSpecs({ ...input, anthropicKey: "saved" }).map((row) => row.id);
     expect(ids).toContain("project-p1");
     expect(ids).toContain("agent-devin");
     expect(ids).toContain("agent-claude");
     expect(ids).toContain("agent-codex");
     expect(ids).toContain("anthropic-key");
-    expect(settingRowSpecs({ ...input, claudeSignIn: "subscription" }).map((row) => row.id)).not.toContain(
+    expect(settingRowSpecs({ ...input, anthropicKey: null }).map((row) => row.id)).not.toContain(
       "anthropic-key",
     );
   });
@@ -83,13 +82,6 @@ describe("settings search", () => {
   it("returns no groups for no match and for a cleared query", () => {
     expect(filterSettings(rows, "nothing here")).toEqual([]);
     expect(filterSettings(rows, "  ")).toEqual([]);
-  });
-});
-
-describe("settings escape", () => {
-  it("closes the key editor before the page", () => {
-    expect(escapeAction(true)).toBe("close-editor");
-    expect(escapeAction(false)).toBe("close-settings");
   });
 });
 

@@ -202,6 +202,66 @@ async fn embedded_permission_details_override_the_cached_tool_call() {
 }
 
 #[tokio::test]
+async fn permission_rule_uses_the_standard_tool_name_without_vendor_metadata() {
+    let request = embedded_permission_details(
+        false,
+        json!({
+            "toolCallId":"call-1",
+            "name":"mcp__crewdeck__report_status",
+            "title":"Calling report_status from crewdeck",
+            "kind":"other",
+            "status":"pending",
+            "rawInput":{"state":"waiting"}
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        request.rule.as_deref(),
+        Some("mcp__crewdeck__report_status")
+    );
+}
+
+#[tokio::test]
+async fn permission_rule_is_derived_from_mcp_raw_input_without_a_tool_name() {
+    let script = base_script(&json!([
+        {
+            "steps": [
+                {"type":"update","update":{
+                    "sessionUpdate":"tool_call",
+                    "toolCallId":"call-1",
+                    "title":"crewdeck: report_status",
+                    "kind":"execute",
+                    "status":"pending",
+                    "rawInput":{"server":"crewdeck","tool":"report_status","arguments":{"state":"waiting"}}
+                }},
+                {
+                    "type":"permission",
+                    "toolCall":{"toolCallId":"call-1"},
+                    "options":options(true),
+                }
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        }
+    ]));
+    let fixture = FakeFixture::new(&script);
+    let (handler, seen) = recording_handler(vec![PermissionDecision::RejectOnce]);
+    let runtime = fixture.runtime();
+    let started = runtime
+        .new_session(fixture.start_request(handler))
+        .await
+        .unwrap();
+    started.session.prompt("run it".to_owned()).await.unwrap();
+    close_session(started.session.clone()).await;
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].rule.as_deref(),
+        Some("mcp__crewdeck__report_status")
+    );
+}
+
+#[tokio::test]
 async fn closing_with_a_permission_pending_cancels_that_request() {
     let fixture = FakeFixture::new(&permission_script(true, &options(true)));
     let permission_started = Arc::new(tokio::sync::Notify::new());

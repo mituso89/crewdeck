@@ -5,18 +5,21 @@ use crewdeck_acp::{AgentRuntime, ModelOption};
 use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn, error_chain};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
+use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSession, AgentSessionId, CareLevel, Project, ReviewRequest, SessionRole, SessionState,
-    Task, builder_model_identity, latest_review_request, verified_review_at,
+    AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
+    SessionRole, SessionState, Task, builder_model_identity, builder_session,
+    latest_review_request, reviewer_agent_for_builder, verified_review_at,
 };
 use serde_json::{Value, json};
 
-use crate::backend::map_crew_error;
+use crate::backend::{escape_html, map_crew_error, map_store_error};
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
 pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
     crew: &'a CrewSupervisor<C>,
+    store: &'a Store,
     project: &'a Project,
     sessions: &'a [AgentSession],
     events: &'a [crewdeck_types::TaskEvent],
@@ -36,6 +39,7 @@ where
 {
     pub(crate) fn new(
         crew: &'a CrewSupervisor<C>,
+        store: &'a Store,
         project: &'a Project,
         sessions: &'a [AgentSession],
         events: &'a [crewdeck_types::TaskEvent],
@@ -43,11 +47,24 @@ where
     ) -> Self {
         Self {
             crew,
+            store,
             project,
             sessions,
             events,
             model_identities,
         }
+    }
+
+    async fn advertised_models(
+        &self,
+        agent: AgentKind,
+    ) -> Result<Vec<ModelOption>, AssistantToolError> {
+        self.crew.models(agent).await.map_err(|error| {
+            AssistantToolError::Refused(format!(
+                "the review could not run because the reviewer agent's models could not be discovered: {}",
+                error_chain(&error)
+            ))
+        })
     }
 
     pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, AssistantToolError> {
@@ -108,6 +125,14 @@ where
                 tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
             }
         }
+        let Some(builder) = builder_session(self.sessions) else {
+            return Err(AssistantToolError::Refused(
+                "the review could not run because the builder model identity could not be verified"
+                    .to_owned(),
+            ));
+        };
+        let builder_agent = builder.agent;
+        let reviewer_agent = reviewer_agent_for_builder(builder_agent);
         let builder_model = builder_model_identity(self.sessions, self.model_identities);
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
@@ -122,20 +147,19 @@ where
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty());
-        let advertised = if configured.is_some() {
-            Vec::new()
+        let pinned = configured.filter(|model| Some(*model) != builder_model);
+        let mut automatic = pinned.is_none();
+        let mut pin_fell_back = configured.is_some() && pinned.is_none();
+        let mut advertised = if automatic {
+            self.advertised_models(reviewer_agent).await?
         } else {
-            self.crew.models().await.map_err(|error| {
-                AssistantToolError::Refused(format!(
-                    "the review could not run because the crew agent's models could not be discovered: {}",
-                    error_chain(&error)
-                ))
-            })?
+            Vec::new()
         };
-        let automatic = configured.is_none();
-        let candidates = reviewer_model_candidates(builder_model, configured, &advertised)
+        let mut candidates = reviewer_model_candidates(builder_model, pinned, &advertised)
             .map_err(|error| with_settings_fix(error, builder_model))?;
-        for reviewer_model in candidates {
+        let mut index = 0;
+        while index < candidates.len() {
+            let reviewer_model = candidates[index].clone();
             let request = ReviewRequest {
                 head: head.clone(),
                 base: inspection.base_head.clone(),
@@ -157,6 +181,7 @@ where
                 .spawn_reviewer(ReviewSpawn {
                     session_id: reviewer_session_id,
                     task_id: task.id,
+                    builder_agent,
                     prompt: reviewer_brief(task, &request, &material),
                     request: request.clone(),
                     diff_guard,
@@ -165,26 +190,53 @@ where
             {
                 Ok(session) => session,
                 Err(error) => {
-                    if matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
-                        if automatic {
-                            continue;
-                        }
-                        return Err(with_settings_fix(error, builder_model));
+                    if !matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
+                        return Err(map_crew_error(error));
                     }
-                    return Err(map_crew_error(error));
+                    if automatic {
+                        index += 1;
+                        continue;
+                    }
+                    automatic = true;
+                    pin_fell_back = true;
+                    advertised = self.advertised_models(reviewer_agent).await?;
+                    candidates = reviewer_model_candidates(builder_model, None, &advertised)
+                        .map_err(|error| with_settings_fix(error, builder_model))?
+                        .into_iter()
+                        .filter(|candidate| Some(candidate.as_str()) != configured)
+                        .collect();
+                    index = 0;
+                    continue;
                 }
             };
             let request = ReviewRequest {
                 reviewer_model: session.model.clone(),
                 ..request
             };
-            return Ok(GateOutcome::Waiting(json!({
+            let mut waiting = json!({
                 "task": task_json(task, Some(self.project)),
                 "waitingFor": "review",
                 "review": request,
                 "reviewer": session,
                 "started": true,
-            })));
+            });
+            if pin_fell_back && let Some(pinned) = configured {
+                let note = format!(
+                    "the pinned reviewer model {pinned} resolves to the builder model; automatic selection was used"
+                );
+                self.store
+                    .writer()
+                    .emit_card_without_resume(
+                        task.id,
+                        "Reviewer model changed",
+                        format!("<p>{}</p>", escape_html(&note)),
+                        CardShape::Note,
+                    )
+                    .await
+                    .map_err(map_store_error)?;
+                waiting["note"] = json!(note);
+            }
+            return Ok(GateOutcome::Waiting(waiting));
         }
         Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, builder_model))
     }
@@ -222,22 +274,23 @@ pub(crate) fn reviewer_model_candidates(
     advertised: &[ModelOption],
 ) -> Result<Vec<String>, String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
-        if Some(configured) == builder {
-            return Err(format!(
-                "review could not run: no different model available because the pinned reviewer model {configured} is the builder model"
-            ));
-        }
         return Ok(vec![configured.to_owned()]);
     }
     let candidates = advertised
         .iter()
-        .filter(|model| Some(model.id.as_str()) != builder && !routing_entry(model))
+        .filter(|model| {
+            Some(model_identity(model)) != builder && model.id != "default" && !routing_entry(model)
+        })
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Err(NO_DIFFERENT_MODEL_ERROR.to_owned());
     }
     Ok(candidates)
+}
+
+fn model_identity(model: &ModelOption) -> &str {
+    model.resolved_model.as_deref().unwrap_or(&model.id)
 }
 
 fn routing_entry(model: &ModelOption) -> bool {
@@ -263,6 +316,7 @@ mod tests {
             id: id.to_owned(),
             name: name.to_owned(),
             description: description.map(str::to_owned),
+            resolved_model: None,
         }
     }
 
@@ -283,12 +337,26 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_reviewer_model_equal_to_the_builder_is_refused() {
-        let error = reviewer_model_candidates(Some("swe-2-1-medium"), Some("swe-2-1-medium"), &[])
-            .expect_err("the builder model pin must be refused");
-        assert!(error.contains("pinned reviewer model"), "{error}");
-        assert!(error.contains("swe-2-1-medium"), "{error}");
-        assert!(error.contains("builder model"), "{error}");
+    fn a_configured_reviewer_model_is_kept_for_the_review_time_identity_check() {
+        assert_eq!(
+            reviewer_model_candidates(Some("swe-2-1-medium"), Some("swe-2-1-medium"), &[]),
+            Ok(vec!["swe-2-1-medium".to_owned()])
+        );
+    }
+
+    #[test]
+    fn automatic_reviewer_candidates_compare_reported_resolved_identities() {
+        let mut aliased = model("primary", "Primary", None);
+        aliased.resolved_model = Some("swe-2-1-medium".to_owned());
+        let advertised = vec![
+            aliased,
+            model("opus", "Opus", None),
+            model("swe-2-1-medium", "swe-2-1-medium", None),
+        ];
+        assert_eq!(
+            reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
+            Ok(vec!["opus".to_owned()])
+        );
     }
 
     #[test]
@@ -335,6 +403,22 @@ mod tests {
             reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_default_alias_is_never_an_automatic_reviewer() {
+        let advertised = vec![
+            model("default", "Default (recommended)", Some("Opus 5.5")),
+            model("opus", "Opus 5.5", None),
+            model("fable", "Fable", None),
+            model("sonnet", "Sonnet", None),
+            model("haiku", "Haiku", None),
+            model("claude-opus-5", "Claude Opus 5", None),
+        ];
+        let candidates = reviewer_model_candidates(Some("opus"), None, &advertised)
+            .expect("claude reviewer candidates");
+        assert_eq!(candidates.first().map(String::as_str), Some("fable"));
+        assert!(!candidates.iter().any(|candidate| candidate == "default"));
     }
 
     #[test]

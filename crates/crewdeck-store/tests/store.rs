@@ -10,9 +10,9 @@ use crewdeck_store::{
     Writer,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, DecisionOption, InboxMessageBody,
+    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -2491,12 +2491,11 @@ async fn card_watch_wakes_for_new_cards_and_decision_answers() {
 }
 
 #[tokio::test]
-async fn settings_defaults_are_subscription_and_no_models() {
+async fn settings_defaults_have_no_models() {
     let fixture = Fixture::new();
 
     let settings = fixture.store.reader().unwrap().settings().unwrap();
 
-    assert_eq!(settings.claude_sign_in, ClaudeSignIn::Subscription);
     assert_eq!(settings.agent_models.len(), AgentKind::ALL.len());
     assert!(
         settings
@@ -2514,10 +2513,6 @@ async fn settings_writes_persist_across_reopen() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     writer
-        .set_claude_sign_in(ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    writer
         .set_agent_model(AgentKind::Claude, Some("claude-best".to_owned()))
         .await
         .unwrap();
@@ -2531,7 +2526,6 @@ async fn settings_writes_persist_across_reopen() {
     let reopened = Store::open(path).unwrap();
     let settings = reopened.reader().unwrap().settings().unwrap();
 
-    assert_eq!(settings.claude_sign_in, ClaudeSignIn::ApiKey);
     assert_eq!(
         settings
             .agent_models
@@ -2824,6 +2818,10 @@ async fn readding_a_removed_project_path_revives_the_same_project() {
         .create_project("old name", "/repos/revive")
         .await
         .unwrap();
+    let project = writer
+        .set_project_crew_agent(project.id, AgentKind::Claude)
+        .await
+        .unwrap();
     writer.remove_project(project.id).await.unwrap();
 
     let revived = writer
@@ -2834,6 +2832,7 @@ async fn readding_a_removed_project_path_revives_the_same_project() {
     assert_eq!(revived.id, project.id);
     assert_eq!(revived.name, "new name");
     assert_eq!(revived.created_at_ms, project.created_at_ms);
+    assert_eq!(revived.crew_agent, AgentKind::Claude);
     assert_eq!(
         fixture.store.reader().unwrap().projects().unwrap(),
         vec![revived]
@@ -4767,27 +4766,54 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
         .unwrap();
     assert_eq!(project.care, crewdeck_types::CareLevel::Quick);
     let project = writer
-        .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()), "swe-2")
+        .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()))
         .await
         .unwrap();
     assert_eq!(project.reviewer_model.as_deref(), Some("opus"));
     let project = writer
-        .set_project_reviewer_model(project.id, Some("   ".to_owned()), "swe-2")
+        .set_project_reviewer_model(project.id, Some("   ".to_owned()))
         .await
         .unwrap();
     assert_eq!(project.reviewer_model, None);
-    let error = writer
-        .set_project_reviewer_model(project.id, Some(" swe-2 ".to_owned()), "swe-2")
+    let project = writer
+        .set_project_reviewer_model(project.id, Some(" swe-2 ".to_owned()))
         .await
-        .unwrap_err();
-    let message = error.to_string();
-    assert!(message.contains("reviewer model"), "{message}");
-    assert!(message.contains("crew model swe-2"), "{message}");
-    assert!(message.contains("different model"), "{message}");
+        .unwrap();
+    assert_eq!(project.reviewer_model.as_deref(), Some("swe-2"));
+    let project = writer
+        .set_project_reviewer_model(project.id, None)
+        .await
+        .unwrap();
+    assert_eq!(project.reviewer_model, None);
     let reader = fixture.store.reader().unwrap();
     let stored = reader.project(project.id).unwrap().unwrap();
     assert_eq!(stored.care, crewdeck_types::CareLevel::Quick);
     assert_eq!(stored.reviewer_model, None);
+    assert_eq!(stored.crew_agent, AgentKind::Devin);
+
+    let project = writer
+        .set_project_crew_agent(project.id, AgentKind::Claude)
+        .await
+        .unwrap();
+    assert_eq!(project.crew_agent, AgentKind::Claude);
+    let stored = reader.project(project.id).unwrap().unwrap();
+    assert_eq!(stored.crew_agent, AgentKind::Claude);
+    let project = writer
+        .set_project_reviewer_model(project.id, Some("swe-2".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(project.reviewer_model.as_deref(), Some("swe-2"));
+    let missing = writer
+        .set_project_crew_agent(ProjectId::new(), AgentKind::Codex)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        Error::NotFound {
+            kind: "project",
+            ..
+        }
+    ));
     fixture.store.close().await;
 }
 
@@ -4842,6 +4868,48 @@ async fn project_worker_location_round_trips_and_sessions_keep_theirs() {
     );
     drop(reader);
     fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn only_a_devin_project_can_use_cloud_workers() {
+    use crewdeck_types::WorkerLocation;
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer
+        .create_project("demo", "/repos/cloud-agent")
+        .await
+        .unwrap();
+    writer
+        .set_project_worker_location(project.id, WorkerLocation::Cloud)
+        .await
+        .unwrap();
+
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        let changed = writer
+            .set_project_crew_agent(project.id, agent)
+            .await
+            .unwrap();
+        assert_eq!(changed.worker_location, WorkerLocation::Local);
+        let refused = writer
+            .set_project_worker_location(project.id, WorkerLocation::Cloud)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, Error::Invalid(_)), "{refused}");
+    }
+
+    writer
+        .set_project_crew_agent(project.id, AgentKind::Devin)
+        .await
+        .unwrap();
+    writer
+        .set_project_worker_location(project.id, WorkerLocation::Cloud)
+        .await
+        .unwrap();
+    let kept = writer
+        .set_project_crew_agent(project.id, AgentKind::Devin)
+        .await
+        .unwrap();
+    assert_eq!(kept.worker_location, WorkerLocation::Cloud);
 }
 
 #[tokio::test]
@@ -5735,4 +5803,47 @@ async fn task_record_of_an_unknown_task_is_none() {
     let fixture = Fixture::new();
     let reader = fixture.store.reader().unwrap();
     assert_eq!(reader.task_record(TaskId::new()).unwrap(), None);
+}
+
+#[tokio::test]
+async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("../migrations/0001_initial.sql"),
+            include_str!("../migrations/0002_inbox.sql"),
+            include_str!("../migrations/0003_ui.sql"),
+            include_str!("../migrations/0004_crew_sessions.sql"),
+            include_str!("../migrations/0005_decision_expiry.sql"),
+            include_str!("../migrations/0006_settings.sql"),
+            include_str!("../migrations/0007_first_mate.sql"),
+            include_str!("../migrations/0008_first_mate_cards.sql"),
+            include_str!("../migrations/0009_first_mate_reply.sql"),
+            include_str!("../migrations/0010_waiting_decisions.sql"),
+            include_str!("../migrations/0011_card_resume.sql"),
+            include_str!("../migrations/0012_card_purpose.sql"),
+            include_str!("../migrations/0013_recovery.sql"),
+            include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+            include_str!("../migrations/0015_review.sql"),
+            include_str!("../migrations/0016_session_model_identity.sql"),
+            include_str!("../migrations/0017_assistant.sql"),
+            include_str!("../migrations/0018_keyboard.sql"),
+            include_str!("../migrations/0019_key_hints_shown.sql"),
+        ] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 19).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES (?1, 'demo', '/repos/demo', 'default', NULL, 1)",
+            [ProjectId::new().to_string()],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&path).unwrap();
+    let project = store.reader().unwrap().projects().unwrap().remove(0);
+    assert_eq!(project.crew_agent, AgentKind::Devin);
+    store.close().await;
 }

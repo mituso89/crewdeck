@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, BuiltInTools, Credentials, McpServerSpec, PermissionDecision,
-    PermissionRequest, StartRequest,
+    AgentRuntime, AgentSession, BuiltInTools, McpServerSpec, PermissionDecision, PermissionRequest,
+    StartRequest,
 };
 use crewdeck_crew::CloudReloadAnswer;
 use crewdeck_inbox::Inbox;
@@ -73,7 +73,6 @@ where
     let backend = Arc::new(Backend::new(
         Arc::clone(&store),
         crew.clone(),
-        config.crew_model.clone(),
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
     ));
@@ -152,7 +151,6 @@ where
         model: config.model.clone(),
         mode: config.mode.clone(),
         permissions: Arc::new(|request: PermissionRequest| async move { decide(&request) }),
-        credentials: Credentials::default(),
         mcp_servers: vec![McpServerSpec {
             name: MCP_SERVER_NAME.to_owned(),
             url: grant.url.clone(),
@@ -912,7 +910,6 @@ fn is_lasting(error: &Error) -> bool {
         Error::Agent(
             crewdeck_acp::Error::SignInRequired { .. }
                 | crewdeck_acp::Error::NotInstalled { .. }
-                | crewdeck_acp::Error::UnsupportedCredentials { .. }
                 | crewdeck_acp::Error::BuiltInToolsUnsupported { .. }
         )
     )

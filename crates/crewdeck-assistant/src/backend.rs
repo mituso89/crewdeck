@@ -73,7 +73,6 @@ pub(crate) fn current_turn_slot() -> CurrentTurnSlot {
 pub(crate) struct Backend<C: AgentRuntime> {
     store: Arc<Store>,
     crew: CrewSupervisor<C>,
-    crew_model: String,
     crew_mode: Option<String>,
     current_turn: CurrentTurnSlot,
 }
@@ -85,14 +84,12 @@ where
     pub(crate) fn new(
         store: Arc<Store>,
         crew: CrewSupervisor<C>,
-        crew_model: String,
         crew_mode: Option<String>,
         current_turn: CurrentTurnSlot,
     ) -> Self {
         Self {
             store,
             crew,
-            crew_model,
             crew_mode,
             current_turn,
         }
@@ -358,6 +355,7 @@ where
                 .await
                 .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?,
         };
+        let (_, worker_location) = project.next_builder(&sessions);
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -365,9 +363,8 @@ where
                 SpawnRequest {
                     task_id,
                     base,
-                    model: self.crew_model.clone(),
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, project.worker_location, &prompt),
+                    prompt: crewmate_brief(&task, worker_location, &prompt),
                 },
                 assistant_action,
             )
@@ -530,7 +527,14 @@ where
         let to = TaskState::from(outcome);
         let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
         let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
-        let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
+        let gate = ReviewGate::new(
+            &self.crew,
+            &self.store,
+            &project,
+            &sessions,
+            &events,
+            &model_identities,
+        );
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}
@@ -772,8 +776,11 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
 }
 
 pub(crate) fn works_in_cloud(project: &Project, sessions: &[AgentSession]) -> bool {
-    open_session(sessions).map_or(project.worker_location, |session| session.worker_location)
-        == WorkerLocation::Cloud
+    let location = open_session(sessions).map_or_else(
+        || project.next_builder(sessions).1,
+        |session| session.worker_location,
+    );
+    location == WorkerLocation::Cloud
 }
 
 pub(crate) fn is_finished(state: TaskState) -> bool {
@@ -830,6 +837,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ShuttingDown
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
+        | crewdeck_crew::Error::NoRuntime { .. }
         | crewdeck_crew::Error::WorktreeMismatch { .. }
         | crewdeck_crew::Error::ReviewerNotResumable(_)
         | crewdeck_crew::Error::AgentModelUnknown { .. }

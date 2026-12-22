@@ -4,7 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, UnknownVariant};
+use crate::{AgentKind, AgentSession, ProjectId, UnknownVariant, builder_session};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +15,7 @@ pub struct Project {
     pub care: CareLevel,
     pub worker_location: WorkerLocation,
     pub reviewer_model: Option<String>,
+    pub crew_agent: AgentKind,
     pub created_at_ms: i64,
 }
 
@@ -36,6 +37,17 @@ impl Project {
     #[must_use]
     pub fn task_key(&self, number: i64) -> String {
         format!("{}-{number}", self.key())
+    }
+
+    #[must_use]
+    pub fn next_builder(&self, sessions: &[AgentSession]) -> (AgentKind, WorkerLocation) {
+        let agent = builder_session(sessions).map_or(self.crew_agent, |builder| builder.agent);
+        let location = if agent == AgentKind::Devin {
+            self.worker_location
+        } else {
+            WorkerLocation::Local
+        };
+        (agent, location)
     }
 }
 
@@ -114,7 +126,7 @@ impl FromStr for CareLevel {
 #[cfg(test)]
 mod tests {
     use super::{CareLevel, Project, WorkerLocation};
-    use crate::ProjectId;
+    use crate::{AgentKind, ProjectId};
 
     fn project(name: &str) -> Project {
         Project {
@@ -123,6 +135,7 @@ mod tests {
             repo_path: "/repo".to_owned(),
             care: CareLevel::Default,
             reviewer_model: None,
+            crew_agent: AgentKind::Devin,
             worker_location: WorkerLocation::Local,
             created_at_ms: 0,
         }

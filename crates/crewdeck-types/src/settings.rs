@@ -1,52 +1,12 @@
-use std::fmt;
-use std::str::FromStr;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, CareLevel, Project, ProjectId, UnknownVariant, WorkerLocation};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ClaudeSignIn {
-    Subscription,
-    ApiKey,
-}
-
-impl ClaudeSignIn {
-    pub const ALL: [Self; 2] = [Self::Subscription, Self::ApiKey];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Subscription => "subscription",
-            Self::ApiKey => "api_key",
-        }
-    }
-}
-
-impl fmt::Display for ClaudeSignIn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ClaudeSignIn {
-    type Err = UnknownVariant;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::ALL
-            .into_iter()
-            .find(|value| value.as_str() == s)
-            .ok_or_else(|| UnknownVariant(s.to_owned()))
-    }
-}
+use crate::{AgentKind, CareLevel, Project, ProjectId, WorkerLocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum KeyState {
     Saved,
-    Missing,
     Unavailable,
 }
 
@@ -60,11 +20,10 @@ pub struct AgentModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
-    pub claude_sign_in: ClaudeSignIn,
     pub anthropic_key: Option<KeyState>,
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
-    pub crew_model: String,
+    pub crew_models: Vec<AgentModel>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -111,6 +70,13 @@ pub struct RemoveProject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct SetProjectAgent {
+    pub project_id: ProjectId,
+    pub agent: AgentKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SetWorkerLocation {
     pub project_id: ProjectId,
     pub worker_location: WorkerLocation,
@@ -135,19 +101,4 @@ pub struct SetProjectCare {
 pub struct SetProjectReviewerModel {
     pub project_id: ProjectId,
     pub model: Option<String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ClaudeSignIn;
-
-    #[test]
-    fn stored_setting_strings_differ_from_wire_names_where_needed() {
-        assert_eq!(ClaudeSignIn::ApiKey.as_str(), "api_key");
-        assert_eq!(
-            serde_json::to_string(&ClaudeSignIn::ApiKey).unwrap(),
-            "\"apiKey\""
-        );
-        assert_eq!("api_key".parse::<ClaudeSignIn>(), Ok(ClaudeSignIn::ApiKey));
-    }
 }

@@ -1154,7 +1154,7 @@ fn review_html_at(state: &LocalState, head: &str) -> Option<String> {
         &state.model_identities,
         head,
     )
-    .map(|(_, review)| review.summary_html())
+    .map(|(reviewer, review)| review.summary_html(reviewer.agent))
 }
 
 fn local_merge_details(record: &LocalMergeCard) -> LocalMergeDetails {

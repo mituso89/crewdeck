@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { AgentStatusView, ClaudeSignIn, Project } from "@contract";
+import type { AgentStatusView, KeyState, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
 import { GeneralSection } from "./SettingsGeneral";
@@ -18,10 +18,10 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", workerLocation: "local", reviewerModel: null, createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, workerLocation: "local", crewAgent: "devin", createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
-  crewModel: "swe-2",
+  crewModels: [{ agent: "devin", model: "swe-2" }],
   devin: null,
   checking: false,
   settingError: null,
@@ -34,7 +34,7 @@ const statuses: AgentStatusView[] = [
   {
     agent: "claude",
     status: "checkFailed",
-    detail: "the operating system credential store is unavailable: no secret service",
+    detail: "the agent check did not finish",
     models: [],
     signInCommand: null,
   },
@@ -55,7 +55,7 @@ function rowTexts(markup: string, className: string): string[] {
   return [...markup.matchAll(pattern)].map((match) => decode(match[1].replace(/<[^>]*>/g, "")));
 }
 
-function renderAll(claudeSignIn: ClaudeSignIn): string {
+function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection />
@@ -65,6 +65,8 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
         review={review}
         newProjectPath=""
         addProjectError={null}
+        statuses={statuses}
+        onProjectAgentChange={noop}
         onConfirmRemove={noop}
         onCancelRemove={noop}
         onRemoveProject={noop}
@@ -76,26 +78,19 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
       <AgentsSection
         statuses={statuses}
         checking={false}
-        claudeSignIn={claudeSignIn}
         savedModels={{}}
-        keyState="unavailable"
-        keyEditorOpen={false}
+        keyState={keyState}
         keyError={null}
-        keyInputRef={{ current: null }}
         onModelChange={noop}
         onCopyCommand={noop}
-        onClaudeSignInChange={noop}
-        onOpenKeyEditor={noop}
-        onCancelKeyEditor={noop}
-        onSaveKey={noop}
         onRemoveKey={noop}
       />
     </>,
   );
 }
 
-function specsFor(claudeSignIn: ClaudeSignIn): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], claudeSignIn, statuses, checking: false });
+function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
+  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {
@@ -104,9 +99,9 @@ function matchingIds(specs: SettingRowSpec[], query: string): string[] {
 
 describe("find a setting", () => {
   it("indexes exactly the titles and sentences the rows show", () => {
-    for (const claudeSignIn of ["subscription", "apiKey"] as const) {
-      const markup = renderAll(claudeSignIn);
-      const specs = specsFor(claudeSignIn);
+    for (const keyState of [null, "saved"] as const) {
+      const markup = renderAll(keyState);
+      const specs = specsFor(keyState);
       const sentences = rowTexts(markup, "settings-row-sentence");
       const titles = rowTexts(markup, "settings-row-title");
       expect(sentences.sort()).toEqual(specs.map((spec) => spec.sentence).sort());
@@ -117,8 +112,8 @@ describe("find a setting", () => {
   });
 
   it("finds a row by any word visible in its sentence", () => {
-    const specs = specsFor("apiKey");
-    const sentences = rowTexts(renderAll("apiKey"), "settings-row-sentence");
+    const specs = specsFor("saved");
+    const sentences = rowTexts(renderAll("saved"), "settings-row-sentence");
     for (const spec of specs) {
       const sentence = sentences.find((text) => text === spec.sentence);
       expect(sentence).toBeDefined();
@@ -129,7 +124,7 @@ describe("find a setting", () => {
   });
 
   it("matches visible words and not hidden wording", () => {
-    const specs = specsFor("apiKey");
+    const specs = specsFor("saved");
     expect(matchingIds(specs, "approve")).toEqual(["crew-actions"]);
     expect(matchingIds(specs, "Node")).toContain("agent-codex");
     expect(matchingIds(specs, ".local/bin")).toContain("agent-devin");
@@ -147,7 +142,7 @@ describe("find a setting", () => {
     };
     const devinSpecs = settingRowSpecs({
       projects: [project],
-      claudeSignIn: "apiKey",
+      anthropicKey: "saved",
       statuses: [missingDevin],
       checking: false,
     });
@@ -241,7 +236,7 @@ describe("agent row while checking", () => {
 
 describe("agent shell confinement warning", () => {
   it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands for this agent are not confined by crewdeck.";
+    const shellWarning = "Shell commands run by Codex builders are not confined by crewdeck.";
     const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
     for (const agent of ["devin", "claude", "codex"] as const) {
       const markup = renderToStaticMarkup(
@@ -260,13 +255,68 @@ describe("agent shell confinement warning", () => {
   });
 });
 
+describe("project crew agent control", () => {
+  it("shows the select, the chosen agent status, and the Codex shell warning", () => {
+    const codexProject = { ...project, crewAgent: "codex" as const };
+    const markup = renderToStaticMarkup(
+      <ProjectRow
+        project={codexProject}
+        removeState={clearProjectRemove()}
+        agentStatus={statuses.find((status) => status.agent === "codex") ?? null}
+        onAgentChange={noop}
+        onConfirm={noop}
+        onCancel={noop}
+        onRemove={noop}
+        onWorkerLocationChange={noop}
+        review={{ ...review, settingError: { projectId: project.id, message: "could not save" } }}
+      />,
+    );
+    expect(markup).toContain('aria-label="harbor crew agent"');
+    expect(markup).toContain("Crew agent");
+    expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
+    expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
+    expect(markup).toContain("could not save");
+    expect(markup).toContain('<option value="codex" selected=""');
+  });
+
+  it("shows the review routing warning for a Claude project without the Codex shell warning", () => {
+    const claudeProject = { ...project, crewAgent: "claude" as const };
+    const markup = renderToStaticMarkup(
+      <ProjectRow
+        project={claudeProject}
+        removeState={clearProjectRemove()}
+        agentStatus={statuses.find((status) => status.agent === "claude") ?? null}
+        onAgentChange={noop}
+        onConfirm={noop}
+        onCancel={noop}
+        onRemove={noop}
+        onWorkerLocationChange={noop}
+        review={review}
+      />,
+    );
+    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
+    expect(markup).not.toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+  });
+});
+
 describe("refused project remove", () => {
   const refusal = "this project has open tasks; finish or cancel them first";
 
   function renderProject(removeState: ProjectRemoveState): string {
     return decode(
       renderToStaticMarkup(
-        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+        <ProjectRow
+          project={project}
+          removeState={removeState}
+          agentStatus={statuses.find((status) => status.agent === project.crewAgent) ?? null}
+          onAgentChange={noop}
+          onConfirm={noop}
+          onCancel={noop}
+          onRemove={noop}
+          onWorkerLocationChange={noop}
+          review={review}
+        />,
       ),
     );
   }
@@ -282,7 +332,7 @@ describe("refused project remove", () => {
 describe("worker location control", () => {
   it("offers Devin local and Devin cloud on each project row", () => {
     const markup = renderToStaticMarkup(
-      <ProjectRow project={project} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+      <ProjectRow project={project} removeState={clearProjectRemove()} agentStatus={null} onAgentChange={noop} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
     );
     expect(markup).toContain('aria-label="harbor worker location"');
     expect(markup).toContain("Devin local");
@@ -293,7 +343,7 @@ describe("worker location control", () => {
   it("states the cloud requirements plainly when cloud is selected", () => {
     const cloudProject: Project = { ...project, workerLocation: "cloud" };
     const markup = decode(renderToStaticMarkup(
-      <ProjectRow project={cloudProject} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+      <ProjectRow project={cloudProject} removeState={clearProjectRemove()} agentStatus={null} onAgentChange={noop} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
     ));
     expect(markup).toContain("Cloud workers run in Devin's cloud");
     expect(markup).toContain("connected to your own Devin organization");
@@ -305,14 +355,14 @@ describe("worker location control", () => {
 
   it("keeps the plain path sentence for local workers", () => {
     const markup = decode(renderToStaticMarkup(
-      <ProjectRow project={project} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+      <ProjectRow project={project} removeState={clearProjectRemove()} agentStatus={null} onAgentChange={noop} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
     ));
     expect(markup).toContain("/repos/harbor");
     expect(markup).not.toContain("Cloud workers run in Devin's cloud");
   });
 
   it("finds project rows by worker location keywords", () => {
-    const specs = settingRowSpecs({ projects: [project], claudeSignIn: "subscription", statuses: null, checking: false });
+    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false });
     const row = specs.find((spec) => spec.id === "project-p1");
     expect(row?.keywords).toContain("cloud");
     expect(filterSettings(specs, "cloud").some((group) => group.rows.some((match) => match.id === "project-p1"))).toBe(true);

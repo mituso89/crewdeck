@@ -6,7 +6,6 @@ import type {
   AgentStatusView,
   AnswerCard,
   Card,
-  ClaudeSignIn,
   Conversation,
   CreateSchedule,
   InboxMessage,
@@ -15,6 +14,7 @@ import type {
   Schedule,
   SetAgentModel,
   SetKeyBindings,
+  SetProjectAgent,
   SetProjectCare,
   SetProjectReviewerModel,
   SetSchedulePaused,
@@ -103,10 +103,6 @@ export function settings(): Promise<SettingsView> {
   return invoke<SettingsView>("settings");
 }
 
-export function setClaudeSignIn(signIn: ClaudeSignIn): Promise<SettingsView> {
-  return invoke<SettingsView>("set_claude_sign_in", { signIn });
-}
-
 export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
 }
@@ -127,10 +123,6 @@ export function markKeyShown(command: string): Promise<KeyboardView> {
   return invoke<KeyboardView>("mark_key_shown", { command });
 }
 
-export function saveAnthropicKey(key: string): Promise<SettingsView> {
-  return invoke<SettingsView>("save_anthropic_key", { key });
-}
-
 export function removeAnthropicKey(): Promise<SettingsView> {
   return invoke<SettingsView>("remove_anthropic_key");
 }
@@ -141,6 +133,10 @@ export function addProject(input: AddProject): Promise<SettingsView> {
 
 export function removeProject(input: RemoveProject): Promise<SettingsView> {
   return invoke<SettingsView>("remove_project", { input });
+}
+
+export function setProjectAgent(input: SetProjectAgent): Promise<SettingsView> {
+  return invoke<SettingsView>("set_project_agent", { input });
 }
 
 export function setProjectCare(input: SetProjectCare): Promise<SettingsView> {

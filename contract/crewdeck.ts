@@ -72,8 +72,6 @@ export type CardShape =
 
 export type CareLevel = "quick" | "default";
 
-export type ClaudeSignIn = "subscription" | "apiKey";
-
 export interface CommandError {
   message: string;
 }
@@ -138,7 +136,7 @@ export interface KeyBinding {
   keys?: string | null;
 }
 
-export type KeyState = "saved" | "missing" | "unavailable";
+export type KeyState = "saved" | "unavailable";
 
 export interface KeyboardView {
   bindings: KeyBinding[];
@@ -155,6 +153,7 @@ export interface Project {
   care: CareLevel;
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
+  crewAgent: AgentKind;
   createdAtMs: number;
 }
 
@@ -223,6 +222,11 @@ export interface SetKeyBindings {
   reset: string[];
 }
 
+export interface SetProjectAgent {
+  projectId: ProjectId;
+  agent: AgentKind;
+}
+
 export interface SetProjectCare {
   projectId: ProjectId;
   care: CareLevel;
@@ -244,11 +248,10 @@ export interface SetWorkerLocation {
 }
 
 export interface SettingsView {
-  claudeSignIn: ClaudeSignIn;
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];
-  crewModel: string;
+  crewModels: AgentModel[];
 }
 
 export interface Snapshot {

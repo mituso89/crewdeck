@@ -1711,6 +1711,18 @@ mod reviewer_tests {
     }
 
     #[tokio::test]
+    async fn the_reviewers_own_report_status_tool_is_allowed() {
+        let fixture = checkout();
+        let mut request = request(ToolKind::Other, None);
+        request.rule = Some("mcp__crewdeck__report_status".to_owned());
+
+        assert_eq!(
+            reviewer(&fixture.root).decide(request).await,
+            PermissionDecision::AllowOnce
+        );
+    }
+
+    #[tokio::test]
     async fn read_search_and_think_are_allowed_inside_the_checkout() {
         let fixture = checkout();
         let permissions = reviewer(&fixture.root);

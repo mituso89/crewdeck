@@ -14,9 +14,9 @@ use agent_client_protocol::v1::schema::{
     NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigSelect, SessionConfigSelectOptions, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent, ToolCall as WireToolCall,
-    ToolCallUpdate as WireToolCallUpdate, Usage,
+    SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    TextContent, ToolCall as WireToolCall, ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -25,15 +25,14 @@ use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
-use crate::credentials::{StreamRedactor, redact};
 use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
-    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
-    CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
-    PermissionDecision, PermissionOptionKind, PermissionRequest, Placement, Result, SessionEvent,
-    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
+    Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
+    PermissionRequest, Placement, Result, SessionEvent, SignInState, StartRequest, Started,
+    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
+    UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -182,7 +181,7 @@ impl AcpRuntime {
         if cloud {
             req.mcp_servers.clear();
         }
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -214,7 +213,6 @@ impl AcpRuntime {
             args,
             env,
             profile: self.profile.clone(),
-            api_key,
             req,
             load: acp_session_id,
             startup_timeout: self.startup_timeout,
@@ -256,9 +254,8 @@ impl AgentRuntime for AcpRuntime {
                     agent: self.profile.agent,
                     program,
                 })?;
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
-        let scrub_key = api_key.clone();
         let mut args = self.profile.launch.args.clone();
         if self.profile.agent == AgentKind::Devin {
             tokio::fs::create_dir_all(&req.state_dir).await?;
@@ -275,8 +272,6 @@ impl AgentRuntime for AcpRuntime {
             self.startup_timeout,
         )
         .await
-        .map(|report| redact(report, scrub_key.as_ref()))
-        .map_err(|error| redact(error, scrub_key.as_ref()))
     }
 }
 
@@ -293,32 +288,16 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
 fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
-    credentials: &Credentials,
-) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
+) -> BTreeMap<String, String> {
     let mut env = base.clone();
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }
-    let key = match credentials {
-        Credentials::AgentLogin => {
-            if profile.agent == AgentKind::Claude {
-                env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
-                env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
-            }
-            None
-        }
-        Credentials::AnthropicApiKey(key) => {
-            if profile.agent != AgentKind::Claude {
-                return Err(Error::UnsupportedCredentials {
-                    agent: profile.agent,
-                });
-            }
-            env.insert("ANTHROPIC_API_KEY".to_owned(), key.expose().to_owned());
-            env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
-            Some(key.clone())
-        }
-    };
-    Ok((env, key))
+    if profile.agent == AgentKind::Claude {
+        env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
+        env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
+    }
+    env
 }
 
 struct CheckConnection {
@@ -472,8 +451,7 @@ async fn check_connected(
         .iter()
         .map(auth_method)
         .collect::<Vec<_>>();
-    let auth_status_applies = initialize.agent_capabilities.auth.status.is_some()
-        && matches!(req.credentials, Credentials::AgentLogin);
+    let auth_status_applies = initialize.agent_capabilities.auth.status.is_some();
     let mut sign_in_confirmed = false;
     if auth_status_applies {
         match startup_response(
@@ -509,7 +487,7 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd))
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile)))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -576,13 +554,14 @@ fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     let Some(select) = model_select(options) else {
         return Vec::new();
     };
-    let collect = |values: &Vec<agent_client_protocol::v1::schema::SessionConfigSelectOption>| {
+    let collect = |values: &Vec<SessionConfigSelectOption>| {
         values
             .iter()
             .map(|value| ModelOption {
                 id: value.value.0.to_string(),
                 name: value.name.clone(),
                 description: value.description.clone(),
+                resolved_model: reported_resolved_model(value),
             })
             .collect()
     };
@@ -606,8 +585,6 @@ struct Shared {
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
     latest_acu_cost: Mutex<(u64, Option<f64>)>,
-    api_key: Option<ApiKey>,
-    redactor: Mutex<StreamRedactor>,
 }
 
 fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -631,17 +608,7 @@ impl Shared {
     }
 
     fn emit(&self, event: SessionEvent) {
-        let mut redactor = mutex_lock(&self.redactor);
-        for event in redactor.push(event) {
-            let _ = self.events.send(event);
-        }
-    }
-
-    fn flush_text(&self) {
-        let mut redactor = mutex_lock(&self.redactor);
-        for event in redactor.flush() {
-            let _ = self.events.send(event);
-        }
+        let _ = self.events.send(event);
     }
 
     async fn notification(&self, notification: SessionNotification) {
@@ -659,7 +626,7 @@ impl Shared {
                 text(chunk.content).map(|text| SessionEvent::UserMessageChunk { text, message_id })
             }
             SessionUpdate::ToolCall(call) => {
-                let info = redact(tool_call_info(&call), self.api_key.as_ref());
+                let info = tool_call_info(&call);
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if is_finished(info.status) {
                     tool_calls.remove(&info.tool_call_id);
@@ -669,7 +636,7 @@ impl Shared {
                 Some(SessionEvent::ToolCall(info))
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                let info = redact(tool_update_info(&update), self.api_key.as_ref());
+                let info = tool_update_info(&update);
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if info.status.is_some_and(is_finished) {
                     tool_calls.remove(&info.tool_call_id);
@@ -677,7 +644,7 @@ impl Shared {
                     let locations = update.fields.locations.as_deref().map(|locations| {
                         locations
                             .iter()
-                            .map(|location| redact(location.path.clone(), self.api_key.as_ref()))
+                            .map(|location| location.path.clone())
                             .collect()
                     });
                     apply_tool_update(call, &info, locations);
@@ -715,9 +682,15 @@ impl Shared {
         let tool_call_id = request.tool_call.tool_call_id.to_string();
         let meta = request.tool_call.meta.as_ref();
         let command = meta_string(meta, META_EDITABLE_COMMAND);
-        let rule = meta_string(meta, META_PERMISSION_RULE);
         let cached = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
         let tool_call = permission_tool_call(&request.tool_call, cached);
+        let rule = meta_string(meta, META_PERMISSION_RULE)
+            .or_else(|| tool_call.as_ref().and_then(|call| call.name.clone()))
+            .or_else(|| {
+                tool_call
+                    .as_ref()
+                    .and_then(|call| mcp_rule(call.raw_input.as_ref()))
+            });
         let options = request
             .options
             .iter()
@@ -727,16 +700,13 @@ impl Shared {
                 kind: permission_kind(option.kind),
             })
             .collect();
-        let public = redact(
-            PermissionRequest {
-                tool_call_id,
-                tool_call,
-                command,
-                rule,
-                options,
-            },
-            self.api_key.as_ref(),
-        );
+        let public = PermissionRequest {
+            tool_call_id,
+            tool_call,
+            command,
+            rule,
+            options,
+        };
         let decision = {
             let mut closed = self.closed_watch.subscribe();
             let mut cancelled = self.cancel_watch.subscribe();
@@ -906,6 +876,13 @@ fn text(content: ContentBlock) -> Option<String> {
 
 fn meta_string(meta: Option<&serde_json::Map<String, Value>>, key: &str) -> Option<String> {
     meta?.get(key)?.as_str().map(str::to_owned)
+}
+
+fn mcp_rule(raw_input: Option<&Value>) -> Option<String> {
+    let input = raw_input?;
+    let server = input.get("server")?.as_str()?;
+    let tool = input.get("tool")?.as_str()?;
+    Some(format!("mcp__{server}__{tool}"))
 }
 
 fn acu_cost(meta: Option<&serde_json::Map<String, Value>>) -> Option<f64> {
@@ -1092,7 +1069,6 @@ impl AcpSession {
         if let Some(task) = task {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
-        self.shared.flush_text();
         close_result.map(|()| outcome)
     }
 
@@ -1116,12 +1092,8 @@ impl AcpSession {
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
         let response = request.block_task().await;
-        self.shared.flush_text();
         let response = response.map_err(|error| {
-            redact(
-                map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods),
-                self.shared.api_key.as_ref(),
-            )
+            map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
         let acu = response
             .usage
@@ -1183,31 +1155,17 @@ struct ConnectParams {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     profile: AgentProfile,
-    api_key: Option<ApiKey>,
     req: StartRequest,
     load: Option<String>,
     startup_timeout: Duration,
 }
 
 async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
-    let scrub_key = params.api_key.clone();
-    connect_inner(params)
-        .await
-        .map(|mut started| {
-            started.agent = redact(started.agent, scrub_key.as_ref());
-            started.model = redact(started.model, scrub_key.as_ref());
-            started
-        })
-        .map_err(|error| redact(error, scrub_key.as_ref()))
-}
-
-async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     let ConnectParams {
         program,
         args,
         env,
         profile,
-        api_key,
         req,
         load,
         startup_timeout,
@@ -1225,8 +1183,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         closed_watch,
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),
-        redactor: Mutex::new(StreamRedactor::new(api_key.clone())),
-        api_key,
     });
     let notification_shared = Arc::clone(&shared);
     let permission_shared = Arc::clone(&shared);
@@ -1285,7 +1241,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
             _ = monitor_cx.terminated() => {}
         }
         monitor_shared.mark_closed();
-        monitor_shared.flush_text();
     });
 
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
@@ -1364,7 +1319,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
             )
             .await?;
-            shared.flush_text();
             (acp_session_id, response.config_options.unwrap_or_default())
         }
     };
@@ -1390,7 +1344,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         req.mode,
         req.model,
         cloud_repo,
-        &config_options,
+        config_options,
     )
     .await;
     let model = match configured {
@@ -1418,7 +1372,7 @@ async fn configure_session(
     mode: Option<String>,
     model: Option<String>,
     cloud_repo: Option<&str>,
-    config_options: &[SessionConfigOption],
+    mut config_options: Vec<SessionConfigOption>,
 ) -> Result<Option<String>> {
     let profile = &session.profile;
     if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
@@ -1430,23 +1384,23 @@ async fn configure_session(
         )
         .await?;
     }
-    let mut current = current_model(config_options).filter(|model| !model.is_empty());
+    let mut current = current_model(&config_options).filter(|model| !model.is_empty());
     if let ModelSelection::ConfigOption = profile.model_selection {
         let chosen = model.or_else(|| {
             profile
                 .default_model
                 .clone()
-                .filter(|preferred| offers_model(config_options, preferred))
+                .filter(|preferred| offers_model(&config_options, preferred))
         });
         if let Some(chosen) = chosen {
-            let options = session
+            config_options = session
                 .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
                 .await?;
-            current = current_model(&options).or(Some(chosen));
+            current = current_model(&config_options).or(Some(chosen));
         }
     }
     if let Some(repo) = cloud_repo {
-        let options = session
+        config_options = session
             .set_config_option(deadline, REPOS_CONFIG_ID, repo)
             .await
             .map_err(|error| match error {
@@ -1456,14 +1410,14 @@ async fn configure_session(
                 },
                 other => other,
             })?;
-        if config_select_value(&options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
+        if config_select_value(&config_options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
             return Err(Error::CloudRepoNotConnected {
                 repo: repo.to_owned(),
             });
         }
-        current = current_model(&options).filter(|model| !model.is_empty());
+        current = current_model(&config_options).filter(|model| !model.is_empty());
     }
-    Ok(current)
+    Ok(current.map(|model| resolved_model(&config_options, &model).unwrap_or(model)))
 }
 
 const MODEL_CONFIG_ID: &str = "model";
@@ -1491,6 +1445,34 @@ fn model_select(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect>
 
 fn current_model(options: &[SessionConfigOption]) -> Option<String> {
     model_select(options).map(|select| select.current_value.0.to_string())
+}
+
+fn resolved_model(options: &[SessionConfigOption], current: &str) -> Option<String> {
+    let select = model_select(options)?;
+    let find = |values: &[SessionConfigSelectOption]| {
+        values
+            .iter()
+            .find(|value| &*value.value.0 == current)
+            .and_then(reported_resolved_model)
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(values) => find(values),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().find_map(|group| find(&group.options))
+        }
+        _ => None,
+    }
+}
+
+fn reported_resolved_model(value: &SessionConfigSelectOption) -> Option<String> {
+    value.meta.as_ref().and_then(|meta| {
+        ["resolvedModel", "behavesAs"]
+            .iter()
+            .filter_map(|key| meta.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .find(|model| !model.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn offers_model(options: &[SessionConfigOption], model: &str) -> bool {
@@ -1555,8 +1537,15 @@ fn acp_error(error: agent_client_protocol::Error) -> Error {
         Error::Rpc {
             code: i32::from(error.code),
             message: error.message,
+            details: error.data.as_ref().and_then(error_details),
         }
     }
+}
+
+fn error_details(data: &Value) -> Option<String> {
+    data.as_str()
+        .or_else(|| data.get("details").and_then(Value::as_str))
+        .map(str::to_owned)
 }
 
 fn map_rpc_error(
