@@ -45,6 +45,15 @@ fn permission_script(options: &serde_json::Value) -> serde_json::Value {
     ])
 }
 
+fn unfinished_permission_script(options: &serde_json::Value) -> serde_json::Value {
+    let mut script = permission_script(options);
+    script[0]["steps"]
+        .as_array_mut()
+        .expect("steps")
+        .push(json!({"type":"sleepMs","ms":2_000}));
+    script
+}
+
 fn devin_options() -> serde_json::Value {
     options(&[
         ("allow_once", "allow_once"),
@@ -1186,7 +1195,7 @@ async fn shutdown_expires_a_waiting_permission_card_with_the_stop_reason() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_card_left_waiting_at_restart_is_expired() {
-    let fixture = crate::support::Fixture::new(&permission_script(&options(&[
+    let fixture = crate::support::Fixture::new(&unfinished_permission_script(&options(&[
         ("allow_once", "allow_once"),
         ("reject_once", "reject_once"),
     ])))
@@ -1278,7 +1287,7 @@ async fn a_permission_card_left_waiting_at_restart_is_expired() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crewmate_with_a_waiting_permission_card_survives_four_normal_quits() {
-    let mut fixture = crate::support::Fixture::new(&permission_script(&options(&[
+    let mut fixture = crate::support::Fixture::new(&unfinished_permission_script(&options(&[
         ("allow_once", "allow_once"),
         ("reject_once", "reject_once"),
     ])))
