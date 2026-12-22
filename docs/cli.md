@@ -194,6 +194,7 @@ crewdeck-cli --data-dir ./data reviewer-agent
 `reviewer-agent` sets or shows the agent that runs reviews, for the whole app.
 `auto` is the default and uses the same agent as the assistant.
 With a value, a running `crewdeck-cli run` process is required.
+Without one, the CLI reads the store and does not need the core to run.
 
 ### `cards [--json]`
 
@@ -313,15 +314,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, and `crew-agent` without an agent value reports that no project is registered; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `crew-agent` without a value reports that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
 
 ## Exit codes
 

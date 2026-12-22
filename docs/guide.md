@@ -49,7 +49,8 @@ When the row reports `Not signed in`, it shows the `devin auth login` command wi
 When `devin` is missing, the row says it was not found and shows the install command with a copy button.
 
 On the first start of a new data folder, crewdeck chooses the assistant's agent once.
-It takes Devin when the `devin` program is found and does not say that it is signed out, and Claude when only Claude is found.
+It takes Devin when the `devin` program is found and does not say that it is signed out, and otherwise Claude when it is found.
+If it finds neither, it looks again at the next start, agent check, or added project.
 New projects use the same agent for their builder crewmates.
 You can change the choice at any time; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
 If you used crewdeck before this choice existed, the assistant stays on Devin until you change it.
@@ -531,8 +532,8 @@ crewdeck-cli crew-agent --project /path/to/repo
 Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
 The setting commands need a running `crewdeck-cli run` core on that same data folder.
-They do not work while the desktop app owns that folder; use Settings > Projects there.
-`crewdeck-cli crew-agent` without an agent value reads the store directly and does not need the core.
+They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
+`crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
