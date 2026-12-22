@@ -164,10 +164,6 @@ fn kill_core(core: &mut support::CoreRun, dir: &Path) {
     }
 }
 
-fn start_scripted(dir: &Path, data_dir: &Path) -> support::CoreRun {
-    start_core_with(dir, data_dir, &[])
-}
-
 fn create_spawn_turn() -> Value {
     json!({
         "steps":[
@@ -307,11 +303,73 @@ fn events_json(data: &Path, task: &str) -> Vec<crewdeck_types::TaskEvent> {
         .expect("events")
 }
 
+struct FakeGh {
+    state: std::path::PathBuf,
+    log: std::path::PathBuf,
+    search_path: std::ffi::OsString,
+}
+
+impl FakeGh {
+    fn install(dir: &Path, repo: &Path) -> Self {
+        const ORIGIN: &str = "https://github.com/acme/demo.git";
+        let remote = dir.join("origin.git");
+        run_git(dir, &["init", "-q", "--bare", "origin.git"]);
+        run_git(repo, &["remote", "add", "origin", ORIGIN]);
+        run_git(
+            repo,
+            &[
+                "config",
+                &format!("url.{}.insteadOf", remote.display()),
+                ORIGIN,
+            ],
+        );
+        run_git(repo, &["push", "-q", "origin", "main"]);
+        let bin = dir.join("gh-bin");
+        std::fs::create_dir_all(&bin).expect("gh dir");
+        let state = dir.join("gh-state.json");
+        let log = dir.join("gh-log.jsonl");
+        std::fs::write(&state, json!({ "remote": remote }).to_string()).expect("gh state");
+        std::fs::write(
+            bin.join("crewdeck-fake-gh-config.json"),
+            json!({ "state": state, "log": log }).to_string(),
+        )
+        .expect("gh config");
+        let program = bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(
+            support::build_fake("crewdeck-forge", "crewdeck-fake-gh"),
+            &program,
+        )
+        .expect("copy fake gh");
+        let mut paths = vec![bin];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        Self {
+            state,
+            log,
+            search_path: std::env::join_paths(paths).expect("search path"),
+        }
+    }
+
+    fn state(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&self.state).expect("gh state"))
+            .expect("gh state json")
+    }
+
+    fn commands(&self, name: &str) -> usize {
+        read_log_lines(&self.log)
+            .iter()
+            .filter(|line| line["args"][0] == "pr" && line["args"][1] == name)
+            .count()
+    }
+}
+
 struct CrashFixture {
     dir: tempfile::TempDir,
     data: std::path::PathBuf,
     repo: std::path::PathBuf,
     marker: std::path::PathBuf,
+    gh: Option<FakeGh>,
 }
 
 impl CrashFixture {
@@ -326,7 +384,33 @@ impl CrashFixture {
             data,
             repo,
             marker,
+            gh: None,
         }
+    }
+
+    fn with_pull_requests() -> Self {
+        let mut fixture = Self::new();
+        fixture.gh = Some(FakeGh::install(fixture.dir.path(), &fixture.repo));
+        fixture
+    }
+
+    fn gh(&self) -> &FakeGh {
+        self.gh.as_ref().expect("fake gh")
+    }
+
+    fn env<'a>(&'a self, point: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+        let mut env = Vec::new();
+        if let Some(point) = point {
+            env.push(("CREWDECK_CRASH_POINT", point));
+            env.push((
+                "CREWDECK_CRASH_MARKER",
+                self.marker.to_str().expect("marker path"),
+            ));
+        }
+        if let Some(gh) = &self.gh {
+            env.push(("PATH", gh.search_path.to_str().expect("search path")));
+        }
+        env
     }
 
     fn start_crashing(
@@ -343,17 +427,7 @@ impl CrashFixture {
             &self.dir.path().join("crew-script.json"),
             &script_json("crew-session", crew_turns),
         );
-        let core = start_core_with(
-            self.dir.path(),
-            &self.data,
-            &[
-                ("CREWDECK_CRASH_POINT", point),
-                (
-                    "CREWDECK_CRASH_MARKER",
-                    self.marker.to_str().expect("marker path"),
-                ),
-            ],
-        );
+        let core = start_core_with(self.dir.path(), &self.data, &self.env(Some(point)));
         quick_care(&self.data, &self.repo);
         core
     }
@@ -364,7 +438,7 @@ impl CrashFixture {
             assistant_script,
         );
         write_script_value(&self.dir.path().join("crew-script.json"), crew_script);
-        start_scripted(self.dir.path(), &self.data)
+        start_core_with(self.dir.path(), &self.data, &self.env(None))
     }
 
     fn restart_crashing(
@@ -378,17 +452,7 @@ impl CrashFixture {
             assistant_script,
         );
         write_script_value(&self.dir.path().join("crew-script.json"), crew_script);
-        start_core_with(
-            self.dir.path(),
-            &self.data,
-            &[
-                ("CREWDECK_CRASH_POINT", point),
-                (
-                    "CREWDECK_CRASH_MARKER",
-                    self.marker.to_str().expect("marker path"),
-                ),
-            ],
-        )
+        start_core_with(self.dir.path(), &self.data, &self.env(Some(point)))
     }
 
     fn wait_crash_and_kill(&self, core: &mut support::CoreRun) {
@@ -1803,5 +1867,174 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
         !methods.contains(&"session/new"),
         "no fresh crew session: {methods:?}"
     );
+    drop(core);
+}
+
+fn finish_with_pull_requests(fixture: &CrashFixture) {
+    let repo = fixture.repo.to_string_lossy().into_owned();
+    let output = run_cli(
+        &fixture.data,
+        &["finish-mode", "pull-request", "--project", &repo],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn start_pull_request_task(point: &str) -> (CrashFixture, support::CoreRun) {
+    let fixture = CrashFixture::with_pull_requests();
+    let core = fixture.start_crashing(
+        point,
+        &json!([
+            create_spawn_turn(),
+            settle_done_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn()]),
+    );
+    finish_with_pull_requests(&fixture);
+    say(&fixture.data, &fixture.repo, "add hello.txt");
+    (fixture, core)
+}
+
+fn wait_task_done(fixture: &CrashFixture) {
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the task to finish after the restart",
+    );
+}
+
+fn open_card(fixture: &CrashFixture) -> Option<Value> {
+    cards_json(&fixture.data).into_iter().find(|card| {
+        card["shape"]["kind"] == "decision"
+            && card["shape"]["answer"].is_null()
+            && card["shape"]["expiredAtMs"].is_null()
+    })
+}
+
+fn a_crash_while_opening_leaves_one_pull_request(point: &str) {
+    let (fixture, mut core) = start_pull_request_task(point);
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let id = task_id(&fixture.data);
+    let core = fixture.restart(
+        &fixture.assistant_script(&json!([
+            settle_done_turn_for(&id),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn(), immediate_turn()])),
+    );
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(fixture.gh().commands("create"), 1, "{point}");
+    assert_eq!(fixture.gh().commands("merge"), 0, "{point}");
+
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "merge",
+    );
+    wait_task_done(&fixture);
+    assert_eq!(fixture.gh().commands("merge"), 1, "{point}");
+    drop(core);
+}
+
+fn crash_while_merging(point: &str) -> (CrashFixture, support::CoreRun) {
+    let (fixture, mut core) = start_pull_request_task(point);
+    let card = wait_for_merge_card(&fixture.data);
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "merge",
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+    let core = fixture.restart(
+        &fixture.assistant_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    (fixture, core)
+}
+
+fn a_crash_while_merging_finishes_with_one_merge(point: &str) {
+    let (fixture, core) = crash_while_merging(point);
+    wait_task_done(&fixture);
+    assert_eq!(fixture.gh().commands("merge"), 1, "{point}");
+    assert_eq!(fixture.gh().state()["prs"][0]["state"], "MERGED");
+    let id = task_id(&fixture.data);
+    let merged = events_json(&fixture.data, &id)
+        .iter()
+        .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMerged { .. }))
+        .count();
+    assert_eq!(merged, 1, "{point}");
+    assert!(!fixture.data.join("worktrees").join(&id).exists());
+    assert_eq!(task_commit_count(&fixture.repo), 0, "main is untouched");
+    drop(core);
+}
+
+#[test]
+fn pull_request_crash_after_the_push_opens_one_pull_request() {
+    a_crash_while_opening_leaves_one_pull_request("forge.open.after-push");
+}
+
+#[test]
+fn pull_request_crash_after_the_creation_finds_the_same_pull_request() {
+    a_crash_while_opening_leaves_one_pull_request("forge.open.after-create");
+}
+
+#[test]
+fn pull_request_crash_after_the_card_leaves_one_answerable_card() {
+    a_crash_while_opening_leaves_one_pull_request("assistant.settle.after-card");
+}
+
+#[test]
+fn pull_request_crash_before_acting_on_the_press_merges_once() {
+    a_crash_while_merging_finishes_with_one_merge("assistant.answer.before-act");
+}
+
+#[test]
+fn pull_request_crash_after_the_merge_was_sent_does_not_send_it_again() {
+    a_crash_while_merging_finishes_with_one_merge("forge.merge.after-send");
+}
+
+#[test]
+fn pull_request_crash_after_recording_the_merge_does_not_send_it_again() {
+    a_crash_while_merging_finishes_with_one_merge("forge.merge.after-record");
+}
+
+#[test]
+fn pull_request_crash_after_the_cleanup_still_finishes_the_task() {
+    a_crash_while_merging_finishes_with_one_merge("assistant.pull-request.after-cleanup");
+}
+
+#[test]
+fn pull_request_crash_between_the_intent_and_the_send_never_sends_by_itself() {
+    let (fixture, core) = crash_while_merging("forge.merge.after-intent");
+    wait_for(
+        || open_card(&fixture).is_some(),
+        "a card that explains the unclear merge",
+    );
+    let card = open_card(&fixture).expect("open card");
+    assert_eq!(card["shape"]["options"][0]["id"], "check-again", "{card}");
+    let body = card["bodyHtml"].as_str().expect("card body");
+    assert!(body.contains("will not send the merge again"), "{body}");
+    assert!(
+        body.contains("https://github.com/acme/demo/pull/1"),
+        "{body}"
+    );
+    assert_eq!(fixture.gh().commands("merge"), 0);
+    assert_ne!(tasks_json(&fixture.data)[0]["state"], "done");
     drop(core);
 }

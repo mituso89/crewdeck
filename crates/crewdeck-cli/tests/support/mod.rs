@@ -329,14 +329,14 @@ pub fn received_prompts(lines: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn build_args(profile_dir: &Path) -> Vec<String> {
+fn build_args(profile_dir: &Path, package: &str, program: &str) -> Vec<String> {
     let mut args = vec![
         "build".to_owned(),
         "--locked".to_owned(),
         "-p".to_owned(),
-        "crewdeck-acp".to_owned(),
+        package.to_owned(),
         "--bin".to_owned(),
-        "crewdeck-fake-acp-agent".to_owned(),
+        program.to_owned(),
     ];
     if let Some(profile) = profile_dir.file_name().and_then(|name| name.to_str())
         && profile != "debug"
@@ -349,37 +349,37 @@ fn build_args(profile_dir: &Path) -> Vec<String> {
 
 pub fn fake_agent_path() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let exe = std::env::current_exe().expect("current test executable");
-        let exe_dir = exe.parent().expect("test executable directory");
-        let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
-            exe_dir.parent().expect("test executable profile directory")
-        } else if exe_dir.file_name().is_some_and(|name| name == "out") {
-            exe_dir
-                .ancestors()
-                .nth(4)
-                .expect("test executable profile directory")
-        } else {
-            exe_dir
-                .parent()
-                .and_then(Path::parent)
-                .expect("test executable profile directory")
-        };
-        let binary = profile_dir.join(format!(
-            "crewdeck-fake-acp-agent{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let workspace = manifest
+    PATH.get_or_init(|| build_fake("crewdeck-acp", "crewdeck-fake-acp-agent"))
+        .clone()
+}
+
+pub fn build_fake(package: &str, program: &str) -> PathBuf {
+    let exe = std::env::current_exe().expect("current test executable");
+    let exe_dir = exe.parent().expect("test executable directory");
+    let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
+        exe_dir.parent().expect("test executable profile directory")
+    } else if exe_dir.file_name().is_some_and(|name| name == "out") {
+        exe_dir
+            .ancestors()
+            .nth(4)
+            .expect("test executable profile directory")
+    } else {
+        exe_dir
             .parent()
             .and_then(Path::parent)
-            .expect("workspace root");
-        let mut command =
-            Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()));
-        command.current_dir(workspace).args(build_args(profile_dir));
-        let status = run_status(command, Duration::from_secs(600), "the fake agent build");
-        assert!(status.success(), "fake agent build failed");
-        binary
-    })
-    .clone()
+            .expect("test executable profile directory")
+    };
+    let binary = profile_dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()));
+    command
+        .current_dir(workspace)
+        .args(build_args(profile_dir, package, program));
+    let status = run_status(command, Duration::from_secs(600), "the fake agent build");
+    assert!(status.success(), "fake agent build failed");
+    binary
 }
