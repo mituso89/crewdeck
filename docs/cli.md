@@ -174,6 +174,7 @@ Settling such a task refuses before posting a merge card; if the submodule or em
 Finish those tasks with git by hand.
 `land` only fast-forwards, and it refuses when the target checkout has uncommitted changes to tracked files or when landing would overwrite or remove an untracked or ignored file there.
 When landing would not be a fast-forward because the target branch moved, the merge card offers only `discard` until the crewmate rebases the task branch onto the current target and the assistant posts a fresh card.
+When one task's `land` moves the target branch, crewdeck replaces the open merge cards of other tasks on that branch that can no longer fast-forward with `discard`-only cards, and tells the assistant to have those task branches rebased.
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.

@@ -651,6 +651,15 @@ where
             .await
     }
 
+    pub(crate) async fn tasks_overtaken_by(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Result<Vec<Task>, AssistantToolError> {
+        LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+            .tasks_overtaken_by(card_id)
+            .await
+    }
+
     async fn task_project_sessions(
         &self,
         task_id: TaskId,
@@ -703,7 +712,7 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     })
 }
 
-fn is_finished(state: TaskState) -> bool {
+pub(crate) fn is_finished(state: TaskState) -> bool {
     matches!(
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
