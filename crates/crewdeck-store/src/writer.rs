@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::queries::CardOrigin;
-use crate::{AssistantAction, Error, Result, queries};
+use crate::{AssistantAction, Error, Result, WaitingCard, queries};
 
 const QUEUE_DEPTH: usize = 256;
 const SESSION_PERMISSION_ENDED: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
@@ -380,6 +380,38 @@ impl Writer {
                 params![agent.as_str(), model],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_notify_cards(&self, on: bool) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET notify_cards = ?1 WHERE id = 1",
+                [on],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_stay_awake(&self, on: bool) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute("UPDATE app_settings SET stay_awake = ?1 WHERE id = 1", [on])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_unnoticed_cards(&self) -> Result<Vec<WaitingCard>> {
+        self.write(move |tx, now| {
+            let waiting = queries::unnoticed_cards(tx)?;
+            tx.execute(
+                "UPDATE cards SET noticed_at_ms = ?1
+                 WHERE kind = 'decision' AND resolved_at_ms IS NULL AND noticed_at_ms IS NULL",
+                [now],
+            )?;
+            Ok(waiting)
         })
         .await
     }
@@ -1536,14 +1568,14 @@ impl Writer {
     }
 
     pub async fn start_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
-        self.write(move |tx, _now| {
+        self.write(move |tx, now| {
             let mut message = queries::require_inbox_message(tx, message_id)?;
             if message.acknowledged_at_ms.is_some() {
                 return Ok(message);
             }
             tx.execute(
-                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1 WHERE id = ?1",
-                [message_id.to_string()],
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1, delivery_started_at_ms = ?2 WHERE id = ?1",
+                params![message_id.to_string(), now],
             )?;
             message.delivery_attempts = message.delivery_attempts.saturating_add(1);
             Ok(message)
@@ -1553,6 +1585,11 @@ impl Writer {
 
     pub async fn return_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
         self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_started_at_ms = NULL
+                 WHERE id = ?1 AND acknowledged_at_ms IS NULL",
+                [message_id.to_string()],
+            )?;
             tx.execute(
                 "UPDATE inbox_messages SET delivery_attempts = delivery_attempts - 1
                  WHERE id = ?1 AND acknowledged_at_ms IS NULL AND delivery_attempts > 1",

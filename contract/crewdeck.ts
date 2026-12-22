@@ -51,6 +51,8 @@ export interface AnswerCard {
   note?: string | null;
 }
 
+export type AppSwitch = "notifyCards" | "stayAwake";
+
 export interface Card {
   id: CardId;
   taskId: TaskId;
@@ -146,6 +148,10 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
+export interface NotificationsChanged {
+  unavailable: boolean;
+}
+
 export interface Project {
   id: ProjectId;
   name: string;
@@ -217,6 +223,11 @@ export interface SetAgentModel {
   model?: string | null;
 }
 
+export interface SetAppSwitch {
+  switch: AppSwitch;
+  on: boolean;
+}
+
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
@@ -252,6 +263,9 @@ export interface SettingsView {
   agentModels: AgentModel[];
   projects: Project[];
   crewModels: AgentModel[];
+  notifyCards: boolean;
+  stayAwake: boolean;
+  notificationsUnavailable: boolean;
 }
 
 export interface Snapshot {

@@ -24,6 +24,23 @@ pub struct SettingsView {
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
     pub crew_models: Vec<AgentModel>,
+    pub notify_cards: bool,
+    pub stay_awake: bool,
+    pub notifications_unavailable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AppSwitch {
+    NotifyCards,
+    StayAwake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAppSwitch {
+    pub switch: AppSwitch,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

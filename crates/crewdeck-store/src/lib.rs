@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{AgentKind, AgentModel, Clock, InboxMessageId, SystemClock, TaskId};
+use crewdeck_types::{
+    AgentKind, AgentModel, CardPurpose, Clock, InboxMessageId, SystemClock, TaskId,
+};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -26,6 +28,15 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct StoredSettings {
     pub claude_api_key_was_chosen: bool,
     pub agent_models: Vec<AgentModel>,
+    pub notify_cards: bool,
+    pub stay_awake: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingCard {
+    pub purpose: CardPurpose,
+    pub task_key: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +59,7 @@ pub struct Store {
     path: PathBuf,
     writer: Writer,
     clock: Arc<dyn Clock>,
+    opened_at_ms: i64,
     timers_version: watch::Sender<u64>,
     inbox_version: watch::Sender<u64>,
     cards_version: watch::Sender<u64>,
@@ -84,6 +96,7 @@ impl Store {
                 cards_version.clone(),
                 changes_version.clone(),
             )?,
+            opened_at_ms: clock.now_ms(),
             clock,
             timers_version,
             inbox_version,
@@ -100,6 +113,11 @@ impl Store {
 
     pub fn clock(&self) -> Arc<dyn Clock> {
         Arc::clone(&self.clock)
+    }
+
+    #[must_use]
+    pub fn opened_at_ms(&self) -> i64 {
+        self.opened_at_ms
     }
 
     pub fn subscribe_timers(&self) -> watch::Receiver<u64> {

@@ -1,3 +1,5 @@
+mod awake;
+mod notices;
 mod secrets;
 mod window;
 
@@ -13,15 +15,21 @@ use crewdeck_acp::{
 use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView,
-    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, AppSwitch,
+    Card, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
+    NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch,
+    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
+    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
+    TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::watch;
 
+pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
+pub use notices::{
+    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, notices_for,
+};
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
@@ -33,6 +41,7 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
+    pub notices: Arc<Notices>,
 }
 
 impl AppState {
@@ -57,6 +66,7 @@ impl AppState {
             secrets,
             agent_profiles,
             check_root,
+            notices: Arc::new(Notices::new(Arc::<SystemNotices>::default())),
         })
     }
 }
@@ -148,7 +158,29 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         agent_models: stored.agent_models,
         projects,
         crew_models: crewdeck_core::crew_models(),
+        notify_cards: stored.notify_cards,
+        stay_awake: stored.stay_awake,
+        notifications_unavailable: state.notices.unavailable(),
     })
+}
+
+pub async fn open_settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    let notices = Arc::clone(&state.notices);
+    tokio::spawn(async move { notices.check().await });
+    settings(state).await
+}
+
+pub async fn set_app_switch(
+    state: &AppState,
+    input: SetAppSwitch,
+) -> Result<SettingsView, CommandError> {
+    let writer = state.store.writer();
+    match input.switch {
+        AppSwitch::NotifyCards => writer.set_notify_cards(input.on).await,
+        AppSwitch::StayAwake => writer.set_stay_awake(input.on).await,
+    }
+    .map_err(|error| command_error(&error))?;
+    settings(state).await
 }
 
 pub async fn set_agent_model(
@@ -558,6 +590,20 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     }
 }
 
+fn forward_notification_changes(app: AppHandle, mut changes: watch::Receiver<bool>) {
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let unavailable = *changes.borrow_and_update();
+            if let Err(error) = app.emit(
+                "notifications-changed",
+                NotificationsChanged { unavailable },
+            ) {
+                eprintln!("failed to emit notifications-changed: {error}");
+            }
+        }
+    });
+}
+
 fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
     tauri::async_runtime::spawn(async move {
         let mut changes = store.subscribe_changes();
@@ -679,7 +725,15 @@ async fn delete_schedule_command(
 
 #[tauri::command(rename = "settings")]
 async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsView, CommandError> {
-    settings(&state).await
+    open_settings(&state).await
+}
+
+#[tauri::command(rename = "set_app_switch")]
+async fn set_app_switch_command(
+    state: tauri::State<'_, AppState>,
+    input: SetAppSwitch,
+) -> Result<SettingsView, CommandError> {
+    set_app_switch(&state, input).await
 }
 
 #[tauri::command(rename = "set_agent_model")]
@@ -848,12 +902,24 @@ fn install_ready_state(
     )?;
     app.manage(state);
     let store = Arc::clone(&app.state::<AppState>().store);
+    let notices = Arc::clone(&app.state::<AppState>().notices);
     forward_store_changes(app.clone(), Arc::clone(&store));
+    forward_notification_changes(app.clone(), notices.subscribe());
+    match AwakeKeeper::start(SystemAwake) {
+        Ok(keeper) => {
+            tauri::async_runtime::spawn(watch_work(Arc::clone(&store), keeper.clone()));
+            app.manage(keeper);
+        }
+        Err(error) => eprintln!("crewdeck: the computer cannot be kept awake: {error}"),
+    }
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     let handle = app.clone();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
+        let cards = CardWatch::start(Arc::clone(&store), notices).await;
+        let front = handle.clone();
+        tauri::async_runtime::spawn(cards.run(move || window::in_front(&front)));
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
         let seat = start_assistant_unless_quit(
             store,
@@ -1001,6 +1067,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(TimerSlot::default());
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
+            app.manage(window::FocusSlot::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1029,6 +1096,7 @@ pub fn run() -> Result<(), StartupError> {
             set_schedule_paused_command,
             delete_schedule_command,
             settings_command,
+            set_app_switch_command,
             set_agent_model_command,
             keyboard_command,
             set_key_bindings_command,
@@ -1054,11 +1122,17 @@ pub fn run() -> Result<(), StartupError> {
                         window::remember_once_settled(app);
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    tauri::WindowEvent::Focused(focused) if cfg!(windows) => {
+                        app.state::<window::FocusSlot>().record(focused);
+                    }
                     _ => {}
                 }
             }
             tauri::RunEvent::Exit => {
                 save_window(app);
+                if let Some(keeper) = app.try_state::<AwakeKeeper>() {
+                    keeper.stop();
+                }
                 tauri::async_runtime::block_on(async {
                     if let Some(startups) = app.try_state::<StartupTaskSlot>()
                         && let Some(startup) = startups.0.lock().await.take()

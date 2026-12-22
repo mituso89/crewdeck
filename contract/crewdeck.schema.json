@@ -198,6 +198,13 @@
         "cardId"
       ]
     },
+    "AppSwitch": {
+      "type": "string",
+      "enum": [
+        "notifyCards",
+        "stayAwake"
+      ]
+    },
     "Card": {
       "type": "object",
       "properties": {
@@ -775,6 +782,17 @@
         "discard"
       ]
     },
+    "NotificationsChanged": {
+      "type": "object",
+      "properties": {
+        "unavailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unavailable"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -1039,6 +1057,21 @@
         "agent"
       ]
     },
+    "SetAppSwitch": {
+      "type": "object",
+      "properties": {
+        "switch": {
+          "$ref": "#/$defs/AppSwitch"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "switch",
+        "on"
+      ]
+    },
     "SetKeyBindings": {
       "type": "object",
       "properties": {
@@ -1167,12 +1200,24 @@
           "items": {
             "$ref": "#/$defs/AgentModel"
           }
+        },
+        "notifyCards": {
+          "type": "boolean"
+        },
+        "stayAwake": {
+          "type": "boolean"
+        },
+        "notificationsUnavailable": {
+          "type": "boolean"
         }
       },
       "required": [
         "agentModels",
         "projects",
-        "crewModels"
+        "crewModels",
+        "notifyCards",
+        "stayAwake",
+        "notificationsUnavailable"
       ]
     },
     "Snapshot": {
