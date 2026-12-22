@@ -235,11 +235,11 @@ When `land` or `discard` is refused, the task stays waiting and the assistant is
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
 In a project whose finish mode is `pull-request`, the card is about the GitHub pull request instead.
-It offers `merge` when the pull request can be merged and `check-again` when it cannot, and always `discard`.
+While the pull request is open, it offers `discard` with either `merge`, when the pull request can be merged, or `check-again`, when it cannot.
 If the pull request was closed on GitHub, or merged there without all of the task's current work, the card offers `finish`, which keeps the commits on this computer; for a closed pull request it also offers `check-again`.
 See [Pull request](guide.md#pull-request) for what each choice does.
 Ignored files are deleted with the worktree after `merge`, `discard` or `finish`; if the pull request was merged on GitHub without a press that caused it, a worktree with ignored files is kept.
-A local merge answer is carried out by the assistant rather than by the answering command itself.
+An answer to either kind of merge card is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.
 The success output is:
