@@ -285,11 +285,21 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
     ]);
 }
 
+const GITHUB_TOKEN_ENV: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
 fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
+    for name in GITHUB_TOKEN_ENV {
+        env.insert(name.to_owned(), String::new());
+    }
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }

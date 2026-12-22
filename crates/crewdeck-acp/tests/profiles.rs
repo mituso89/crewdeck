@@ -659,6 +659,33 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
     );
 }
 
+#[tokio::test]
+async fn no_agent_inherits_a_github_token_from_the_environment() {
+    for profile in [
+        AgentProfile::devin(),
+        AgentProfile::claude(),
+        AgentProfile::codex(),
+    ] {
+        let fixture = FakeFixture::new(&base_script(&one_turn()));
+        let runtime = fixture
+            .runtime_for(profile)
+            .env("GH_TOKEN", "stray")
+            .env("GITHUB_TOKEN", "stray");
+        let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        let started = runtime.new_session(request).await.unwrap();
+        close_session(started.session.clone()).await;
+        let lines = fixture.log_lines();
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ] {
+            assert_eq!(start_env(&lines, name).as_deref(), Some(""), "{name}");
+        }
+    }
+}
+
 struct ToolStartup {
     lines: Vec<Value>,
     devin_config: Option<Value>,

@@ -17,7 +17,7 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
-pub use programs::{LaunchResolution, resolve_launch};
+pub use programs::{LaunchResolution, command_search_path, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,

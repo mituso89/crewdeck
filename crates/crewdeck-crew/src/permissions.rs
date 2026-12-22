@@ -175,6 +175,13 @@ impl BuilderPermissions {
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
             let commands = shell_commands(&request);
+            if commands
+                .iter()
+                .any(|command| prints_github_sign_in(command))
+            {
+                tracing::info!(session_id = %self.cards.session_id, "builder shell command for the GitHub sign-in rejected");
+                return PermissionDecision::RejectOnce;
+            }
             let secret = secret.or_else(|| {
                 commands.iter().find_map(|command| {
                     if workdirs.is_empty() {
@@ -837,6 +844,19 @@ fn raw_input_command(call: &crewdeck_acp::ToolCallInfo) -> Option<String> {
     }
 }
 
+fn prints_github_sign_in(command: &str) -> bool {
+    let plain = collapse_whitespace(&command.replace(['"', '\'', '\\'], ""));
+    [
+        "gh auth token",
+        "auth status --show-token",
+        "auth status -t",
+        "git credential fill",
+        "auth git-credential",
+    ]
+    .iter()
+    .any(|mark| plain.contains(mark))
+}
+
 fn collapse_whitespace(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1375,6 +1395,24 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_prints_the_github_sign_in_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        for command in [
+            "gh auth token",
+            "echo hi && gh  auth 'token'",
+            "gh auth status --show-token",
+            "printf 'host=github.com' | git credential fill",
+            "gh auth git-credential get",
+        ] {
+            let mut request = read_request("README.md");
+            let call = request.tool_call.as_mut().expect("tool call");
+            call.kind = ToolKind::Execute;
+            call.raw_input = Some(serde_json::json!({ "command": command }));
+            assert_rejected_without_card(&fixture, request).await;
+        }
+    }
+
+    #[tokio::test]
     async fn a_home_secret_in_any_reported_command_is_rejected_without_a_card() {
         let fixture = Fixture::new(None).await;
         let secret = "cat ~/.ssh/id_rsa";
