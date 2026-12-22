@@ -1,42 +1,49 @@
 use crewdeck_git::DirtyFile;
 use crewdeck_types::{CardId, TaskId};
 
+use crate::text::command_message;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 pub const GH_SIGN_IN_COMMAND: &str = "gh auth login";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("gh was not found on PATH while running `{command}`: {source}")]
+    #[error(
+        "the GitHub command line program `gh` was not found; install it from https://cli.github.com, then run `{GH_SIGN_IN_COMMAND}`"
+    )]
     GhMissing {
-        command: String,
         #[source]
         source: std::io::Error,
     },
-    #[error("gh is not signed in; run `{GH_SIGN_IN_COMMAND}`, then retry. gh said: {stderr}")]
+    #[error(
+        "gh is not signed in to GitHub; run `{GH_SIGN_IN_COMMAND}` in a terminal. gh said: {stderr}"
+    )]
     NotSignedIn { stderr: String },
-    #[error("repository has no git remote `{remote}`: {stderr}")]
-    NoRemote { remote: String, stderr: String },
-    #[error("git push was rejected: {stderr}")]
+    #[error(
+        "the project's origin remote is not a repository on github.com, so crewdeck cannot open a pull request for it"
+    )]
+    NoGitHubOrigin {
+        #[source]
+        source: crewdeck_git::Error,
+    },
+    #[error("GitHub could not be reached; check the network. The error was: {stderr}")]
+    Offline { stderr: String },
+    #[error("GitHub did not answer in time")]
+    TimedOut,
+    #[error("GitHub's rate limit was reached; wait before trying again. gh said: {stderr}")]
+    RateLimited { stderr: String },
+    #[error("your GitHub account is not allowed to do this in the repository. gh said: {stderr}")]
+    NotPermitted { stderr: String },
+    #[error("GitHub refused the push: {stderr}")]
     PushRejected { stderr: String },
-    #[error("failed to run `{command}`: {source}")]
+    #[error("gh could not be run: {source}")]
     Process {
-        command: String,
         #[source]
         source: std::io::Error,
     },
-    #[error("gh `{command}` failed with {status}: {stderr}")]
-    Gh {
-        command: String,
-        status: String,
-        stderr: String,
-    },
-    #[error("git `{command}` failed with {status}: {stderr}")]
-    Git {
-        command: String,
-        status: String,
-        stderr: String,
-    },
+    #[error("`gh {action}` failed: {stderr}")]
+    Gh { action: String, stderr: String },
     #[error(transparent)]
     Store(#[from] crewdeck_store::Error),
     #[error(transparent)]
@@ -63,6 +70,8 @@ pub enum Error {
     NotMergeCard(CardId),
     #[error("merge card {0} has not been answered")]
     MergeCardUnanswered(CardId),
+    #[error("merge card {card_id} has unexpected answer `{answer}`")]
+    UnexpectedAnswer { card_id: CardId, answer: String },
     #[error("a blocking store read failed to join")]
     Join(#[from] tokio::task::JoinError),
 }
@@ -73,4 +82,116 @@ fn dirty_paths(files: &[DirtyFile]) -> String {
         .map(|file| file.path.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+impl Error {
+    pub(crate) fn from_gh(action: &str, stderr: &str) -> Self {
+        let lower = stderr.to_ascii_lowercase();
+        let has = |marks: &[&str]| marks.iter().any(|mark| lower.contains(mark));
+        let stderr = command_message(stderr);
+        if has(&["rate limit"]) {
+            return Self::RateLimited { stderr };
+        }
+        if is_offline(&lower) {
+            return Self::Offline { stderr };
+        }
+        if has(&[
+            "not logged",
+            "authentication",
+            "bad credentials",
+            "no oauth token",
+            "gh auth login",
+            "http 401",
+        ]) {
+            return Self::NotSignedIn { stderr };
+        }
+        if has(&[
+            "http 403",
+            "must have push access",
+            "resource not accessible",
+            "does not have the correct permissions",
+            "must have admin",
+        ]) {
+            return Self::NotPermitted { stderr };
+        }
+        Self::Gh {
+            action: action.to_owned(),
+            stderr,
+        }
+    }
+
+    pub(crate) fn from_push(error: crewdeck_git::Error) -> Self {
+        match error {
+            crewdeck_git::Error::NetworkTimeout { .. } => Self::TimedOut,
+            crewdeck_git::Error::Git {
+                command, stderr, ..
+            } if command.starts_with("git push") || command.starts_with("git fetch") => {
+                let lower = stderr.to_ascii_lowercase();
+                let stderr = command_message(&stderr);
+                if is_offline(&lower) {
+                    Self::Offline { stderr }
+                } else if [
+                    "403",
+                    "permission to",
+                    "permission denied",
+                    "could not read username",
+                ]
+                .iter()
+                .any(|mark| lower.contains(mark))
+                {
+                    Self::NotPermitted { stderr }
+                } else {
+                    Self::PushRejected { stderr }
+                }
+            }
+            error => Self::Worktree(error),
+        }
+    }
+
+    pub(crate) fn proves_merge_was_not_applied(&self) -> bool {
+        match self {
+            Self::GhMissing { .. }
+            | Self::NotSignedIn { .. }
+            | Self::RateLimited { .. }
+            | Self::NotPermitted { .. } => true,
+            Self::Gh { stderr, .. } => {
+                let lower = stderr.to_ascii_lowercase();
+                !lower.contains("something went wrong")
+                    && !lower.contains("in progress")
+                    && [
+                        "is not mergeable",
+                        "(mergepullrequest)",
+                        "head branch was modified",
+                        "http 405",
+                        "http 409",
+                        "http 422",
+                    ]
+                    .iter()
+                    .any(|mark| lower.contains(mark))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn is_offline(lower: &str) -> bool {
+    [
+        "error connecting to",
+        "dial tcp",
+        "no such host",
+        "could not resolve host",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "i/o timeout",
+        "network is unreachable",
+        "tls handshake",
+        "context deadline exceeded",
+        "unexpected eof",
+        "http 502",
+        "http 503",
+        "http 504",
+    ]
+    .iter()
+    .any(|mark| lower.contains(mark))
 }

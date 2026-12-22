@@ -1,6 +1,11 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+const GH_ENV: [&str; 5] = ["GH_DEBUG", "DEBUG", "GH_REPO", "GH_HOST", "GH_FORCE_TTY"];
 
 const REPOSITORY_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -21,7 +26,6 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 pub(crate) struct Executed {
-    pub(crate) command: String,
     pub(crate) status: ExitStatus,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: String,
@@ -32,9 +36,8 @@ pub(crate) async fn execute(
     dir: &Path,
     args: &[OsString],
     search_path: Option<&OsStr>,
-    disable_gh_prompts: bool,
+    timeout: Duration,
 ) -> std::io::Result<Executed> {
-    let command = display_command(program, args);
     let mut process = match search_path {
         Some(path) => {
             let mut process = tokio::process::Command::new(resolve(program, path)?);
@@ -43,24 +46,26 @@ pub(crate) async fn execute(
         }
         None => tokio::process::Command::new(program),
     };
-    for name in REPOSITORY_ENV {
+    for name in REPOSITORY_ENV.iter().chain(&GH_ENV) {
         process.env_remove(name);
     }
     process.env("GIT_TERMINAL_PROMPT", "0");
     process.env("LC_ALL", "C");
-    if disable_gh_prompts {
-        process.env("GH_PROMPT_DISABLED", "1");
-    }
-    let output = process
+    process.env("GH_PROMPT_DISABLED", "1");
+    process.env("GH_NO_UPDATE_NOTIFIER", "1");
+    process.env("NO_COLOR", "1");
+    let running = process
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
-        .await?;
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(timeout, running)
+        .await
+        .map_err(|elapsed| std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed))??;
     Ok(Executed {
-        command,
         status: output.status,
         stdout: output.stdout,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -89,13 +94,6 @@ pub(crate) fn stdout_line(output: &Executed) -> crate::Result<String> {
         .strip_suffix('\r')
         .unwrap_or(without_lf)
         .to_owned())
-}
-
-pub(crate) fn display_command(program: &str, args: &[OsString]) -> String {
-    std::iter::once(program.to_owned())
-        .chain(args.iter().map(|arg| arg.to_string_lossy().into_owned()))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 macro_rules! argv {
