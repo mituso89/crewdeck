@@ -1,4 +1,5 @@
 mod secrets;
+mod window;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -991,6 +992,18 @@ async fn retry_startup_command(app: AppHandle) -> Result<StartupView, CommandErr
     }
 }
 
+fn save_window(app: &AppHandle) {
+    let owns_data_folder = app
+        .state::<StartupLockSlot>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    if owns_data_folder {
+        window::save(app, &app.state::<StartupConfig>().data_dir);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error(transparent)]
@@ -1052,6 +1065,8 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(SeatSlot::default());
             app.manage(TimerSlot::default());
             app.manage(profiles);
+            app.manage(window::WindowSlot::default());
+            window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
                 StartupAttempt::Ready(lock) => {
@@ -1096,8 +1111,19 @@ pub fn run() -> Result<(), StartupError> {
         ])
         .build(tauri::generate_context!())
         .map_err(|error| StartupError::App(error.to_string()))?
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent { label, event, .. } if label == window::MAIN_WINDOW => {
+                match event {
+                    tauri::WindowEvent::Resized(_) => {
+                        window::remember(app);
+                        window::remember_once_settled(app);
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    _ => {}
+                }
+            }
+            tauri::RunEvent::Exit => {
+                save_window(app);
                 tauri::async_runtime::block_on(async {
                     if let Some(timers) = app.try_state::<TimerSlot>()
                         && let Some(driver) = timers.0.lock().await.take()
@@ -1115,6 +1141,7 @@ pub fn run() -> Result<(), StartupError> {
                     }
                 });
             }
+            _ => {}
         });
     Ok(())
 }

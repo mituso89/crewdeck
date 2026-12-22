@@ -549,6 +549,9 @@ The card says the crewmate will ask again if it still needs the permission.
 
 If the database is damaged, crewdeck reports that when it opens and leaves the file untouched.
 
+The desktop app remembers the window size, and whether it was maximized, in `window.json` in the data folder.
+If that file is missing or damaged, the window opens at its default size.
+
 Only one running app or CLI core can own a data folder at a time.
 A second app shows a notice with a retry button.
 A second `crewdeck-cli run` exits with an already-running error.
