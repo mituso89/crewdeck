@@ -200,7 +200,7 @@ crewdeck-cli --data-dir ./data schedule delete <SCHEDULE_ID>
 
 A schedule sends its text to the assistant at the times in its rule, through the same core path as `say`, so each run becomes an ordinary task.
 A rule is a set of days, a local time of day, and an IANA time zone.
-`--days` takes `daily`, `weekdays`, `weekends`, or a comma-separated list of day names and ranges such as `mon,wed,fri` or `mon-thu`; a day name can be shortened to its first three letters.
+`--days` takes `daily`, `weekdays`, `weekends`, or a comma-separated list of day names such as `mon,wed,fri` or `monday,thursday`; each day is its full name or its first three letters.
 `--at` takes a 24-hour time such as `09:00` or `7:30`.
 `--timezone` takes an IANA time zone name such as `Europe/Berlin`; without it, the computer's time zone is used, and `create` fails asking for `--timezone` when that zone has no IANA name.
 The CLI checks the rule before it contacts the core, so a bad rule fails even without a running core.

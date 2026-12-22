@@ -53,7 +53,7 @@ impl Weekday {
             .into_iter()
             .find(|day| {
                 let name = day.name().to_ascii_lowercase();
-                lower.len() >= 3 && name.starts_with(&lower)
+                lower == name || lower == name[..3]
             })
             .ok_or_else(|| ScheduleError(format!("`{}` is not a day of the week", text.trim())))
     }
@@ -68,13 +68,6 @@ impl Weekday {
             jiff::civil::Weekday::Saturday => Self::Saturday,
             jiff::civil::Weekday::Sunday => Self::Sunday,
         }
-    }
-
-    fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|day| *day == self)
-            .unwrap_or_default()
     }
 }
 
@@ -235,7 +228,7 @@ pub fn parse_time(text: &str) -> Result<(u8, u8), ScheduleError> {
 pub fn parse_days(text: &str) -> Result<Vec<Weekday>, ScheduleError> {
     let lower = text.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "daily" | "every day" => return Ok(Weekday::ALL.to_vec()),
+        "daily" => return Ok(Weekday::ALL.to_vec()),
         "weekdays" => return Ok(Weekday::ALL[..5].to_vec()),
         "weekends" => return Ok(Weekday::ALL[5..].to_vec()),
         _ => {}
@@ -245,19 +238,7 @@ pub fn parse_days(text: &str) -> Result<Vec<Weekday>, ScheduleError> {
         if part.is_empty() {
             return Err(ScheduleError(format!("`{}` has an empty day", text.trim())));
         }
-        match part.split_once('-') {
-            Some((first, last)) => {
-                let first = Weekday::parse(first)?.index();
-                let last = Weekday::parse(last)?.index();
-                if first > last {
-                    return Err(ScheduleError(format!(
-                        "`{part}` runs backwards; write days from Monday to Sunday"
-                    )));
-                }
-                days.extend_from_slice(&Weekday::ALL[first..=last]);
-            }
-            None => days.push(Weekday::parse(part)?),
-        }
+        days.push(Weekday::parse(part)?);
     }
     days.sort();
     days.dedup();
@@ -307,27 +288,25 @@ mod tests {
     }
 
     #[test]
-    fn day_lists_accept_names_ranges_and_shortcuts() {
+    fn day_lists_accept_names_and_shortcuts() {
         use Weekday::{Friday, Monday, Saturday, Sunday, Tuesday, Wednesday};
         assert_eq!(parse_days("weekdays"), Ok(Weekday::ALL[..5].to_vec()));
         assert_eq!(parse_days("Daily"), Ok(Weekday::ALL.to_vec()));
         assert_eq!(parse_days("weekends"), Ok(vec![Saturday, Sunday]));
-        assert_eq!(parse_days("mon-wed"), Ok(vec![Monday, Tuesday, Wednesday]));
         assert_eq!(
             parse_days("fri, Monday,wed,mon"),
             Ok(vec![Monday, Wednesday, Friday])
         );
-        assert_eq!(
-            parse_days("sat-sun,mon"),
-            Ok(vec![Monday, Saturday, Sunday])
-        );
+        assert_eq!(parse_days("TUESDAY,sun"), Ok(vec![Tuesday, Sunday]));
     }
 
     #[test]
-    fn day_lists_reject_unknown_backwards_and_empty_parts() {
+    fn day_lists_reject_unknown_partial_ranged_and_empty_parts() {
         assert!(parse_days("someday").is_err());
         assert!(parse_days("mo").is_err());
-        assert!(parse_days("fri-mon").is_err());
+        assert!(parse_days("wedn").is_err());
+        assert!(parse_days("every day").is_err());
+        assert!(parse_days("mon-thu").is_err());
         assert!(parse_days("mon,,tue").is_err());
         assert!(parse_days("").is_err());
     }
