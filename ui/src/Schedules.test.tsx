@@ -142,7 +142,7 @@ describe("Schedules", () => {
     type(form.querySelector<HTMLInputElement>('input[aria-label="What to do"]')!, "update dependencies");
     act(() => form.querySelector<HTMLButtonElement>('button[aria-label="Friday"]')?.click());
     act(() => form.querySelector<HTMLButtonElement>('button[aria-label="Sunday"]')?.click());
-    type(form.querySelector<HTMLInputElement>('input[aria-label="Time"]')!, "07:30");
+    type(form.querySelector<HTMLInputElement>('input[aria-label="Time (24-hour)"]')!, "07:30");
     type(form.querySelector<HTMLInputElement>('input[aria-label="Time zone"]')!, "Asia/Tokyo");
     await act(async () => button(form, "Create").click());
     expect(handlers.onCreate).toHaveBeenCalledWith({

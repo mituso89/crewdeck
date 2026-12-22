@@ -203,9 +203,10 @@ function CreateForm({ projects, onCreate }: FormProps) {
         </div>
         <input
           className="settings-input mono schedule-time"
-          type="time"
           value={time}
-          aria-label="Time"
+          placeholder="09:00"
+          inputMode="numeric"
+          aria-label="Time (24-hour)"
           onChange={(event) => setTime(event.target.value)}
         />
         <input
@@ -228,7 +229,7 @@ export function Schedules({ schedules, projects, onClose, onCreate, onSetPaused,
   const names = new Map(projects.map((project) => [project.id, project.name]));
   return (
     <div className="stack">
-      <article className="card maximized board schedules" role="dialog" aria-label="Schedules">
+      <article className="card schedules" role="dialog" aria-label="Schedules">
         <div className="row">
           <span className="board-heading">Schedules</span>
           <span style={{ flex: 1 }} />

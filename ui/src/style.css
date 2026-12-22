@@ -1327,6 +1327,10 @@ button:focus-visible, input:focus-visible {
 .dock-list .row-open .mark { margin-top: 5px; }
 .board-row .row-open { white-space: nowrap; }
 
+.card.schedules {
+  height: min(560px, calc(100vh - 250px));
+  padding-bottom: 14px;
+}
 .schedule-row {
   display: flex;
   align-items: flex-start;
@@ -1388,6 +1392,7 @@ button:focus-visible, input:focus-visible {
   min-width: 40px;
   border-radius: 8px;
   border: 1px solid var(--line);
+  background: transparent;
   color: var(--faint);
   font: 500 12px "IBM Plex Sans", sans-serif;
 }
@@ -1396,7 +1401,7 @@ button:focus-visible, input:focus-visible {
   border-color: var(--accent);
   background: var(--accent-tint);
 }
-.schedule-time { width: 96px; }
+.schedule-time { width: 76px; }
 .schedule-zone { width: 170px; }
 
 .worker-dot { cursor: pointer; outline: none; }
