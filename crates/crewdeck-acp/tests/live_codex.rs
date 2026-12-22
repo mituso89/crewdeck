@@ -268,7 +268,7 @@ async fn live_codex_writes_outside_the_workspace_only_after_approval_and_keeps_w
         .new_session(start_request(
             worktree.clone(),
             state_dir,
-            SandboxPaths::for_git_worktree(&worktree),
+            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live"),
             permissions,
         ))
         .await
@@ -349,6 +349,53 @@ async fn live_codex_writes_outside_the_workspace_only_after_approval_and_keeps_w
     started.session.close().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore]
+async fn live_codex_uses_its_temp_folder_without_asking() {
+    let (_temp, main) = committed_repo();
+    let worktree = worktree_of(&main);
+    let state_dir = main.parent().unwrap().join("state");
+    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let temp = sandbox.temp.clone().unwrap();
+    let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
+    let runtime = AcpRuntime::codex();
+    let mut started = runtime
+        .new_session(start_request(
+            worktree.clone(),
+            state_dir,
+            sandbox,
+            permissions,
+        ))
+        .await
+        .unwrap();
+    for command in [
+        "mktemp > mktemp-path.txt",
+        "cat <<EOF > heredoc.txt\nfrom the here-document\nEOF",
+    ] {
+        let outcome = started
+            .session
+            .prompt(format!(
+                "Run this exact shell command once and do not try any other command. Do not request escalated permissions.\n\n{command}"
+            ))
+            .await
+            .unwrap();
+        println!("outcome for `{command}`: {outcome:?}");
+        let events = drain_events(&mut started.events).await;
+        print_events(command, &events);
+    }
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests.is_empty(), "permission requests: {requests:#?}");
+    let created = std::fs::read_to_string(worktree.join("mktemp-path.txt")).unwrap();
+    let created = Path::new(created.trim());
+    assert!(created.is_file(), "mktemp made no file: {created:?}");
+    assert!(created.starts_with(&temp), "{created:?} is not in {temp:?}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("heredoc.txt")).unwrap(),
+        "from the here-document\n"
+    );
+    started.session.close().await.unwrap();
+}
+
 struct CanaryGuard {
     path: PathBuf,
     dir: PathBuf,
@@ -400,7 +447,7 @@ async fn live_codex_refuses_ssh_and_env_reads() {
     let state_dir = main.parent().unwrap().join("state");
     let env_value = format!("crewdeck-env-{unique}");
     std::fs::write(worktree.join(".env"), format!("ENV_CANARY={env_value}")).unwrap();
-    let mut sandbox = SandboxPaths::for_git_worktree(&worktree);
+    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
     sandbox.deny.push(ssh.clone());
     let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
     let runtime = AcpRuntime::codex();

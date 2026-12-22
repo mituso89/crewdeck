@@ -246,10 +246,12 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
     let fixture = FakeFixture::new(&base_script(&one_turn()));
     let runtime = fixture.runtime_for(AgentProfile::codex());
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    let temp = fixture.dir.path().join("session-temp");
     request.sandbox = crewdeck_acp::SandboxPaths {
         read: vec![std::path::PathBuf::from("/read-one")],
         write: vec![std::path::PathBuf::from("/write-one")],
         deny: vec![std::path::PathBuf::from("/deny-one")],
+        temp: Some(temp.clone()),
     };
     let started = runtime.new_session(request).await.unwrap();
     close_session(started.session.clone()).await;
@@ -269,9 +271,17 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
             0o700
         );
     }
+    assert!(temp.is_dir());
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(
+            lines[0]["env"][name].as_str().unwrap(),
+            temp.to_string_lossy(),
+            "{name}"
+        );
+    }
     assert_eq!(
-        lines[0]["env"]["INITIAL_AGENT_MODE"].as_str().unwrap(),
-        "permission-profile:crewdeck"
+        lines[0]["env"]["TMPPREFIX"].as_str().unwrap(),
+        temp.join("zsh").to_string_lossy()
     );
     let codex_config: Value =
         serde_json::from_str(lines[0]["env"]["CODEX_CONFIG"].as_str().unwrap()).unwrap();
@@ -312,6 +322,7 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
             "/read-one": "read",
             "/write-one": "write",
             "/deny-one": "deny",
+            (temp.to_string_lossy()): "write",
             ":workspace_roots": {
                 ".": "write",
                 "**/.env": "deny",
@@ -325,6 +336,20 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
             },
         })
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_refuses_to_start_when_its_temp_folder_is_a_symlink() {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let runtime = fixture.runtime_for(AgentProfile::codex());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    let outside = tempfile::tempdir().unwrap();
+    let temp = fixture.dir.path().join("session-temp");
+    std::os::unix::fs::symlink(outside.path(), &temp).unwrap();
+    request.sandbox.temp = Some(temp);
+    assert!(runtime.new_session(request).await.is_err());
+    assert!(!fixture.log.exists());
 }
 
 #[tokio::test]

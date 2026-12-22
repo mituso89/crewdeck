@@ -3,7 +3,7 @@ use crate::support::{
     methods, next_event, prepare_worktree, received_prompts, spawn_and_wait, wait_for_death,
     wait_for_process_exit, wait_for_turn,
 };
-use crewdeck_crew::{CrewEvent, ReviewSpawn};
+use crewdeck_crew::{CrewEvent, ReviewSpawn, SpawnRequest};
 use crewdeck_types::{
     AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
     SessionRole, SessionState, TaskEventKind, TaskState,
@@ -1862,7 +1862,10 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
-        .spawn(fixture.spawn_request("open"))
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request("open")
+        })
         .await
         .expect("spawn");
     wait_for_turn(&mut events, session.id).await;
@@ -1908,6 +1911,21 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
     assert_eq!(access(&common), Some("read"), "common dir: {filesystem:?}");
     assert_eq!(access(&common.join("objects")), Some("write"));
     assert_eq!(access(&admin), Some("write"));
+    for control in ["commondir", "gitdir", "config.worktree"] {
+        assert_eq!(access(&admin.join(control)), Some("read"), "{control}");
+    }
+    let lines = fixture.log_lines();
+    let temp = std::path::PathBuf::from(
+        lines
+            .iter()
+            .find(|line| line["type"] == "start")
+            .expect("agent start")["env"]["TMPDIR"]
+            .as_str()
+            .expect("TMPDIR"),
+    );
+    assert!(temp.starts_with(&admin), "{temp:?} is outside {admin:?}");
+    assert_eq!(access(&temp), Some("write"));
+    std::fs::write(temp.join("left-behind"), "scratch").expect("temp file");
     assert_eq!(
         access(&common.join("refs/heads/crewdeck/task")),
         Some("write"),
@@ -1927,5 +1945,19 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
         access(&ssh) == Some("deny") || access(&ssh_canonical) == Some("deny"),
         "~/.ssh not denied: {filesystem:?}"
     );
+    supervisor.close(session.id).await.expect("close builder");
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    let task_worktree = git
+        .open_worktree(fixture.task.id)
+        .await
+        .expect("task worktree");
+    git.discard(&task_worktree, crewdeck_git::DiscardUncommitted::No)
+        .await
+        .expect("discard");
+    assert!(!worktree.exists(), "the worktree was removed");
+    assert!(!admin.exists(), "the temp folder was removed");
     fixture.stop(supervisor).await;
 }

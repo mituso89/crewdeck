@@ -912,7 +912,6 @@ fn is_lasting(error: &Error) -> bool {
             crewdeck_acp::Error::SignInRequired { .. }
                 | crewdeck_acp::Error::NotInstalled { .. }
                 | crewdeck_acp::Error::BuiltInToolsUnsupported { .. }
-                | crewdeck_acp::Error::ModeNotAllowed { .. }
         )
     )
 }

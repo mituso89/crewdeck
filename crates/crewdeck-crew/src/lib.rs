@@ -36,7 +36,7 @@ use permissions::{
     BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
     ReviewerPermissions, escape_html,
 };
-use read_scope::ReadScope;
+use read_scope::{ReadScope, git_config_files};
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
@@ -345,9 +345,14 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
         let mut start = self.start_request(
             session_id,
-            worktree_path.clone(),
+            checkout,
             crew_runtime.builder_model.clone(),
             request.mode,
             &grant,
@@ -1146,9 +1151,14 @@ where
             },
             WorkerLocation::Local => (None, None),
         };
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
         let mut start = self.start_request(
             session_id,
-            worktree_path.clone(),
+            checkout.clone(),
             Some(row.model.clone()),
             row.mode.clone(),
             &grant,
@@ -1169,7 +1179,7 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant, crew_runtime)
+                        self.start_fresh(session_id, &row, checkout, &grant, crew_runtime)
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1499,13 +1509,13 @@ where
         &self,
         session_id: AgentSessionId,
         row: &crewdeck_types::AgentSession,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
         let start = self.start_request(
             session_id,
-            cwd,
+            checkout,
             Some(row.model.clone()),
             row.mode.clone(),
             grant,
@@ -1679,25 +1689,20 @@ where
     fn start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         model: Option<String>,
         mode: Option<String>,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
+        let BuilderCheckout { repo, cwd, branch } = checkout;
         let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
-        let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&cwd);
-        if let Some(home) = dirs::home_dir() {
-            let git_config = std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config"))
-                .join("git");
-            sandbox.read.extend(
-                [home.join(".gitconfig"), git_config]
-                    .into_iter()
-                    .filter(|path| path.exists()),
-            );
-        }
+        let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
+        sandbox
+            .read
+            .extend(git_config_files(&cwd, dirs::home_dir().as_deref(), |key| {
+                std::env::var_os(key)
+            }));
         sandbox.deny = read_scope.denied_paths();
         let permissions = Arc::new(BuilderPermissions::new(
             read_scope,
@@ -1720,11 +1725,6 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
         ));
-        let mode = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
-            None
-        } else {
-            mode
-        };
         StartRequest {
             cwd,
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
@@ -2228,6 +2228,13 @@ fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> S
     format!(
         "You work in Devin's cloud on repo {repo}; {start}; commit your work there and push it to origin; do not rewrite pushed commits unless you are asked to rebase, and then push the rebased branch with --force-with-lease; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
+}
+
+#[derive(Clone)]
+struct BuilderCheckout {
+    repo: PathBuf,
+    cwd: PathBuf,
+    branch: String,
 }
 
 fn canonical_worktree_path(path: &Path) -> PathBuf {

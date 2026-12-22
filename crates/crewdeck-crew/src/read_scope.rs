@@ -78,6 +78,7 @@ impl ReadScope {
                 ".aws",
                 ".config/gh",
                 ".config/gcloud",
+                ".config/git/credentials",
                 ".azure",
                 ".docker/config.json",
                 ".netrc",
@@ -118,6 +119,7 @@ impl ReadScope {
         if let Some(path) = env_path("XDG_CONFIG_HOME") {
             push_secret(&mut secrets, path.join("gh"));
             push_secret(&mut secrets, path.join("gcloud"));
+            push_secret(&mut secrets, path.join("git/credentials"));
         }
         if let Some(path) = env_path("CODEX_HOME") {
             push_secret(&mut secrets, path.join("auth.json"));
@@ -444,6 +446,24 @@ enum DirectoryAction {
     Enter { push: bool },
     Pop,
     Swap,
+}
+
+pub(crate) fn git_config_files(
+    worktree: &Path,
+    home: Option<&Path>,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Vec<PathBuf> {
+    let git_dir = env_configured_path(&env, "XDG_CONFIG_HOME", worktree)
+        .or_else(|| home.map(|home| home.join(".config")))
+        .map(|config| config.join("git"));
+    let shared = git_dir
+        .iter()
+        .flat_map(|dir| ["config", "ignore", "attributes"].map(|name| dir.join(name)));
+    home.map(|home| home.join(".gitconfig"))
+        .into_iter()
+        .chain(shared)
+        .filter(|path| path.is_file() && !path.starts_with(worktree))
+        .collect()
 }
 
 fn env_configured_path(
@@ -941,7 +961,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::{Access, ReadScope, is_network_path};
+    use super::{Access, ReadScope, git_config_files, is_network_path};
 
     struct Fixture {
         _temp: tempfile::TempDir,
@@ -1410,6 +1430,65 @@ mod tests {
             scope.classify(Path::new("xdg/gh/hosts.yml")),
             (Access::Secret, _)
         ));
+    }
+
+    #[test]
+    fn the_git_credential_store_is_secret_under_both_config_roots() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        let scope = fixture.scope_with_env("XDG_CONFIG_HOME", &xdg);
+        for store in [
+            fixture.home.join(".config/git/credentials"),
+            xdg.join("git/credentials"),
+        ] {
+            std::fs::create_dir_all(store.parent().expect("parent")).expect("git config dir");
+            std::fs::write(&store, "https://user:token@example.com\n").expect("credentials");
+            assert!(
+                matches!(scope.classify(&store), (Access::Secret, _)),
+                "{}",
+                store.display()
+            );
+            assert!(scope.denied_paths().contains(&store), "{}", store.display());
+        }
+    }
+
+    #[test]
+    fn git_config_grants_name_only_config_files_and_ignore_an_empty_xdg_root() {
+        let fixture = Fixture::new();
+        let git = fixture.home.join(".config/git");
+        std::fs::create_dir_all(&git).expect("git config dir");
+        for path in [
+            fixture.home.join(".gitconfig"),
+            git.join("config"),
+            git.join("ignore"),
+            git.join("credentials"),
+        ] {
+            std::fs::write(path, "text\n").expect("file");
+        }
+        for xdg in [None, Some(OsString::new())] {
+            assert_eq!(
+                git_config_files(&fixture.worktree, Some(&fixture.home), |_| xdg.clone()),
+                vec![
+                    fixture.home.join(".gitconfig"),
+                    git.join("config"),
+                    git.join("ignore"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn git_config_grants_skip_files_a_builder_can_replace() {
+        let fixture = Fixture::new();
+        let git = fixture.worktree.join("xdg/git");
+        std::fs::create_dir_all(&git).expect("git config dir");
+        std::fs::write(git.join("config"), "text\n").expect("config");
+        assert_eq!(
+            git_config_files(&fixture.worktree, Some(&fixture.home), |_| Some(
+                OsString::from("xdg")
+            )),
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]

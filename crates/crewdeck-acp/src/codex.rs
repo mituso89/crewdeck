@@ -43,20 +43,34 @@ pub(crate) async fn prepare_codex_launch(
             json!({"trust_level": "untrusted"}),
         );
     }
-    Ok(BTreeMap::from([
+    let mut env = BTreeMap::from([
         (
             "CODEX_PATH".to_owned(),
             launcher.to_string_lossy().into_owned(),
         ),
         (
-            "INITIAL_AGENT_MODE".to_owned(),
-            CODEX_CONFINED_MODE.to_owned(),
-        ),
-        (
             "CODEX_CONFIG".to_owned(),
             json!({ "projects": projects }).to_string(),
         ),
-    ]))
+    ]);
+    if let Some(temp) = &sandbox.temp {
+        create_temp_dir(temp).await?;
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            env.insert(name.to_owned(), temp.to_string_lossy().into_owned());
+        }
+        env.insert(
+            "TMPPREFIX".to_owned(),
+            temp.join("zsh").to_string_lossy().into_owned(),
+        );
+    }
+    Ok(env)
+}
+
+async fn create_temp_dir(temp: &Path) -> Result<()> {
+    match tokio::fs::symlink_metadata(temp).await {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        _ => Ok(tokio::fs::create_dir(temp).await?),
+    }
 }
 
 fn launch_plan(sandbox: &SandboxPaths) -> Value {
@@ -70,6 +84,9 @@ fn launch_plan(sandbox: &SandboxPaths) -> Value {
         for path in paths {
             filesystem.insert(path.to_string_lossy().into_owned(), json!(access));
         }
+    }
+    if let Some(temp) = &sandbox.temp {
+        filesystem.insert(temp.to_string_lossy().into_owned(), json!("write"));
     }
     let mut workspace = Map::new();
     workspace.insert(".".to_owned(), json!("write"));

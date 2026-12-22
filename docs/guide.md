@@ -115,7 +115,8 @@ Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
-When Codex is chosen, its builders run in crewdeck's sandbox, but rules in your Codex configuration (`~/.codex/rules`) can still run commands outside it without asking crewdeck.
+When Codex is chosen, its builders run in a sandbox on Linux and macOS, but not on Windows by default; see [What workers can read](#what-workers-can-read).
+Rules in your Codex configuration (`~/.codex/rules`) can still run commands without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -566,7 +567,7 @@ A builder crewmate can read, grep, glob, and open a `file://` URL inside its own
 A file name search does not show file contents and can run inside the worktree.
 Reads outside the worktree ask you with a card that shows the exact resolved path, unless they are always refused under the rules below.
 
-Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, Git's `git/credentials` file in the user config folder, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
 This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
 A content search over a folder that contains one is refused too.
 An environment variable that is set but empty is ignored, as if it were not set.
@@ -591,9 +592,15 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used, crewdeck starts Codex with its own permission profile, and Codex's sandbox enforces it for every shell command and file edit.
+When the Codex profile is used, crewdeck starts Codex with its own permission profile.
+On Linux and macOS, Codex's sandbox enforces that profile for every shell command and file edit.
+On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
+The sandbox limits below therefore apply only on Linux and macOS.
 Commands can read and write inside the task worktree, and read the system paths that common tools need, your Git configuration, and the project's Git folder.
-In the project's Git folder they can also write Git objects, the task branch, and the worktree's own Git records.
+In the project's Git folder they can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
+This means a Codex builder can change or delete the branch of any other crewdeck task in the same project, not only its own.
+The worktree files that tell Git which repository and settings to use stay read-only.
+Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
 They cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
 Commands have no network access.
 When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
@@ -654,6 +661,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
+- Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
+- A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.

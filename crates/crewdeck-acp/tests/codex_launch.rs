@@ -9,7 +9,7 @@ mod support;
 use std::path::PathBuf;
 
 use crewdeck_acp::{AgentProfile, AgentRuntime, PermissionDecision, SandboxPaths};
-use serde_json::{Value, json};
+use serde_json::json;
 use support::{FakeFixture, base_script, close_session, decision_handler};
 
 fn node_binary() -> PathBuf {
@@ -51,22 +51,6 @@ fn fake_npx_install() -> tempfile::TempDir {
     fake
 }
 
-fn quote(text: &str) -> String {
-    serde_json::to_string(text).unwrap()
-}
-
-fn table(entries: &serde_json::Map<String, Value>) -> String {
-    let parts = entries
-        .iter()
-        .map(|(key, value)| match value {
-            Value::Object(nested) => format!("{}={}", quote(key), table(nested)),
-            Value::String(text) => format!("{}={}", quote(key), quote(text)),
-            other => panic!("unexpected filesystem value: {other}"),
-        })
-        .collect::<Vec<_>>();
-    format!("{{{}}}", parts.join(","))
-}
-
 #[tokio::test]
 async fn launcher_passes_the_confined_profile_to_the_bundled_codex() {
     let fixture = FakeFixture::new(&base_script(
@@ -78,6 +62,7 @@ async fn launcher_passes_the_confined_profile_to_the_bundled_codex() {
         read: vec![PathBuf::from("/read\"quote")],
         write: vec![PathBuf::from("/write-one")],
         deny: vec![PathBuf::from("/deny\\backslash")],
+        temp: None,
     };
     let started = runtime.new_session(request).await.unwrap();
     close_session(started.session.clone()).await;
@@ -108,44 +93,56 @@ async fn launcher_passes_the_confined_profile_to_the_bundled_codex() {
 
     let argv: Vec<String> =
         serde_json::from_str(&std::fs::read_to_string(&captured).unwrap()).unwrap();
-    let plan: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture.state_dir.join("codex-launch.json")).unwrap(),
-    )
-    .unwrap();
-    let plan_filesystem = plan["filesystem"].as_object().unwrap();
+    let (filesystem_arg, fixed_args) = argv.split_last().unwrap();
+    assert_eq!(
+        fixed_args,
+        [
+            "app-server",
+            "-c",
+            "default_permissions=\"crewdeck\"",
+            "-c",
+            "approval_policy=\"on-request\"",
+            "-c",
+            "approvals_reviewer=\"user\"",
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "permissions.crewdeck.description=\"crewdeck builder: workspace writes, minimal reads, approvals go to crewdeck\"",
+            "-c",
+        ]
+    );
     let scope = fake
         .path()
         .join("node_modules/@openai")
         .canonicalize()
         .unwrap();
-    let mut filesystem = serde_json::Map::new();
-    filesystem.insert(
-        scope.to_string_lossy().into_owned(),
-        Value::String("read".to_owned()),
-    );
-    for (key, value) in plan_filesystem {
-        filesystem.insert(key.clone(), value.clone());
-    }
-    let filesystem_toml = table(&filesystem);
-    let expected = vec![
-        "app-server".to_owned(),
-        "-c".to_owned(),
-        "default_permissions=\"crewdeck\"".to_owned(),
-        "-c".to_owned(),
-        "approval_policy=\"on-request\"".to_owned(),
-        "-c".to_owned(),
-        "approvals_reviewer=\"user\"".to_owned(),
-        "-c".to_owned(),
-        "features.hooks=false".to_owned(),
-        "-c".to_owned(),
-        "permissions.crewdeck.description=\"crewdeck builder: workspace writes, minimal reads, approvals go to crewdeck\"".to_owned(),
-        "-c".to_owned(),
-        format!("permissions.crewdeck.filesystem={filesystem_toml}"),
-    ];
-    assert_eq!(argv, expected);
-    assert!(
-        filesystem_toml.contains("/read\\\"quote"),
-        "{filesystem_toml}"
+    let parsed: toml::Table = toml::from_str(filesystem_arg).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        json!({
+            "permissions": {
+                "crewdeck": {
+                    "filesystem": {
+                        (scope.to_string_lossy()): "read",
+                        ":minimal": "read",
+                        "/read\"quote": "read",
+                        "/write-one": "write",
+                        "/deny\\backslash": "deny",
+                        ":workspace_roots": {
+                            ".": "write",
+                            "**/.env": "deny",
+                            "**/.env.*": "deny",
+                            "**/*.env": "deny",
+                            "**/.npmrc": "deny",
+                            "**/.yarnrc.yml": "deny",
+                            "**/.pypirc": "deny",
+                            "**/.netrc": "deny",
+                            "**/.git-credentials": "deny",
+                        },
+                    },
+                },
+            },
+        })
     );
 }
 

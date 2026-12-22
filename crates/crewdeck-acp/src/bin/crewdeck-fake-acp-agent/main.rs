@@ -165,7 +165,10 @@ async fn main() -> FakeResult<()> {
                 "PATH":std::env::var("PATH").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),
                 "CODEX_PATH":std::env::var("CODEX_PATH").ok(),
-                "INITIAL_AGENT_MODE":std::env::var("INITIAL_AGENT_MODE").ok(),
+                "TMPDIR":std::env::var("TMPDIR").ok(),
+                "TMP":std::env::var("TMP").ok(),
+                "TEMP":std::env::var("TEMP").ok(),
+                "TMPPREFIX":std::env::var("TMPPREFIX").ok(),
                 "DEVIN_PERMISSION_MODE":std::env::var("DEVIN_PERMISSION_MODE").ok(),
             }
         }),
