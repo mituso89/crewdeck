@@ -48,7 +48,16 @@ function mountBoard(tasks: Task[]): HTMLElement {
   const created = createRoot(container);
   root = created;
   act(() =>
-    created.render(<TaskBoard tasks={tasks} keyOf={(t) => `CR-${t.number}`} onClose={() => {}} onOpen={() => {}} />),
+    created.render(
+      <TaskBoard
+        tasks={tasks}
+        keyOf={(t) => `CR-${t.number}`}
+        projectNameOf={() => "harbor"}
+        now={3 * 3_600_000}
+        onClose={() => {}}
+        onOpen={() => {}}
+      />,
+    ),
   );
   return container;
 }
@@ -78,6 +87,21 @@ describe("TaskBoard", () => {
     const labels = Array.from(body.querySelectorAll(".board-label"), (label) => label.textContent);
     expect(labels).toEqual(["Waiting on you · 1", "Queued · 1", "Working · 1", "Done · 1"]);
     expect(body.querySelectorAll(".board-row")).toHaveLength(4);
+  });
+
+  it("shows the project and the time since the last change on every row", () => {
+    const container = mountBoard([task("waiting", 1), { ...task("failed", 2), updatedAtMs: 2 * 3_600_000 }]);
+    const rows = Array.from(container.querySelectorAll(".board-row"));
+    expect(rows.map((row) => row.querySelector(".board-project")?.textContent)).toEqual(["harbor", "harbor"]);
+    expect(rows.map((row) => row.querySelector(".board-age")?.textContent)).toEqual(["2h", "1h"]);
+    expect(rows[1].querySelector(".board-outcome")?.textContent).toBe("failed");
+  });
+
+  it("lets every column shrink below its longest title", () => {
+    const container = mountBoard([{ ...task("done", 1), title: "long ".repeat(40) }]);
+    const columns = getComputedStyle(container.querySelector(".board-columns")!).gridTemplateColumns;
+    expect(columns).toBe("repeat(3, minmax(0, 1fr))");
+    expect(getComputedStyle(container.querySelector(".board-text")!).minWidth).toBe("0px");
   });
 
   it("leaves other maximized cards filling the maximized stack", () => {

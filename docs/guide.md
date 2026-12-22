@@ -389,6 +389,8 @@ Tasks are grouped as:
 - `Queued`: work is accepted but not running yet.
 - `Done`: finished, failed, or cancelled work.
 
+Each row shows the task key and title, with the project name and the time since the task last changed state below them.
+
 The right edge has a small Tasks dock.
 It shows the waiting and working counts.
 Click it to expand a compact task list without opening the full board.

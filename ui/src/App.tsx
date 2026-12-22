@@ -690,6 +690,8 @@ export function App() {
         <TaskBoard
           tasks={snap.tasks}
           keyOf={keyOfTask}
+          projectNameOf={(task) => projectsById.get(task.projectId)?.name ?? "Unknown project"}
+          now={now}
           onClose={(event) => {
             shortcuts.value.clicked("board.toggle", event);
             setOverlay("none");

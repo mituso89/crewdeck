@@ -1,14 +1,8 @@
 import type { Task } from "@contract";
 
+import { formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { KeyHint } from "./Shortcuts";
-
-interface TaskBoardProps {
-  tasks: Task[];
-  keyOf: (task: Task) => string;
-  onClose: (event: { detail: number }) => void;
-  onOpen: (task: Task) => void;
-}
 
 function markClass(state: Task["state"]): string {
   if (state === "waiting") {
@@ -23,35 +17,44 @@ function markClass(state: Task["state"]): string {
   return "mark done";
 }
 
-interface RowProps {
-  task: Task;
+interface RowContext {
   keyOf: (task: Task) => string;
+  projectNameOf: (task: Task) => string;
+  now: number;
   onOpen: (task: Task) => void;
 }
 
-function Row({ task, keyOf, onOpen }: RowProps) {
+interface RowProps extends RowContext {
+  task: Task;
+}
+
+function Row({ task, keyOf, projectNameOf, now, onOpen }: RowProps) {
   return (
     <div className="board-row" role="listitem">
       <button type="button" className="row-open" onClick={() => onOpen(task)}>
         <span className={markClass(task.state)} />
         <span className="key">{keyOf(task)}</span>
-        <span className="title">{task.title}</span>
-        {(task.state === "failed" || task.state === "cancelled") && (
-          <span className="board-outcome">{task.state}</span>
-        )}
+        <span className="board-text">
+          <span className="title" title={task.title}>{task.title}</span>
+          <span className="board-facts">
+            <span className="board-project">{projectNameOf(task)}</span>
+            {(task.state === "failed" || task.state === "cancelled") && (
+              <span className="board-outcome">{task.state}</span>
+            )}
+            <span className="board-age">{formatAge(now - task.updatedAtMs)}</span>
+          </span>
+        </span>
       </button>
     </div>
   );
 }
 
-interface GroupProps {
+interface GroupProps extends RowContext {
   label: string;
   tasks: Task[];
-  keyOf: (task: Task) => string;
-  onOpen: (task: Task) => void;
 }
 
-function Group({ label, tasks, keyOf, onOpen }: GroupProps) {
+function Group({ label, tasks, ...row }: GroupProps) {
   return (
     <div className="board-group">
       <div className="board-label">
@@ -59,17 +62,23 @@ function Group({ label, tasks, keyOf, onOpen }: GroupProps) {
       </div>
       <div role="list" aria-label={label}>
         {tasks.map((task) => (
-          <Row key={task.id} task={task} keyOf={keyOf} onOpen={onOpen} />
+          <Row key={task.id} task={task} {...row} />
         ))}
       </div>
     </div>
   );
 }
 
-export function TaskBoard({ tasks, keyOf, onClose, onOpen }: TaskBoardProps) {
+interface TaskBoardProps extends RowContext {
+  tasks: Task[];
+  onClose: (event: { detail: number }) => void;
+}
+
+export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onOpen }: TaskBoardProps) {
   const groups = groupTasks(tasks);
+  const row = { keyOf, projectNameOf, now, onOpen };
   return (
-    <div className="stack">
+    <div className="stack wide">
       <article className="card maximized board" role="dialog" aria-label="Task board">
         <div className="row">
           <span className="board-heading">Task board</span>
@@ -88,12 +97,12 @@ export function TaskBoard({ tasks, keyOf, onClose, onOpen }: TaskBoardProps) {
         ) : (
           <div className="board-body">
             {groups.waiting.length > 0 && (
-              <Group label="Waiting on you" tasks={groups.waiting} keyOf={keyOf} onOpen={onOpen} />
+              <Group label="Waiting on you" tasks={groups.waiting} {...row} />
             )}
             <div className="board-columns">
-              <Group label="Queued" tasks={groups.queued} keyOf={keyOf} onOpen={onOpen} />
-              <Group label="Working" tasks={groups.working} keyOf={keyOf} onOpen={onOpen} />
-              <Group label="Done" tasks={groups.done} keyOf={keyOf} onOpen={onOpen} />
+              <Group label="Queued" tasks={groups.queued} {...row} />
+              <Group label="Working" tasks={groups.working} {...row} />
+              <Group label="Done" tasks={groups.done} {...row} />
             </div>
           </div>
         )}
