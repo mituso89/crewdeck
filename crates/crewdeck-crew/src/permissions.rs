@@ -447,12 +447,13 @@ fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
 }
 
 fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
-    let url = raw_input_string(call, "url")?;
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "file" {
-        return None;
-    }
-    parsed.to_file_path().ok()
+    file_url(call)?.to_file_path().ok()
+}
+
+fn file_url(call: &crewdeck_acp::ToolCallInfo) -> Option<url::Url> {
+    url::Url::parse(raw_input_string(call, "url")?)
+        .ok()
+        .filter(|url| url.scheme() == "file")
 }
 
 fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Option<&'a str> {
@@ -790,16 +791,20 @@ fn permission_title(request: &PermissionRequest) -> &'static str {
     if !shell_commands(request).is_empty() {
         return "Run a shell command";
     }
-    match request.tool_call.as_ref().map(|call| call.kind) {
-        Some(ToolKind::Read) => "Read files",
-        Some(ToolKind::Edit) => "Edit files",
-        Some(ToolKind::Delete) => "Delete files",
-        Some(ToolKind::Move) => "Move files",
-        Some(ToolKind::Search) => "Search files",
-        Some(ToolKind::Execute) => "Run a shell command",
-        Some(ToolKind::Fetch) => "Fetch from the web",
-        Some(ToolKind::SwitchMode) => "Switch mode",
-        Some(ToolKind::Think | ToolKind::Other) | None => "Use a tool",
+    let Some(call) = &request.tool_call else {
+        return "Use a tool";
+    };
+    match call.kind {
+        ToolKind::Fetch if file_url(call).is_some() => "Read files",
+        ToolKind::Read => "Read files",
+        ToolKind::Edit => "Edit files",
+        ToolKind::Delete => "Delete files",
+        ToolKind::Move => "Move files",
+        ToolKind::Search => "Search files",
+        ToolKind::Execute => "Run a shell command",
+        ToolKind::Fetch => "Fetch from the web",
+        ToolKind::SwitchMode => "Switch mode",
+        ToolKind::Think | ToolKind::Other => "Use a tool",
     }
 }
 
@@ -1017,6 +1022,21 @@ mod card_text_tests {
             body,
             "<p>Warning: a &lt;note&gt;</p><p>Tool: edit<br>Title: Edit notes.txt<br>Locations: /work/notes.txt</p>"
         );
+    }
+
+    #[test]
+    fn a_fetch_is_titled_by_whether_it_reads_a_file_or_the_web() {
+        for (url, title) in [
+            ("file:///work/notes.txt", "Read files"),
+            ("file://server/share/notes.txt", "Read files"),
+            ("https://example.invalid/notes.txt", "Fetch from the web"),
+        ] {
+            let mut request = request(ToolKind::Fetch, "Fetch notes");
+            request.tool_call.as_mut().expect("call").raw_input =
+                Some(serde_json::json!({"url": url}));
+
+            assert_eq!(permission_title(&request), title, "{url}");
+        }
     }
 
     #[test]

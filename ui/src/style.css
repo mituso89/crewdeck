@@ -16,6 +16,7 @@
   --idle: #5d6884;
   --danger: #ff6b52;
   --ease: cubic-bezier(.32,.72,0,1);
+  --card-height: 256px;
 }
 
 html, body {
@@ -328,7 +329,7 @@ button:focus-visible, input:focus-visible {
   padding-right: 10px;
   font-size: 12.5px;
 }
-.stack ~ .dock-list { max-height: min(280px, calc(100vh - 488px)); }
+.stack ~ .dock-list { max-height: min(280px, calc(100vh - 232px - var(--card-height))); }
 .dock-list.left { left: 22px; }
 .dock-list.right { right: 22px; }
 .dock-list .group-label {
@@ -415,7 +416,7 @@ button:focus-visible, input:focus-visible {
   left: 0;
   right: 0;
   top: 0;
-  height: 256px;
+  height: var(--card-height);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -425,7 +426,7 @@ button:focus-visible, input:focus-visible {
 
 .card {
   position: relative;
-  height: 256px;
+  height: var(--card-height);
   display: flex;
   flex-direction: column;
   background: var(--card);
@@ -434,8 +435,8 @@ button:focus-visible, input:focus-visible {
   padding: 18px 20px 16px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 24px 48px rgba(0,0,0,.5);
 }
-.card.permission:not(.maximized),
-.stack-layer.permission { height: 320px; }
+.stack:not(.maximized):has(> .card.permission),
+.stack:not(.maximized):has(> .card.permission) ~ .dock-list { --card-height: 320px; }
 .stack.maximized {
   left: 12px;
   right: 12px;

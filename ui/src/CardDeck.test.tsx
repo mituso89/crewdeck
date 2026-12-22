@@ -245,17 +245,28 @@ describe("card text", () => {
     });
   });
 
-  it("gives a permission card and its stack layers more room for the command", () => {
+  it("gives a permission card more room and shortens the dock lists by the same amount", () => {
     withStyles(() => {
-      const height = (purpose: Card["purpose"], selector: string) => {
-        const rendered = originalRender(card(purpose, decision(["allow", "reject"])));
-        const element = rendered.container.querySelector(selector) as Element;
-        const value = parseInt(getComputedStyle(element).height, 10);
+      const measure = (purpose: Card["purpose"], maximized = false) => {
+        const rendered = originalRender(card(purpose, decision(["allow", "reject"])), maximized);
+        rendered.container.className = maximized ? "stack maximized" : "stack";
+        const list = document.createElement("div");
+        list.className = "dock-list";
+        rendered.container.after(list);
+        const layer = rendered.container.querySelector(".stack-layer");
+        const heights = {
+          card: getComputedStyle(rendered.container.querySelector(".card") as Element).height,
+          layer: layer && getComputedStyle(layer).height,
+          listCap: getComputedStyle(list).maxHeight,
+        };
+        list.remove();
         act(() => rendered.root.unmount());
-        return value;
+        return heights;
       };
-      expect(height("permission", ".card")).toBeGreaterThan(height("decision", ".card"));
-      expect(height("permission", ".stack-layer")).toBe(height("permission", ".card"));
+      expect(window.innerHeight).toBe(768);
+      expect(measure("decision")).toEqual({ card: "256px", layer: "256px", listCap: "280px" });
+      expect(measure("permission")).toEqual({ card: "320px", layer: "320px", listCap: "216px" });
+      expect(measure("permission", true)).toEqual({ card: "auto", layer: null, listCap: "280px" });
     });
   });
 });

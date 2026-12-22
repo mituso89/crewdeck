@@ -91,8 +91,8 @@ export function CardDeck({
 
   return (
     <>
-      {!maximized && stackDepth > 1 && <div className={`stack-layer l1 ${card.purpose}`} aria-hidden="true" />}
-      {!maximized && stackDepth > 2 && <div className={`stack-layer l2 ${card.purpose}`} aria-hidden="true" />}
+      {!maximized && stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
+      {!maximized && stackDepth > 2 && <div className="stack-layer l2" aria-hidden="true" />}
       <article ref={articleRef} className={classes.join(" ")} aria-label={card.title} tabIndex={-1}>
         <div className="row">
           <span className={kindClass}>
