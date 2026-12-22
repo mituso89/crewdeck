@@ -442,6 +442,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
                 role: crewdeck_types::SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         ))
@@ -457,6 +458,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: None,
                 role: crewdeck_types::SessionRole::Reviewer,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             crewdeck_types::ReviewRequest {
                 head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
@@ -519,6 +521,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 acp_session_id: "review-acp-second".to_owned(),
                 worktree_path: None,
                 role: crewdeck_types::SessionRole::Reviewer,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             crewdeck_types::ReviewRequest {
                 head: "fedcba9876543210fedcba9876543210fedcba98".to_owned(),
@@ -784,4 +787,41 @@ fn a_bad_schedule_rule_is_a_one_line_error_before_any_core_is_needed() {
     let listed = run_cli(&data, &["schedule", "list"]);
     assert_eq!(String::from_utf8_lossy(&listed.stdout), "No schedules.\n");
     assert!(!data.exists());
+}
+
+#[test]
+fn worker_location_goes_through_the_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let repo_arg = repo.to_str().unwrap();
+
+    let local = run_cli(&data, &["worker-location", "local", "--project", repo_arg]);
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&local.stdout),
+        "project repo worker location is now local\n"
+    );
+    let cloud = run_cli(&data, &["worker-location", "cloud", "--project", repo_arg]);
+    assert!(
+        cloud.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloud.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&cloud.stdout),
+        "project repo worker location is now cloud\n"
+    );
+    let invalid = run_cli(&data, &["worker-location", "orbit", "--project", repo_arg]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("worker-location must be local or cloud")
+    );
 }
