@@ -94,6 +94,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     changeModel,
     changeProjectAgent,
     changeWorkerLocation,
+    changeFinishMode,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
@@ -151,6 +152,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     settingError: projectSettingError,
     onCareChange: changeCare,
     onReviewerModelChange: changeReviewerModel,
+    onFinishModeChange: changeFinishMode,
   };
 
   const projectRowProps = {

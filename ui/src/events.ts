@@ -49,6 +49,8 @@ export function eventWords(event: TaskEvent): string {
       return "Pull request opened";
     case "pullRequestMergeCardPosted":
       return "Merge question sent";
+    case "pullRequestMergeSent":
+      return "Merge sent to GitHub";
     case "pullRequestMerged":
       return "Merged";
     case "pullRequestMergeAccepted":

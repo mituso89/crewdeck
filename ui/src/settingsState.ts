@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, KeyState, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, FinishMode, KeyState, Project } from "@contract";
 
 export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
 
@@ -58,6 +58,18 @@ export const anthropicKeyCopy: RowCopy = {
 
 export const cloudWorkerNote =
   "Cloud workers run in Devin's cloud. The origin remote must be connected to your own Devin organization and the base branch must be pushed. Cloud workers act without crewdeck permission cards.";
+
+export const finishChoices: { value: FinishMode; label: string }[] = [
+  { value: "land", label: "Land here" },
+  { value: "pullRequest", label: "Pull request" },
+];
+
+export function finishHelp(mode: FinishMode): string {
+  if (mode === "pullRequest") {
+    return "When a task is finished and reviewed, crewdeck pushes its branch to origin and opens a GitHub pull request without asking first. That uploads the task's title, changed files and commit messages. It is merged only when you press Merge on its card. This needs a github.com origin and the gh program, signed in.";
+  }
+  return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a GitHub pull request without asking first.";
+}
 
 export function projectCopy(project: Project): RowCopy {
   return { title: project.name, sentence: project.repoPath };
@@ -142,6 +154,11 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
         "default",
         "review",
         "reviewer model",
+        "finish",
+        "land",
+        "pull request",
+        "github",
+        "merge",
         ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
       ],
     });

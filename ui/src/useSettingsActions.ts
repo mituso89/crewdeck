@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AgentKind, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, CareLevel, FinishMode, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -11,6 +11,7 @@ import {
   setAgentModel,
   setProjectAgent,
   setProjectCare,
+  setProjectFinishMode,
   setProjectReviewerModel,
   setProjectWorkerLocation,
   settings,
@@ -134,6 +135,13 @@ export function useSettingsActions() {
     [applyProjectSetting],
   );
 
+  const changeFinishMode = useCallback(
+    (project: Project, finishMode: FinishMode) => {
+      applyProjectSetting(project, setProjectFinishMode({ projectId: project.id, finishMode }));
+    },
+    [applyProjectSetting],
+  );
+
   const startRemoveProject = useCallback((project: Project) => {
     setRemoveState(confirmProjectRemove(project.id));
   }, []);
@@ -176,6 +184,7 @@ export function useSettingsActions() {
     changeModel,
     changeProjectAgent,
     changeWorkerLocation,
+    changeFinishMode,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

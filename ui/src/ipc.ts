@@ -13,6 +13,7 @@ import type {
   RemoveProject,
   Schedule,
   SetAgentModel,
+  SetFinishMode,
   SetKeyBindings,
   SetProjectAgent,
   SetProjectCare,
@@ -149,6 +150,10 @@ export function setProjectReviewerModel(input: SetProjectReviewerModel): Promise
 
 export function setProjectWorkerLocation(input: SetWorkerLocation): Promise<SettingsView> {
   return invoke<SettingsView>("set_project_worker_location", { input });
+}
+
+export function setProjectFinishMode(input: SetFinishMode): Promise<SettingsView> {
+  return invoke<SettingsView>("set_project_finish_mode", { input });
 }
 
 export function chooseProjectFolder(): Promise<string | null> {
