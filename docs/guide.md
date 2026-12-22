@@ -227,9 +227,29 @@ Tasks that earlier runs started stay as they are.
 To change a schedule, delete it and create a new one.
 
 Schedules are kept in crewdeck's data folder and last across restarts.
-They run only while the app or a `crewdeck-cli run` core is open.
+They run only while the app or a `crewdeck-cli run` core is open and the computer is awake; see [Keeping the computer awake](#keeping-the-computer-awake).
 When crewdeck opens after one or more runs were missed while it was closed, each such schedule runs once right away, not once per missed time, and then continues on its usual timetable.
 A schedule whose project was removed from crewdeck is hidden and does not run; adding the project again brings it back.
+
+## Keeping the computer awake
+
+A long run stops when the computer goes to sleep.
+While at least one crewmate is working on this computer and the computer is plugged in, crewdeck stops it from going to sleep by itself.
+The display can still turn off and lock as usual.
+
+crewdeck lets the computer sleep again when the work ends, when the crewmates only wait for your answer to permission cards, when you unplug the computer, when you turn the switch off, and when crewdeck quits or crashes.
+It checks the power about every ten seconds while a crewmate works.
+A computer without a battery counts as plugged in.
+If crewdeck cannot read the power state, it does not keep the computer awake.
+
+To turn this off, open Settings > General and switch off `Stay awake while the crew works`.
+It is on by default.
+
+crewdeck cannot wake a computer that is already asleep.
+A schedule therefore still needs the computer to be on and awake at its time; a run that was missed during sleep starts after the computer wakes.
+Cloud workers do not need this computer to be awake for their own work, so they do not keep it awake.
+On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
+Inside WSL it does not stop Windows from going to sleep.
 
 ## Cards and how to answer them
 
@@ -331,6 +351,26 @@ The usual choices are `Land` and `Discard`.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
+
+### Card notifications
+
+When a card needs your answer and the crewdeck window is not in front, crewdeck shows one quiet system notification.
+Not in front means that another window has the focus, or that the crewdeck window is minimized or hidden.
+Decision, permission, and merge cards notify; note cards do not, because nothing waits for them.
+
+The notification shows the kind of card, the task key, and the card's title cut to one short line.
+It never shows the command, file contents, or the text of the card, because it can appear on a lock screen.
+The title of a decision card is written by an agent.
+
+Each card notifies at most once, also after a restart and after you put it aside and bring it back.
+A card that arrives while the window is in front, or while notifications are off, is not notified later.
+Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
+
+To turn notifications off, open Settings > General and switch off `Card notifications`.
+They are on by default.
+If crewdeck cannot reach a notification service on the computer, that row says so and cards show only in the window.
+WSL usually has no notification service.
+Your system's own settings, such as Do Not Disturb, can still hide a notification, and crewdeck cannot see that.
 
 ### Keyboard shortcuts
 
@@ -666,6 +706,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The input pill has no project picker and does not show which project will receive the task.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
+- crewdeck cannot wake a sleeping computer.
+- Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
 - Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
 - Land only fast-forwards the target branch.
