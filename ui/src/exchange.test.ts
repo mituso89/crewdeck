@@ -81,6 +81,18 @@ describe("aboveInput", () => {
     });
   });
 
+  it("hides the last reply while a decision is open", () => {
+    const handled = exchange({ sentAtMs: 1_000, handledAtMs: 2_000, reply: "Under way." });
+    expect(aboveInput(handled, null, now, true)).toEqual({ kind: "status" });
+  });
+
+  it("still shows a message on its way, and a receipt, while a decision is open", () => {
+    const receipt = { text: "err", error: true, atMs: 5_000 };
+    const handled = exchange({ sentAtMs: 1_000, handledAtMs: 2_000, reply: "Under way." });
+    expect(aboveInput(exchange({}), null, now, true).kind).toBe("exchange");
+    expect(aboveInput(handled, receipt, now, true).kind).toBe("receipt");
+  });
+
   it("the newer exchange wins over the receipt", () => {
     const receipt = { text: "done", error: false, atMs: 500 };
     expect(aboveInput(exchange({ sentAtMs: 1_000 }), receipt, now).kind).toBe("exchange");

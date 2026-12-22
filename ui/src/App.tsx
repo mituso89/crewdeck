@@ -552,7 +552,8 @@ export function App() {
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
-  const figureDimmed = coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null));
+  const figureCovered = deckVisible && (view !== "stack" || shownCard !== null);
+  const figureDimmed = coversDeck(overlay) || figureCovered;
   const glanceTask = glanceTarget ? tasksById.get(glanceTarget.taskId) : undefined;
   const shownGlance =
     glanceTarget && glanceTask && (glanceTarget.source === "row" ? overlay === "tasks" : !figureDimmed)
@@ -608,6 +609,7 @@ export function App() {
       return card ? [card] : [];
     });
   const taskTitleOf = (taskId: string) => tasksById.get(taskId)?.title ?? "";
+  const decisionOpen = deckVisible && view === "stack" && shownCard?.shape.kind === "decision";
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
   return provide(
@@ -676,6 +678,7 @@ export function App() {
           tasks={snap.tasks}
           typing={typing}
           dimmed={figureDimmed}
+          covered={figureCovered}
           pulseKey={pulseKey}
           labelOf={keyOfTaskId}
           onOpen={openRecord}
@@ -776,7 +779,7 @@ export function App() {
         </div>
       )}
       {(() => {
-        const above = aboveInput(snap.exchange ?? null, receipt, now);
+        const above = aboveInput(snap.exchange ?? null, receipt, now, decisionOpen);
         if (above.kind === "exchange") {
           return <ExchangeLine text={above.text} reply={above.reply} />;
         }

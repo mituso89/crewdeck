@@ -57,7 +57,7 @@ function card(purpose: Card["purpose"]): Card {
 let root: Root | null = null;
 let style: HTMLStyleElement | null = null;
 
-async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
+async function renderDeck(purpose: Card["purpose"], exchange: Snapshot["exchange"] = null): Promise<HTMLElement> {
   const snap: Snapshot = {
     lastSeq: 1,
     projects: [{ id: "project-1", name: "demo", repoPath: "/repo", care: "default", workerLocation: "local", crewAgent: "devin", createdAtMs: 0 }],
@@ -65,7 +65,7 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
     taskKeys: [{ taskId: "task-1", key: "DE-1" }],
     openCards: [card(purpose), { ...card(purpose), id: "card-behind" }],
     activity: [],
-    exchange: null,
+    exchange,
   };
   vi.mocked(snapshot).mockResolvedValue(snap);
   const container = document.createElement("div");
@@ -81,13 +81,13 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
   return container;
 }
 
-const CARD_TOP = 92;
+const CARD_TOP = 56;
 const CARD_CONTROLS = 207;
-const REPORTED_BODY = 208;
-const REPORTED_FACTS = 98;
-const FADE = 16;
-const PAGER = 42;
-const EXCHANGE_ABOVE_BOTTOM = 173;
+const SEVEN_LINES = 143;
+const FADE = 36;
+const PAGER = 40;
+const ONE_LINE_ABOVE_BOTTOM = 151;
+const REPLY_ABOVE_BOTTOM = 174;
 
 function setWindowHeight(height: number) {
   if (style) {
@@ -125,22 +125,43 @@ afterEach(() => {
 });
 
 describe("card height in the stack", () => {
-  it.each([
-    { height: 800, shown: REPORTED_BODY },
-    { height: 640, shown: REPORTED_FACTS },
-  ])("shows $shown px of merge card body above the pager in a $height px window", async ({ height, shown }) => {
+  it.each(
+    (["decision", "merge", "permission"] as const).flatMap((purpose) =>
+      [640, 900].map((height) => ({ purpose, height })),
+    ),
+  )("shows seven lines of a $purpose card above the pager in a $height px window", async ({ purpose, height }) => {
     setWindowHeight(height);
-    const container = await renderDeck("merge");
+    const container = await renderDeck(purpose);
     const cardHeight = pixels(heightOf(container, ".card"));
-    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + shown + FADE);
-    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - EXCHANGE_ABOVE_BOTTOM);
+    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + SEVEN_LINES + FADE);
+    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - ONE_LINE_ABOVE_BOTTOM);
     expect(heightOf(container, ".stack-layer")).toBe(`${cardHeight}px`);
   });
 
-  it.each(["decision", "note"] as const)("keeps a %s card at its usual height", async (purpose) => {
-    const container = await renderDeck(purpose);
-    expect(heightOf(container, ".card")).toBe("256px");
-    expect(heightOf(container, ".stack-layer")).toBe("256px");
+  it("grows a note card but leaves room for the last reply", async () => {
+    setWindowHeight(640);
+    const container = await renderDeck("note");
+    const cardHeight = pixels(heightOf(container, ".card"));
+    expect(cardHeight).toBeGreaterThan(256);
+    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(640 - REPLY_ABOVE_BOTTOM);
+  });
+
+  it("shows the last reply beside a note but not beside a decision, and hides the ring behind both", async () => {
+    const exchange = {
+      messageId: "message-1",
+      projectId: "project-1",
+      text: "How is it going?",
+      sentAtMs: Date.now() - 2_000,
+      handledAtMs: Date.now() - 1_000,
+      reply: "Nearly done.",
+    };
+    const beside = await renderDeck("note", exchange);
+    expect(beside.querySelector(".exchange")?.textContent).toContain("Nearly done.");
+    expect(beside.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
+    act(() => root?.unmount());
+    const without = await renderDeck("decision", exchange);
+    expect(without.querySelector(".exchange")).toBeNull();
+    expect(without.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
   });
 
   it("lets a maximized merge card fill the window", async () => {

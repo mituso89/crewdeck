@@ -199,6 +199,7 @@ It delegates that work to crewmates.
 The latest exchange with the assistant appears above the input pill.
 This is not a full chat history.
 After a reply is handled, the line disappears after thirty minutes.
+While a card that needs an answer is shown, the last reply is hidden so the card gets the room; the conversation view still has it.
 
 You can send more direction as another message while work is running.
 Write plainly and include the project name when it matters.
@@ -248,6 +249,7 @@ Three small buttons beside the pager switch how the deck is shown:
 - The stack, the default, shows one card at a time.
 - The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
 
+Cards grow with the window height, so most of them can be read without scrolling.
 The expand button maximizes the card to fill the window while its text keeps a readable width.
 A long card title is cut to two lines until you maximize the card.
 The expand button again, or Escape, returns it to its usual size.

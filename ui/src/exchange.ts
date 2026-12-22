@@ -17,12 +17,16 @@ export function aboveInput(
   exchange: Exchange | null,
   receipt: Receipt | null,
   now: number,
+  decisionOpen = false,
 ): AboveInput {
   const handledAtMs = exchange?.handledAtMs ?? null;
   const faded = handledAtMs !== null && now - handledAtMs > EXCHANGE_FADE_MS;
   const visible = exchange && !faded ? exchange : null;
   if (receipt && (!visible || receipt.atMs > (visible.handledAtMs ?? visible.sentAtMs))) {
     return { kind: "receipt", text: receipt.text, error: receipt.error };
+  }
+  if (visible && decisionOpen && handledAtMs !== null) {
+    return { kind: "status" };
   }
   if (visible) {
     return { kind: "exchange", text: visible.text, reply: visible.reply ?? null };
