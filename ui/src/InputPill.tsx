@@ -32,6 +32,7 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     const fit = () => {
       const element = field.current;
       if (!element) {
+        onGrow(0);
         return;
       }
       element.style.height = "auto";
@@ -70,7 +71,8 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
           onTyping(event.target.value.length > 0);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
+          const modified = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+          if (event.key === "Enter" && !modified && !isComposing(event)) {
             event.preventDefault();
             onSubmit();
           }

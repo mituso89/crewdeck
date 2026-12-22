@@ -201,7 +201,6 @@ It delegates that work to crewmates.
 The latest exchange with the assistant appears above the input pill.
 This is not a full chat history.
 After a reply is handled, the line disappears after thirty minutes.
-While a card that needs an answer is shown, the last reply is hidden so the card gets the room; the conversation view still has it.
 
 You can send more direction as another message while work is running.
 Write plainly and include the project name when it matters.

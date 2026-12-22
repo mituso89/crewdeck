@@ -169,7 +169,7 @@ describe("input pill with a project", () => {
     return event.defaultPrevented;
   }
 
-  it("sends every line on Enter, and leaves Shift+Enter and composition to the field", async () => {
+  it("sends every line on Enter, and leaves modified Enter and composition to the field", async () => {
     vi.mocked(snapshot).mockResolvedValue(withProject);
     const container = await renderApp();
     const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
@@ -177,6 +177,9 @@ describe("input pill with a project", () => {
     await write(field, list);
     expect(field.value).toBe(list);
     expect(await enter(field, { shiftKey: true })).toBe(false);
+    expect(await enter(field, { ctrlKey: true })).toBe(false);
+    expect(await enter(field, { altKey: true })).toBe(false);
+    expect(await enter(field, { metaKey: true })).toBe(false);
     expect(await enter(field, { isComposing: true })).toBe(false);
     expect(await enter(field, { keyCode: 229 })).toBe(false);
     expect(submitText).not.toHaveBeenCalled();
@@ -198,6 +201,21 @@ describe("input pill with a project", () => {
     expect(field.style.height).toBe("132px");
     await write(field, "");
     expect(field.style.height).toBe("22px");
+    expect(grow()).toBe("0px");
+  });
+
+  it("gives the room back when the only project is removed", async () => {
+    vi.mocked(snapshot).mockResolvedValue(withProject);
+    const container = await renderApp();
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    Object.defineProperty(field, "scrollHeight", { get: () => 132 });
+    const grow = () => container.querySelector<HTMLElement>(".win")?.style.getPropertyValue("--input-grow");
+    await write(field, "one\ntwo\nthree\nfour\nfive\nsix");
+    expect(grow()).toBe("110px");
+    await click(container.querySelector('button[aria-label="Settings"]'));
+    vi.mocked(snapshot).mockResolvedValue(empty);
+    await press("Escape");
+    expect(addProjectPill(container)).toBeDefined();
     expect(grow()).toBe("0px");
   });
 

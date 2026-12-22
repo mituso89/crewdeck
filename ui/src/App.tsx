@@ -618,7 +618,6 @@ export function App() {
       return card ? [card] : [];
     });
   const taskTitleOf = (taskId: string) => tasksById.get(taskId)?.title ?? "";
-  const decisionOpen = deckVisible && view === "stack" && shownCard?.shape.kind === "decision";
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
   return provide(
@@ -790,7 +789,7 @@ export function App() {
         </div>
       )}
       {(() => {
-        const above = aboveInput(snap.exchange ?? null, receipt, now, decisionOpen);
+        const above = aboveInput(snap.exchange ?? null, receipt, now);
         if (above.kind === "exchange") {
           return <ExchangeLine text={above.text} reply={above.reply} />;
         }

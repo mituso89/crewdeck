@@ -83,10 +83,9 @@ async function renderDeck(purpose: Card["purpose"], exchange: Snapshot["exchange
 
 const CARD_TOP = 56;
 const CARD_CONTROLS = 207;
-const SEVEN_LINES = 143;
+const FIVE_LINES = 102;
 const FADE = 36;
 const PAGER = 40;
-const ONE_LINE_ABOVE_BOTTOM = 151;
 const REPLY_ABOVE_BOTTOM = 174;
 
 function setWindowHeight(height: number) {
@@ -143,43 +142,49 @@ describe("waiting count", () => {
 
 describe("card height in the stack", () => {
   it.each(
-    (["decision", "merge", "permission"] as const).flatMap((purpose) =>
+    (["note", "decision", "merge", "permission"] as const).flatMap((purpose) =>
       [640, 900].map((height) => ({ purpose, height })),
     ),
-  )("shows seven lines of a $purpose card above the pager in a $height px window", async ({ purpose, height }) => {
+  )("shows five clear lines of a $purpose card and leaves room for the last reply in a $height px window", async ({ purpose, height }) => {
     setWindowHeight(height);
     const container = await renderDeck(purpose);
     const cardHeight = pixels(heightOf(container, ".card"));
-    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + SEVEN_LINES + FADE);
-    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - ONE_LINE_ABOVE_BOTTOM);
+    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + FIVE_LINES + FADE);
+    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - REPLY_ABOVE_BOTTOM);
     expect(heightOf(container, ".stack-layer")).toBe(`${cardHeight}px`);
   });
 
-  it("grows a note card but leaves room for the last reply", async () => {
-    setWindowHeight(640);
-    const container = await renderDeck("note");
-    const cardHeight = pixels(heightOf(container, ".card"));
-    expect(cardHeight).toBeGreaterThan(256);
-    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(640 - REPLY_ABOVE_BOTTOM);
-  });
-
-  it("shows the last reply beside a note but not beside a decision, and hides the ring behind both", async () => {
-    const exchange = {
-      messageId: "message-1",
-      projectId: "project-1",
-      text: "How is it going?",
-      sentAtMs: Date.now() - 2_000,
-      handledAtMs: Date.now() - 1_000,
-      reply: "Nearly done.",
-    };
-    const beside = await renderDeck("note", exchange);
-    expect(beside.querySelector(".exchange")?.textContent).toContain("Nearly done.");
-    expect(beside.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
-    act(() => root?.unmount());
-    const without = await renderDeck("decision", exchange);
-    expect(without.querySelector(".exchange")).toBeNull();
-    expect(without.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
-  });
+  it.each(["note", "decision", "merge", "permission"] as const)(
+    "shows a reply that arrives while a %s card is open",
+    async (purpose) => {
+      const pending = {
+        messageId: "message-1",
+        projectId: "project-1",
+        text: "Which one do you suggest?",
+        sentAtMs: Date.now() - 2_000,
+        handledAtMs: null,
+        reply: null,
+      };
+      const container = await renderDeck(purpose, pending);
+      expect(container.querySelector(".exchange")?.textContent).toBe("Which one do you suggest?");
+      const before = await snapshot();
+      vi.mocked(snapshot).mockResolvedValue({
+        ...before,
+        lastSeq: 2,
+        exchange: { ...pending, handledAtMs: Date.now(), reply: "The first one." },
+      });
+      const notify = vi.mocked(onStoreChanged).mock.calls[0][0];
+      await act(async () => {
+        notify({ lastSeq: 2 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector(".card")).not.toBeNull();
+      expect(container.querySelector(".exchange")?.textContent).toContain("Which one do you suggest?");
+      expect(container.querySelector(".exchange-reply")?.textContent).toBe("The first one.");
+      expect(container.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
+    },
+  );
 
   it("lets a maximized merge card fill the window", async () => {
     const container = await renderDeck("merge");

@@ -11,7 +11,7 @@ import type { Card, KeyboardView, Snapshot, Task } from "@contract";
 
 import { App } from "./App";
 import { HOLD_MS } from "./Shortcuts";
-import { answerCard, keyboard, markKeyLearned, markKeyShown, onStoreChanged, snapshot } from "./ipc";
+import { answerCard, keyboard, markKeyLearned, markKeyShown, onStoreChanged, snapshot, submitText } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
@@ -23,6 +23,7 @@ vi.mock("./ipc", async (importOriginal) => {
     keyboard: vi.fn(),
     markKeyLearned: vi.fn(),
     markKeyShown: vi.fn(),
+    submitText: vi.fn(),
   };
 });
 
@@ -137,6 +138,7 @@ function tipOf(button: Element | null): string[] {
 beforeEach(() => {
   vi.mocked(snapshot).mockResolvedValue(snap);
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
+  vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);
   vi.mocked(answerCard).mockResolvedValue({} as Awaited<ReturnType<typeof answerCard>>);
 });
 
@@ -286,6 +288,26 @@ describe("keyboard shortcuts", () => {
     expect(document.activeElement).toBe(input);
     await press("k", { ctrlKey: true });
     expect(document.querySelector('[role="dialog"][aria-label="Command search"]')).not.toBeNull();
+  });
+
+  it("follows a shortcut on Ctrl+Enter without sending the draft", async () => {
+    const container = await renderApp({
+      bindings: [{ command: "card.choose.1", keys: "Mod+Enter" }],
+      learned: [],
+      shown: [],
+    });
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    await act(async () => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, "Half a thought");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(await press("Enter", { ctrlKey: true, code: "Enter" })).toBe(true);
+    expect(answerCard).toHaveBeenCalledExactlyOnceWith({ cardId: "card-1", optionId: "a", note: null });
+    expect(submitText).not.toHaveBeenCalled();
+    expect(field.value).toBe("Half a thought");
+    await press("Enter", { code: "Enter" });
+    expect(submitText).toHaveBeenCalledExactlyOnceWith({ projectId: "project-1", text: "Half a thought" });
   });
 
   it("switches deck views and puts the card aside by key", async () => {
