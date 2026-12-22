@@ -164,7 +164,7 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
 The assistant still uses Devin.
 A task keeps the agent of its first builder for every later builder.
-Claude and Codex builder shell commands are not confined by crewdeck.
+Codex builder shell commands are not confined by crewdeck.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.

@@ -89,10 +89,10 @@ codex login
 Claude workers always use your Claude Code account sign-in.
 crewdeck does not use a saved Anthropic API key for Claude workers.
 If you saved a key in an earlier version, Settings > Agents says that it is no longer used and offers Remove.
-A Claude builder's commands run with the same access as Devin and Codex builder commands.
-crewdeck guards them with permission cards and the secret-file guard described in [What workers can read](#what-workers-can-read).
+Claude builder commands are guarded like Devin builder commands, by permission cards and the secret-file guard described in [What workers can read](#what-workers-can-read).
+Claude workers load your own and the project's Claude settings, and those settings can approve tools without asking crewdeck.
 One risk remains: a command could read the Claude login token from the running Claude process.
-Claude workers load your own and the project's Claude settings; use Claude crews only on projects you trust.
+Use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
@@ -116,7 +116,7 @@ Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-When Claude or Codex is chosen, its builder shell commands are not confined by crewdeck.
+When Codex is chosen, its builder shell commands are not confined by crewdeck.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
@@ -589,7 +589,7 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Claude or Codex profile is used for a builder, shell commands are not confined by crewdeck.
+When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -646,7 +646,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-- Claude and Codex builder shell commands are not confined by crewdeck.
+- Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
