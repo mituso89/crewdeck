@@ -2608,7 +2608,7 @@ fn drop_origin(repo: &Path) {
 }
 
 #[tokio::test]
-async fn remote_repo_id_parses_github_and_azure_devops_forms() {
+async fn remote_repo_id_parses_github_forms() {
     let fixture = Fixture::new();
     let cases = [
         ("git@github.com:owner/repo.git", "owner/repo"),
@@ -2619,18 +2619,6 @@ async fn remote_repo_id_parses_github_and_azure_devops_forms() {
         ("http://github.com/owner/repo.git", "owner/repo"),
         ("ssh://git@github.com/owner/repo.git", "owner/repo"),
         ("ssh://git@github.com:22/owner/repo.git", "owner/repo"),
-        (
-            "https://dev.azure.com/org/project/_git/repo",
-            "dev.azure.com/org/project/_git/repo",
-        ),
-        (
-            "https://user@dev.azure.com/org/project/_git/repo",
-            "dev.azure.com/org/project/_git/repo",
-        ),
-        (
-            "git@ssh.dev.azure.com:v3/org/project/repo",
-            "dev.azure.com/org/project/_git/repo",
-        ),
     ];
     for (url, expected) in cases {
         drop_origin(&fixture.repo);
@@ -2651,7 +2639,8 @@ async fn remote_repo_id_rejects_missing_or_unsupported_remotes() {
         "git@gitlab.com:owner/repo.git",
         "https://github.com/owner",
         "https://github.com/owner/repo/extra",
-        "https://dev.azure.com/org/project/repo",
+        "https://dev.azure.com/org/project/_git/repo",
+        "git@ssh.dev.azure.com:v3/org/project/repo",
         "not a url",
     ] {
         drop_origin(&fixture.repo);

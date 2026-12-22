@@ -2348,9 +2348,6 @@ fn parse_devin_repo_id(url: &str) -> Option<String> {
     if let Some(rest) = url.strip_prefix("git@github.com:") {
         return github_repo_path(rest);
     }
-    if let Some(rest) = url.strip_prefix("git@ssh.dev.azure.com:") {
-        return azure_ssh_path(rest);
-    }
     for scheme in ["https://", "http://", "ssh://"] {
         let Some(rest) = url.strip_prefix(scheme) else {
             continue;
@@ -2365,9 +2362,6 @@ fn parse_devin_repo_id(url: &str) -> Option<String> {
             .unwrap_or("");
         if host == "github.com" {
             return github_repo_path(path);
-        }
-        if host == "dev.azure.com" {
-            return azure_https_path(path);
         }
         return None;
     }
@@ -2386,27 +2380,6 @@ fn github_repo_path(path: &str) -> Option<String> {
         return None;
     }
     Some(format!("{owner}/{repo}"))
-}
-
-fn azure_https_path(path: &str) -> Option<String> {
-    let path = path.trim_end_matches('/');
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 4 || parts[2] != "_git" || parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    Some(format!("dev.azure.com/{path}"))
-}
-
-fn azure_ssh_path(path: &str) -> Option<String> {
-    let path = path.trim_end_matches('/');
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 4 || parts[0] != "v3" || parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    Some(format!(
-        "dev.azure.com/{}/{}/_git/{}",
-        parts[1], parts[2], parts[3]
-    ))
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

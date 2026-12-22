@@ -255,15 +255,18 @@ where
                 }
             }
         };
-        let cloud_sync = cloud.then(|| CloudSync {
-            git: git.clone(),
+        let sync = CloudSync {
+            git,
             worktree: worktree.clone(),
-        });
+        };
         let mut prompt = request.prompt.clone();
-        if let (Some(repo), Some(sync)) = (&cloud_repo, &cloud_sync) {
+        if let Some(repo) = &cloud_repo {
             let start = sync.start(&self.inner.store, session_was_started).await?;
             prompt = format!("{}\n\n{prompt}", cloud_preamble(repo, &worktree, &start));
+        } else if latest_builder_ran_in_cloud(&sessions) {
+            sync.sync(&self.inner.store).await?;
         }
+        let cloud_sync = cloud.then_some(sync);
         let worktree_path = canonical_worktree_path(&worktree.path);
         self.record_agent_config_warning(task_id, &worktree_path)
             .await?;
@@ -1423,12 +1426,7 @@ where
 
     pub async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<()> {
         let sessions = self.sessions_for_task(task_id).await?;
-        let in_cloud = sessions
-            .iter()
-            .rev()
-            .find(|session| session.role == SessionRole::Builder)
-            .is_some_and(|session| session.worker_location == WorkerLocation::Cloud);
-        if !in_cloud {
+        if !latest_builder_ran_in_cloud(&sessions) {
             return Ok(());
         }
         let (task, project) = self.task_and_project(task_id).await?;
@@ -2048,6 +2046,14 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+fn latest_builder_ran_in_cloud(sessions: &[crewdeck_types::AgentSession]) -> bool {
+    sessions
+        .iter()
+        .rev()
+        .find(|session| session.role == SessionRole::Builder)
+        .is_some_and(|session| session.worker_location == WorkerLocation::Cloud)
 }
 
 fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> String {

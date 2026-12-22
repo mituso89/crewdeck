@@ -121,7 +121,7 @@ A project can instead run its Devin builder crewmates in Devin's cloud.
 To turn it on, open Settings, open the Projects section, and choose `Devin cloud` on the project's row, or run `crewdeck-cli worker-location --project <dir> cloud`.
 Choose `Devin local` to run builders on this computer again.
 
-Cloud workers need the project's `origin` remote to be a GitHub or Azure DevOps repository that is connected to your own Devin organization.
+Cloud workers need the project's `origin` remote to be a GitHub repository that is connected to your own Devin organization.
 They also need the base branch pushed to `origin`, because the cloud machine starts from what is on the remote.
 crewdeck checks both before starting a cloud worker and refuses with a clear message when either is missing.
 
@@ -136,6 +136,8 @@ Land merges exactly the commit shown on the merge card and does not fetch again.
 
 If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
 crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.
+The same fetch happens when you switch the project back to `Devin local` and a local worker continues a cloud worker's task.
+If the fetch fails, crewdeck does not start the new worker and the assistant gets the reason.
 
 When another task lands first, the target branch moves and the next cloud task needs a rebase.
 crewdeck then gives the assistant the exact commit to rebase onto, and the cloud worker rebases its task branch and pushes it again with `--force-with-lease`.
@@ -144,7 +146,7 @@ Land only changes the target branch on this computer, so crewdeck checks this fi
 crewdeck accepts a rewritten task branch only after it asked for a rebase and only when the task worktree has no uncommitted changes.
 It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
 Any other rewritten task branch is left on `origin`, and the worker's report says so.
-crewdeck does not settle the task as done or start a new cloud worker until that branch contains the local commits again.
+crewdeck does not settle the task as done or start a new worker for it until that branch contains the local commits again.
 
 Cloud sessions bill your Devin organization.
 Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
@@ -608,6 +610,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 
 - Devin cloud workers have only been tested against a scripted agent, not run end to end against Devin's cloud.
 - For cloud workers, the repository must appear in the Devin organization's connected repositories, otherwise crewdeck refuses with "not connected".
+- When a cloud task's target branch moved after another task landed locally, or the cloud task has no open worker, the rebase guidance can be the local one.
+  Push the target branch to `origin` before steering or starting a cloud worker to rebase.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
@@ -655,4 +659,4 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
 `tasks`, `task`, `cards`, and `schedule list` are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.

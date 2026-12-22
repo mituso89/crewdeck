@@ -125,7 +125,8 @@ crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
 `worker-location` chooses where the project's Devin builder crewmates run.
 `local` runs them on this computer, which is the default.
 `cloud` runs them in Devin's cloud; see [Devin cloud workers](guide.md#devin-cloud-workers) for the requirements and what comes back.
-
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
 The success output is `project <name> worker location is now <local|cloud>`.
 
 ### `reviewer-model <MODEL|auto>`

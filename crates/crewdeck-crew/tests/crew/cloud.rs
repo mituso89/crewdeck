@@ -8,7 +8,9 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
-use crate::support::{Fixture, immediate_turn, methods, received_prompts, spawn_and_wait};
+use crate::support::{
+    Fixture, base_script, immediate_turn, methods, received_prompts, spawn_and_wait,
+};
 
 pub fn run_git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -471,6 +473,68 @@ async fn a_failed_fetch_reports_why_origin_could_not_be_read() {
     let report = crew_report_text(&message).expect("crew report");
     assert!(report.contains("could not fetch"), "{report}");
     assert!(report.contains("missing.git"), "{report}");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_worker_starts_on_cloud_work_that_was_not_fetched_yet() {
+    let fixture = Fixture::new(&json!([])).await;
+    let dir = fixture.dir.path();
+    let repo = dir.join("repo");
+    let branch = format!("crewdeck/task/{}", fixture.task.id);
+    let cloud = make_cloud_project(&fixture).await;
+    let mut turn = cloud_vm_turn(dir, &cloud.origin, &branch);
+    turn["steps"].as_array_mut().expect("steps").push(json!({
+        "type":"run",
+        "cwd":repo.to_string_lossy(),
+        "program":"git",
+        "args":["remote","set-url","origin",dir.join("missing.git").to_string_lossy()]
+    }));
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let first = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.close(first.id).await.expect("close");
+    let worktree = PathBuf::from(first.worktree_path.expect("worktree"));
+    let pushed = run_git(&cloud.origin, &["rev-parse", &branch]);
+    assert_ne!(run_git(&worktree, &["rev-parse", "HEAD"]), pushed);
+
+    fixture
+        .store
+        .writer()
+        .set_project_worker_location(fixture.task.project_id, WorkerLocation::Local)
+        .await
+        .expect("worker location");
+    let local_turn = json!({
+        "steps":[{"type":"run","program":"git","args":["branch","seen-by-local-worker","HEAD"]}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    fixture.rewrite_script(&base_script(&json!([local_turn])));
+    let refused = supervisor
+        .spawn(fixture.spawn_request("go on"))
+        .await
+        .expect_err("the pushed work cannot be fetched")
+        .to_string();
+    assert!(
+        refused.contains(&format!("could not fetch the task branch {branch}")),
+        "{refused}"
+    );
+
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    let second = spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
+    assert_eq!(second.worker_location, WorkerLocation::Local);
+    assert_eq!(
+        run_git(&repo, &["rev-parse", "seen-by-local-worker"]),
+        pushed
+    );
     fixture.stop(supervisor).await;
 }
 
