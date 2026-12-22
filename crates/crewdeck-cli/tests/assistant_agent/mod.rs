@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -272,10 +272,11 @@ async fn a_claude_assistant_resumes_its_session_after_a_restart() {
 #[cfg(unix)]
 mod first_start {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     use super::{
-        AgentKind, AgentProfile, AgentProfiles, Arc, Launch, Path, PathBuf, Store, Value,
-        fake_agent_path, immediate_turn, init_repo, json, scripted, wait_for, write_script,
+        AgentKind, AgentProfile, AgentProfiles, Arc, Launch, Path, Store, Value, fake_agent_path,
+        immediate_turn, init_repo, json, scripted, wait_for, write_script,
     };
     use crate::support::{cli_command, git_output, run_cli, start_command};
 
