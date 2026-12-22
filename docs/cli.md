@@ -26,7 +26,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant and the crewmates are Devin, the same as in the desktop app; builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
+The assistant and the crewmates are Devin, the same as in the desktop app; local builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -110,6 +110,7 @@ crewdeck-cli --data-dir ./data care --project ~/src/example quick
 New projects use `default`.
 Under `default` care, a verified independent review of the exact head is required before a merge card is offered and again before the merge is carried out.
 A verified review is recorded at that head by a reviewer whose resolved model differs from the builder's resolved model.
+The builder model of a cloud worker can be unknown; [the user guide](guide.md#review) says what happens then.
 Under `quick` care, that review is skipped.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
@@ -263,7 +264,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 They never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
@@ -303,9 +304,10 @@ Release builds do not contain the hook.
 A core that is restarted on the same data folder picks up where it stopped.
 Builder crewmates that were live are resumed through ACP session loading when the agent supports it.
 Session loading is retried a few times for transient failures.
-When session loading still fails with an RPC error and the crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
+When session loading still fails with an RPC error and a local crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
 Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the assistant is told, and `run` prints the `was stopped` line.
 A builder crewmate that had acknowledged a message is never restarted fresh.
+A cloud builder crewmate is never restarted fresh either; when its session cannot be loaded, crewdeck also posts a card that asks what to do, see [Devin cloud workers](guide.md#devin-cloud-workers).
 Review crewmates are not resumed.
 An active review at startup is closed where possible, marked stopped with the reason, and the assistant is told to settle the task as done again for a fresh review.
 The assistant loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.

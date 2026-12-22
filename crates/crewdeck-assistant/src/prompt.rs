@@ -622,7 +622,11 @@ mod tests {
     fn the_crewmate_brief_names_the_task_tools_and_carries_the_instructions() {
         let project = project();
         let task = task(project.id);
-        let brief = crewmate_brief(&task, WorkerLocation::Local, "implement the feature exactly");
+        let brief = crewmate_brief(
+            &task,
+            WorkerLocation::Local,
+            "implement the feature exactly",
+        );
         assert!(brief.contains("Fix the build"));
         assert!(brief.contains(&task.id.to_string()));
         assert!(brief.contains("report_status"));
