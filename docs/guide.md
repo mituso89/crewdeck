@@ -694,5 +694,5 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
-`tasks`, `task`, `cards`, and `schedule list` are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value are read-only and also work while the desktop app owns the folder.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.

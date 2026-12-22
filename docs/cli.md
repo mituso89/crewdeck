@@ -295,7 +295,7 @@ Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, `cards`, and `schedule list` never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
 When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list and `task` reports that the task was not found; none of them creates the data folder or the database.
