@@ -271,14 +271,10 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             session_id,
             card_id,
         } => {
-            let title = context
-                .card
-                .as_ref()
-                .map(|card| card.title.as_str())
-                .unwrap_or("unknown card");
             format!(
-                "A crewmate is waiting for permission.\n{}\nSession: {session_id}\nCard: {title} ({card_id})\nThe user answers this permission request on the card.",
-                task_context(context)
+                "A crewmate is waiting for permission.\n{}\nSession: {session_id}\n{}\nThe user answers this permission request on the card.",
+                task_context(context),
+                card_context(context.card.as_ref(), *card_id)
             )
         }
         InboxMessageBody::SessionDied { session_id, reason } => {
@@ -774,8 +770,8 @@ mod tests {
         let card = Card {
             id: CardId::new(),
             task_id: task.id,
-            title: "Permission: touch gate.txt".to_owned(),
-            body_html: "<p>allow?</p>".to_owned(),
+            title: "Run a shell command".to_owned(),
+            body_html: "<pre><code>touch gate.txt</code></pre>".to_owned(),
             shape: CardShape::Decision {
                 options: Vec::new(),
                 answer: None,
@@ -792,7 +788,8 @@ mod tests {
         context.task = Some(task);
         context.card = Some(card);
         let rendered = render_message(&context);
-        assert!(rendered.contains("Permission: touch gate.txt"));
+        assert!(rendered.contains("Run a shell command"));
+        assert!(rendered.contains("<code>touch gate.txt</code>"));
         assert!(rendered.contains("The user answers this permission request on the card."));
     }
 

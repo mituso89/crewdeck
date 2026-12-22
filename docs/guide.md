@@ -176,6 +176,7 @@ Three small buttons beside the pager switch how the deck is shown:
 - The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
 
 The expand button maximizes the card to fill the window while its text keeps a readable width.
+A long card title is cut to two lines until you maximize the card.
 The expand button again, or Escape, returns it to its usual size.
 
 The small down-arrow button puts the current card aside.
@@ -213,7 +214,12 @@ Permission cards do not have this field.
 
 A permission card appears when a crewmate asks to do something that needs your approval.
 Read the body before answering.
-It can show the tool kind, the command, and the file locations reported by the agent.
+The title says what kind of action it is, such as `Run a shell command`.
+The body shows the whole command once; scroll it when it is longer than the card.
+If the agent reports two different commands for one request, the body shows both.
+If the agent does not report the command, the body says so.
+For other actions, the body shows the tool kind.
+The body can also show the agent's own title for the action and the file locations it reported.
 
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.

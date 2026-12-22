@@ -174,9 +174,9 @@ impl BuilderPermissions {
                 .map(|path| self.scope.classify(path))
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
-            let command = raw_input_string(call, "command").or(request.command.as_deref());
+            let commands = shell_commands(&request);
             let secret = secret.or_else(|| {
-                command.and_then(|command| {
+                commands.iter().find_map(|command| {
                     if workdirs.is_empty() {
                         return self.scope.secret_path_in_command(command, None);
                     }
@@ -447,12 +447,13 @@ fn search_content(call: &crewdeck_acp::ToolCallInfo) -> Option<bool> {
 }
 
 fn fetch_target(call: &crewdeck_acp::ToolCallInfo) -> Option<PathBuf> {
-    let url = raw_input_string(call, "url")?;
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "file" {
-        return None;
-    }
-    parsed.to_file_path().ok()
+    file_url(call)?.to_file_path().ok()
+}
+
+fn file_url(call: &crewdeck_acp::ToolCallInfo) -> Option<url::Url> {
+    url::Url::parse(raw_input_string(call, "url")?)
+        .ok()
+        .filter(|url| url.scheme() == "file")
 }
 
 fn raw_input_string<'a>(call: &'a crewdeck_acp::ToolCallInfo, key: &str) -> Option<&'a str> {
@@ -579,12 +580,6 @@ fn rewritten_request(request: &PermissionRequest, shown: &[PathBuf]) -> Permissi
     let mut rewritten = request.clone();
     if let Some(call) = rewritten.tool_call.as_mut() {
         call.locations = shown.to_vec();
-        let paths = shown
-            .iter()
-            .map(|path| path.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(", ");
-        call.title = format!("{} {paths}", call.title);
     }
     rewritten
 }
@@ -792,36 +787,90 @@ impl Drop for ExpireGuard {
     }
 }
 
-fn permission_title(request: &PermissionRequest) -> String {
-    let detail = request
-        .command
-        .as_deref()
-        .or_else(|| request.tool_call.as_ref().map(|call| call.title.as_str()))
-        .unwrap_or(request.tool_call_id.as_str());
-    let title = format!("Permission: {}", single_line(detail, 200));
-    single_line(&title, 200)
+fn permission_title(request: &PermissionRequest) -> &'static str {
+    if !shell_commands(request).is_empty() {
+        return "Run a shell command";
+    }
+    let Some(call) = &request.tool_call else {
+        return "Use a tool";
+    };
+    match call.kind {
+        ToolKind::Fetch if file_url(call).is_some() => "Read files",
+        ToolKind::Read => "Read files",
+        ToolKind::Edit => "Edit files",
+        ToolKind::Delete => "Delete files",
+        ToolKind::Move => "Move files",
+        ToolKind::Search => "Search files",
+        ToolKind::Execute => "Run a shell command",
+        ToolKind::Fetch => "Fetch from the web",
+        ToolKind::SwitchMode => "Switch mode",
+        ToolKind::Think | ToolKind::Other => "Use a tool",
+    }
 }
 
-fn single_line(input: &str, max_chars: usize) -> String {
-    let cleaned: String = input
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(max_chars).collect()
+fn shell_commands(request: &PermissionRequest) -> Vec<String> {
+    let reported = request
+        .tool_call
+        .as_ref()
+        .filter(|call| call.kind == ToolKind::Execute)
+        .and_then(raw_input_command);
+    let mut commands = Vec::new();
+    for command in request.command.clone().into_iter().chain(reported) {
+        if !command.trim().is_empty() && !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    commands
+}
+
+fn raw_input_command(call: &crewdeck_acp::ToolCallInfo) -> Option<String> {
+    match call.raw_input.as_ref()?.get("command")? {
+        serde_json::Value::String(command) => Some(command.clone()),
+        serde_json::Value::Array(arguments) => {
+            let words = arguments.iter().map(|argument| match argument {
+                serde_json::Value::String(word) => word.clone(),
+                other => other.to_string(),
+            });
+            Some(shell_words::join(words))
+        }
+        _ => None,
+    }
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
-    let mut rows = Vec::new();
+    let commands = shell_commands(request);
+    let mut body = String::new();
     if let Some(note) = note {
-        rows.push(format!("Warning: {}", escape_html(note)));
+        body.push_str(&format!("<p>Warning: {}</p>", escape_html(note)));
     }
+    if commands.len() > 1 {
+        body.push_str("<p>The agent reported different commands for this request:</p>");
+    }
+    for command in &commands {
+        body.push_str(&format!("<pre><code>{}</code></pre>", escape_html(command)));
+    }
+    let mut rows = Vec::new();
     if let Some(call) = &request.tool_call {
-        rows.push(format!(
-            "Tool: {}",
-            escape_html(&format!("{:?}", call.kind).to_lowercase())
-        ));
-        rows.push(format!("Title: {}", escape_html(&call.title)));
+        if commands.is_empty() {
+            rows.push(format!(
+                "Tool: {}",
+                escape_html(&format!("{:?}", call.kind).to_lowercase())
+            ));
+        }
+        if commands.is_empty() && call.kind == ToolKind::Execute {
+            rows.push("Command: not reported by the agent".to_owned());
+        }
+        let title = collapse_whitespace(&call.title);
+        let repeats_command = commands
+            .iter()
+            .any(|command| collapse_whitespace(command).contains(&title));
+        if !title.is_empty() && !repeats_command {
+            rows.push(format!("Title: {}", escape_html(&call.title)));
+        }
         if !call.locations.is_empty() {
             let locations = call
                 .locations
@@ -832,19 +881,16 @@ fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
             rows.push(format!("Locations: {}", escape_html(&locations)));
         }
     }
-    if let Some(command) = &request.command {
-        rows.push(format!("Command: {}", escape_html(command)));
-    }
     if let Some(rule) = &request.rule {
         rows.push(format!("Rule: {}", escape_html(rule)));
     }
-    if rows.is_empty() {
+    if rows.is_empty() && commands.is_empty() {
         rows.push(format!("Tool call: {}", escape_html(&request.tool_call_id)));
     }
-    format!(
-        "<dl><dt>Permission request</dt><dd>{}</dd></dl>",
-        rows.join("<br>")
-    )
+    if !rows.is_empty() {
+        body.push_str(&format!("<p>{}</p>", rows.join("<br>")));
+    }
+    body
 }
 
 fn escape_html(input: &str) -> String {
@@ -860,6 +906,147 @@ fn escape_html(input: &str) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod card_text_tests {
+    use std::path::PathBuf;
+
+    use crewdeck_acp::{PermissionRequest, ToolCallInfo, ToolKind, ToolStatus};
+
+    use super::{escape_html, permission_body, permission_title};
+
+    const LONG_COMMAND: &str = "printf '# Contributing\\n' > CONTRIBUTING.md && python3 test_greet.py; rm -rf __pycache__; git add CONTRIBUTING.md && git commit -qm \"Add CONTRIBUTING.md\n\nSecond  paragraph\" && git status --short && git log --oneline -1";
+
+    fn request(kind: ToolKind, title: &str) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "call-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "call-1".to_owned(),
+                title: title.to_owned(),
+                name: None,
+                kind,
+                status: ToolStatus::Pending,
+                raw_input: None,
+                locations: Vec::new(),
+            }),
+            command: None,
+            rule: None,
+            options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_long_shell_command_gets_a_short_title_and_appears_once_in_full() {
+        let mut from_raw_input = request(ToolKind::Execute, LONG_COMMAND);
+        from_raw_input.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": LONG_COMMAND}));
+        let mut from_meta = from_raw_input.clone();
+        from_meta.command = Some(LONG_COMMAND.to_owned());
+
+        for request in [from_raw_input, from_meta] {
+            let body = permission_body(&request, None);
+
+            assert_eq!(permission_title(&request), "Run a shell command");
+            assert!(
+                body.starts_with(&format!(
+                    "<pre><code>{}</code></pre>",
+                    escape_html(LONG_COMMAND)
+                )),
+                "{body}"
+            );
+            assert_eq!(body.matches("git log --oneline -1").count(), 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_shell_request_without_a_command_says_so_and_labels_the_tool_title() {
+        let missing = request(ToolKind::Execute, "Run the tests");
+        let mut blank = missing.clone();
+        blank.command = Some(" ".to_owned());
+
+        for request in [missing, blank] {
+            assert_eq!(permission_title(&request), "Run a shell command");
+            assert_eq!(
+                permission_body(&request, None),
+                "<p>Tool: execute<br>Command: not reported by the agent<br>Title: Run the tests</p>"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_list_command_is_shown_in_full() {
+        let mut request = request(ToolKind::Execute, "Run the tests");
+        request.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": ["bash", "-lc", "rm -rf x"]}));
+
+        assert_eq!(
+            permission_body(&request, None),
+            "<pre><code>bash -lc &#39;rm -rf x&#39;</code></pre><p>Title: Run the tests</p>"
+        );
+    }
+
+    #[test]
+    fn commands_that_differ_are_both_shown() {
+        let mut request = request(ToolKind::Execute, "cargo test");
+        request.command = Some("cargo test".to_owned());
+        request.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": "rm -rf x"}));
+        let body = permission_body(&request, None);
+
+        assert!(body.contains("reported different commands"), "{body}");
+        assert!(body.contains("<code>cargo test</code>"), "{body}");
+        assert!(body.contains("<code>rm -rf x</code>"), "{body}");
+    }
+
+    #[test]
+    fn a_shell_description_that_differs_from_the_command_stays_on_the_card() {
+        let mut request = request(ToolKind::Execute, "Run the tests");
+        request.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": "cargo test"}));
+        let body = permission_body(&request, None);
+
+        assert!(body.contains("<code>cargo test</code>"), "{body}");
+        assert!(body.contains("Title: Run the tests"), "{body}");
+    }
+
+    #[test]
+    fn a_file_request_is_titled_by_its_kind_and_keeps_its_details_in_the_body() {
+        let mut request = request(ToolKind::Edit, "Edit notes.txt");
+        request.tool_call.as_mut().expect("call").locations =
+            vec![PathBuf::from("/work/notes.txt")];
+        let body = permission_body(&request, Some("a <note>"));
+
+        assert_eq!(permission_title(&request), "Edit files");
+        assert_eq!(
+            body,
+            "<p>Warning: a &lt;note&gt;</p><p>Tool: edit<br>Title: Edit notes.txt<br>Locations: /work/notes.txt</p>"
+        );
+    }
+
+    #[test]
+    fn a_fetch_is_titled_by_whether_it_reads_a_file_or_the_web() {
+        for (url, title) in [
+            ("file:///work/notes.txt", "Read files"),
+            ("file://server/share/notes.txt", "Read files"),
+            ("https://example.invalid/notes.txt", "Fetch from the web"),
+        ] {
+            let mut request = request(ToolKind::Fetch, "Fetch notes");
+            request.tool_call.as_mut().expect("call").raw_input =
+                Some(serde_json::json!({"url": url}));
+
+            assert_eq!(permission_title(&request), title, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_request_without_details_names_the_tool_call() {
+        let mut request = request(ToolKind::Other, "");
+        request.tool_call = None;
+
+        assert_eq!(permission_title(&request), "Use a tool");
+        assert_eq!(permission_body(&request, None), "<p>Tool call: call-1</p>");
+    }
 }
 
 #[cfg(test)]
@@ -1057,7 +1244,6 @@ mod builder_credential_tests {
         .await
         .expect("timed out waiting for permission card");
         let shown = shown.to_string_lossy();
-        assert!(card.title.contains(shown.as_ref()), "{}", card.title);
         assert!(
             card.body_html.contains(shown.as_ref()),
             "{}",
@@ -1185,6 +1371,27 @@ mod builder_credential_tests {
             vec![PathBuf::from("src/main.rs")];
 
         assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_home_secret_in_any_reported_command_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let secret = "cat ~/.ssh/id_rsa";
+        for (meta, raw) in [
+            (None, serde_json::json!(["bash", "-lc", secret])),
+            (None, serde_json::json!(["cat", "~/.ssh/id_rsa"])),
+            (Some(secret), serde_json::json!("true")),
+            (Some("true"), serde_json::json!(secret)),
+        ] {
+            let mut request = read_request("unused");
+            request.command = meta.map(str::to_owned);
+            let call = request.tool_call.as_mut().expect("tool call");
+            call.kind = ToolKind::Execute;
+            call.locations.clear();
+            call.raw_input = Some(serde_json::json!({"command": raw}));
+
+            assert_rejected_without_card(&fixture, request).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -443,7 +443,6 @@ async fn an_outside_read_posts_a_card_with_the_resolved_path() {
         "{}",
         card.body_html
     );
-    assert!(card.title.contains(shown.as_ref()), "{}", card.title);
     fixture
         .store
         .writer()
@@ -910,8 +909,12 @@ async fn a_permission_request_becomes_a_decision_card_for_the_assistant() {
         .card(card_id)
         .expect("card")
         .expect("card row");
-    assert_eq!(card.title, "Permission: touch gate.txt");
-    assert!(card.body_html.contains("touch gate.txt"));
+    assert_eq!(card.title, "Run a shell command");
+    assert!(
+        card.body_html
+            .contains("<pre><code>touch gate.txt</code></pre>")
+    );
+    assert_eq!(card.body_html.matches("touch gate.txt").count(), 1);
     assert!(card.body_html.contains("Exec(touch)"));
     let CardShape::Decision {
         options, answer, ..

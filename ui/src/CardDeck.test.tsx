@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +11,8 @@ import type { Card, CardShape, DecisionOption } from "@contract";
 
 import { CardDeck } from "./CardDeck";
 import { cardAnswerForKey } from "./cardKeys";
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "style.css"), "utf8");
 
 function options(ids: string[], labels?: string[]): DecisionOption[] {
   return ids.map((id, index) => ({
@@ -199,6 +204,70 @@ describe("card tools", () => {
     expect(rendered.container.querySelectorAll(".stack-layer")).toHaveLength(0);
     expect(rendered.container.querySelector('[aria-label="Restore card size"]')).not.toBeNull();
     act(() => rendered.root.unmount());
+  });
+});
+
+describe("card text", () => {
+  function withStyles(check: () => void) {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    try {
+      check();
+    } finally {
+      style.remove();
+    }
+  }
+
+  it("clamps a long title in the stack view and keeps the full text on hover", () => {
+    withStyles(() => {
+      const shown = { ...card("merge", decision(["merge"])), title: "long ".repeat(60) };
+      const rendered = originalRender(shown);
+      const heading = rendered.container.querySelector("h3");
+      expect(heading?.getAttribute("title")).toBe(shown.title);
+      const style = getComputedStyle(heading as Element);
+      expect(style.getPropertyValue("-webkit-line-clamp")).toBe("2");
+      expect(style.overflow).toBe("hidden");
+      act(() => rendered.root.unmount());
+    });
+  });
+
+  it("shows the full title when the card is maximized", () => {
+    withStyles(() => {
+      const shown = { ...card("merge", decision(["merge"])), title: "long ".repeat(60) };
+      const rendered = originalRender(shown, true);
+      const heading = rendered.container.querySelector("h3") as Element;
+      const style = getComputedStyle(heading);
+      expect(heading.textContent).toBe(shown.title);
+      expect(style.getPropertyValue("-webkit-line-clamp")).toBe("none");
+      expect(style.overflow).not.toBe("hidden");
+      act(() => rendered.root.unmount());
+    });
+  });
+
+  it("gives a permission card more room and shortens the dock lists by the same amount", () => {
+    withStyles(() => {
+      const measure = (purpose: Card["purpose"], maximized = false) => {
+        const rendered = originalRender(card(purpose, decision(["allow", "reject"])), maximized);
+        rendered.container.className = maximized ? "stack maximized" : "stack";
+        const list = document.createElement("div");
+        list.className = "dock-list";
+        rendered.container.after(list);
+        const layer = rendered.container.querySelector(".stack-layer");
+        const heights = {
+          card: getComputedStyle(rendered.container.querySelector(".card") as Element).height,
+          layer: layer && getComputedStyle(layer).height,
+          listCap: getComputedStyle(list).maxHeight,
+        };
+        list.remove();
+        act(() => rendered.root.unmount());
+        return heights;
+      };
+      expect(window.innerHeight).toBe(768);
+      expect(measure("decision")).toEqual({ card: "256px", layer: "256px", listCap: "280px" });
+      expect(measure("permission")).toEqual({ card: "320px", layer: "320px", listCap: "216px" });
+      expect(measure("permission", true)).toEqual({ card: "auto", layer: null, listCap: "280px" });
+    });
   });
 });
 
