@@ -26,6 +26,10 @@ For Devin, Settings > Agents can show the program crewdeck will launch and the i
 
 Read [the user guide](docs/guide.md) for the full first run, card shortcuts, review, landing, crash recovery, and known limits.
 
+## Devin cloud workers
+
+A project can run its Devin builder crewmates in Devin's cloud instead of on this computer; see [the user guide](docs/guide.md#devin-cloud-workers).
+
 ## Command line
 
 crewdeck also has a headless CLI for running and controlling the same core.

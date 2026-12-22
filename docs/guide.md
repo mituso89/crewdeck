@@ -114,6 +114,25 @@ The task key on cards, on the board, and in the assistant's replies starts with 
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
 
+## Devin cloud workers
+
+By default every crewmate runs on this computer.
+A project can instead run its Devin builder crewmates in Devin's cloud.
+To turn it on, open Settings, open the Projects section, and choose `Devin cloud` on the project's row, or run `crewdeck-cli worker-location --project <dir> cloud`.
+Choose `Devin local` to run builders on this computer again.
+
+Cloud workers need the project's `origin` remote to be a GitHub or Azure DevOps repository that is connected to your own Devin organization.
+They also need the base branch pushed to `origin`, because the cloud machine starts from what is on the remote.
+crewdeck checks both before starting a cloud worker and refuses with a clear message when either is missing.
+
+A cloud worker gets no crewdeck tools and no crewdeck permission cards; it acts inside its cloud machine on its own.
+crewdeck tells it to commit its work on the task branch `crewdeck/task/<id>` and push that branch to `origin`, and not to open a pull request.
+When the worker finishes a turn, crewdeck fetches that branch into the local task worktree and adds one line to the worker's report saying what came back.
+From there everything works as with a local worker: review, the merge card, and Land are unchanged.
+
+Cloud sessions bill your Devin organization.
+Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
+
 ## Talking to the assistant
 
 Type in the input pill and press Enter or the send button.
@@ -558,6 +577,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 
 ## Known limits
 
+- Devin cloud workers have only been tested against a scripted agent, not run end to end against Devin's cloud.
+- For cloud workers, the repository must appear in the Devin organization's connected repositories, otherwise crewdeck refuses with "not connected".
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
