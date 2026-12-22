@@ -3,7 +3,7 @@ import type { Task, TaskEvent } from "@contract";
 import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { InlineText } from "./InlineText";
-import { KeyHint } from "./Shortcuts";
+import { KeyTip } from "./Shortcuts";
 import type { GlanceProps } from "./TaskGlance";
 
 export interface DockTaskInfo {
@@ -14,6 +14,7 @@ export interface DockTaskInfo {
 
 interface TasksDockProps {
   tasks: Task[];
+  waiting: number;
   keyOf: (task: Task) => string;
   expanded: boolean;
   onToggle: (event: { detail: number }) => void;
@@ -21,9 +22,8 @@ interface TasksDockProps {
   glance: (task: Task) => GlanceProps;
 }
 
-export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
+export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
   const groups = groupTasks(tasks);
-  const waiting = groups.waiting.length;
   const working = groups.working.length;
   return (
     <>
@@ -45,7 +45,8 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: 
             .map(([label, list]) => (
               <div key={label}>
                 <div className="group-label">
-                  {label} &middot; {list.length}
+                  {label}
+                  {list !== groups.waiting && <> &middot; {list.length}</>}
                 </div>
                 {list.map((task) => (
                   <div className="dock-row" key={task.id} role="listitem">
@@ -83,7 +84,7 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: 
           <span className="dock-label">Tasks</span>
           <b className={waiting > 0 ? "mono hot" : "mono"}>{waiting} waiting</b>
           <span className="mono">&middot; {working} working</span>
-          <KeyHint id="tasks.toggle" />
+          <KeyTip id="tasks.toggle" />
         </button>
       </div>
     </>
@@ -144,7 +145,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
           ) : (
             <span>Quiet so far</span>
           )}
-          <KeyHint id="activity.toggle" />
+          <KeyTip id="activity.toggle" />
         </button>
       </div>
     </>

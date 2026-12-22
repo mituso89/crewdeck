@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type { Card, Conversation, CreateSchedule, Schedule, Snapshot, Task, TaskRecord } from "@contract";
 
@@ -11,7 +11,7 @@ import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
-import { KeyHint, KeyTeaching, ShortcutsContext, useShortcutState } from "./Shortcuts";
+import { KeyTeaching, KeyTip, ShortcutsContext, useKeysWhileHeld, useShortcutState } from "./Shortcuts";
 import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
@@ -47,6 +47,7 @@ export function App() {
   const [deck, dispatchDeck] = useReducer(deckReducer, emptyDeck);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [input, setInput] = useState("");
+  const [inputGrow, setInputGrow] = useState(0);
   const [typing, setTyping] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>("none");
@@ -59,7 +60,7 @@ export function App() {
   const [now, setNow] = useState(() => Date.now());
   const loaded = useRef(false);
   const prevCardCount = useRef<number | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
@@ -128,7 +129,11 @@ export function App() {
     if (!snap) {
       return;
     }
-    dispatchDeck({ type: "sync", ids: openCards.map((card) => card.id) });
+    dispatchDeck({
+      type: "sync",
+      ids: openCards.map((card) => card.id),
+      notes: openCards.filter((card) => card.shape.kind === "note").map((card) => card.id),
+    });
     const count = openCards.length;
     if (loaded.current && prevCardCount.current !== null && count > prevCardCount.current) {
       setPulseKey((key) => key + 1);
@@ -489,6 +494,7 @@ export function App() {
 
   const { bindings, platform } = shortcuts.value;
   const { learn } = shortcuts;
+  useKeysWhileHeld(platform);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const chord = chordFromEvent(event, platform);
@@ -521,7 +527,10 @@ export function App() {
       if (event.key === "Escape") {
         if (overlay !== "none") {
           setOverlay("none");
-        } else if (document.activeElement instanceof HTMLInputElement) {
+        } else if (
+          document.activeElement instanceof HTMLInputElement ||
+          document.activeElement instanceof HTMLTextAreaElement
+        ) {
           document.activeElement.blur();
         }
       }
@@ -552,7 +561,8 @@ export function App() {
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
-  const figureDimmed = coversDeck(overlay) || (deckVisible && (view !== "stack" || shownCard !== null));
+  const figureCovered = deckVisible && (view !== "stack" || shownCard !== null);
+  const figureDimmed = coversDeck(overlay) || figureCovered;
   const glanceTask = glanceTarget ? tasksById.get(glanceTarget.taskId) : undefined;
   const shownGlance =
     glanceTarget && glanceTask && (glanceTarget.source === "row" ? overlay === "tasks" : !figureDimmed)
@@ -591,7 +601,7 @@ export function App() {
   }
 
   const counts = countTasksByState(snap.tasks);
-  const waitingCount = counts.waiting ?? 0;
+  const waitingCount = deck.order.length;
   const workingCount = counts.running ?? 0;
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
   const chipName = projectName ?? "All projects";
@@ -611,7 +621,7 @@ export function App() {
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
   return provide(
-    <main className="win">
+    <main className="win" style={{ "--input-grow": `${inputGrow}px` } as CSSProperties}>
       <div className="chip">
         {chipName}
         <span className="mono">
@@ -635,7 +645,7 @@ export function App() {
             <rect x="1.5" y="1.5" width="12" height="12" rx="2" />
             <path d="M6 1.5v12M10.5 1.5v12" />
           </svg>
-          <KeyHint id="board.toggle" />
+          <KeyTip id="board.toggle" name="Task board" />
         </button>
         <button
           type="button"
@@ -653,7 +663,7 @@ export function App() {
             <circle cx="7.5" cy="7.5" r="6" />
             <path d="M7.5 4v3.5l2.5 1.5" />
           </svg>
-          <KeyHint id="schedules.toggle" />
+          <KeyTip id="schedules.toggle" name="Schedules" />
         </button>
         <button
           type="button"
@@ -668,7 +678,7 @@ export function App() {
             <circle cx="7.5" cy="7.5" r="2" />
             <path d="M12.4 9.4a1.1 1.1 0 0 0 .22 1.21l.06.06a1.33 1.33 0 1 1-1.88 1.88l-.06-.06a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.17a1.33 1.33 0 1 1-2.66 0v-.09a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.06.06a1.33 1.33 0 1 1-1.88-1.88l.06-.06a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.17a1.33 1.33 0 1 1 0-2.66h.09a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.06-.06a1.33 1.33 0 1 1 1.88-1.88l.06.06a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.17a1.33 1.33 0 1 1 2.66 0v.09a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.06-.06a1.33 1.33 0 1 1 1.88 1.88l-.06.06a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.17a1.33 1.33 0 1 1 0 2.66h-.09a1.1 1.1 0 0 0-1.01.67Z" />
           </svg>
-          <KeyHint id="settings.open" />
+          <KeyTip id="settings.open" name="Settings" />
         </button>
       </div>
       <div className="center">
@@ -676,6 +686,7 @@ export function App() {
           tasks={snap.tasks}
           typing={typing}
           dimmed={figureDimmed}
+          covered={figureCovered}
           pulseKey={pulseKey}
           labelOf={keyOfTaskId}
           onOpen={openRecord}
@@ -687,6 +698,8 @@ export function App() {
         <TaskBoard
           tasks={snap.tasks}
           keyOf={keyOfTask}
+          projectNameOf={(task) => projectsById.get(task.projectId)?.name ?? "Unknown project"}
+          now={now}
           onClose={(event) => {
             shortcuts.value.clicked("board.toggle", event);
             setOverlay("none");
@@ -792,6 +805,7 @@ export function App() {
         onChange={setInput}
         onSubmit={submit}
         onTyping={setTyping}
+        onGrow={setInputGrow}
         onAddProject={() => setSettingsSection("projects")}
       />
       <ActivityDock
@@ -806,6 +820,7 @@ export function App() {
       />
       <TasksDock
         tasks={snap.tasks}
+        waiting={waitingCount}
         keyOf={keyOfTask}
         expanded={overlay === "tasks"}
         onToggle={(event) => {

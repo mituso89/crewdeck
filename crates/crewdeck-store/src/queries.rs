@@ -651,7 +651,7 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
     collect(conn, sql, [], card_row)
 }
 

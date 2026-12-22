@@ -215,7 +215,7 @@ async fn post_card_decision_and_read_task_round_trip() {
                 "bodyHtml": "<p>which way</p>",
                 "shape": {"kind": "decision", "options": [
                     {"id": "left", "label": "Go left"},
-                    {"id": "right", "label": "Go right"}
+                    {"id": "right", "label": "Go right", "recommended": true}
                 ]}
             }))),
         )
@@ -246,11 +246,11 @@ async fn post_card_decision_and_read_task_round_trip() {
         .expect("decision card");
     assert_eq!(decision["shape"]["answer"], Value::Null);
     assert_eq!(
-        decision["shape"]["options"]
-            .as_array()
-            .expect("options")
-            .len(),
-        2
+        decision["shape"]["options"],
+        json!([
+            {"id": "left", "label": "Go left", "recommended": false},
+            {"id": "right", "label": "Go right", "recommended": true}
+        ])
     );
     client.cancel().await.expect("cancel");
     rig.stop().await;

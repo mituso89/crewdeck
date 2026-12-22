@@ -68,12 +68,12 @@ describe("deckReducer", () => {
     expect(state.aside).toEqual([]);
   });
 
-  it("bringing a card back shows it in front of the shown card", () => {
+  it("bringing a card back shows it in its own place", () => {
     let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b", "c"] });
     state = deckReducer(state, { type: "putAside", id: "a" });
     state = deckReducer(state, { type: "next" });
     state = deckReducer(state, { type: "bringBack", id: "a" });
-    expect(state.order).toEqual(["b", "a", "c"]);
+    expect(state.order).toEqual(["a", "b", "c"]);
     expect(shownCardId(state)).toBe("a");
     expect(state.aside).toEqual([]);
   });
@@ -155,6 +155,37 @@ describe("deckReducer", () => {
     expect(shownCardId(state)).toBe("a");
     state = deckReducer(state, { type: "sync", ids: ["b"] });
     expect(state.order).toEqual(["b"]);
+  });
+
+  it("a decision that arrives waits beside the note being read and comes next", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["n1", "n2"], notes: ["n1", "n2"] });
+    state = deckReducer(state, { type: "sync", ids: ["d", "n1", "n2"], notes: ["n1", "n2"] });
+    expect(state.order).toEqual(["d", "n1", "n2"]);
+    expect(shownCardId(state)).toBe("n1");
+    expect(newBehind(state)).toBe(true);
+    expect(shownCardId(deckReducer(state, { type: "putAside", id: "n1" }))).toBe("d");
+    state = deckReducer(state, { type: "leave", id: "n1" });
+    state = deckReducer(state, { type: "sync", ids: ["d", "n2"], notes: ["n2"] });
+    expect(shownCardId(state)).toBe("n1");
+    state = deckReducer(state, { type: "answer", id: "n1" });
+    expect(shownCardId(state)).toBe("d");
+    state = deckReducer(state, { type: "answer", id: "d" });
+    expect(shownCardId(state)).toBe("n2");
+  });
+
+  it("an older decision that arrives late does not replace the shown one", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["d2", "n"], notes: ["n"] });
+    state = deckReducer(state, { type: "sync", ids: ["d1", "d2", "n"], notes: ["n"] });
+    expect(shownCardId(state)).toBe("d2");
+    state = deckReducer(state, { type: "answer", id: "d2" });
+    expect(shownCardId(state)).toBe("d1");
+  });
+
+  it("a card answered elsewhere leaves the shown card in place", () => {
+    let state = deckReducer(emptyDeck, { type: "sync", ids: ["a", "b", "c"] });
+    state = deckReducer(state, { type: "show", id: "c" });
+    state = deckReducer(state, { type: "sync", ids: ["b", "c"] });
+    expect(shownCardId(state)).toBe("c");
   });
 
   it("leave ignores a card that is not in the deck", () => {

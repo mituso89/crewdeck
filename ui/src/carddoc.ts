@@ -12,6 +12,7 @@ export function buildCardDocument(bodyHtml: string, fontDataUrl: string): string
   font-display: swap;
   src: url(${fontDataUrl}) format("woff2");
 }
+:root { color-scheme: dark; }
 html, body { margin: 0; padding: 0; background: transparent; }
 html { scrollbar-width: thin; scrollbar-color: rgba(150,180,255,.26) transparent; }
 ::-webkit-scrollbar { width: 6px; }
@@ -25,7 +26,7 @@ dt { color: #e9eef8; font-weight: 500; }
 dd { margin: 2px 0 8px; }
 ul { margin: 4px 0 8px 18px; padding: 0; }
 li { margin: 2px 0; overflow-wrap: anywhere; }
-.faint { color: #6f7b94; margin-top: 4px; }
+.faint { color: #7b87a1; margin-top: 4px; }
 a { color: #7fdcff; text-decoration-color: rgba(127,220,255,.4); text-underline-offset: 2px; }
 code { font-size: 12.5px; color: #e9eef8; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 pre { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: rgba(150,180,255,.07); white-space: pre-wrap; overflow-wrap: anywhere; }

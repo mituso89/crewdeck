@@ -1,6 +1,6 @@
 import type { Card, DecisionOption } from "@contract";
 
-export type OptionStyle = "primary" | "outlined" | "plain";
+export type OptionStyle = "primary" | "outlined";
 
 export interface OptionView {
   id: string;
@@ -26,16 +26,12 @@ export function decisionOptions(options: DecisionOption[], purpose: Card["purpos
       nextKey += 1;
     }
   }
-  const highestKey = nextKey - 1;
-  const views = options.map((option, index) => {
-    const key = keyed.get(index) ?? 0;
-    let style: OptionStyle = "outlined";
-    if (key === 1) {
-      style = "primary";
-    } else if (options.length >= 3 && key === highestKey) {
-      style = "plain";
-    }
-    return { id: option.id, label: option.label, key, style };
-  });
+  const highlighted = purpose === "permission" ? -1 : firstIndex;
+  const views = options.map((option, index): OptionView => ({
+    id: option.id,
+    label: option.label,
+    key: keyed.get(index) ?? 0,
+    style: index === highlighted ? "primary" : "outlined",
+  }));
   return views.sort((a, b) => b.key - a.key);
 }
