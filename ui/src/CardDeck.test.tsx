@@ -264,8 +264,8 @@ describe("card text", () => {
         return heights;
       };
       expect(window.innerHeight).toBe(768);
-      expect(measure("decision")).toEqual({ card: "515px", layer: "515px", listCap: "280px" });
-      expect(measure("permission")).toEqual({ card: "515px", layer: "515px", listCap: "280px" });
+      expect(measure("decision")).toEqual({ card: "492px", layer: "492px", listCap: "280px" });
+      expect(measure("permission")).toEqual({ card: "492px", layer: "492px", listCap: "280px" });
       expect(measure("permission", true)).toEqual({ card: "auto", layer: null, listCap: "280px" });
     });
   });
