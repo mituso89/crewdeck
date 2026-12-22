@@ -195,6 +195,17 @@ describe("confirming Discard", () => {
     expect(document.activeElement).toBe(button(container, "Discard"));
   });
 
+  it("can be confirmed again after the first answer failed", async () => {
+    vi.mocked(answerCard).mockRejectedValueOnce(new Error("not stored"));
+    const container = await renderApp();
+    await click(button(container, "Discard"));
+    await click(button(container, "Discard work"));
+    expect(dialog(container)).toBeNull();
+    await click(button(container, "Discard"));
+    await click(button(container, "Discard work"));
+    expect(answerCard).toHaveBeenCalledTimes(2);
+  });
+
   it("still lands with one press", async () => {
     await renderApp();
     await press("1", { ctrlKey: true });

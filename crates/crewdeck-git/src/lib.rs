@@ -939,6 +939,7 @@ impl Git {
             removed_path: worktree.path.clone(),
             kept,
             saved_head,
+            base: (!worktree.base.is_empty()).then(|| worktree.base.clone()),
         })
     }
 
@@ -2242,6 +2243,7 @@ pub struct DiscardReport {
     pub removed_path: PathBuf,
     pub kept: KeptRef,
     pub saved_head: String,
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

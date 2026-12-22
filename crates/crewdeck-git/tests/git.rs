@@ -3211,6 +3211,7 @@ async fn discarded_with_unfinished_edits(fixture: &Fixture) -> (TaskId, String, 
         .unwrap();
     assert_eq!(report.saved_head, report.kept.head);
     assert_ne!(report.saved_head, head);
+    assert_eq!(report.base.as_deref(), Some("main"));
     (task, head, report.saved_head)
 }
 

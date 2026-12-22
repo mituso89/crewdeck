@@ -824,12 +824,16 @@ where
             };
             let kept_ref = report.kept.reference;
             let saved_head = report.saved_head;
+            let mut details = local_merge_details(record);
+            if let Some(base) = report.base {
+                details.base = base;
+            }
             self.store
                 .writer()
                 .record_local_discarded(
                     state.task.id,
                     card.id,
-                    local_merge_details(record),
+                    details,
                     kept_ref.clone(),
                     saved_head,
                 )
