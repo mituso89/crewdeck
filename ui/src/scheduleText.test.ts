@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schedule } from "@contract";
 
-import { daysText, nextRunText, parseTime, ruleText } from "./schedules";
+import { daysText, nextRunText, parseTime, ruleText } from "./scheduleText";
 
 const schedule: Schedule = {
   id: "schedule-1",

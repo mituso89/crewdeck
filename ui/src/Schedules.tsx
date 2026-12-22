@@ -3,7 +3,7 @@ import { type FormEvent, useState } from "react";
 import type { CreateSchedule, Project, Schedule, Weekday } from "@contract";
 
 import { KeyHint } from "./Shortcuts";
-import { dayName, dayShort, localTimeZone, nextRunText, parseTime, ruleText, weekdays } from "./schedules";
+import { dayName, dayShort, localTimeZone, nextRunText, parseTime, ruleText, weekdays } from "./scheduleText";
 
 interface SchedulesProps {
   schedules: Schedule[] | null;
