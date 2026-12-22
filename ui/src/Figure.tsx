@@ -7,6 +7,7 @@ interface FigureProps {
   tasks: Task[];
   typing: boolean;
   dimmed: boolean;
+  covered: boolean;
   pulseKey: number;
   labelOf: (taskId: string) => string;
   onOpen: (taskId: string) => void;
@@ -16,7 +17,7 @@ interface FigureProps {
 
 const TRACK = 92;
 
-export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen, glance, held }: FigureProps) {
+export function Figure({ tasks, typing, dimmed, covered, pulseKey, labelOf, onOpen, glance, held }: FigureProps) {
   const state = figureState(tasks, typing);
   const dots = workerDots(tasks);
   return (
@@ -33,7 +34,7 @@ export function Figure({ tasks, typing, dimmed, pulseKey, labelOf, onOpen, glanc
           <stop offset="1" stopColor="#7fdcff" stopOpacity="0" />
         </radialGradient>
       </defs>
-      <g className={dimmed ? "figure-dim dim" : "figure-dim"}>
+      <g className={covered ? "figure-dim dim covered" : dimmed ? "figure-dim dim" : "figure-dim"}>
         <g aria-hidden="true">
           <circle className="haloA" r="70" />
           <circle className="trackA" r="92" />

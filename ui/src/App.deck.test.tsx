@@ -57,7 +57,7 @@ function card(purpose: Card["purpose"]): Card {
 let root: Root | null = null;
 let style: HTMLStyleElement | null = null;
 
-async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
+async function renderDeck(purpose: Card["purpose"], exchange: Snapshot["exchange"] = null): Promise<HTMLElement> {
   const snap: Snapshot = {
     lastSeq: 1,
     projects: [{ id: "project-1", name: "demo", repoPath: "/repo", care: "default", workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 0 }],
@@ -65,7 +65,7 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
     taskKeys: [{ taskId: "task-1", key: "DE-1" }],
     openCards: [card(purpose), { ...card(purpose), id: "card-behind" }],
     activity: [],
-    exchange: null,
+    exchange,
   };
   vi.mocked(snapshot).mockResolvedValue(snap);
   const container = document.createElement("div");
@@ -81,13 +81,12 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
   return container;
 }
 
-const CARD_TOP = 92;
+const CARD_TOP = 56;
 const CARD_CONTROLS = 207;
-const REPORTED_BODY = 208;
-const REPORTED_FACTS = 98;
-const FADE = 16;
-const PAGER = 42;
-const EXCHANGE_ABOVE_BOTTOM = 173;
+const FIVE_LINES = 102;
+const FADE = 36;
+const PAGER = 40;
+const REPLY_ABOVE_BOTTOM = 174;
 
 function setWindowHeight(height: number) {
   if (style) {
@@ -124,24 +123,68 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("waiting count", () => {
+  it("is the number of cards in the deck on the chip, the dock and the pager", async () => {
+    const container = await renderDeck("note");
+    expect(container.querySelector(".chip")?.textContent).toContain("2 waiting");
+    expect(container.querySelector('button[aria-label="Tasks"]')?.textContent).toContain("2 waiting");
+    expect(container.querySelector(".pager")?.textContent).toContain("1 / 2");
+    await act(async () => {
+      container
+        .querySelector('button[aria-label="Put card aside"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector(".chip")?.textContent).toContain("1 waiting");
+    expect(container.querySelector('button[aria-label="Tasks"]')?.textContent).toContain("1 waiting");
+    expect(container.querySelector(".pager")?.textContent).toContain("1 / 1");
+  });
+});
+
 describe("card height in the stack", () => {
-  it.each([
-    { height: 800, shown: REPORTED_BODY },
-    { height: 640, shown: REPORTED_FACTS },
-  ])("shows $shown px of merge card body above the pager in a $height px window", async ({ height, shown }) => {
+  it.each(
+    (["note", "decision", "merge", "permission"] as const).flatMap((purpose) =>
+      [640, 900].map((height) => ({ purpose, height })),
+    ),
+  )("shows five clear lines of a $purpose card and leaves room for the last reply in a $height px window", async ({ purpose, height }) => {
     setWindowHeight(height);
-    const container = await renderDeck("merge");
+    const container = await renderDeck(purpose);
     const cardHeight = pixels(heightOf(container, ".card"));
-    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + shown + FADE);
-    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - EXCHANGE_ABOVE_BOTTOM);
+    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + FIVE_LINES + FADE);
+    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - REPLY_ABOVE_BOTTOM);
     expect(heightOf(container, ".stack-layer")).toBe(`${cardHeight}px`);
   });
 
-  it.each(["decision", "note"] as const)("keeps a %s card at its usual height", async (purpose) => {
-    const container = await renderDeck(purpose);
-    expect(heightOf(container, ".card")).toBe("256px");
-    expect(heightOf(container, ".stack-layer")).toBe("256px");
-  });
+  it.each(["note", "decision", "merge", "permission"] as const)(
+    "shows a reply that arrives while a %s card is open",
+    async (purpose) => {
+      const pending = {
+        messageId: "message-1",
+        projectId: "project-1",
+        text: "Which one do you suggest?",
+        sentAtMs: Date.now() - 2_000,
+        handledAtMs: null,
+        reply: null,
+      };
+      const container = await renderDeck(purpose, pending);
+      expect(container.querySelector(".exchange")?.textContent).toBe("Which one do you suggest?");
+      const before = await snapshot();
+      vi.mocked(snapshot).mockResolvedValue({
+        ...before,
+        lastSeq: 2,
+        exchange: { ...pending, handledAtMs: Date.now(), reply: "The first one." },
+      });
+      const notify = vi.mocked(onStoreChanged).mock.calls[0][0];
+      await act(async () => {
+        notify({ lastSeq: 2 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector(".card")).not.toBeNull();
+      expect(container.querySelector(".exchange")?.textContent).toContain("Which one do you suggest?");
+      expect(container.querySelector(".exchange-reply")?.textContent).toBe("The first one.");
+      expect(container.querySelector(".figure-dim")?.classList.contains("covered")).toBe(true);
+    },
+  );
 
   it("lets a maximized merge card fill the window", async () => {
     const container = await renderDeck("merge");

@@ -264,6 +264,12 @@ describe("RecordCard", () => {
       setter?.call(input, "  try the other fix ");
       input?.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    act(() => {
+      for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+        input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...modifier }));
+      }
+    });
+    expect(handlers.onSteer).not.toHaveBeenCalled();
     await act(async () => {
       input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await Promise.resolve();

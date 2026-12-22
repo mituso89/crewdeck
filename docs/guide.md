@@ -188,6 +188,8 @@ None of these choices stops the first cloud machine, so check your Devin session
 ## Talking to the assistant
 
 Type in the input pill and press Enter or the send button.
+Shift+Enter adds a new line, and pasted text keeps its line breaks.
+The pill grows up to six lines and then scrolls.
 For example:
 
 ```text
@@ -242,8 +244,11 @@ A card shows its kind at the top left: `NOTE`, `DECISION`, `PERMISSION`, or `MER
 
 When several cards are open, the pager under the card shows the position and total.
 Use the `<` and `>` buttons to move through them.
+Cards that need an answer come before notes, and the oldest comes first in each group.
 A card that arrives while you read never replaces the one you are reading.
-It joins the deck behind it.
+It takes its place in the deck around it, and when you finish a note, a card that needs an answer comes next.
+The number of cards in the deck is the `waiting` count, shown the same way at the top of the window, in the Tasks dock and beside the pager.
+Cards you put aside are counted separately.
 `N NEW` means N cards in the deck have not been shown yet, and a small dot marks the arrow that leads to them.
 The count drops as you reach each new card.
 
@@ -253,6 +258,7 @@ Three small buttons beside the pager switch how the deck is shown:
 - The stack, the default, shows one card at a time.
 - The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
 
+Cards grow with the window height, so most of them can be read without scrolling.
 The expand button maximizes the card to fill the window while its text keeps a readable width.
 A long card title is cut to two lines until you maximize the card.
 The expand button again, or Escape, returns it to its usual size.
@@ -260,11 +266,11 @@ The expand button again, or Escape, returns it to its usual size.
 The small down-arrow button puts the current card aside.
 The card leaves the deck without an answer, and its task keeps waiting on you.
 Cards you put aside are listed under `Put aside` in the list, and the `N put aside` link beside the pager opens that list.
-Click a card there to bring it back into the deck.
+Click a card there to bring it back into the deck, at its usual place.
 Put-aside cards return to the deck when crewdeck restarts.
 
 On Linux and Windows, card shortcuts use Ctrl.
-On macOS they use Cmd, and the buttons show `Cmd`.
+On macOS they use Cmd.
 
 ### Note cards
 
@@ -278,8 +284,9 @@ Choose `Got it` or press Ctrl+1 to acknowledge it.
 A decision card asks a question with two or more options.
 Choose a button or press its shortcut.
 
-When an option is recommended, Ctrl+1 is that option.
-If no option is marked recommended, Ctrl+1 is the first option.
+An agent can mark one option as recommended.
+That option gets the bright button and Ctrl+1.
+When no option is marked, all buttons look the same and Ctrl+1 is the first option.
 On a merge card, Ctrl+1 is only ever the recommended option, so a card that offers only `Discard` keeps it on Ctrl+2.
 The remaining options are numbered in order.
 The buttons are laid out with the highest number on the left and Ctrl+1 on the right.
@@ -301,6 +308,7 @@ The body can also show the agent's own title for the action and the file locatio
 
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.
+Both buttons always look the same, because crewdeck does not recommend an answer.
 There is no always-allow choice in crewdeck.
 
 Be especially careful with shell commands.
@@ -325,13 +333,16 @@ git diff <target-branch>...<task-branch>
 
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
+`Land` has the bright button because the assistant offers the card only when it considers the work finished.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 
 ### Keyboard shortcuts
 
-Every button that has a key shows it inside the button, in small monospace text.
+Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
+Hold Ctrl to see the keys of everything on the screen at once.
+Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
 
@@ -390,8 +401,10 @@ Tasks are grouped as:
 - `Queued`: work is accepted but not running yet.
 - `Done`: finished, failed, or cancelled work.
 
+Each row shows the task key and title, with the project name and the time since the task last changed state below them.
+
 The right edge has a small Tasks dock.
-It shows the waiting and working counts.
+It shows how many cards wait for you and how many tasks are being worked on.
 Click it to expand a compact task list without opening the full board.
 Done tasks are counted there but not listed.
 
