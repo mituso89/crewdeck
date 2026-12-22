@@ -27,6 +27,7 @@ export interface AgentSession {
   worktreePath?: string | null;
   state: SessionState;
   role: SessionRole;
+  workerLocation: WorkerLocation;
   createdAtMs: number;
 }
 
@@ -152,6 +153,7 @@ export interface Project {
   name: string;
   repoPath: string;
   care: CareLevel;
+  workerLocation: WorkerLocation;
   reviewerModel?: string | null;
   createdAtMs: number;
 }
@@ -233,6 +235,11 @@ export interface SetProjectReviewerModel {
 export interface SetSchedulePaused {
   scheduleId: ScheduleId;
   paused: boolean;
+}
+
+export interface SetWorkerLocation {
+  projectId: ProjectId;
+  workerLocation: WorkerLocation;
 }
 
 export interface SettingsView {
@@ -346,3 +353,5 @@ export interface Timer {
 export type TimerId = string;
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+
+export type WorkerLocation = "local" | "cloud";

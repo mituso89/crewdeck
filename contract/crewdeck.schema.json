@@ -95,6 +95,9 @@
         "role": {
           "$ref": "#/$defs/SessionRole"
         },
+        "workerLocation": {
+          "$ref": "#/$defs/WorkerLocation"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -108,6 +111,7 @@
         "acpSessionId",
         "state",
         "role",
+        "workerLocation",
         "createdAtMs"
       ]
     },
@@ -794,6 +798,9 @@
         "care": {
           "$ref": "#/$defs/CareLevel"
         },
+        "workerLocation": {
+          "$ref": "#/$defs/WorkerLocation"
+        },
         "reviewerModel": {
           "type": [
             "string",
@@ -810,6 +817,7 @@
         "name",
         "repoPath",
         "care",
+        "workerLocation",
         "createdAtMs"
       ]
     },
@@ -1095,6 +1103,21 @@
       "required": [
         "scheduleId",
         "paused"
+      ]
+    },
+    "SetWorkerLocation": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "workerLocation": {
+          "$ref": "#/$defs/WorkerLocation"
+        }
+      },
+      "required": [
+        "projectId",
+        "workerLocation"
       ]
     },
     "SettingsView": {
@@ -2061,6 +2084,13 @@
         "friday",
         "saturday",
         "sunday"
+      ]
+    },
+    "WorkerLocation": {
+      "type": "string",
+      "enum": [
+        "local",
+        "cloud"
       ]
     }
   }

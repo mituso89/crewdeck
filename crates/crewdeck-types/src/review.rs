@@ -226,6 +226,7 @@ mod tests {
             worktree_path: None,
             state: SessionState::Active,
             role,
+            worker_location: crate::WorkerLocation::Local,
             created_at_ms: 1,
         }
     }

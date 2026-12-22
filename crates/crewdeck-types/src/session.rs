@@ -4,7 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSessionId, TaskId, UnknownVariant};
+use crate::{AgentSessionId, TaskId, UnknownVariant, WorkerLocation};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +18,7 @@ pub struct AgentSession {
     pub worktree_path: Option<String>,
     pub state: SessionState,
     pub role: SessionRole,
+    pub worker_location: WorkerLocation,
     pub created_at_ms: i64,
 }
 
