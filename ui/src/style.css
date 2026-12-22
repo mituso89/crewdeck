@@ -17,7 +17,7 @@
   --danger: #ff6b52;
   --ease: cubic-bezier(.32,.72,0,1);
   --card-height: 256px;
-  --merge-card-height: clamp(256px, calc(100vh - 330px), 520px);
+  --merge-card-height: clamp(256px, calc(100vh - 318px), 520px);
 }
 
 html, body {
@@ -548,6 +548,10 @@ button:focus-visible, input:focus-visible {
   display: block;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
   mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent calc(100% - 12px));
+}
+.card.merge:not(.maximized) .card-frame {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 }
 
 .reply {

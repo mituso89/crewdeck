@@ -80,6 +80,25 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
   return container;
 }
 
+const CARD_TOP = 92;
+const CARD_CONTROLS = 207;
+const REPORTED_BODY = 208;
+const REPORTED_FACTS = 98;
+const FADE = 16;
+const PAGER = 42;
+const EXCHANGE_ABOVE_BOTTOM = 173;
+
+function setWindowHeight(height: number) {
+  if (style) {
+    style.textContent = css.replaceAll("100vh", `${height}px`);
+  }
+}
+
+function pixels(height: string): number {
+  expect(height).toMatch(/^[\d.]+px$/);
+  return Number.parseFloat(height);
+}
+
 function heightOf(container: HTMLElement, selector: string): string {
   const element = container.querySelector(selector);
   if (!element) {
@@ -105,10 +124,16 @@ afterEach(() => {
 });
 
 describe("card height in the stack", () => {
-  it("gives a merge card and the cards behind it the free height of the window", async () => {
+  it.each([
+    { height: 800, shown: REPORTED_BODY },
+    { height: 640, shown: REPORTED_FACTS },
+  ])("shows $shown px of merge card body above the pager in a $height px window", async ({ height, shown }) => {
+    setWindowHeight(height);
     const container = await renderDeck("merge");
-    expect(heightOf(container, ".card")).toBe(`${window.innerHeight - 330}px`);
-    expect(heightOf(container, ".stack-layer")).toBe(`${window.innerHeight - 330}px`);
+    const cardHeight = pixels(heightOf(container, ".card"));
+    expect(cardHeight).toBeGreaterThanOrEqual(CARD_CONTROLS + shown + FADE);
+    expect(CARD_TOP + cardHeight + PAGER).toBeLessThanOrEqual(height - EXCHANGE_ABOVE_BOTTOM);
+    expect(heightOf(container, ".stack-layer")).toBe(`${cardHeight}px`);
   });
 
   it.each(["decision", "note"] as const)("keeps a %s card at its usual height", async (purpose) => {

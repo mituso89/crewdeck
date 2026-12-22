@@ -1376,7 +1376,7 @@ fn merge_card_body(
     };
     let review = review_html.unwrap_or_default();
     format!(
-        "{review}<p>{choices}</p><p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p>",
+        "{review}<p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p><p>{choices}</p>",
         commit_count,
         plural(commit_count, "commit", "commits"),
         file_count,
