@@ -540,11 +540,14 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - In v0.2, the assistant and every crewmate use Devin.
+- Codex is not confined: when the Codex profile is used, crewdeck does not confine its shell commands.
 - Claude and Codex can be checked in Settings, but they do not run crewdeck work in v0.2.
 - Agent model choices in Settings are saved, but v0.2 still uses Devin's default assistant model and `swe-2` for builder crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
 - Care and reviewer model settings are command-line only.
+- Schedules run only while the crewdeck app or the headless CLI is running.
+- A schedule cannot be edited: delete it and create a new one.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
 - Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
 - Land only fast-forwards the target branch.
