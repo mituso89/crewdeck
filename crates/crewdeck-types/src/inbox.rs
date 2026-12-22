@@ -78,6 +78,9 @@ pub enum InboxMessageBody {
         label: String,
         note: Option<String>,
     },
+    TaskStartedAgain {
+        task_id: TaskId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

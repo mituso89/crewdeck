@@ -32,14 +32,15 @@ import {
   schedules as loadSchedules,
   setSchedulePaused,
   snapshot,
+  startTaskAgain,
   steerTask,
   submitText,
   taskRecord,
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
-import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
-import { type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
+import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
+import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
 
 export function App() {
@@ -356,6 +357,34 @@ export function App() {
       answer(card, "discard");
     },
     [answer],
+  );
+
+  const linkedTask = useCallback(
+    (taskId: string): LinkedTask => {
+      const task = tasksById.get(taskId);
+      return { id: taskId, key: keyOfTaskId(taskId), finished: task === undefined || isFinished(task.state) };
+    },
+    [tasksById, keyOfTaskId],
+  );
+
+  const startAgain = useCallback(
+    (from: Task): Promise<void> =>
+      startTaskAgain(from.id)
+        .then(({ task, created }) =>
+          snapshot().then((next) => {
+            setSnap(next);
+            const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
+            setReceipt({ text: startAgainReceipt(keyOfTask(from), key, created), error: false, atMs: Date.now() });
+          }),
+        )
+        .catch((cause: unknown) => {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        }),
+    [keyOfTask],
   );
 
   const requestTask = useCallback(
@@ -762,6 +791,9 @@ export function App() {
           onShowCard={showCard}
           onRequest={(request) => requestTask(request, record.task)}
           onSteer={(text) => steer(record.task.id, text)}
+          linkedTask={linkedTask}
+          onOpenTask={openRecord}
+          onStartAgain={() => startAgain(record.task)}
         />
       )}
       {deckVisible && (

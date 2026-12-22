@@ -28,6 +28,7 @@ import type {
   StoreChanged,
   SubmitText,
   TaskRecord,
+  TaskStartedAgain,
 } from "@contract";
 
 export function errorText(cause: unknown): string {
@@ -79,6 +80,10 @@ export function answerCard(input: AnswerCard): Promise<Card> {
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {
   return invoke<TaskRecord>("task_record", { taskId });
+}
+
+export function startTaskAgain(taskId: string): Promise<TaskStartedAgain> {
+  return invoke<TaskStartedAgain>("start_task_again", { taskId });
 }
 
 export function steerTask(input: SteerTask): Promise<InboxMessage> {

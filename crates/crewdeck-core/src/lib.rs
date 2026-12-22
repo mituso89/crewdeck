@@ -14,8 +14,9 @@ use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
-    InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused,
-    Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
+    InboxMessage, ProjectId, SavedStart, Schedule, ScheduleId, SessionRole, SessionState,
+    SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord,
+    TaskStartedAgain, TaskState,
 };
 use tokio::sync::broadcast;
 
@@ -589,6 +590,67 @@ pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskReco
         .ok_or_else(|| CommandError {
             message: format!("task {task_id} not found"),
         })
+}
+
+pub async fn start_task_again(
+    store: &Arc<Store>,
+    task_id: TaskId,
+) -> Result<(TaskStartedAgain, i64), CommandError> {
+    let (task, project, events) = read(store, move |reader| {
+        let task = reader.task(task_id)?;
+        let project = match &task {
+            Some(task) => reader.project(task.project_id)?,
+            None => None,
+        };
+        Ok((task, project, reader.events(task_id)?))
+    })
+    .await?;
+    let refuse = |message: String| CommandError { message };
+    let task = task.ok_or_else(|| refuse(format!("task {task_id} not found")))?;
+    let project = project.ok_or_else(|| {
+        refuse("The project of this task was removed from crewdeck, so it cannot start again. Add the project again and ask the assistant for the work there.".to_owned())
+    })?;
+    let key = project.task_key(task.number);
+    let discarded = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::LocalDiscarded {
+            base,
+            head,
+            saved_head,
+            ..
+        } if task.state == TaskState::Done => {
+            Some((base.clone(), head.clone(), saved_head.clone()))
+        }
+        _ => None,
+    });
+    let Some((base, head, saved_head)) = discarded else {
+        return Err(refuse(format!(
+            "{key} was not discarded, so there is no saved work to start from."
+        )));
+    };
+    let cannot = |error: &crewdeck_git::Error| refuse(format!("{key} cannot start again: {error}"));
+    let repo = crewdeck_git::repo_root(Path::new(&project.repo_path))
+        .await
+        .map_err(|error| cannot(&error))?;
+    let git = crewdeck_git::Git::new(repo, "");
+    git.require_base_head(&base)
+        .await
+        .map_err(|error| cannot(&error))?;
+    let start = git
+        .saved_work(task_id, &head, saved_head.as_deref())
+        .await
+        .map_err(|error| cannot(&error))?;
+    let (task, created) = store
+        .writer()
+        .start_task_again(SavedStart {
+            from_task_id: task_id,
+            base,
+            head,
+            start,
+        })
+        .await
+        .map_err(|error| command_error(&error))?;
+    let last_seq = read(store, Reader::last_seq).await?;
+    Ok((TaskStartedAgain { task, created }, last_seq))
 }
 
 pub async fn steer_task(

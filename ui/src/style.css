@@ -1648,6 +1648,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.unfinished { color: var(--hot); }
+.record-links { display: flex; flex-wrap: wrap; gap: 6px; }
 .record-age {
   margin-left: 10px;
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;

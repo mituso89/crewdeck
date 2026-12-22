@@ -20,7 +20,7 @@ use crewdeck_types::{
     NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch,
     SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
     SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    TaskId, TaskRecord,
+    TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -102,6 +102,13 @@ pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i
 
 pub async fn task_record(state: &AppState, task_id: TaskId) -> Result<TaskRecord, CommandError> {
     crewdeck_core::task_record(&state.store, task_id).await
+}
+
+pub async fn start_task_again(
+    state: &AppState,
+    task_id: TaskId,
+) -> Result<(TaskStartedAgain, i64), CommandError> {
+    crewdeck_core::start_task_again(&state.store, task_id).await
 }
 
 pub async fn steer_task(
@@ -681,6 +688,17 @@ async fn task_record_command(
     task_record(&state, task_id).await
 }
 
+#[tauri::command(rename = "start_task_again")]
+async fn start_task_again_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    task_id: TaskId,
+) -> Result<TaskStartedAgain, CommandError> {
+    let (started, last_seq) = start_task_again(&state, task_id).await?;
+    emit_changed(&app, last_seq);
+    Ok(started)
+}
+
 #[tauri::command(rename = "steer_task")]
 async fn steer_task_command(
     app: AppHandle,
@@ -1090,6 +1108,7 @@ pub fn run() -> Result<(), StartupError> {
             submit_text_command,
             answer_card_command,
             task_record_command,
+            start_task_again_command,
             steer_task_command,
             schedules_command,
             create_schedule_command,

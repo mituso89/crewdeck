@@ -22,8 +22,8 @@ use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
-    InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
-    WorkerLocation, reviewer_agent_for_builder,
+    InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskEvent, TaskId,
+    TaskState, WorkerLocation, reviewer_agent_for_builder, saved_start,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -263,7 +263,9 @@ where
             });
         }
         let sessions = self.sessions_for_task(task_id).await?;
-        let (agent, worker_location) = project.next_builder(&sessions);
+        let events = self.events_for_task(task_id).await?;
+        let saved = saved_start(&events);
+        let (agent, worker_location) = project.next_builder(&sessions, saved);
         let crew_runtime = self.runtime_entry(agent)?;
         if let Some(existing) = sessions.iter().find(|session| {
             session.role == SessionRole::Builder
@@ -301,7 +303,11 @@ where
                 {
                     return Err(Error::Worktree { task_id, source });
                 }
-                match git.create_worktree(task_id, &request.base).await {
+                let created = match saved {
+                    Some(saved) => git.create_worktree_from_saved(task_id, saved).await,
+                    None => git.create_worktree(task_id, &request.base).await,
+                };
+                match created {
                     Ok(worktree) => worktree,
                     Err(crewdeck_git::Error::AlreadyExists(_)) => git
                         .open_worktree(task_id)
@@ -311,7 +317,7 @@ where
                 }
             }
         };
-        let worktree = if session_was_started {
+        let worktree = if session_was_started || saved.is_some() {
             worktree
         } else {
             git.move_unstarted_worktree(&worktree, &request.base)
@@ -2088,6 +2094,11 @@ where
         let row =
             tokio::task::spawn_blocking(move || store.reader()?.session(session_id)).await??;
         row.ok_or(Error::UnknownSession(session_id))
+    }
+
+    async fn events_for_task(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.events(task_id)).await??)
     }
 
     async fn task_and_project(&self, task_id: TaskId) -> Result<(Task, Project)> {

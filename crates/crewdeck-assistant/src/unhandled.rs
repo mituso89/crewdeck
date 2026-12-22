@@ -100,6 +100,8 @@ async fn report_user_messages(store: &Arc<Store>, reason: &str) -> Result<()> {
 fn is_from_user(message: &InboxMessage) -> bool {
     matches!(
         message.body,
-        InboxMessageBody::UserMessage { .. } | InboxMessageBody::UserText { .. }
+        InboxMessageBody::UserMessage { .. }
+            | InboxMessageBody::UserText { .. }
+            | InboxMessageBody::TaskStartedAgain { .. }
     )
 }

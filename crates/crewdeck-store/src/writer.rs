@@ -6,8 +6,8 @@ use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
     Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
     InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
-    ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState,
-    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    ReviewRequest, ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole,
+    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -540,6 +540,41 @@ impl Writer {
         .await
     }
 
+    pub async fn start_task_again(&self, saved: SavedStart) -> Result<(Task, bool)> {
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let from = queries::require_task(tx, saved.from_task_id)?;
+                if let Some(open) =
+                    queries::tasks_started_from(tx, from.id)?
+                        .into_iter()
+                        .find(|task| {
+                            matches!(
+                                task.state,
+                                TaskState::Queued | TaskState::Running | TaskState::Waiting
+                            )
+                        })
+                {
+                    return Ok((open, false));
+                }
+                let task =
+                    insert_task_in_tx(tx, from.project_id, from.title, from.brief, None, now)?;
+                queries::append_event(tx, task.id, now, TaskEventKind::StartedAgain { saved })?;
+                queries::insert_inbox_message(
+                    tx,
+                    &InboxRecipient::Assistant,
+                    InboxMessageBody::TaskStartedAgain { task_id: task.id },
+                    now,
+                )?;
+                Ok((task, true))
+            },
+            move |_| {
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
     pub async fn transition_task(
         &self,
         task_id: TaskId,
@@ -953,11 +988,13 @@ impl Writer {
         card_id: CardId,
         merge: LocalMergeDetails,
         kept_ref: impl Into<String>,
+        saved_head: impl Into<String>,
     ) -> Result<TaskEvent> {
         let branch = required("local discard branch", merge.branch)?;
         let base = required("local discard base", merge.base)?;
         let head = required("local discard head", merge.head)?;
         let kept_ref = required("local discard kept ref", kept_ref.into())?;
+        let saved_head = required("local discard saved head", saved_head.into())?;
         self.record_event(
             task_id,
             TaskEventKind::LocalDiscarded {
@@ -966,6 +1003,7 @@ impl Writer {
                 base,
                 head,
                 kept_ref,
+                saved_head: Some(saved_head),
             },
         )
         .await
@@ -3017,6 +3055,19 @@ fn unhandled_failure_tasks_in_tx(
             Ok(vec![task.id])
         }
         InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            with_assistant_action_tasks_in_tx(tx, message, vec![*task_id])
+        }
+        InboxMessageBody::TaskStartedAgain { task_id } => {
+            let task = queries::require_task(tx, *task_id)?;
+            if task.state == TaskState::Queued && queries::sessions(tx, *task_id)?.is_empty() {
+                transition_task_in_tx(
+                    tx,
+                    *task_id,
+                    TaskState::Cancelled,
+                    Some(reason.to_owned()),
+                    now,
+                )?;
+            }
             with_assistant_action_tasks_in_tx(tx, message, vec![*task_id])
         }
         InboxMessageBody::CrewReport { session_id, .. }

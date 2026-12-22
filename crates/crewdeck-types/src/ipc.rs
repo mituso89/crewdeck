@@ -66,6 +66,14 @@ pub struct TaskRecord {
     pub events: Vec<TaskEvent>,
     pub sessions: Vec<AgentSession>,
     pub messages: Vec<InboxMessage>,
+    pub started_again_as: Vec<TaskId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStartedAgain {
+    pub task: Task,
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

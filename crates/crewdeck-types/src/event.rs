@@ -12,6 +12,30 @@ pub enum LocalMergeAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedStart {
+    pub from_task_id: TaskId,
+    pub base: String,
+    pub head: String,
+    pub start: String,
+}
+
+impl SavedStart {
+    #[must_use]
+    pub fn has_unfinished_edits(&self) -> bool {
+        self.start != self.head
+    }
+}
+
+#[must_use]
+pub fn saved_start(events: &[TaskEvent]) -> Option<&SavedStart> {
+    events.iter().find_map(|event| match &event.kind {
+        TaskEventKind::StartedAgain { saved } => Some(saved),
+        _ => None,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
     pub seq: i64,
     pub task_id: Option<TaskId>,
@@ -111,6 +135,11 @@ pub enum TaskEventKind {
         base: String,
         head: String,
         kept_ref: String,
+        #[serde(default)]
+        saved_head: Option<String>,
+    },
+    StartedAgain {
+        saved: SavedStart,
     },
     SessionRecorded {
         session_id: AgentSessionId,
@@ -167,6 +196,29 @@ mod tests {
             kind,
             TaskEventKind::LocalMergeCardPosted {
                 base_head: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn discards_recorded_before_the_saved_head_still_deserialize() {
+        let kind: TaskEventKind = serde_json::from_str(
+            r#"{
+                "type":"localDiscarded",
+                "cardId":"018f3f3c-7f42-7000-8000-000000000001",
+                "branch":"crewdeck/task/test",
+                "base":"main",
+                "head":"0123456789abcdef",
+                "keptRef":"refs/crewdeck/kept/test"
+            }"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            kind,
+            TaskEventKind::LocalDiscarded {
+                saved_head: None,
                 ..
             }
         ));

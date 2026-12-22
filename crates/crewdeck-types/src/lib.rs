@@ -14,12 +14,12 @@ mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
+pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, NotificationsChanged, Snapshot, StartupView,
-    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord,
+    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};

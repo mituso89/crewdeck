@@ -738,7 +738,7 @@ where
                         .card(record.card_id)?
                         .is_some_and(|card| is_open_decision(&card) && !offers_land(&card));
                 if discard_only || withdrawn_after(&events, record.card_id, merged_seq) {
-                    let in_cloud = works_in_cloud(&project, &reader.sessions(task.id)?);
+                    let in_cloud = works_in_cloud(&project, &reader.sessions(task.id)?, &events);
                     overtaken.push((task, record, in_cloud));
                 }
             }
@@ -823,6 +823,7 @@ where
                 }
             };
             let kept_ref = report.kept.reference;
+            let saved_head = report.saved_head;
             self.store
                 .writer()
                 .record_local_discarded(
@@ -830,6 +831,7 @@ where
                     card.id,
                     local_merge_details(record),
                     kept_ref.clone(),
+                    saved_head,
                 )
                 .await
                 .map_err(map_store_error)?;
@@ -974,7 +976,7 @@ where
         kept_ref: &str,
     ) -> Result<(), AssistantToolError> {
         let body = format!(
-            "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
+            "<p>The task worktree and branch were removed without merging them.</p><p>To pick it up again, open the task's record and press Start again. The work is kept at <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)

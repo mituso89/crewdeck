@@ -247,6 +247,13 @@ pub fn tasks_from_message(conn: &Connection, origin: InboxMessageId) -> Result<V
     collect(conn, &sql, [origin.to_string()], task_row)
 }
 
+pub fn tasks_started_from(conn: &Connection, from: TaskId) -> Result<Vec<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLUMNS} FROM tasks WHERE id IN (SELECT task_id FROM task_events WHERE json_extract(body, '$.type') = 'startedAgain' AND json_extract(body, '$.saved.fromTaskId') = ?1) ORDER BY number"
+    );
+    collect(conn, &sql, [from.to_string()], task_row)
+}
+
 pub fn task_from_message_title(
     conn: &Connection,
     origin: InboxMessageId,

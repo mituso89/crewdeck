@@ -5,10 +5,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Card, Snapshot, Task } from "@contract";
+import type { Card, Snapshot, Task, TaskRecord } from "@contract";
 
 import { App } from "./App";
-import { answerCard, onStoreChanged, snapshot } from "./ipc";
+import { answerCard, onStoreChanged, snapshot, startTaskAgain, taskRecord } from "./ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -19,6 +19,8 @@ vi.mock("./ipc", async (importOriginal) => {
     snapshot: vi.fn(),
     onStoreChanged: vi.fn(),
     answerCard: vi.fn(),
+    taskRecord: vi.fn(),
+    startTaskAgain: vi.fn(),
   };
 });
 
@@ -197,5 +199,87 @@ describe("confirming Discard", () => {
     await renderApp();
     await press("1", { ctrlKey: true });
     expect(vi.mocked(answerCard).mock.calls[0][0]).toMatchObject({ cardId: "card-1", optionId: "land" });
+  });
+});
+
+describe("Start again", () => {
+  const done: Task = { ...task, state: "done" };
+  const next: Task = { ...task, id: "task-2", number: 5, state: "queued" };
+  const record = (of: Task, startedAgainAs: string[] = []): TaskRecord => ({
+    task: of,
+    cards: [],
+    events:
+      of.id === "task-1"
+        ? [
+            {
+              seq: 1,
+              taskId: "task-1",
+              atMs: 0,
+              kind: {
+                type: "localDiscarded",
+                cardId: "card-1",
+                branch: "b",
+                base: "main",
+                head: "aaa",
+                keptRef: "r",
+                savedHead: "aaa",
+              },
+            },
+          ]
+        : [],
+    sessions: [],
+    messages: [],
+    startedAgainAs,
+  });
+
+  async function openDiscarded(): Promise<HTMLElement> {
+    vi.mocked(snapshot).mockResolvedValue({ ...snap, tasks: [done], openCards: [] });
+    vi.mocked(taskRecord).mockImplementation((id) => Promise.resolve(record(id === "task-1" ? done : next)));
+    const container = await renderApp();
+    await press("k", { ctrlKey: true });
+    const input = document.activeElement as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "CR-4");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Enter");
+    return container;
+  }
+
+  function startButton(container: HTMLElement): HTMLButtonElement {
+    const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent === "Start again",
+    );
+    if (!found) {
+      throw new Error("no Start again button");
+    }
+    return found;
+  }
+
+  it("stays on the old record and links to the new task, so a second press hits nothing", async () => {
+    const container = await openDiscarded();
+    vi.mocked(startTaskAgain).mockResolvedValue({ task: next, created: true });
+    vi.mocked(snapshot).mockResolvedValue({
+      ...snap,
+      tasks: [done, next],
+      taskKeys: [...snap.taskKeys, { taskId: "task-2", key: "CR-5" }],
+      openCards: [],
+    });
+    vi.mocked(taskRecord).mockResolvedValue(record(done, ["task-2"]));
+    await click(startButton(container));
+    await flush();
+    expect(startTaskAgain).toHaveBeenCalledWith("task-1");
+    const dialog = container.querySelector('[role="dialog"][aria-label="Task CR-4"]');
+    expect([...(dialog?.querySelectorAll("button") ?? [])].map((found) => found.textContent)).toContain("CR-5");
+    expect(() => startButton(container)).toThrow();
+    expect(container.textContent).toContain("CR-5 starts from the saved work of CR-4");
+  });
+
+  it("shows why it could not start and can be pressed again", async () => {
+    const container = await openDiscarded();
+    vi.mocked(startTaskAgain).mockRejectedValue(new Error("CR-4 cannot start again: the saved work is missing"));
+    await click(startButton(container));
+    expect(container.textContent).toContain("the saved work is missing");
+    expect(startButton(container).disabled).toBe(false);
   });
 });

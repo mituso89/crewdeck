@@ -10,7 +10,7 @@ use crewdeck_crew::CloudReloadAnswer;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind};
+use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, saved_start};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -1002,6 +1002,8 @@ async fn gather_context(
         let mut review_recorded = false;
         let mut card = None;
         let mut local_merge_refusal = None;
+        let mut saved = None;
+        let mut saved_from = None;
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
@@ -1037,7 +1039,7 @@ async fn gather_context(
                 if let Some(found) = &task
                     && let Some(project) = reader.project(found.project_id)?
                 {
-                    in_cloud = works_in_cloud(&project, &sessions);
+                    in_cloud = works_in_cloud(&project, &sessions, &reader.events(*task_id)?);
                 }
                 local_merge_refusal =
                     reader
@@ -1051,6 +1053,16 @@ async fn gather_context(
                             } if refused == *card_id => Some(reason),
                             _ => None,
                         });
+            }
+            InboxMessageBody::TaskStartedAgain { task_id } => {
+                task = reader.task(*task_id)?;
+                saved = saved_start(&reader.events(*task_id)?).cloned();
+                if let Some(saved) = &saved {
+                    saved_from = reader
+                        .task(saved.from_task_id)?
+                        .map(|task| KeyedTask::load(&reader, task))
+                        .transpose()?;
+                }
             }
             InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
         }
@@ -1097,6 +1109,8 @@ async fn gather_context(
             project,
             task,
             session,
+            saved,
+            saved_from,
             in_cloud,
             review_recorded,
             card,

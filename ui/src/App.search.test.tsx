@@ -70,7 +70,7 @@ const snap: Snapshot = {
   exchange: null,
 };
 
-const record: TaskRecord = { task, cards: [], events: [], sessions: [], messages: [] };
+const record: TaskRecord = { task, cards: [], events: [], sessions: [], messages: [], startedAgainAs: [] };
 
 let root: Root | null = null;
 

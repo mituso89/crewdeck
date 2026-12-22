@@ -1805,3 +1805,123 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
     );
     drop(core);
 }
+
+#[tokio::test]
+async fn a_discarded_task_starts_again_across_crashes_and_lands_on_the_original_branch() {
+    let fixture = CrashFixture::new();
+    let core = drive_to_merge_card(&fixture, None);
+    let card = wait_for_merge_card(&fixture.data);
+    let old = task_id(&fixture.data);
+    std::fs::write(
+        fixture.data.join("worktrees").join(&old).join("notes.txt"),
+        "unfinished\n",
+    )
+    .expect("unfinished edit");
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "discard",
+    );
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the discard to finish",
+    );
+    let receipt = wait_for_merge_card(&fixture.data);
+    assert_eq!(receipt["purpose"], "note", "{receipt:?}");
+    answer(
+        &fixture.data,
+        receipt["id"].as_str().expect("card id"),
+        "ack",
+    );
+    drop(core);
+    let main = git_output(&fixture.repo, &["rev-parse", "main"]);
+    let kept_ref = format!("refs/crewdeck/kept/{old}");
+    let kept = git_output(&fixture.repo, &["rev-parse", &kept_ref]);
+    let old_events = events_json(&fixture.data, &old);
+
+    let store = std::sync::Arc::new(
+        crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
+    );
+    let (started, _) = crewdeck_core::start_task_again(&store, old.parse().expect("task id"))
+        .await
+        .expect("start again");
+    assert!(started.created);
+    drop(store);
+    let new = started.task.id.to_string();
+
+    let assistant = json!([
+        {
+            "steps":[{"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":new,
+                "prompt":"finish the notes"
+            }}],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        settle_done_turn_for(&new),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew = json!([
+        {
+            "steps":[
+                {"type":"writeFile","path":"more.txt","contents":"more\n"},
+                {"type":"run","program":"git","args":["add","more.txt"]},
+                {"type":"run","program":"git","args":[
+                    "-c","user.name=crewdeck-test",
+                    "-c","user.email=test@example.invalid",
+                    "commit","-m","Finish the notes"
+                ]}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        immediate_turn()
+    ]);
+    std::fs::remove_file(fixture.dir.path().join("crew.jsonl")).expect("old crew log");
+    let mut core = fixture.restart_crashing(
+        "git.worktree.before-marker",
+        &fixture.assistant_script(&assistant),
+        &script_json("crew-session-again", &crew),
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+    let core = fixture.restart(
+        &fixture.assistant_script(&assistant),
+        &script_json("crew-session-again", &crew),
+    );
+
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["taskId"], new, "{card:?}");
+    assert_eq!(tasks_json(&fixture.data).len(), 2);
+    let prompts = received_prompts(&read_log_lines(&fixture.dir.path().join("crew.jsonl")));
+    assert!(prompts[0].contains("## Saved work"), "{}", prompts[0]);
+    assert!(
+        prompts[0].contains("Nobody reviewed them"),
+        "{}",
+        prompts[0]
+    );
+    assert_eq!(git_output(&fixture.repo, &["rev-parse", "main"]), main);
+    answer(&fixture.data, card["id"].as_str().expect("card id"), "land");
+    wait_for(
+        || local_merged_events(&fixture.data, &new) == 1,
+        "the new task to land",
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:notes.txt"]),
+        "unfinished"
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:more.txt"]),
+        "more"
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:hello.txt"]),
+        "hello"
+    );
+    assert_eq!(git_output(&fixture.repo, &["rev-parse", &kept_ref]), kept);
+    assert_eq!(events_json(&fixture.data, &old), old_events);
+    drop(core);
+}

@@ -171,6 +171,10 @@ impl Reader {
             events: queries::events(&tx, task_id)?,
             sessions: queries::sessions(&tx, task_id)?,
             messages: queries::session_messages(&tx, task_id)?,
+            started_again_as: queries::tasks_started_from(&tx, task_id)?
+                .into_iter()
+                .map(|task| task.id)
+                .collect(),
         };
         tx.commit()?;
         Ok(Some(record))

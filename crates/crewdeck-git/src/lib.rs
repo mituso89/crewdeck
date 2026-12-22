@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
-use crewdeck_types::TaskId;
+use crewdeck_types::{SavedStart, TaskId};
 use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -158,11 +158,105 @@ impl Git {
         base: impl AsRef<str>,
     ) -> Result<TaskWorktree> {
         let _writing = self.lock_writes().await?;
-        let base = base.as_ref().to_owned();
-        self.validate_base(&base).await?;
+        let base = base.as_ref();
+        self.validate_base(base).await?;
+        let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
+        self.create_worktree_at(task_id, base, start).await
+    }
+
+    pub async fn create_worktree_from_saved(
+        &self,
+        task_id: TaskId,
+        saved: &SavedStart,
+    ) -> Result<TaskWorktree> {
+        let _writing = self.lock_writes().await?;
+        self.validate_base(&saved.base).await?;
+        let start = self
+            .saved_work(saved.from_task_id, &saved.head, Some(&saved.start))
+            .await?;
+        self.create_worktree_at(task_id, &saved.base, start).await
+    }
+
+    pub async fn saved_work(
+        &self,
+        task_id: TaskId,
+        head: &str,
+        saved_head: Option<&str>,
+    ) -> Result<String> {
+        let reference = Self::kept_ref(task_id);
+        let Some(kept) = self.commit_of(&reference).await? else {
+            return Err(Error::SavedWorkMissing { reference });
+        };
+        let saved = match saved_head {
+            Some(saved) => self
+                .contains_commit(&kept, saved)
+                .await?
+                .then(|| saved.to_owned()),
+            None => self.saved_on(&kept, head).await?,
+        };
+        saved.ok_or(Error::SavedWorkChanged { reference })
+    }
+
+    async fn contains_commit(&self, kept: &str, commit: &str) -> Result<bool> {
+        let output = process::run(
+            &self.repo,
+            argv![
+                "rev-list",
+                "--no-walk",
+                "--ignore-missing",
+                commit.to_owned()
+            ],
+        )
+        .await?;
+        if output.stdout.is_empty() {
+            return Ok(false);
+        }
+        self.is_ancestor(&self.repo, commit, kept).await
+    }
+
+    async fn saved_on(&self, kept: &str, head: &str) -> Result<Option<String>> {
+        if kept == head {
+            return Ok(Some(head.to_owned()));
+        }
+        let (parents, subject) = self.parents_and_subject(kept).await?;
+        let (saved, parents, subject) = match parents.as_slice() {
+            [_, joined] if subject == JOIN_MESSAGE => {
+                if joined == head {
+                    return Ok(Some(head.to_owned()));
+                }
+                let (parents, subject) = self.parents_and_subject(joined).await?;
+                (joined.clone(), parents, subject)
+            }
+            _ => (kept.to_owned(), parents, subject),
+        };
+        Ok((parents == [head] && subject == SNAPSHOT_MESSAGE).then_some(saved))
+    }
+
+    async fn parents_and_subject(&self, commit: &str) -> Result<(Vec<String>, String)> {
+        let output = process::run(
+            &self.repo,
+            argv!["show", "-s", "--format=%P%x00%s", commit.to_owned()],
+        )
+        .await?;
+        let line = stdout_line(output)?;
+        let (parents, subject) = line.split_once('\0').ok_or_else(|| {
+            Error::MalformedOutput(format!("git show gave no parents for commit {commit}"))
+        })?;
+        Ok((
+            parents.split_whitespace().map(str::to_owned).collect(),
+            subject.to_owned(),
+        ))
+    }
+
+    async fn create_worktree_at(
+        &self,
+        task_id: TaskId,
+        base: &str,
+        base_commit: String,
+    ) -> Result<TaskWorktree> {
+        let base = base.to_owned();
         let path = self.worktree_path(task_id);
         let branch = Self::branch_name(task_id);
-        let base_commit = self.rev_parse(&self.repo, &Self::base_ref(&base)).await?;
         if self.open_worktree(task_id).await.is_ok() {
             return Err(Error::AlreadyExists(task_id));
         }
@@ -813,12 +907,17 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let kept_head = if dirty_files.is_empty() {
+        let mut saved_head = if dirty_files.is_empty() {
             head.to_owned()
         } else {
             self.snapshot(&worktree.path, head).await?
         };
-        let kept = self.keep_head(worktree.task_id, &kept_head).await?;
+        let kept = self.keep_head(worktree.task_id, &saved_head).await?;
+        if !artifacts.worktree_exists
+            && let Some(saved) = self.saved_on(&kept.head, head).await?
+        {
+            saved_head = saved;
+        }
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
             if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
@@ -839,6 +938,7 @@ impl Git {
             task_id: worktree.task_id,
             removed_path: worktree.path.clone(),
             kept,
+            saved_head,
         })
     }
 
@@ -2141,6 +2241,7 @@ pub struct DiscardReport {
     pub task_id: TaskId,
     pub removed_path: PathBuf,
     pub kept: KeptRef,
+    pub saved_head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,7 +10,7 @@ use std::time::Duration;
 use crewdeck_git::{
     DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
 };
-use crewdeck_types::TaskId;
+use crewdeck_types::{SavedStart, TaskId};
 use tempfile::TempDir;
 
 macro_rules! argv {
@@ -3188,4 +3188,196 @@ async fn an_unstarted_worktree_with_changes_is_not_moved_to_another_base() {
     assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), main);
     let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
     assert_eq!(reopened.base, "main");
+}
+
+fn saved_start(from: TaskId, head: &str, start: &str) -> SavedStart {
+    SavedStart {
+        from_task_id: from,
+        base: "main".to_owned(),
+        head: head.to_owned(),
+        start: start.to_owned(),
+    }
+}
+
+async fn discarded_with_unfinished_edits(fixture: &Fixture) -> (TaskId, String, String) {
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    write_file(&worktree.path, "notes.txt", "unfinished\n");
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+    assert_eq!(report.saved_head, report.kept.head);
+    assert_ne!(report.saved_head, head);
+    (task, head, report.saved_head)
+}
+
+#[tokio::test]
+async fn a_worktree_from_saved_work_holds_the_unfinished_edits_and_lands_on_the_target() {
+    let fixture = Fixture::new();
+    let main = fixture.head();
+    let (old, head, saved) = discarded_with_unfinished_edits(&fixture).await;
+    let task = TaskId::new();
+
+    let worktree = fixture
+        .git
+        .create_worktree_from_saved(task, &saved_start(old, &head, &saved))
+        .await
+        .unwrap();
+
+    assert_eq!(worktree.base, "main");
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), saved);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("notes.txt")).unwrap(),
+        "unfinished\n"
+    );
+    assert_eq!(fixture.ref_value("refs/heads/main"), main);
+
+    let landed = fixture.commit_file(&worktree.path, "more.txt", "more\n", "more");
+    fixture.git.land(&worktree).await.unwrap();
+    assert_eq!(fixture.ref_value("refs/heads/main"), landed);
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{old}")),
+        saved,
+        "the old kept ref does not move"
+    );
+}
+
+#[tokio::test]
+async fn saved_work_does_not_land_after_the_target_moved() {
+    let fixture = Fixture::new();
+    let (old, head, saved) = discarded_with_unfinished_edits(&fixture).await;
+    let moved = fixture.commit_file(&fixture.repo, "other.txt", "other\n", "other");
+    let worktree = fixture
+        .git
+        .create_worktree_from_saved(TaskId::new(), &saved_start(old, &head, &saved))
+        .await
+        .unwrap();
+
+    let err = fixture.git.land(&worktree).await.unwrap_err();
+
+    assert!(matches!(err, Error::NotFastForward { .. }), "{err}");
+    assert_eq!(fixture.ref_value("refs/heads/main"), moved);
+}
+
+#[tokio::test]
+async fn missing_or_changed_saved_work_and_a_deleted_target_create_nothing() {
+    let fixture = Fixture::new();
+    let (old, head, saved) = discarded_with_unfinished_edits(&fixture).await;
+    let reference = format!("refs/crewdeck/kept/{old}");
+    let task = TaskId::new();
+
+    let mut gone = saved_start(old, &head, &saved);
+    gone.base = "release".to_owned();
+    fixture
+        .git
+        .create_worktree_from_saved(task, &gone)
+        .await
+        .unwrap_err();
+
+    git(
+        &fixture.repo,
+        &argv!["update-ref", reference.clone(), fixture.head()],
+    );
+    let err = fixture
+        .git
+        .create_worktree_from_saved(task, &saved_start(old, &head, &saved))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SavedWorkChanged { .. }), "{err}");
+    let absent = "1".repeat(40);
+    let err = fixture
+        .git
+        .saved_work(old, &head, Some(&absent))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SavedWorkChanged { .. }), "{err}");
+
+    git(&fixture.repo, &argv!["update-ref", "-d", reference]);
+    let err = fixture
+        .git
+        .create_worktree_from_saved(task, &saved_start(old, &head, &saved))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SavedWorkMissing { .. }), "{err}");
+    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.worktrees.join(task.to_string()).exists());
+}
+
+#[tokio::test]
+async fn work_saved_before_the_saved_head_was_recorded_is_still_found() {
+    let fixture = Fixture::new();
+    let (old, head, saved) = discarded_with_unfinished_edits(&fixture).await;
+    assert_eq!(
+        fixture.git.saved_work(old, &head, None).await.unwrap(),
+        saved
+    );
+
+    let clean = TaskId::new();
+    let worktree = fixture.git.create_worktree(clean, "main").await.unwrap();
+    let clean_head = fixture.commit_file(&worktree.path, "clean.txt", "clean\n", "clean");
+    fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .git
+            .saved_work(clean, &clean_head, None)
+            .await
+            .unwrap(),
+        clean_head
+    );
+    let err = fixture
+        .git
+        .saved_work(clean, &fixture.head(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SavedWorkChanged { .. }), "{err}");
+}
+
+#[tokio::test]
+async fn a_repeated_discard_reports_the_unfinished_edits_saved_the_first_time() {
+    let fixture = Fixture::new();
+    let (old, head, saved) = discarded_with_unfinished_edits(&fixture).await;
+
+    let report = fixture
+        .git
+        .discard_task(old, &head, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+
+    assert_eq!(report.saved_head, saved);
+}
+
+#[tokio::test]
+async fn work_saved_after_a_partial_discard_is_the_second_snapshot() {
+    let fixture = Fixture::new();
+    let task = TaskId::new();
+    let worktree = fixture.git.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "task.txt", "task\n", "task");
+    fail_a_dirty_discard(&fixture, &worktree).await;
+    write_file(&worktree.path, "second.txt", "second\n");
+
+    let report = fixture
+        .git
+        .discard_task(task, &head, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+
+    assert_ne!(report.saved_head, report.kept.head);
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["show", format!("{}:second.txt", report.saved_head)]
+        ),
+        "second"
+    );
+    assert_eq!(
+        fixture.git.saved_work(task, &head, None).await.unwrap(),
+        report.saved_head
+    );
 }
