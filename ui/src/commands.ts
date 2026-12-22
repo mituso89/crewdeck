@@ -112,7 +112,7 @@ export const commandSpecs: CommandSpec[] = [
   ...choiceKeys.map(
     (key): CommandSpec => ({
       id: `card.choose.${key}`,
-      title: key === 1 ? "Answer with choice 1, the recommended one" : `Answer with choice ${key}`,
+      title: `Answer with choice ${key}`,
       group: "cards",
       defaultKeys: `Mod+${key}`,
       whileTyping: true,

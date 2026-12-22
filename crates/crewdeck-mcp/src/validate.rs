@@ -44,6 +44,8 @@ pub enum CardError {
     OptionLabelControlChars,
     #[error("option label `{0}` is duplicated")]
     OptionLabelDuplicate(String),
+    #[error("at most one option can be recommended")]
+    OptionRecommendedMany,
     #[error("reason must not be empty")]
     ReasonEmpty,
     #[error("reason must be at most {REASON_MAX_CHARS} characters")]
@@ -139,6 +141,9 @@ fn validate_options(options: &[crate::tools::DecisionOptionInput]) -> Result<(),
             return Err(CardError::OptionLabelDuplicate(label.clone()));
         }
     }
+    if options.iter().filter(|option| option.recommended).count() > 1 {
+        return Err(CardError::OptionRecommendedMany);
+    }
     Ok(())
 }
 
@@ -170,10 +175,33 @@ mod tests {
             shape: ShapeInput::Decision {
                 options: pairs
                     .into_iter()
-                    .map(|(id, label)| DecisionOptionInput { id, label })
+                    .map(|(id, label)| DecisionOptionInput {
+                        id,
+                        label,
+                        recommended: false,
+                    })
                     .collect(),
             },
         }
+    }
+
+    #[test]
+    fn at_most_one_option_can_be_recommended() {
+        let recommending = |count: usize| {
+            let mut card = decision(3);
+            if let ShapeInput::Decision { options } = &mut card.shape {
+                for option in options.iter_mut().take(count) {
+                    option.recommended = true;
+                }
+            }
+            card
+        };
+        assert_eq!(validate(&recommending(0)), Ok(()));
+        assert_eq!(validate(&recommending(1)), Ok(()));
+        assert_eq!(
+            validate(&recommending(2)),
+            Err(CardError::OptionRecommendedMany)
+        );
     }
 
     #[test]

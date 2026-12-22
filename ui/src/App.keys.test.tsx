@@ -212,7 +212,7 @@ describe("keyboard shortcuts", () => {
     await click(container.querySelectorAll(".acts .btn")[1]);
     expect(answerCard).toHaveBeenCalledWith({ cardId: "card-1", optionId: "a", note: null });
     expect(tip()?.textContent).toContain("Ctrl+1");
-    expect(tip()?.textContent).toContain("Answer with choice 1, the recommended one");
+    expect(tip()?.textContent).toContain("Answer with choice 1");
   });
 
   it("leaves typing keys alone in text fields but keeps the ones that work there", async () => {

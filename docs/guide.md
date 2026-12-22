@@ -275,8 +275,9 @@ Choose `Got it` or press Ctrl+1 to acknowledge it.
 A decision card asks a question with two or more options.
 Choose a button or press its shortcut.
 
-When an option is recommended, Ctrl+1 is that option.
-If no option is marked recommended, Ctrl+1 is the first option.
+An agent can mark one option as recommended.
+That option gets the bright button and Ctrl+1.
+When no option is marked, all buttons look the same and Ctrl+1 is the first option.
 On a merge card, Ctrl+1 is only ever the recommended option, so a card that offers only `Discard` keeps it on Ctrl+2.
 The remaining options are numbered in order.
 The buttons are laid out with the highest number on the left and Ctrl+1 on the right.
@@ -298,6 +299,7 @@ The body can also show the agent's own title for the action and the file locatio
 
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.
+Both buttons always look the same, because crewdeck does not recommend an answer.
 There is no always-allow choice in crewdeck.
 
 Be especially careful with shell commands.
@@ -321,6 +323,7 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+`Land` has the bright button because the assistant offers the card only when it considers the work finished.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.

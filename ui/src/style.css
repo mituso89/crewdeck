@@ -607,7 +607,6 @@ button:focus-visible, input:focus-visible {
   font: 400 11px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
 }
-.btn.plain { border-color: transparent; color: var(--muted); }
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
