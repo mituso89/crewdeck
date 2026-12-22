@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef } from "react";
 
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
@@ -18,9 +18,12 @@ interface CardDeckProps {
   leaving: boolean;
   enterMotion: EnterMotion;
   note: string;
+  confirming: boolean;
   replyRef?: RefObject<HTMLInputElement | null>;
   onNoteChange: (note: string) => void;
   onAnswer: (card: Card, optionId: string | null) => void;
+  onConfirm: (card: Card) => void;
+  onKeep: () => void;
   onToggleMaximize: () => void;
   onPutAside: () => void;
 }
@@ -38,6 +41,68 @@ export function cardKindLabel(purpose: Card["purpose"]): string {
   }
 }
 
+function ignoreHeldKey(event: KeyboardEvent) {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+  }
+}
+
+function DiscardConfirm({
+  onConfirm,
+  onKeep,
+  actsRef,
+}: {
+  onConfirm: () => void;
+  onKeep: () => void;
+  actsRef: RefObject<HTMLDivElement | null>;
+}) {
+  const keepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const before = document.activeElement;
+    const acts = actsRef.current;
+    keepRef.current?.focus();
+    return () => {
+      const inside = before instanceof HTMLElement && before !== document.body && before.isConnected;
+      const back = inside ? before : acts?.querySelector<HTMLElement>('[data-option="discard"]');
+      back?.focus();
+    };
+  }, [actsRef]);
+  return (
+    <div
+      className="confirm"
+      role="alertdialog"
+      aria-labelledby="discard-confirm-title"
+      aria-describedby="discard-confirm-text"
+      onKeyDown={ignoreHeldKey}
+    >
+      <p>
+        <b id="discard-confirm-title">Discard this work?</b>{" "}
+        <span id="discard-confirm-text">
+          The task ends without merging. You can start it again from its record. Files git ignores are deleted for
+          good.
+        </span>
+      </p>
+      <div className="acts">
+        <button
+          type="button"
+          className="btn danger"
+          onClick={(event) => {
+            if (event.detail < 2) {
+              onConfirm();
+            }
+          }}
+        >
+          Discard work
+        </button>
+        <span style={{ flex: 1 }} />
+        <button ref={keepRef} type="button" className="btn secondary" onClick={onKeep}>
+          Go back
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function CardDeck({
   card,
   taskKeyLabel,
@@ -46,9 +111,12 @@ export function CardDeck({
   leaving,
   enterMotion,
   note,
+  confirming,
   replyRef,
   onNoteChange,
   onAnswer,
+  onConfirm,
+  onKeep,
   onToggleMaximize,
   onPutAside,
 }: CardDeckProps) {
@@ -56,6 +124,7 @@ export function CardDeck({
   const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options, card.purpose) : [];
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
+  const actsRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const { clicked, hint } = useShortcuts();
 
@@ -157,13 +226,15 @@ export function CardDeck({
             {note.length === 0 && <KeyHint id="card.reply" />}
           </div>
         )}
-        <div className="acts">
+        {confirming && <DiscardConfirm onConfirm={() => onConfirm(card)} onKeep={onKeep} actsRef={actsRef} />}
+        <div ref={actsRef} className="acts" hidden={confirming} onKeyDown={ignoreHeldKey}>
           {isDecision ? (
             options.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 className={`btn ${option.style}`}
+                data-option={option.id}
                 aria-keyshortcuts={ariaKeys(hint(`card.choose.${option.key}`))}
                 onClick={(event) => {
                   clicked(`card.choose.${option.key}`, event);

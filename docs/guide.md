@@ -347,6 +347,9 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+`Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
+Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
+The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
 `Land` has the bright button because the assistant offers the card only when it considers the work finished.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
@@ -572,6 +575,7 @@ The landed commits are also kept at `refs/crewdeck/kept/<task-id>`.
 
 `Discard` removes the task worktree and task branch without merging them.
 The task is then done as discarded.
+crewdeck asks you to confirm first; see [Merge cards](#merge-cards).
 
 The work is not lost.
 crewdeck keeps it at `refs/crewdeck/kept/<task-id>`.
