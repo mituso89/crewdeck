@@ -245,7 +245,7 @@ describe("card text", () => {
     });
   });
 
-  it("gives a permission card more room and shortens the dock lists by the same amount", () => {
+  it("gives every card most of the window and keeps the dock lists at their full height", () => {
     withStyles(() => {
       const measure = (purpose: Card["purpose"], maximized = false) => {
         const rendered = originalRender(card(purpose, decision(["allow", "reject"])), maximized);
@@ -264,8 +264,8 @@ describe("card text", () => {
         return heights;
       };
       expect(window.innerHeight).toBe(768);
-      expect(measure("decision")).toEqual({ card: "256px", layer: "256px", listCap: "280px" });
-      expect(measure("permission")).toEqual({ card: "320px", layer: "320px", listCap: "216px" });
+      expect(measure("decision")).toEqual({ card: "492px", layer: "492px", listCap: "280px" });
+      expect(measure("permission")).toEqual({ card: "492px", layer: "492px", listCap: "280px" });
       expect(measure("permission", true)).toEqual({ card: "auto", layer: null, listCap: "280px" });
     });
   });

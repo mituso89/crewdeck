@@ -8,6 +8,7 @@ import { keyboard, markKeyLearned, markKeyShown, setKeyBindings } from "./ipc";
 import { currentPlatform, formatChord, type Platform } from "./keymap";
 
 const TEACHING_MS = 6000;
+export const HOLD_MS = 250;
 
 export interface ShortcutsValue {
   platform: Platform;
@@ -47,7 +48,67 @@ export function useShortcuts(): ShortcutsValue {
 
 export function KeyHint({ id }: { id: string }) {
   const text = useShortcuts().hint(id);
-  return text ? <span className="k">{text}</span> : null;
+  return text ? <span className="k hint">{text}</span> : null;
+}
+
+export function KeyTip({ id, name }: { id?: string; name?: string }) {
+  const { hint } = useShortcuts();
+  const keys = id ? hint(id) : null;
+  if (!name && !keys) {
+    return null;
+  }
+  return (
+    <>
+      {id && <KeyHint id={id} />}
+      <span className="tip" aria-hidden="true">
+        {name && <span>{name}</span>}
+        {keys && <span className="tip-keys mono">{keys}</span>}
+      </span>
+    </>
+  );
+}
+
+const ARIA_MODIFIERS: Record<string, string> = { Ctrl: "Control", Cmd: "Meta", Opt: "Alt" };
+
+export function ariaKeys(keys: string | null): string | undefined {
+  return keys
+    ?.split("+")
+    .map((part) => ARIA_MODIFIERS[part] ?? part)
+    .join("+");
+}
+
+export function useKeysWhileHeld(platform: Platform) {
+  useEffect(() => {
+    const root = document.documentElement;
+    const modifier = platform === "mac" ? "Meta" : "Control";
+    let timer: number | undefined;
+    const hide = () => {
+      window.clearTimeout(timer);
+      root.removeAttribute("data-keys");
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== modifier) {
+        window.clearTimeout(timer);
+      } else if (!event.repeat) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => root.setAttribute("data-keys", "held"), HOLD_MS);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === modifier) {
+        hide();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      hide();
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", hide);
+    };
+  }, [platform]);
 }
 
 export interface Teaching {
@@ -156,6 +217,7 @@ export function KeyTeaching({ teaching, onDismiss }: { teaching: Teaching; onDis
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
           <path d="m2 2 6 6M8 2 2 8" />
         </svg>
+        <KeyTip name="Dismiss tip" />
       </button>
     </div>
   );

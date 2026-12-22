@@ -95,6 +95,8 @@ impl<'de> Deserialize<'de> for ShapeInput {
 pub(crate) struct DecisionOptionInput {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,7 +147,7 @@ pub(crate) fn shape_from_input(shape: ShapeInput) -> CardShape {
                 .map(|option| DecisionOption {
                     id: option.id,
                     label: option.label,
-                    recommended: false,
+                    recommended: option.recommended,
                 })
                 .collect(),
             answer: None,
@@ -247,7 +249,7 @@ fn validate_review(review: &ReviewInput) -> Result<(), String> {
 #[tool_router]
 impl CrewdeckTools {
     #[tool(
-        description = "Post a card to this task's board. A note card shares findings; a decision card asks the user to pick one of the given options. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
+        description = "Post a card to this task's board. A note card shares findings; a decision card asks the user to pick one of the given options. Set recommended to true on the one option you advise, or on none when you have no advice; crewdeck highlights only that option. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
     )]
     async fn post_card(
         &self,
@@ -442,6 +444,28 @@ mod tests {
             ], "answer": "a"}
         });
         assert!(serde_json::from_value::<PostCardInput>(json).is_err());
+    }
+
+    #[test]
+    fn recommended_is_optional_and_reaches_the_card() {
+        let json = serde_json::json!({
+            "kind": "decision",
+            "options": [
+                {"id": "a", "label": "A"},
+                {"id": "b", "label": "B", "recommended": true}
+            ]
+        });
+        let shape = shape_from_input(serde_json::from_value(json).expect("a valid shape"));
+        let CardShape::Decision { options, .. } = shape else {
+            panic!("expected a decision");
+        };
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.recommended)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]

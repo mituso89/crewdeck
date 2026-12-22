@@ -15,19 +15,31 @@ describe("decisionOptions", () => {
     ]);
     expect(views.map((view) => view.id)).toEqual(["not-now", "show-pr", "merge"]);
     expect(views.map((view) => view.key)).toEqual([3, 2, 1]);
-    expect(views.map((view) => view.style)).toEqual(["plain", "outlined", "primary"]);
+    expect(views.map((view) => view.style)).toEqual(["outlined", "outlined", "primary"]);
   });
 
   it("falls back to the first option when none is recommended", () => {
     const views = decisionOptions([option("a"), option("b")]);
     expect(views.map((view) => view.id)).toEqual(["b", "a"]);
     expect(views.find((view) => view.id === "a")?.key).toBe(1);
-    expect(views.find((view) => view.id === "a")?.style).toBe("primary");
   });
 
-  it("only uses the plain style with three or more options", () => {
-    const views = decisionOptions([option("a", true), option("b")]);
-    expect(views.map((view) => view.style)).toEqual(["outlined", "primary"]);
+  it("highlights nothing when nobody recommended an option", () => {
+    const views = decisionOptions([option("a"), option("b"), option("c")]);
+    expect(views.map((view) => view.style)).toEqual(["outlined", "outlined", "outlined"]);
+    const stored = decisionOptions([{ id: "a", label: "a" }, { id: "b", label: "b" }]);
+    expect(stored.map((view) => view.style)).toEqual(["outlined", "outlined"]);
+  });
+
+  it("highlights the recommended option wherever it stands", () => {
+    const views = decisionOptions([option("a"), option("b", true), option("c")]);
+    expect(views.filter((view) => view.style === "primary").map((view) => view.id)).toEqual(["b"]);
+  });
+
+  it("keeps permission choices equal even when a stored card marks one", () => {
+    const views = decisionOptions([option("allow", true), option("reject")], "permission");
+    expect(views.map((view) => view.style)).toEqual(["outlined", "outlined"]);
+    expect(views.find((view) => view.id === "allow")?.key).toBe(1);
   });
 
   it("keeps Ctrl+1 for a recommended choice on a merge card", () => {

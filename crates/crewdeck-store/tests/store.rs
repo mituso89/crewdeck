@@ -1784,6 +1784,36 @@ async fn resolving_a_card_leaves_a_task_that_is_not_waiting_alone() {
 }
 
 #[tokio::test]
+async fn open_cards_put_answers_before_notes_and_oldest_first() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let task = fixture.task_in(TaskState::Running).await;
+    for (title, shape) in [
+        ("first note", CardShape::Note),
+        ("first question", decision(&["yes"])),
+        ("second note", CardShape::Note),
+        ("second question", decision(&["yes"])),
+    ] {
+        writer.emit_card(task.id, title, "", shape).await.unwrap();
+    }
+
+    let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
+    assert_eq!(
+        snapshot
+            .open_cards
+            .iter()
+            .map(|card| card.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "first question",
+            "second question",
+            "first note",
+            "second note"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn snapshot_is_consistent_and_ordered() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();

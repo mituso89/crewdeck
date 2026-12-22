@@ -759,13 +759,13 @@ mod tests {
         let project = project();
         let mut context = context(message(InboxMessageBody::UserMessage {
             project_id: project.id,
-            text: "please fix it".to_owned(),
+            text: "please fix it:\n- the build\n- the tests".to_owned(),
         }));
         context.project = Some(project.clone());
         let rendered = render_message(&context);
         assert!(rendered.contains("project \"crewdeck\""));
         assert!(rendered.contains(&project.id.to_string()));
-        assert!(rendered.contains("please fix it"));
+        assert!(rendered.contains("please fix it:\n- the build\n- the tests"));
     }
 
     #[test]

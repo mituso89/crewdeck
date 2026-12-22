@@ -4,6 +4,7 @@ import type { TaskRecord } from "@contract";
 
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
+import { KeyTip } from "./Shortcuts";
 import {
   builderSession,
   cardState,
@@ -294,7 +295,7 @@ function WorkerTab({
           disabled={!steerable || sending}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.metaKey) {
               event.preventDefault();
               send();
             }
@@ -336,6 +337,7 @@ export function RecordCard({
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                 <path d="m2 2 8 8M10 2l-8 8" />
               </svg>
+              <KeyTip name="Close task record" />
             </button>
           </div>
         </div>
