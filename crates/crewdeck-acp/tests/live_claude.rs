@@ -61,6 +61,7 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();
@@ -100,6 +101,7 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();
@@ -137,6 +139,7 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();
@@ -179,6 +182,7 @@ async fn live_claude_fake_api_key_never_leaks() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await;
     match started {

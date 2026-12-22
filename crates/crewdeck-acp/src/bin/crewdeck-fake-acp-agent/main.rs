@@ -704,7 +704,12 @@ async fn run_steps(
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             "writeFile" => {
-                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let session_cwd = drive.shared.lock().await.session_cwd.clone();
+                let cwd = step
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or(session_cwd);
                 let relative = step
                     .get("path")
                     .and_then(Value::as_str)
@@ -723,7 +728,12 @@ async fn run_steps(
                 )?;
             }
             "run" => {
-                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let session_cwd = drive.shared.lock().await.session_cwd.clone();
+                let cwd = step
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or(session_cwd);
                 let program = step
                     .get("program")
                     .and_then(Value::as_str)
@@ -1306,6 +1316,10 @@ fn selected_config_options(script: &Value, message: &Value) -> Value {
         .get("configOptions")
         .cloned()
         .unwrap_or_else(|| json!([]));
+    let reject_unlisted = script
+        .get("rejectUnlistedConfigValues")
+        .and_then(Value::as_bool)
+        == Some(true);
     let config_id = message.pointer("/params/configId").cloned();
     let value = message.pointer("/params/value").cloned();
     if let (Some(config_id), Some(value), Some(options)) =
@@ -1313,7 +1327,25 @@ fn selected_config_options(script: &Value, message: &Value) -> Value {
     {
         for option in options {
             if option.get("id") == Some(&config_id) {
-                option["currentValue"] = value.clone();
+                let listed = !reject_unlisted
+                    || option
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .is_none_or(|choices| {
+                            choices.iter().any(|choice| {
+                                choice.get("value") == Some(&value)
+                                    || choice.get("options").and_then(Value::as_array).is_some_and(
+                                        |grouped| {
+                                            grouped
+                                                .iter()
+                                                .any(|entry| entry.get("value") == Some(&value))
+                                        },
+                                    )
+                            })
+                        });
+                if listed {
+                    option["currentValue"] = value.clone();
+                }
             }
         }
     }

@@ -30,9 +30,9 @@ use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
     CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
-    PermissionDecision, PermissionOptionKind, PermissionRequest, Result, SessionEvent, SignInState,
-    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
-    TurnOutcome, TurnUsage, UsageSnapshot,
+    PermissionDecision, PermissionOptionKind, PermissionRequest, Placement, Result, SessionEvent,
+    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -171,6 +171,16 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
+        let cloud = matches!(&req.placement, Placement::Cloud { .. });
+        if cloud && self.profile.agent != AgentKind::Devin {
+            return Err(Error::CloudUnsupported {
+                agent: self.profile.agent,
+            });
+        }
+        let mut req = req;
+        if cloud {
+            req.mcp_servers.clear();
+        }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
@@ -179,19 +189,23 @@ impl AcpRuntime {
             .clone()
             .or_else(|| self.profile.default_model.clone());
         if self.profile.agent == AgentKind::Devin {
-            tokio::fs::create_dir_all(&req.state_dir).await?;
-            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
-            let contents = if tools_off {
-                DEVIN_NO_TOOLS_CONFIG
-            } else if req.review_only {
-                DEVIN_READ_REVIEW_CONFIG
+            if cloud {
+                args.extend(["acp".to_owned(), "--cloud".to_owned()]);
             } else {
-                DEVIN_CONFIG
-            };
-            tokio::fs::write(&config, contents).await?;
-            extend_devin_launch_args(&mut args, &config);
-            if let Some(model) = effective_model {
-                args.extend(["--model".to_owned(), model]);
+                tokio::fs::create_dir_all(&req.state_dir).await?;
+                let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+                let contents = if tools_off {
+                    DEVIN_NO_TOOLS_CONFIG
+                } else if req.review_only {
+                    DEVIN_READ_REVIEW_CONFIG
+                } else {
+                    DEVIN_CONFIG
+                };
+                tokio::fs::write(&config, contents).await?;
+                extend_devin_launch_args(&mut args, &config);
+                if let Some(model) = effective_model {
+                    args.extend(["--model".to_owned(), model]);
+                }
             }
         }
         connect(ConnectParams {
@@ -1279,7 +1293,8 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         auth_methods: auth_methods.clone(),
     };
 
-    let (session_id, config_options) = match load {
+    let loading = load.is_some();
+    let (session_id, mut config_options) = match load {
         None => {
             let response = session_startup_response(
                 &connection_task,
@@ -1354,6 +1369,49 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
     }
 
+    if let Placement::Cloud { repo } = &req.placement {
+        if !loading {
+            let response = cx
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session_id.clone(),
+                    REPOS_CONFIG_ID,
+                    SessionConfigOptionValue::value_id(repo.clone()),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| {
+                    startup_error(
+                        "session/set_config_option",
+                        error,
+                        &profile,
+                        false,
+                        &auth_methods,
+                    )
+                })?;
+            let connected = config_select_value(&response.config_options, REPOS_CONFIG_ID)
+                .is_some_and(|current| current == *repo);
+            if !connected {
+                let session = AcpSession {
+                    cx,
+                    session_id,
+                    profile,
+                    shared,
+                    close_supported,
+                    close_tx,
+                    connection_task,
+                    prompt_calls: Arc::new(AtomicUsize::new(0)),
+                    auth_methods,
+                };
+                let _ = session.close().await;
+                return Err(Error::CloudRepoNotConnected { repo: repo.clone() });
+            }
+            config_options = response.config_options;
+        }
+        model = config_select_value(&config_options, DEVIN_VERSION_CONFIG_ID)
+            .filter(|version| !version.is_empty())
+            .or_else(|| Some("devin-cloud".to_owned()));
+    }
+
     let session = AcpSession {
         cx,
         session_id,
@@ -1374,6 +1432,18 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
 }
 
 const MODEL_CONFIG_ID: &str = "model";
+const REPOS_CONFIG_ID: &str = "repos";
+const DEVIN_VERSION_CONFIG_ID: &str = "devin_version";
+
+fn config_select_value(options: &[SessionConfigOption], id: &str) -> Option<String> {
+    options
+        .iter()
+        .filter(|option| &*option.id.0 == id)
+        .find_map(|option| match &option.kind {
+            SessionConfigKind::Select(select) => Some(select.current_value.0.to_string()),
+            _ => None,
+        })
+}
 
 fn model_select(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
     options
