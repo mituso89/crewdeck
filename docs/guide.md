@@ -427,7 +427,8 @@ When that happens, the assistant tells you with a card, and you can fix it in th
 
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
-The list shows the models your Devin login offers, without `swe-2`, which builder crewmates use.
+The list shows the models your Devin login offers, without `swe-2`, which local builder crewmates use.
+For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.

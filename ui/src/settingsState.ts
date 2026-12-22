@@ -263,7 +263,7 @@ export const careChoices: { value: CareLevel; label: string }[] = [
 ];
 
 export function reviewHelp(
-  care: CareLevel,
+  { care, workerLocation }: Pick<Project, "care" | "workerLocation">,
   devin: AgentStatusView | null,
   crewModel: string,
   checking: boolean,
@@ -271,8 +271,12 @@ export function reviewHelp(
   if (care === "quick") {
     return "Finished work is offered without an independent review.";
   }
-  if (!checking && devin && devin.models.every((model) => model.id === crewModel)) {
+  const inCloud = workerLocation === "cloud";
+  if (!checking && devin && !devin.models.some((model) => inCloud || model.id !== crewModel)) {
     return "No other reviewer model is available. Set Care to Quick to skip the review, or check Devin in Settings > Agents.";
+  }
+  if (inCloud) {
+    return "Finished work is reviewed before it is offered. A cloud builder's model can be unknown, so crewdeck may not be able to prove that the reviewer uses a different one.";
   }
   return "Finished work is reviewed before it is offered, by a model different from the builder's. If the list has none, set Care to Quick to skip the review.";
 }

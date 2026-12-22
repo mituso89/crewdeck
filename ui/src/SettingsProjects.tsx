@@ -61,7 +61,7 @@ function ProjectReview({
           ))}
         </SettingsSelect>
       </div>
-      <div className="project-review-help">{reviewHelp(project.care, devin, crewModel, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project, devin, crewModel, checking)}</div>
     </>
   );
 }
