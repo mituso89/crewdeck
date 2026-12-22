@@ -219,7 +219,7 @@ describe("card text", () => {
     }
   }
 
-  it("clamps a long title with an ellipsis and keeps the full text on hover", () => {
+  it("clamps a long title in the stack view and keeps the full text on hover", () => {
     withStyles(() => {
       const shown = { ...card("merge", decision(["merge"])), title: "long ".repeat(60) };
       const rendered = originalRender(shown);
@@ -228,6 +228,19 @@ describe("card text", () => {
       const style = getComputedStyle(heading as Element);
       expect(style.getPropertyValue("-webkit-line-clamp")).toBe("2");
       expect(style.overflow).toBe("hidden");
+      act(() => rendered.root.unmount());
+    });
+  });
+
+  it("shows the full title when the card is maximized", () => {
+    withStyles(() => {
+      const shown = { ...card("merge", decision(["merge"])), title: "long ".repeat(60) };
+      const rendered = originalRender(shown, true);
+      const heading = rendered.container.querySelector("h3") as Element;
+      const style = getComputedStyle(heading);
+      expect(heading.textContent).toBe(shown.title);
+      expect(style.getPropertyValue("-webkit-line-clamp")).toBe("none");
+      expect(style.overflow).not.toBe("hidden");
       act(() => rendered.root.unmount());
     });
   });

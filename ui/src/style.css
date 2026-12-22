@@ -509,16 +509,15 @@ button:focus-visible, input:focus-visible {
   font-weight: 500;
   letter-spacing: -.02em;
   margin: 10px 0 8px;
+  overflow-wrap: anywhere;
 }
-.card h3[title] {
+.card:not(.maximized) h3 {
   flex: none;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  overflow-wrap: anywhere;
 }
-.card.maximized h3[title] { -webkit-line-clamp: 4; }
 .card-tools {
   display: flex;
   gap: 4px;

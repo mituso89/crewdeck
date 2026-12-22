@@ -214,6 +214,8 @@ A permission card appears when a crewmate asks to do something that needs your a
 Read the body before answering.
 The title says what kind of action it is, such as `Run a shell command`.
 The body shows the whole command once; scroll it when it is longer than the card.
+If the agent reports two different commands for one request, the body shows both.
+If the agent does not report the command, the body says so and shows the agent's own title for the action.
 For other actions, it can show the tool kind and the file locations reported by the agent.
 
 Choose `Allow once` to allow only that action.

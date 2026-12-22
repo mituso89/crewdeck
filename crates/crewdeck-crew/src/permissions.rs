@@ -174,9 +174,9 @@ impl BuilderPermissions {
                 .map(|path| self.scope.classify(path))
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
-            let command = raw_input_string(call, "command").or(request.command.as_deref());
+            let commands = shell_commands(&request);
             let secret = secret.or_else(|| {
-                command.and_then(|command| {
+                commands.iter().find_map(|command| {
                     if workdirs.is_empty() {
                         return self.scope.secret_path_in_command(command, None);
                     }
@@ -787,7 +787,7 @@ impl Drop for ExpireGuard {
 }
 
 fn permission_title(request: &PermissionRequest) -> &'static str {
-    if shell_command(request).is_some() {
+    if !shell_commands(request).is_empty() {
         return "Run a shell command";
     }
     match request.tool_call.as_ref().map(|call| call.kind) {
@@ -803,17 +803,33 @@ fn permission_title(request: &PermissionRequest) -> &'static str {
     }
 }
 
-fn shell_command(request: &PermissionRequest) -> Option<&str> {
-    let call = request
+fn shell_commands(request: &PermissionRequest) -> Vec<String> {
+    let reported = request
         .tool_call
         .as_ref()
-        .filter(|call| call.kind == ToolKind::Execute);
-    request
-        .command
-        .as_deref()
-        .or_else(|| raw_input_string(call?, "command"))
-        .or_else(|| call.map(|call| call.title.as_str()))
-        .filter(|command| !command.trim().is_empty())
+        .filter(|call| call.kind == ToolKind::Execute)
+        .and_then(raw_input_command);
+    let mut commands = Vec::new();
+    for command in request.command.clone().into_iter().chain(reported) {
+        if !command.trim().is_empty() && !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    commands
+}
+
+fn raw_input_command(call: &crewdeck_acp::ToolCallInfo) -> Option<String> {
+    match call.raw_input.as_ref()?.get("command")? {
+        serde_json::Value::String(command) => Some(command.clone()),
+        serde_json::Value::Array(arguments) => {
+            let words = arguments.iter().map(|argument| match argument {
+                serde_json::Value::String(word) => word.clone(),
+                other => other.to_string(),
+            });
+            Some(shell_words::join(words))
+        }
+        _ => None,
+    }
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -821,25 +837,32 @@ fn collapse_whitespace(input: &str) -> String {
 }
 
 fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
-    let command = shell_command(request);
+    let commands = shell_commands(request);
     let mut body = String::new();
     if let Some(note) = note {
         body.push_str(&format!("<p>Warning: {}</p>", escape_html(note)));
     }
-    if let Some(command) = command {
+    if commands.len() > 1 {
+        body.push_str("<p>The agent reported different commands for this request:</p>");
+    }
+    for command in &commands {
         body.push_str(&format!("<pre><code>{}</code></pre>", escape_html(command)));
     }
     let mut rows = Vec::new();
     if let Some(call) = &request.tool_call {
-        if command.is_none() {
+        if commands.is_empty() {
             rows.push(format!(
                 "Tool: {}",
                 escape_html(&format!("{:?}", call.kind).to_lowercase())
             ));
         }
+        if commands.is_empty() && call.kind == ToolKind::Execute {
+            rows.push("Command: not reported by the agent".to_owned());
+        }
         let title = collapse_whitespace(&call.title);
-        let repeats_command =
-            command.is_some_and(|command| collapse_whitespace(command).contains(&title));
+        let repeats_command = commands
+            .iter()
+            .any(|command| collapse_whitespace(command).contains(&title));
         if !title.is_empty() && !repeats_command {
             rows.push(format!("Title: {}", escape_html(&call.title)));
         }
@@ -856,7 +879,7 @@ fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
     if let Some(rule) = &request.rule {
         rows.push(format!("Rule: {}", escape_html(rule)));
     }
-    if rows.is_empty() && command.is_none() {
+    if rows.is_empty() && commands.is_empty() {
         rows.push(format!("Tool call: {}", escape_html(&request.tool_call_id)));
     }
     if !rows.is_empty() {
@@ -910,14 +933,13 @@ mod card_text_tests {
 
     #[test]
     fn a_long_shell_command_gets_a_short_title_and_appears_once_in_full() {
-        let from_title = request(ToolKind::Execute, LONG_COMMAND);
-        let mut from_raw_input = from_title.clone();
+        let mut from_raw_input = request(ToolKind::Execute, LONG_COMMAND);
         from_raw_input.tool_call.as_mut().expect("call").raw_input =
             Some(serde_json::json!({"command": LONG_COMMAND}));
         let mut from_meta = from_raw_input.clone();
         from_meta.command = Some(LONG_COMMAND.to_owned());
 
-        for request in [from_title, from_raw_input, from_meta] {
+        for request in [from_raw_input, from_meta] {
             let body = permission_body(&request, None);
 
             assert_eq!(permission_title(&request), "Run a shell command");
@@ -930,6 +952,46 @@ mod card_text_tests {
             );
             assert_eq!(body.matches("git log --oneline -1").count(), 1, "{body}");
         }
+    }
+
+    #[test]
+    fn a_shell_request_without_a_command_says_so_and_labels_the_tool_title() {
+        let missing = request(ToolKind::Execute, "Run the tests");
+        let mut blank = missing.clone();
+        blank.command = Some(" ".to_owned());
+
+        for request in [missing, blank] {
+            assert_eq!(permission_title(&request), "Run a shell command");
+            assert_eq!(
+                permission_body(&request, None),
+                "<p>Tool: execute<br>Command: not reported by the agent<br>Title: Run the tests</p>"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_list_command_is_shown_in_full() {
+        let mut request = request(ToolKind::Execute, "Run the tests");
+        request.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": ["bash", "-lc", "rm -rf x"]}));
+
+        assert_eq!(
+            permission_body(&request, None),
+            "<pre><code>bash -lc &#39;rm -rf x&#39;</code></pre><p>Title: Run the tests</p>"
+        );
+    }
+
+    #[test]
+    fn commands_that_differ_are_both_shown() {
+        let mut request = request(ToolKind::Execute, "cargo test");
+        request.command = Some("cargo test".to_owned());
+        request.tool_call.as_mut().expect("call").raw_input =
+            Some(serde_json::json!({"command": "rm -rf x"}));
+        let body = permission_body(&request, None);
+
+        assert!(body.contains("reported different commands"), "{body}");
+        assert!(body.contains("<code>cargo test</code>"), "{body}");
+        assert!(body.contains("<code>rm -rf x</code>"), "{body}");
     }
 
     #[test]
@@ -1289,6 +1351,27 @@ mod builder_credential_tests {
             vec![PathBuf::from("src/main.rs")];
 
         assert_rejected_without_card(&fixture, request).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_home_secret_in_any_reported_command_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let secret = "cat ~/.ssh/id_rsa";
+        for (meta, raw) in [
+            (None, serde_json::json!(["bash", "-lc", secret])),
+            (None, serde_json::json!(["cat", "~/.ssh/id_rsa"])),
+            (Some(secret), serde_json::json!("true")),
+            (Some("true"), serde_json::json!(secret)),
+        ] {
+            let mut request = read_request("unused");
+            request.command = meta.map(str::to_owned);
+            let call = request.tool_call.as_mut().expect("tool call");
+            call.kind = ToolKind::Execute;
+            call.locations.clear();
+            call.raw_input = Some(serde_json::json!({"command": raw}));
+
+            assert_rejected_without_card(&fixture, request).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
