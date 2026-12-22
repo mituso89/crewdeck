@@ -257,14 +257,19 @@ export const careChoices: { value: CareLevel; label: string }[] = [
   { value: "quick", label: "Quick" },
 ];
 
-export function reviewHelp(care: CareLevel, devin: AgentStatusView | null, checking: boolean): string {
+export function reviewHelp(
+  care: CareLevel,
+  devin: AgentStatusView | null,
+  crewModel: string,
+  checking: boolean,
+): string {
   if (care === "quick") {
     return "Finished work is offered without an independent review.";
   }
-  if (!checking && devin && devin.models.length === 0) {
-    return "No reviewer models to pick from. Check Devin in Settings > Agents, or set Care to Quick to skip the review.";
+  if (!checking && devin && devin.models.every((model) => model.id === crewModel)) {
+    return "No other reviewer model is available. Set Care to Quick to skip the review, or check Devin in Settings > Agents.";
   }
-  return "Finished work is reviewed before it is offered, by a model different from the builder's.";
+  return "Finished work is reviewed before it is offered, by a model different from the builder's. If the list has none, set Care to Quick to skip the review.";
 }
 
 export interface ProjectSettingError {

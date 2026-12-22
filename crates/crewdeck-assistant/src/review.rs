@@ -132,7 +132,7 @@ where
         };
         let automatic = configured.is_none();
         let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
-            .map_err(with_settings_fix)?;
+            .map_err(|error| with_settings_fix(error, &builder_model))?;
         for reviewer_model in candidates {
             let request = ReviewRequest {
                 head: head.clone(),
@@ -167,7 +167,7 @@ where
                         if automatic {
                             continue;
                         }
-                        return Err(with_settings_fix(error));
+                        return Err(with_settings_fix(error, &builder_model));
                     }
                     return Err(map_crew_error(error));
                 }
@@ -184,7 +184,7 @@ where
                 "started": true,
             })));
         }
-        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR))
+        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, &builder_model))
     }
 }
 
@@ -202,10 +202,10 @@ async fn owned_review_material(
 
 const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available";
 
-const SETTINGS_FIX: &str = "the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a different Reviewer model or set Care to Quick, and that the task continues after the change";
-
-fn with_settings_fix(error: impl std::fmt::Display) -> AssistantToolError {
-    AssistantToolError::Refused(format!("{error}; {SETTINGS_FIX}"))
+fn with_settings_fix(error: impl std::fmt::Display, builder_model: &str) -> AssistantToolError {
+    AssistantToolError::Refused(format!(
+        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a Reviewer model other than the builder model {builder_model}, or set Care to Quick if no other model is offered there, and then tell you to continue"
+    ))
 }
 
 pub(crate) fn reviewer_model_candidates(

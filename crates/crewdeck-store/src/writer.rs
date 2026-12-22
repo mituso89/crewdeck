@@ -254,12 +254,21 @@ impl Writer {
         project_id: ProjectId,
         care: CareLevel,
     ) -> Result<Project> {
-        self.write_review_settings(project_id, move |tx| {
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
             tx.execute(
                 "UPDATE projects SET care = ?1 WHERE id = ?2",
                 params![care.as_str(), project_id.to_string()],
             )?;
-            Ok(())
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
         })
         .await
     }
@@ -281,52 +290,23 @@ impl Writer {
                 "the reviewer model cannot be the crew model {crew_model}; choose a different model or automatic selection"
             )));
         }
-        self.write_review_settings(project_id, move |tx| {
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
             tx.execute(
                 "UPDATE projects SET reviewer_model = ?1 WHERE id = ?2",
                 params![model, project_id.to_string()],
             )?;
-            Ok(())
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
         })
         .await
-    }
-
-    async fn write_review_settings<F>(&self, project_id: ProjectId, update: F) -> Result<Project>
-    where
-        F: FnOnce(&Transaction<'_>) -> Result<()> + Send + 'static,
-    {
-        let inbox_version = self.inbox_version.clone();
-        let (project, _) = self
-            .write_with_hook(
-                move |tx, now| {
-                    let before = queries::require_project(tx, project_id)?;
-                    update(tx)?;
-                    let project = queries::require_project(tx, project_id)?;
-                    let notify = before.care == CareLevel::Default
-                        && project != before
-                        && !queries::tasks_without_review(tx, project_id)?.is_empty();
-                    if notify {
-                        queries::insert_inbox_message(
-                            tx,
-                            &InboxRecipient::Assistant,
-                            InboxMessageBody::ReviewSettingsChanged {
-                                project_id,
-                                care: project.care,
-                                reviewer_model: project.reviewer_model.clone(),
-                            },
-                            now,
-                        )?;
-                    }
-                    Ok((project, notify))
-                },
-                move |(_, notified)| {
-                    if *notified {
-                        inbox_version.send_modify(|version| *version += 1);
-                    }
-                },
-            )
-            .await?;
-        Ok(project)
     }
 
     pub async fn set_claude_sign_in(&self, sign_in: ClaudeSignIn) -> Result<()> {
@@ -2871,10 +2851,6 @@ fn unhandled_failure_tasks_in_tx(
                 .map(|session| session.task_id)
                 .into_iter()
                 .collect();
-            with_assistant_action_tasks_in_tx(tx, message, tasks)
-        }
-        InboxMessageBody::ReviewSettingsChanged { project_id, .. } => {
-            let tasks = queries::tasks_without_review(tx, *project_id)?;
             with_assistant_action_tasks_in_tx(tx, message, tasks)
         }
         InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {

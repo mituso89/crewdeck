@@ -124,8 +124,7 @@ export type InboxMessageBody =
   | { type: "reviewReported"; sessionId: AgentSessionId; review: Review }
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
-  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null }
-  | { type: "reviewSettingsChanged"; projectId: ProjectId; care: CareLevel; reviewerModel?: string | null };
+  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null };
 
 export type InboxMessageId = string;
 

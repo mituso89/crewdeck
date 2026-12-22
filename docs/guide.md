@@ -361,9 +361,11 @@ If automatic model selection cannot find a reviewer model different from the bui
 When that happens, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
-2. Pick a different model under **Reviewer model**, or set **Care** to `Quick` to skip the review.
+2. Pick a model different from the builder's under **Reviewer model**.
+   If the list offers no such model, set **Care** to `Quick` to skip the review.
+3. Tell the assistant to continue.
 
-The task then continues without another message from you: crewdeck tells the assistant about the change, and the assistant asks for the review again or, under `Quick` care, offers the work.
+The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
 The list shows the models your Devin login offers, without `swe-2`, which builder crewmates use.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
@@ -562,7 +564,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
 - Ignored files are never copied to kept refs and are removed with the task worktree.
 - Reviews stop without a verdict after thirty minutes.
-- If no different reviewer model is available, Default care cannot start the review and the task stays open until you change the project's Reviewer model or Care in Settings > Projects.
+- If no different reviewer model is available, Default care cannot start the review and the task stays open until you change the project's Reviewer model or Care in Settings > Projects and tell the assistant to continue.
 - If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).

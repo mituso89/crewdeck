@@ -2,8 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSessionId, CardId, CareLevel, InboxMessageId, ProjectId, Review, TaskId, TaskState,
-    TimerId,
+    AgentSessionId, CardId, InboxMessageId, ProjectId, Review, TaskId, TaskState, TimerId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -78,11 +77,6 @@ pub enum InboxMessageBody {
         option_id: String,
         label: String,
         note: Option<String>,
-    },
-    ReviewSettingsChanged {
-        project_id: ProjectId,
-        care: CareLevel,
-        reviewer_model: Option<String>,
     },
 }
 

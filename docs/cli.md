@@ -126,7 +126,7 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
 A pin equal to the crew model is rejected.
 If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
-Changing the pin or the care level tells the assistant, which then settles the open task again.
+To continue, change the pin or set `quick` care, then tell the assistant to continue.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.

@@ -4,7 +4,6 @@ import { SettingsRow, SettingsSelect } from "./SettingsControls";
 import {
   addProjectCopy,
   careChoices,
-  modelPickerDisabled,
   projectCopy,
   reviewerModelChoices,
   reviewHelp,
@@ -49,7 +48,7 @@ function ProjectReview({
         <span className="control-label">Reviewer model</span>
         <SettingsSelect
           value={saved ?? ""}
-          disabled={modelPickerDisabled(devin, checking, saved)}
+          disabled={checking || choices.length === 1}
           className="model-select"
           ariaLabel={`${project.name} reviewer model`}
           onChange={(value) => onReviewerModelChange(project, value || null)}
@@ -61,7 +60,7 @@ function ProjectReview({
           ))}
         </SettingsSelect>
       </div>
-      <div className="project-review-help">{reviewHelp(project.care, devin, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project.care, devin, crewModel, checking)}</div>
     </>
   );
 }

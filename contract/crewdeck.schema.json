@@ -680,32 +680,6 @@
             "optionId",
             "label"
           ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "reviewSettingsChanged"
-            },
-            "projectId": {
-              "$ref": "#/$defs/ProjectId"
-            },
-            "care": {
-              "$ref": "#/$defs/CareLevel"
-            },
-            "reviewerModel": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "type",
-            "projectId",
-            "care"
-          ]
         }
       ]
     },

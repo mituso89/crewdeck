@@ -210,41 +210,6 @@ pub fn project(conn: &Connection, id: ProjectId) -> Result<Option<Project>> {
         .optional()?)
 }
 
-pub fn require_project(conn: &Connection, id: ProjectId) -> Result<Project> {
-    project(conn, id)?.ok_or_else(|| Error::NotFound {
-        kind: "project",
-        id: id.to_string(),
-    })
-}
-
-pub fn tasks_without_review(conn: &Connection, project_id: ProjectId) -> Result<Vec<TaskId>> {
-    collect(
-        conn,
-        "SELECT tasks.id FROM tasks
-         WHERE tasks.project_id = ?1
-           AND tasks.state NOT IN ('done', 'failed', 'cancelled')
-           AND EXISTS (
-               SELECT 1 FROM agent_sessions
-               WHERE agent_sessions.task_id = tasks.id AND agent_sessions.role = 'builder'
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM agent_sessions
-               WHERE agent_sessions.task_id = tasks.id
-                 AND agent_sessions.role = 'reviewer'
-                 AND agent_sessions.state = 'active'
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM cards
-               WHERE cards.task_id = tasks.id
-                 AND cards.purpose = 'merge'
-                 AND cards.resolved_at_ms IS NULL
-           )
-         ORDER BY tasks.created_at_ms, tasks.id",
-        [project_id.to_string()],
-        |row| parse(row, 0),
-    )
-}
-
 pub fn projects(conn: &Connection) -> Result<Vec<Project>> {
     let sql = format!(
         "SELECT {PROJECT_COLUMNS} FROM projects WHERE removed_at_ms IS NULL ORDER BY created_at_ms, id"

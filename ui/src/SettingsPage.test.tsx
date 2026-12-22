@@ -34,6 +34,7 @@ const devin: AgentStatusView = {
   ],
 };
 
+let offered: AgentStatusView["models"];
 let view: SettingsView;
 let refuse: boolean;
 let container: HTMLElement;
@@ -49,7 +50,7 @@ async function backend(command: string, args?: { input: { care?: Project["care"]
     case "settings":
       return view;
     case "check_agents":
-      return [devin];
+      return [{ ...devin, models: offered }];
     case "set_project_care":
       return withProject({ care: args?.input.care });
     case "set_project_reviewer_model":
@@ -82,15 +83,20 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   view = { claudeSignIn: "subscription", anthropicKey: null, agentModels: [], projects: [project], crewModel: "swe-2" };
   refuse = false;
+  offered = devin.models;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  await openProjects();
+});
+
+async function openProjects() {
   await act(async () => root.render(<SettingsPage onClose={() => {}} />));
   const projects = [...container.querySelectorAll("button")].find((button) => button.textContent === "Projects");
   await act(async () => projects?.click());
-});
+}
 
 afterEach(() => {
   act(() => root.unmount());
@@ -105,6 +111,23 @@ describe("project review settings", () => {
       "Automatic",
       "Opus",
     ]);
+  });
+
+  it.each([
+    ["only the crew model", [{ id: "swe-2", name: "SWE 2" }]],
+    ["no models", []],
+  ])("points to Quick care when Devin offers %s", async (_, models) => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    offered = models;
+    await openProjects();
+
+    const help = () => container.querySelector(".project-review-help")?.textContent;
+    expect(select("harbor reviewer model").disabled).toBe(true);
+    expect(help()).toContain("No other reviewer model is available. Set Care to Quick");
+
+    await choose("harbor care", "quick");
+    expect(help()).toBe("Finished work is offered without an independent review.");
   });
 
   it("saves the care level and the reviewer model for the project", async () => {

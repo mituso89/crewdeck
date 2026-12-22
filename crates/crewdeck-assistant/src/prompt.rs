@@ -1,7 +1,7 @@
 use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
 use crewdeck_types::{
-    Card, CardShape, CareLevel, InboxMessage, InboxMessageBody, Project, ProjectId, ReviewRequest,
-    ReviewVerdict, SessionRole, Task,
+    Card, CardShape, InboxMessage, InboxMessageBody, Project, ReviewRequest, ReviewVerdict,
+    SessionRole, Task,
 };
 
 use crate::backend::{ActionKind, TurnAction};
@@ -41,7 +41,7 @@ pub(crate) fn system_preamble() -> &'static str {
      Use post_card to show the user a short note or to ask for a decision; cards are how the user sees what matters, so keep them brief.\n\
      Crewmate reports, cards, permission requests, and deaths reach you later as inbox messages.\n\
      Use settle_task when a task is finished or abandoned; when the task can finish immediately, settling closes its crewmate and records the outcome.\n\
-     When the project asks for review, calling settle_task with outcome done first starts a review crewmate, a second Devin, to read the builder's committed head and returns waitingFor review. The reviewer always uses a different model from the builder. If no different model is available, settle_task is refused and the task stays open; tell the user with post_card that the review could not run and that they can fix it in Settings > Projects, on that project's row, by picking a different Reviewer model or setting Care to Quick. crewdeck tells you when they change either one, and then you call settle_task done again. The review comes back as a message. If it looks good, call settle_task done again to offer the work. If it needs changes, steer the builder to fix the findings and commit, then call settle_task done again for a fresh review on the new head. The reviewer only informs; if you judge no fix is needed, settling done again offers the work with the needs-changes verdict shown.\n\
+     When the project asks for review, calling settle_task with outcome done first starts a review crewmate, a second Devin, to read the builder's committed head and returns waitingFor review. The reviewer always uses a different model from the builder. If no different model is available, settle_task is refused and the task stays open; tell the user with post_card that the review could not run and that they can fix it in Settings > Projects, on that project's row, by picking a Reviewer model different from the builder's, and then telling you to continue. When no different model is offered there, setting Care to Quick is the way forward. Once the user has changed the setting and tells you to continue, call settle_task done again. The review comes back as a message. If it looks good, call settle_task done again to offer the work. If it needs changes, steer the builder to fix the findings and commit, then call settle_task done again for a fresh review on the new head. The reviewer only informs; if you judge no fix is needed, settling done again offers the work with the needs-changes verdict shown.\n\
      When finished work is still only on its task branch after any required independent review has passed, that same settle_task call posts the local merge card and leaves the task waiting. The merge card starts with the review summary when independent review ran at that head. Do not post your own accept-or-reject card for finished work; crewdeck handles the user's Land or Discard answer.\n\
      When crewdeck cannot land or discard, the user's answer reaches you with the reason. Landing only fast-forwards, so when the target branch moved, have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task again to post a fresh merge card.\n\
      The user answers decision cards in crewdeck, not in chat.\n\
@@ -176,23 +176,12 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             project_id,
             text: message,
         } => {
-            let project = project_label(context, *project_id);
+            let project = context
+                .project
+                .as_ref()
+                .map(|project| format!("project \"{}\" ({})", project.name, project.id))
+                .unwrap_or_else(|| format!("project {project_id}"));
             format!("The user sent this message for {project}:\n\n{message}")
-        }
-        InboxMessageBody::ReviewSettingsChanged {
-            project_id,
-            care,
-            reviewer_model,
-        } => {
-            let project = project_label(context, *project_id);
-            let care = match care {
-                CareLevel::Quick => "Quick",
-                CareLevel::Default => "Default",
-            };
-            let reviewer_model = reviewer_model.as_deref().unwrap_or("Automatic");
-            format!(
-                "The user changed the review settings of {project}.\nCare: {care}\nReviewer model: {reviewer_model}\nFor each open task of this project whose review could not run, call settle_task with outcome done again now. Leave tasks that are still being worked on alone."
-            )
         }
         InboxMessageBody::UserText { text } => {
             format!("The user sent this message:\n\n{text}")
@@ -409,14 +398,6 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
     text
 }
 
-fn project_label(context: &RenderContext, project_id: ProjectId) -> String {
-    context
-        .project
-        .as_ref()
-        .map(|project| format!("project \"{}\" ({})", project.name, project.id))
-        .unwrap_or_else(|| format!("project {project_id}"))
-}
-
 fn where_things_stand(context: &RenderContext) -> String {
     if context.open_tasks.is_empty() && context.open_cards.is_empty() {
         return String::new();
@@ -528,8 +509,8 @@ fn card_context(card: Option<&Card>, card_id: crewdeck_types::CardId) -> String 
 #[cfg(test)]
 mod tests {
     use crewdeck_types::{
-        AgentSessionId, CardId, CardPurpose, DecisionOption, InboxRecipient, TaskId, TaskState,
-        TimerId,
+        AgentSessionId, CardId, CardPurpose, DecisionOption, InboxRecipient, ProjectId, TaskId,
+        TaskState, TimerId,
     };
 
     use super::*;
@@ -539,7 +520,7 @@ mod tests {
             id: ProjectId::new(),
             name: "crewdeck".to_owned(),
             repo_path: "/repo".to_owned(),
-            care: CareLevel::Default,
+            care: crewdeck_types::CareLevel::Default,
             reviewer_model: None,
             created_at_ms: 1,
         }

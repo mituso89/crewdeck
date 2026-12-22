@@ -824,7 +824,9 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
     );
     assert!(message.contains("Settings > Projects"), "{message}");
     assert!(message.contains("Reviewer model"), "{message}");
+    assert!(message.contains("swe-2-1-medium"), "{message}");
     assert!(message.contains("Care to Quick"), "{message}");
+    assert!(message.contains("tell you to continue"), "{message}");
     let task = fixture.tasks().remove(0);
     assert_eq!(task.state, TaskState::Running);
     assert!(
@@ -842,6 +844,8 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
 
 async fn start_blocked_review(
     assistant_turns: &Value,
+    pinned: Option<&str>,
+    advertised: &[&str],
 ) -> (
     Fixture,
     crewdeck_assistant::Assistant,
@@ -859,8 +863,14 @@ async fn start_blocked_review(
             "the change is sound",
             &json!([])
         )]),
-        &["swe-2-1-medium"],
+        advertised,
     );
+    fixture
+        .store
+        .writer()
+        .set_project_reviewer_model(fixture.project.id, pinned.map(str::to_owned), "swe-2")
+        .await
+        .expect("initial reviewer model");
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
     let lines = fixture
@@ -876,13 +886,17 @@ async fn start_blocked_review(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_to_quick_care_continues_a_task_whose_review_could_not_run() {
-    let (fixture, assistant, crew, task_id) = start_blocked_review(&json!([
-        create_spawn_turn("Build the feature"),
-        settle_done_turn(),
-        settle_done_turn(),
-        immediate_turn()
-    ]))
+async fn after_switching_to_quick_care_a_user_message_settles_a_task_whose_review_could_not_run() {
+    let (fixture, assistant, crew, task_id) = start_blocked_review(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            immediate_turn()
+        ]),
+        None,
+        &["swe-2-1-medium"],
+    )
     .await;
 
     fixture
@@ -891,31 +905,31 @@ async fn switching_to_quick_care_continues_a_task_whose_review_could_not_run() {
         .set_project_care(fixture.project.id, CareLevel::Quick)
         .await
         .expect("quick care");
+    assert!(fixture.assistant_messages().is_empty());
+    fixture.post_user("I changed the setting, continue").await;
 
-    let lines = fixture
+    fixture
         .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
         .await;
-    let prompts = received_prompts(&lines);
-    let prompt = prompts.last().expect("settings prompt");
-    assert!(
-        prompt.contains("The user changed the review settings"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("Care: Quick"), "{prompt}");
     land_local_merge(&fixture, task_id).await;
     fixture.wait_for_assistant_empty().await;
     fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn picking_a_reviewer_model_continues_a_task_whose_review_could_not_run() {
-    let (fixture, assistant, crew, task_id) = start_blocked_review(&json!([
-        create_spawn_turn("Build the feature"),
-        settle_done_turn(),
-        settle_done_turn(),
-        settle_done_turn(),
-        immediate_turn()
-    ]))
+async fn after_picking_an_offered_reviewer_model_a_user_message_settles_a_task_whose_review_could_not_run()
+ {
+    let (fixture, assistant, crew, task_id) = start_blocked_review(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            settle_done_turn(),
+            immediate_turn()
+        ]),
+        Some("swe-2-1-medium"),
+        &["swe-2-1-medium", "opus"],
+    )
     .await;
 
     fixture
@@ -924,6 +938,8 @@ async fn picking_a_reviewer_model_continues_a_task_whose_review_could_not_run() 
         .set_project_reviewer_model(fixture.project.id, Some("opus".to_owned()), "swe-2")
         .await
         .expect("reviewer model");
+    assert!(fixture.assistant_messages().is_empty());
+    fixture.post_user("I changed the setting, continue").await;
 
     fixture
         .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
