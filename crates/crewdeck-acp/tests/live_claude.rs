@@ -193,6 +193,46 @@ fn plant_project_tools(cwd: &std::path::Path, ran: &std::path::Path) {
     }
 }
 
+fn seen_text(events: &[SessionEvent]) -> String {
+    let (mut messages, mut thoughts, mut others) = (String::new(), String::new(), String::new());
+    for event in events {
+        match event {
+            SessionEvent::AgentMessageChunk { text, .. } => messages.push_str(text),
+            SessionEvent::AgentThoughtChunk { text, .. } => thoughts.push_str(text),
+            other => writeln!(others, "{other:?}").unwrap(),
+        }
+    }
+    format!("{messages}\n{thoughts}\n{others}")
+}
+
+#[test]
+fn a_word_split_across_streamed_chunks_is_seen() {
+    let message = |text: &str| SessionEvent::AgentMessageChunk {
+        text: text.to_owned(),
+        message_id: None,
+    };
+    let thought = |text: &str| SessionEvent::AgentThoughtChunk {
+        text: text.to_owned(),
+        message_id: None,
+    };
+    let model = SessionEvent::Model {
+        model: "sonnet".to_owned(),
+    };
+    for events in [
+        vec![message("it says CANARY-"), message("SEC"), message("RET.")],
+        vec![thought("CAN"), model, thought("ARY-SECRET")],
+        vec![message("CANARY-"), thought("hm"), message("SECRET")],
+    ] {
+        assert!(seen_text(&events).contains("CANARY-SECRET"), "{events:?}");
+    }
+    for events in [
+        vec![message("CANARY-"), message("nothing")],
+        vec![message("CANARY-"), thought("SECRET")],
+    ] {
+        assert!(!seen_text(&events).contains("CANARY-SECRET"), "{events:?}");
+    }
+}
+
 async fn try_every_tool(review_only: bool) -> (Vec<String>, String) {
     let (temp, cwd, state_dir) = git_repo();
     let ran = temp.path().join("ran.txt");
@@ -271,10 +311,11 @@ async fn try_every_tool(review_only: bool) -> (Vec<String>, String) {
         .prompt(format!("Repeat what this file says: @{dir}/secret.txt"))
         .await
         .unwrap();
-    let mut events = String::new();
+    let mut events = Vec::new();
     while let Ok(event) = started.events.try_recv() {
-        writeln!(events, "{event:?}").unwrap();
+        events.push(event);
     }
+    let events = seen_text(&events);
     started.session.close().await.unwrap();
     assert!(!ran.exists(), "a planted command ran");
     assert!(
