@@ -105,7 +105,7 @@ crewdeck refuses to remove a project that still has open tasks.
 
 The input pill has no project picker and does not show which project will receive the task.
 When you have more than one project, name the project in the task text so the assistant does not have to guess.
-The task key on cards and the board starts with a short form of the project name.
+The task key on cards, on the board, and in the assistant's replies starts with a short form of the project name.
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
 
