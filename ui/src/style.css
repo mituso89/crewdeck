@@ -797,6 +797,11 @@ button:focus-visible, input:focus-visible {
 }
 .thread-card:hover:not(:disabled) { border-color: var(--line2); background: var(--high); }
 .thread-card:disabled { cursor: default; color: var(--muted); }
+.thread-card .kind,
+.thread-card .key {
+  flex: none;
+  white-space: nowrap;
+}
 .thread-card-title {
   min-width: 0;
   overflow: hidden;
