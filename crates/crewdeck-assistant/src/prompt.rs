@@ -528,6 +528,7 @@ mod tests {
             name: "crewdeck".to_owned(),
             repo_path: "/repo".to_owned(),
             care: crewdeck_types::CareLevel::Default,
+            worker_location: crewdeck_types::WorkerLocation::Local,
             reviewer_model: None,
             created_at_ms: 1,
         }

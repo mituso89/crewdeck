@@ -224,6 +224,19 @@ fn task(fixture: &Fixture, task_id: TaskId) -> Task {
         .expect("task")
 }
 
+fn run_git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn ref_exists(repo: &Path, reference: &str) -> bool {
     Command::new("git")
         .current_dir(repo)
@@ -270,6 +283,109 @@ async fn stop_started(started: StartedMerge) {
         crew,
         ..
     } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn cloud_synced_work_lands_by_local_fast_forward() {
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let dir = fixture.dir.path();
+    let repo = dir.join("repo");
+    run_git(dir, &["init", "-q", "--bare", "origin.git"]);
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    let origin_text = dir.join("origin.git").to_string_lossy().into_owned();
+    run_git(
+        &repo,
+        &[
+            "config",
+            &format!("url.{origin_text}.insteadOf"),
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    run_git(&repo, &["push", "-q", "origin", "main"]);
+    fixture
+        .store
+        .writer()
+        .set_project_worker_location(fixture.project.id, crewdeck_types::WorkerLocation::Cloud)
+        .await
+        .expect("cloud location");
+
+    let origin = dir.join("origin.git");
+    let vm = dir.join("vm");
+    let shell = format!(
+        "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=$(git branch --show-current)\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
+        origin.display(),
+        vm.display(),
+        vm.display()
+    );
+    std::fs::write(dir.join("vm-work.sh"), shell).expect("vm script");
+    let vm_turn = json!({
+        "steps":[
+            {"type":"run","program":"sh","args":[dir.join("vm-work.sh").to_string_lossy(), "."]},
+            {"type":"update","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"cloud work done"}
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let crew_turns = json!([vm_turn, immediate_turn(), immediate_turn()]);
+    let mut crew_script = base_script("crew-session", &crew_turns);
+    crew_script["configOptions"] = json!([
+        {"id":"repos","name":"Repositories","type":"select","currentValue":"","options":[{"value":"owner/repo","name":"owner/repo"}]},
+        {"id":"devin_version","name":"Devin version","type":"select","currentValue":"devin-2-5","options":[{"value":"devin-2-5","name":"devin-2-5"}]}
+    ]);
+    fixture.replace_crew_script(&crew_script);
+
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (cloud_task, card) = wait_for_merge_card(&fixture).await;
+    let branch = format!("crewdeck/task/{}", cloud_task.id);
+    let head = git_output(&repo, &["rev-parse", &branch]);
+    let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
+    assert_ne!(head, base_head, "the cloud worker pushed a commit");
+    let origin_head = git_output(&dir.join("origin.git"), &["rev-parse", &branch]);
+    assert_eq!(head, origin_head, "the local task branch matches origin");
+
+    answer(&fixture, &card, "land").await;
+    wait_until(
+        || {
+            task(&fixture, cloud_task.id).state == TaskState::Done
+                && events(&fixture, cloud_task.id)
+                    .iter()
+                    .any(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+        },
+        "the cloud work to land",
+    )
+    .await;
+    assert_eq!(git_output(&repo, &["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(
+        git_output(
+            &repo,
+            &["show", "--format=", "--name-only", "refs/heads/main"]
+        )
+        .lines()
+        .next()
+        .expect("landed file"),
+        "cloud.txt"
+    );
     fixture.stop(assistant, crew).await;
 }
 
