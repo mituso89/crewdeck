@@ -61,6 +61,7 @@ const REPOSITORY_ENV: [&str; 15] = [
 
 const STDERR_LIMIT: usize = 64 * 1024;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
 fn command(dir: &Path, args: &[OsString]) -> tokio::process::Command {
     command_with_env(dir, args, &[])
@@ -236,17 +237,24 @@ pub(crate) async fn run_with_env(
 }
 
 pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+    run_network_within(dir, args, NETWORK_TIMEOUT).await
+}
+
+pub(crate) async fn run_push(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+    run_network_within(dir, args, PUSH_TIMEOUT).await
+}
+
+async fn run_network_within(
+    dir: &Path,
+    args: Vec<OsString>,
+    timeout: Duration,
+) -> Result<Executed> {
     let command_text = display_command(&args);
     let ssh = batch_ssh_command(dir).await?;
     let environment = ssh
         .as_deref()
         .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
-    match tokio::time::timeout(
-        NETWORK_TIMEOUT,
-        execute_with_env(dir, args, environment.as_slice()),
-    )
-    .await
-    {
+    match tokio::time::timeout(timeout, execute_with_env(dir, args, environment.as_slice())).await {
         Ok(result) => {
             let mut executed = result?;
             executed.stderr = without_url_userinfo(&executed.stderr);
@@ -254,7 +262,7 @@ pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Execu
         }
         Err(_) => Err(Error::NetworkTimeout {
             command: command_text,
-            seconds: NETWORK_TIMEOUT.as_secs(),
+            seconds: timeout.as_secs(),
         }),
     }
 }

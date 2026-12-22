@@ -1626,6 +1626,84 @@ impl Git {
         })
     }
 
+    pub async fn push_task_branch(&self, worktree: &TaskWorktree, head: &str) -> Result<()> {
+        self.verify(worktree).await?;
+        if worktree.base == worktree.branch {
+            return Err(Error::Invalid(format!(
+                "task branch `{}` is also its target branch",
+                worktree.branch
+            )));
+        }
+        let actual = self.rev_parse(&worktree.path, "HEAD").await?;
+        if actual != head {
+            return Err(Error::HeadMoved {
+                expected: head.to_owned(),
+                actual,
+            });
+        }
+        let _fetching = self.fetch_remote_heads().await?;
+        let remote_base = self
+            .commit_of(&format!("{REMOTE_HEADS_PREFIX}{}", worktree.base))
+            .await?
+            .ok_or_else(|| Error::BaseNotOnOrigin {
+                base: worktree.base.clone(),
+            })?;
+        if !self.starts_on(&worktree.base, head, &remote_base).await? {
+            return Err(Error::BaseAheadOfOrigin {
+                base: worktree.base.clone(),
+            });
+        }
+        let remote_branch = format!("{REMOTE_HEADS_PREFIX}{}", worktree.branch);
+        if let Some(remote) = self.commit_of(&remote_branch).await? {
+            if remote == head {
+                return Ok(());
+            }
+            if !self.is_ancestor(&self.repo, &remote, head).await? {
+                return Err(Error::TaskBranchDiverged {
+                    branch: worktree.branch.clone(),
+                });
+            }
+        }
+        process::run_push(
+            &worktree.path,
+            argv![
+                "push",
+                "--quiet",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "origin",
+                format!("{head}:{}", Self::branch_ref(&worktree.branch)),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn starts_on(&self, base: &str, head: &str, remote_base: &str) -> Result<bool> {
+        let output = process::run(
+            &self.repo,
+            argv![
+                "rev-list",
+                "--max-count=1",
+                Self::base_ref(base),
+                format!("^{remote_base}"),
+                "--",
+            ],
+        )
+        .await?;
+        if output.stdout.is_empty() {
+            return Ok(true);
+        }
+        let fork = stdout_line(
+            process::run(
+                &self.repo,
+                argv!["merge-base", Self::base_ref(base), head.to_owned()],
+            )
+            .await?,
+        )?;
+        self.is_ancestor(&self.repo, &fork, remote_base).await
+    }
+
     async fn fetch_remote_heads(&self) -> Result<OwnedMutexGuard<()>> {
         let fetching = self.lock_repo(&REPO_FETCHES).await?;
         process::run_network(
