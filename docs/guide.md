@@ -115,7 +115,7 @@ The project then appears in the Projects list.
 Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
-Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
 When Codex is chosen, its builder shell commands are not confined by crewdeck.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
