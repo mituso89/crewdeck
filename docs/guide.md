@@ -59,7 +59,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin` and the `npx` and `node` programs used by the Claude and Codex adapters.
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -439,12 +439,12 @@ Moving away, moving focus away, or pressing Escape closes the summary.
 Each project has a care level.
 New projects use `Default` care.
 
-Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
+Under `Default` care, finished work needs an independent review before crewdeck offers it for landing or opens a pull request for it.
 crewdeck starts a review crewmate using a different model from the builder.
 The reviewer uses the builder's agent for Devin work.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The review must match the exact commit being offered.
-crewdeck checks the same requirement again before carrying out Land.
+crewdeck checks the same requirement again before carrying out Land or Merge.
 
 Devin's cloud may not report which model a cloud builder uses.
 crewdeck then records the builder model as unknown and still runs the review with the local reviewer.
@@ -585,7 +585,7 @@ The columns are the pull request on GitHub; the rows compare it with the task's 
 
 | Task on this computer | Open | Closed without merging | Merged |
 | --- | --- | --- | --- |
-| Same commit | `Merge` or `Discard` | `Check again` or `Finish and keep the commits` | Finishes by itself |
+| Same commit | `Merge` or `Discard` | `Check again` or `Finish and keep the commits` | Finishes by itself, or `Finish and keep the commits` if a required review is missing |
 | Newer local commits | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
 | Different commit on GitHub | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
 | Uncommitted changes | `Check again` or `Discard` | Waits for a commit, then as above | Waits for a commit, then as above |
@@ -595,7 +595,7 @@ The card names the task's commit on this computer, and `Discard` or `Finish` app
 Until you press it nothing is removed, and the crewmate can go on.
 Finishing never removes uncommitted changes: the card names them and waits until they are committed or removed.
 `Discard` on an open pull request keeps uncommitted changes at the same kept ref.
-The receipt says what happened: merged, merged at another commit, or closed without merging.
+The receipt says what happened: merged, merged without the newer commits, merged at another commit, merged without a review, or closed without merging.
 crewdeck never opens a second pull request for a task.
 If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
 

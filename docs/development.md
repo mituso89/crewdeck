@@ -23,9 +23,6 @@ For user documentation, start with [the user guide](guide.md).
 | `ui/` | The React/TypeScript UI (Vite) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
 
-`crewdeck-forge` is a library crate in v0.2.
-It is not wired into the running app or CLI core yet.
-
 The headless CLI is documented in [the CLI reference](cli.md).
 It runs the same assistant and crewmates as the app, without a window.
 The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time.
