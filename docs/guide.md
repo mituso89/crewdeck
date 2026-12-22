@@ -598,6 +598,8 @@ On Linux and macOS, Codex's sandbox enforces that profile for every shell comman
 On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
 The sandbox limits below therefore apply only on Linux and macOS.
 Commands can read and write inside the task worktree, and read the system paths that common tools need, your Git configuration, and the project's Git folder.
+On macOS, they cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
+This affects commands such as `rm -rf dist`, `cargo clean`, or `npm ci` when `node_modules` already exists.
 In the project's Git folder they can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
 This means a Codex builder can change or delete the branch of any other crewdeck task in the same project, not only its own.
 The worktree files that tell Git which repository and settings to use stay read-only.
@@ -667,6 +669,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
 - A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
+- On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
