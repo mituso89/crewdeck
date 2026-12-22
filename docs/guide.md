@@ -93,6 +93,8 @@ Claude workers load your own and the project's Claude settings, and those settin
 One risk remains: a command could read the Claude login token from the running Claude process.
 Use Claude crews only on projects you trust.
 
+Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
+
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
 The assistant uses Devin's default model.
