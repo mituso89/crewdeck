@@ -576,6 +576,7 @@ A relative path in one of these variables, or in `HOME`, is read as relative to 
 A secret store is still matched when it, or a folder above it, becomes a symlink to another place after the builder starts.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
 A content search over a folder that contains such an env file is refused too, because the search would show its contents.
+For Claude builders, this check and the package-manager credential check below skip the empty, untracked placeholder files that Claude Code leaves at the top of the task worktree.
 A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
 The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
 A content search over a folder that contains one of these package-manager credential files asks you with a card instead.

@@ -146,6 +146,25 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
     Ok(SensitiveFileScan { files, truncated })
 }
 
+pub async fn claude_placeholders(worktree: &Path) -> Result<Vec<PathBuf>> {
+    let mut args = argv!["ls-files", "--others", "-z", "--"];
+    args.extend(CLAUDE_SCRUB_PLACEHOLDERS.map(OsString::from));
+    let output = process::run(worktree, args).await?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .map(String::from_utf8_lossy)
+        .filter(|path| is_empty_placeholder(worktree, path))
+        .map(|path| worktree.join(path.as_ref()))
+        .collect())
+}
+
+fn is_empty_placeholder(worktree: &Path, path: &str) -> bool {
+    CLAUDE_SCRUB_PLACEHOLDERS.contains(&path)
+        && std::fs::symlink_metadata(worktree.join(path))
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     repo: PathBuf,
@@ -1533,9 +1552,7 @@ impl Git {
                 (file.index_status, file.worktree_status),
                 ('?', '?') | ('!', '!')
             )
-            && CLAUDE_SCRUB_PLACEHOLDERS.contains(&file.path.as_str())
-            && std::fs::symlink_metadata(root.join(&file.path))
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
+            && is_empty_placeholder(root, &file.path)
     }
 
     pub async fn has_ignored_files(&self, path: &Path) -> Result<bool> {

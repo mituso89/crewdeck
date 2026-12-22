@@ -8,7 +8,7 @@ use crewdeck_acp::{
     PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
 };
 use crewdeck_store::Store;
-use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
+use crewdeck_types::{AgentKind, AgentSessionId, CardId, CardShape, DecisionOption};
 
 use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
 
@@ -119,13 +119,31 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
 }
 
 pub(crate) struct BuilderPermissions {
+    agent: AgentKind,
     scope: ReadScope,
     cards: CardPermissions,
 }
 
 impl BuilderPermissions {
-    pub(crate) fn new(scope: ReadScope, cards: CardPermissions) -> Self {
-        Self { scope, cards }
+    pub(crate) fn new(agent: AgentKind, scope: ReadScope, cards: CardPermissions) -> Self {
+        Self {
+            agent,
+            scope,
+            cards,
+        }
+    }
+
+    async fn ignored_placeholders(&self) -> Vec<PathBuf> {
+        if self.agent != AgentKind::Claude {
+            return Vec::new();
+        }
+        match crewdeck_git::claude_placeholders(&self.scope.worktree).await {
+            Ok(placeholders) => placeholders,
+            Err(error) => {
+                tracing::warn!(%error, session_id = %self.cards.session_id, "listing Claude placeholder files failed");
+                Vec::new()
+            }
+        }
     }
 
     async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
@@ -147,7 +165,14 @@ impl BuilderPermissions {
             match crewdeck_git::sensitive_files(path).await {
                 Ok(scan) => {
                     result.unproven |= scan.truncated;
+                    if scan.files.is_empty() {
+                        continue;
+                    }
+                    let placeholders = self.ignored_placeholders().await;
                     for file in scan.files {
+                        if placeholders.contains(&file) {
+                            continue;
+                        }
                         if crewdeck_git::is_env_file_name(&file) {
                             result.env_files.push(file);
                         } else {
@@ -1151,7 +1176,7 @@ mod builder_credential_tests {
                 #[cfg(unix)]
                 home,
                 data_container,
-                permissions: BuilderPermissions::new(scope, cards),
+                permissions: BuilderPermissions::new(AgentKind::Devin, scope, cards),
             }
         }
     }

@@ -1,4 +1,7 @@
-use crate::support::{base_script, immediate_turn, wait_for_turn};
+use std::path::PathBuf;
+use std::process::Command;
+
+use crate::support::{base_script, immediate_turn, prepare_worktree, wait_for_turn};
 use crewdeck_crew::ReviewSpawn;
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
@@ -175,6 +178,157 @@ async fn a_codex_project_builds_with_its_default_model_and_codex_permission_ids(
     .await;
 }
 
+const EMPTY_PLACEHOLDERS: [&str; 11] = [
+    ".env",
+    ".env.development",
+    ".env.development.local",
+    ".env.local",
+    ".env.production",
+    ".env.production.local",
+    ".env.test",
+    ".env.test.local",
+    ".npmrc",
+    ".yarnrc.yml",
+    "package.json",
+];
+
+fn file_tool_script(name: &str, kind: &str, raw_input: &Value) -> Value {
+    let call = json!({
+        "toolCallId":"call-1",
+        "name":name,
+        "title":name,
+        "kind":kind,
+        "status":"pending",
+        "rawInput":raw_input,
+        "_meta":{"claudeCode":{"toolName":name}}
+    });
+    let mut update = call.clone();
+    update["sessionUpdate"] = json!("tool_call");
+    json!([{
+        "steps":[
+            {"type":"update","update":update},
+            {
+                "type":"permission",
+                "toolCall":call,
+                "options":options(&[("allow-once", "allow_once"), ("reject", "reject_once")])
+            }
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    }])
+}
+
+fn root_grep_script() -> Value {
+    file_tool_script(
+        "Grep",
+        "search",
+        &json!({"pattern":"TOKEN","output_mode":"content"}),
+    )
+}
+
+async fn claude_fixture_with_placeholders(turns: &Value) -> (crate::support::Fixture, PathBuf) {
+    let fixture = crate::support::Fixture::new(turns).await;
+    fixture.rewrite_script(&script_with_model(turns, "opus"));
+    set_crew_agent(&fixture, AgentKind::Claude).await;
+    let worktree = prepare_worktree(&fixture).await;
+    for name in EMPTY_PLACEHOLDERS {
+        std::fs::write(worktree.join(name), "").expect("placeholder");
+    }
+    (fixture, worktree)
+}
+
+async fn decision_without_card(fixture: crate::support::Fixture) -> Value {
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+    assert!(
+        !fixture.assistant_messages().iter().any(|message| {
+            matches!(message.body, InboxMessageBody::PermissionRequested { .. })
+        }),
+        "a permission card was posted"
+    );
+    let lines = fixture.log_lines();
+    fixture.stop(supervisor).await;
+    permission_outcome(&lines)["optionId"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_root_grep_over_empty_placeholders_is_allowed_without_a_card() {
+    let (fixture, _) = claude_fixture_with_placeholders(&root_grep_script()).await;
+
+    assert_eq!(decision_without_card(fixture).await, "allow-once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_root_grep_over_a_real_env_file_is_refused_without_a_card() {
+    for (path, contents, tracked) in [
+        (".env", "TOKEN=secret\n", false),
+        (".env", "", true),
+        ("nested/.env", "", false),
+    ] {
+        let (fixture, worktree) = claude_fixture_with_placeholders(&root_grep_script()).await;
+        std::fs::create_dir_all(worktree.join("nested")).expect("nested");
+        std::fs::write(worktree.join(path), contents).expect("env file");
+        if tracked {
+            let status = Command::new("git")
+                .current_dir(&worktree)
+                .args(["add", path])
+                .status()
+                .expect("git add");
+            assert!(status.success());
+        }
+
+        assert_eq!(
+            decision_without_card(fixture).await,
+            "reject",
+            "{path} {contents:?} tracked={tracked}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_root_grep_over_a_filled_npmrc_still_posts_a_card() {
+    let (fixture, worktree) = claude_fixture_with_placeholders(&root_grep_script()).await;
+    std::fs::write(worktree.join(".npmrc"), "_authToken=secret\n").expect("npmrc");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+
+    let card_id = permission_message(&fixture).await;
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "reject", None)
+        .await
+        .expect("answer permission");
+    wait_for_turn(&mut events, session.id).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_read_of_an_empty_env_placeholder_is_refused_without_a_card() {
+    let script = file_tool_script("Read", "read", &json!({"file_path":".env"}));
+    let (fixture, _) = claude_fixture_with_placeholders(&script).await;
+
+    assert_eq!(decision_without_card(fixture).await, "reject");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_root_grep_over_an_empty_env_file_is_still_refused() {
+    let script = root_grep_script();
+    let fixture = crate::support::Fixture::new(&script).await;
+    let worktree = prepare_worktree(&fixture).await;
+    std::fs::write(worktree.join(".env"), "").expect("env file");
+
+    assert_eq!(decision_without_card(fixture).await, "reject");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
@@ -294,7 +448,7 @@ async fn reviewer_agent_case(
     let diff_guard = git
         .review_diff_guard(&session_id.to_string())
         .expect("review diff guard");
-    let head = std::process::Command::new("git")
+    let head = Command::new("git")
         .current_dir(fixture.dir.path().join("repo"))
         .args(["rev-parse", "HEAD"])
         .output()
