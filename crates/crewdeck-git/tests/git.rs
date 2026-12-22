@@ -3659,3 +3659,30 @@ async fn landing_after_an_interrupted_discard_removes_every_record() {
         format!("{head} commit\trefs/crewdeck/kept/{}", worktree.task_id)
     );
 }
+
+#[tokio::test]
+async fn a_discard_interrupted_after_removal_does_not_bring_back_reverted_edits() {
+    let fixture = Fixture::new();
+    let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+    let reverted = fail_a_dirty_discard(&fixture, &worktree).await;
+    fs::remove_file(worktree.path.join("notes.txt")).unwrap();
+    let lock = fixture
+        .repo
+        .join(".git/refs/heads")
+        .join(format!("{}.lock", worktree.branch));
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, "").unwrap();
+    let error = fixture
+        .git
+        .discard_task(worktree.task_id, &head, DiscardUncommitted::Yes)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::CleanupIncomplete { .. }), "{error}");
+    assert!(!worktree.path.exists());
+    fs::remove_file(&lock).unwrap();
+
+    let saved = discard_at(&fixture, &worktree, &head).await;
+
+    assert_eq!(saved, head);
+    assert!(kept_contains(&fixture, worktree.task_id, &reverted));
+}

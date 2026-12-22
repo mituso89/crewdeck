@@ -215,6 +215,13 @@ impl Git {
         self.is_ancestor(&self.repo, commit, kept).await
     }
 
+    async fn saved_at(&self, reference: &str, head: &str) -> Result<Option<String>> {
+        match self.commit_of(reference).await? {
+            Some(commit) => self.saved_on(&commit, head).await,
+            None => Ok(None),
+        }
+    }
+
     async fn saved_on(&self, kept: &str, head: &str) -> Result<Option<String>> {
         if kept == head {
             return Ok(Some(head.to_owned()));
@@ -909,15 +916,12 @@ impl Git {
             });
         }
         let removing = Self::removing_ref(worktree.task_id);
-        let earlier_ref = if artifacts.worktree_exists {
-            removing.clone()
-        } else {
-            Self::kept_ref(worktree.task_id)
-        };
-        let earlier = match self.commit_of(&earlier_ref).await? {
-            Some(earlier) => self.saved_on(&earlier, head).await?,
-            None => None,
-        };
+        let mut earlier = self.saved_at(&removing, head).await?;
+        if earlier.is_none() && !artifacts.worktree_exists {
+            earlier = self
+                .saved_at(&Self::kept_ref(worktree.task_id), head)
+                .await?;
+        }
         let saved_head = match earlier {
             Some(saved)
                 if !artifacts.worktree_exists
