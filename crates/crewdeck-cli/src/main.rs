@@ -16,8 +16,9 @@ use crewdeck_acp::{AcpRuntime, AgentProfile};
 use crewdeck_core::{AssistantEvent, DataDirLock};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, InboxMessage, Project, Snapshot,
-    SubmitText, TaskEventKind, TaskId, latest_review, latest_review_request,
+    AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule, InboxMessage,
+    Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText,
+    TaskEventKind, TaskId, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +71,38 @@ enum Command {
         card_id: String,
         choice: String,
     },
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCommand {
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        days: String,
+        #[arg(long, value_name = "HH:MM")]
+        at: String,
+        #[arg(long, value_name = "IANA_ZONE")]
+        timezone: Option<String>,
+        text: String,
+    },
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Pause {
+        schedule_id: String,
+    },
+    Resume {
+        schedule_id: String,
+    },
+    Delete {
+        schedule_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +131,28 @@ struct ProjectSettingRequest {
 struct AnswerRequest {
     card_id: CardId,
     choice: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateScheduleRequest {
+    project_path: String,
+    name: String,
+    text: String,
+    rule: ScheduleRule,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateScheduleResponse {
+    schedule: Schedule,
+    project: Project,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleRequest {
+    schedule_id: ScheduleId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +234,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
+        Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
     }
 }
 
@@ -225,6 +281,10 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/answer", post(answer_handler))
         .route("/care", post(care_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
+        .route("/schedules/create", post(create_schedule_handler))
+        .route("/schedules/pause", post(pause_schedule_handler))
+        .route("/schedules/resume", post(resume_schedule_handler))
+        .route("/schedules/delete", post(delete_schedule_handler))
         .with_state(ControlState {
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
@@ -241,6 +301,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         }
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
+    let timers = crewdeck_core::start_timers(Arc::clone(&store));
     let seat = crewdeck_core::start_assistant(
         Arc::clone(&store),
         data_dir,
@@ -333,6 +394,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     drop(control_file);
     let _ = stop_tx.send(());
     let _ = server.await;
+    if let Err(error) = timers.shutdown().await {
+        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+    }
     seat.shutdown().await;
     store.close().await;
     drop(lock);
@@ -526,6 +590,76 @@ async fn answer_handler(
     Ok(Json(card))
 }
 
+async fn create_schedule_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateScheduleRequest>,
+) -> Result<Json<CreateScheduleResponse>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let project = crewdeck_core::ensure_project(&state.store, Path::new(&input.project_path))
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    let schedule = crewdeck_core::create_schedule(
+        &state.store,
+        CreateSchedule {
+            project_id: project.id,
+            name: input.name,
+            text: input.text,
+            rule: input.rule,
+        },
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(CreateScheduleResponse { schedule, project }))
+}
+
+async fn set_schedule_paused(
+    state: &ControlState,
+    headers: &HeaderMap,
+    schedule_id: ScheduleId,
+    paused: bool,
+) -> Result<Json<Schedule>, ApiError> {
+    control_auth(headers, &state.token)?;
+    let schedule = crewdeck_core::set_schedule_paused(
+        &state.store,
+        SetSchedulePaused {
+            schedule_id,
+            paused,
+        },
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(schedule))
+}
+
+async fn pause_schedule_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ScheduleRequest>,
+) -> Result<Json<Schedule>, ApiError> {
+    set_schedule_paused(&state, &headers, input.schedule_id, true).await
+}
+
+async fn resume_schedule_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ScheduleRequest>,
+) -> Result<Json<Schedule>, ApiError> {
+    set_schedule_paused(&state, &headers, input.schedule_id, false).await
+}
+
+async fn delete_schedule_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ScheduleRequest>,
+) -> Result<StatusCode, ApiError> {
+    control_auth(&headers, &state.token)?;
+    crewdeck_core::delete_schedule(&state.store, input.schedule_id)
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<(), String> {
     let control = require_running_core(data_dir).await?;
     let project_path = absolute_project_path(project)?;
@@ -612,6 +746,190 @@ async fn set_project_setting(
         .map_err(|error| error.to_string())?;
     let response = checked_response(response).await?;
     response.json().await.map_err(|error| error.to_string())
+}
+
+async fn schedule(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    command: ScheduleCommand,
+) -> Result<(), String> {
+    match command {
+        ScheduleCommand::Create {
+            name,
+            days,
+            at,
+            timezone,
+            text,
+        } => {
+            let timezone = match timezone {
+                Some(timezone) => timezone,
+                None => system_time_zone()?,
+            };
+            let rule = ScheduleRule::parse(&days, &at, &timezone).map_err(|error| error.0)?;
+            let control = require_running_core(data_dir).await?;
+            let project_path = absolute_project_path(project)?;
+            let response = client()?
+                .post(format!("{}/schedules/create", control.url))
+                .bearer_auth(&control.token)
+                .json(&CreateScheduleRequest {
+                    project_path,
+                    name,
+                    text,
+                    rule,
+                })
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            let response = checked_response(response).await?;
+            let body: CreateScheduleResponse =
+                response.json().await.map_err(|error| error.to_string())?;
+            println!(
+                "created schedule {} for project {}: {}; next run {}",
+                body.schedule.id,
+                clean_line(&body.project.name),
+                body.schedule.rule.describe(),
+                next_run_text(&body.schedule)
+            );
+            Ok(())
+        }
+        ScheduleCommand::List { json } => list_schedules(data_dir, project, json).await,
+        ScheduleCommand::Pause { schedule_id } => {
+            let schedule = change_schedule(data_dir, "pause", &schedule_id).await?;
+            println!(
+                "paused schedule {} ({})",
+                schedule.id,
+                clean_line(&schedule.name)
+            );
+            Ok(())
+        }
+        ScheduleCommand::Resume { schedule_id } => {
+            let schedule = change_schedule(data_dir, "resume", &schedule_id).await?;
+            println!(
+                "resumed schedule {} ({}); next run {}",
+                schedule.id,
+                clean_line(&schedule.name),
+                next_run_text(&schedule)
+            );
+            Ok(())
+        }
+        ScheduleCommand::Delete { schedule_id } => {
+            let schedule_id = parse_schedule_id(&schedule_id)?;
+            let control = require_running_core(data_dir).await?;
+            let response = client()?
+                .post(format!("{}/schedules/delete", control.url))
+                .bearer_auth(&control.token)
+                .json(&ScheduleRequest { schedule_id })
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            checked_response(response).await?;
+            println!("deleted schedule {schedule_id}");
+            Ok(())
+        }
+    }
+}
+
+fn system_time_zone() -> Result<String, String> {
+    jiff::tz::TimeZone::try_system()
+        .ok()
+        .and_then(|zone| zone.iana_name().map(str::to_owned))
+        .ok_or_else(|| {
+            "the system time zone has no IANA name; pass --timezone, for example --timezone Europe/Berlin".to_owned()
+        })
+}
+
+fn parse_schedule_id(text: &str) -> Result<ScheduleId, String> {
+    text.parse()
+        .map_err(|error| format!("schedule id {text} is not a valid id: {error}"))
+}
+
+async fn change_schedule(
+    data_dir: &Path,
+    endpoint: &str,
+    schedule_id: &str,
+) -> Result<Schedule, String> {
+    let schedule_id = parse_schedule_id(schedule_id)?;
+    let control = require_running_core(data_dir).await?;
+    let response = client()?
+        .post(format!("{}/schedules/{endpoint}", control.url))
+        .bearer_auth(&control.token)
+        .json(&ScheduleRequest { schedule_id })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let response = checked_response(response).await?;
+    response.json().await.map_err(|error| error.to_string())
+}
+
+fn next_run_text(schedule: &Schedule) -> String {
+    match schedule.next_run_at_ms {
+        Some(at_ms) => schedule
+            .rule
+            .local_time(at_ms)
+            .unwrap_or_else(|| at_ms.to_string()),
+        None => "none".to_owned(),
+    }
+}
+
+async fn list_schedules(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    json: bool,
+) -> Result<(), String> {
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    let (mut schedules, projects) = if database.exists() {
+        tokio::task::spawn_blocking(move || -> Result<_, crewdeck_store::Error> {
+            let reader = Reader::open(&database)?;
+            Ok((reader.schedules()?, reader.projects()?))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    if let Some(project) = project {
+        let root = crewdeck_git::repo_root(&project)
+            .await
+            .map_err(|error| error.to_string())?;
+        let root = root.to_string_lossy().into_owned();
+        let registered = projects
+            .iter()
+            .find(|project| project.repo_path == root)
+            .ok_or_else(|| format!("no project is registered for {root}"))?;
+        let project_id = registered.id;
+        schedules.retain(|schedule| schedule.project_id == project_id);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&schedules).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    if schedules.is_empty() {
+        println!("No schedules.");
+        return Ok(());
+    }
+    for schedule in &schedules {
+        let project_name = projects
+            .iter()
+            .find(|project| project.id == schedule.project_id)
+            .map(|project| project.name.as_str())
+            .unwrap_or("unknown");
+        let state = if schedule.paused { "paused" } else { "active" };
+        println!(
+            "{}  {}  {}  {}  {}  next run {}",
+            schedule.id,
+            state,
+            clean_line(project_name),
+            clean_line(&schedule.name),
+            schedule.rule.describe(),
+            next_run_text(schedule)
+        );
+        println!("  text: {}", clean_line(&schedule.text));
+    }
+    Ok(())
 }
 
 async fn tasks(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<(), String> {

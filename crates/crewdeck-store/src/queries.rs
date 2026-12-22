@@ -3,8 +3,8 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    KeyBinding, KeyboardView, Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId,
-    TaskState, Timer,
+    KeyBinding, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -564,6 +564,59 @@ pub fn next_timer_wake_at_ms(conn: &Connection) -> Result<Option<i64>> {
         )
         .optional()?
         .flatten())
+}
+
+const SCHEDULE_SELECT: &str = "SELECT schedules.id, schedules.project_id, schedules.name, schedules.text, schedules.rule, schedules.paused_at_ms, schedules.created_at_ms, schedules.last_run_at_ms,
+            (SELECT MIN(timers.wake_at_ms) FROM timers WHERE timers.schedule_id = schedules.id AND timers.fired_at_ms IS NULL)
+     FROM schedules";
+
+fn schedule_row(row: &Row<'_>) -> rusqlite::Result<Schedule> {
+    Ok(Schedule {
+        id: parse(row, 0)?,
+        project_id: parse(row, 1)?,
+        name: row.get(2)?,
+        text: row.get(3)?,
+        rule: json(row, 4)?,
+        paused: row.get::<_, Option<i64>>(5)?.is_some(),
+        created_at_ms: row.get(6)?,
+        last_run_at_ms: row.get(7)?,
+        next_run_at_ms: row.get(8)?,
+    })
+}
+
+pub fn schedule(conn: &Connection, id: ScheduleId) -> Result<Option<Schedule>> {
+    let sql = format!("{SCHEDULE_SELECT} WHERE schedules.id = ?1");
+    Ok(conn
+        .query_row(&sql, [id.to_string()], schedule_row)
+        .optional()?)
+}
+
+pub fn require_schedule(conn: &Connection, id: ScheduleId) -> Result<Schedule> {
+    schedule(conn, id)?.ok_or_else(|| Error::NotFound {
+        kind: "schedule",
+        id: id.to_string(),
+    })
+}
+
+pub fn schedules(conn: &Connection) -> Result<Vec<Schedule>> {
+    let sql = format!(
+        "{SCHEDULE_SELECT}
+         JOIN projects ON projects.id = schedules.project_id
+         WHERE projects.removed_at_ms IS NULL
+         ORDER BY schedules.seq"
+    );
+    collect(conn, &sql, [], schedule_row)
+}
+
+pub fn timer_schedule_id(conn: &Connection, timer_id: TimerId) -> Result<Option<ScheduleId>> {
+    conn.query_row(
+        "SELECT schedule_id FROM timers WHERE id = ?1",
+        [timer_id.to_string()],
+        |row| parse_optional(row, 0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(Into::into)
 }
 
 pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {

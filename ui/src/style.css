@@ -1327,6 +1327,83 @@ button:focus-visible, input:focus-visible {
 .dock-list .row-open .mark { margin-top: 5px; }
 .board-row .row-open { white-space: nowrap; }
 
+.card.schedules {
+  height: min(560px, calc(100vh - 250px));
+  padding-bottom: 14px;
+}
+.schedule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.schedule-row + .schedule-row { border-top: 1px solid var(--line); }
+.schedule-main { flex: 1; min-width: 0; }
+.schedule-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.schedule-name .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-state {
+  font: 500 10.5px "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  flex: none;
+}
+.schedule-state.paused { color: var(--faint); }
+.schedule-project { color: var(--faint); font-size: 12px; flex: none; }
+.schedule-rule { margin-top: 3px; }
+.schedule-text {
+  margin-top: 3px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-next {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+  color: var(--text);
+}
+.schedule-actions { display: flex; gap: 4px; flex: none; }
+.schedule-error { margin-top: 6px; color: var(--danger); font-size: 12px; }
+.schedule-form {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.schedule-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-fields .settings-input:first-child { flex: 1; min-width: 180px; }
+.schedule-what { width: 100%; }
+.schedule-days { display: flex; gap: 4px; }
+.day-toggle {
+  height: 30px;
+  min-width: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font: 500 12px "IBM Plex Sans", sans-serif;
+}
+.day-toggle.on {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.schedule-time { width: 76px; }
+.schedule-zone { width: 170px; }
+
 .worker-dot { cursor: pointer; outline: none; }
 .worker-hit { fill: transparent; }
 .worker-dot:hover .worker-hit,

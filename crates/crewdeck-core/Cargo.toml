@@ -9,6 +9,7 @@ publish.workspace = true
 crewdeck-acp.workspace = true
 crewdeck-crew.workspace = true
 crewdeck-git.workspace = true
+crewdeck-inbox.workspace = true
 crewdeck-assistant.workspace = true
 crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true

@@ -57,3 +57,4 @@ id_type!(CardId);
 id_type!(AgentSessionId);
 id_type!(InboxMessageId);
 id_type!(TimerId);
+id_type!(ScheduleId);

@@ -82,6 +82,13 @@ export interface Conversation {
   cards: Card[];
 }
 
+export interface CreateSchedule {
+  projectId: ProjectId;
+  name: string;
+  text: string;
+  rule: ScheduleRule;
+}
+
 export interface DecisionOption {
   id: string;
   label: string;
@@ -178,6 +185,27 @@ export interface ReviewRequest {
 
 export type ReviewVerdict = "looksGood" | "needsChanges";
 
+export interface Schedule {
+  id: ScheduleId;
+  projectId: ProjectId;
+  name: string;
+  text: string;
+  rule: ScheduleRule;
+  paused: boolean;
+  createdAtMs: number;
+  lastRunAtMs?: number | null;
+  nextRunAtMs?: number | null;
+}
+
+export type ScheduleId = string;
+
+export interface ScheduleRule {
+  days: Weekday[];
+  hour: number;
+  minute: number;
+  timezone: string;
+}
+
 export type SessionRole = "builder" | "reviewer";
 
 export type SessionState = "active" | "dead" | "closed";
@@ -190,6 +218,11 @@ export interface SetAgentModel {
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
+}
+
+export interface SetSchedulePaused {
+  scheduleId: ScheduleId;
+  paused: boolean;
 }
 
 export interface SettingsView {
@@ -294,3 +327,5 @@ export interface Timer {
 }
 
 export type TimerId = string;
+
+export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";

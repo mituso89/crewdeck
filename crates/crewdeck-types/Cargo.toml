@@ -9,6 +9,7 @@ publish.workspace = true
 crash-points = []
 
 [dependencies]
+jiff.workspace = true
 schemars.workspace = true
 serde.workspace = true
 tokio.workspace = true

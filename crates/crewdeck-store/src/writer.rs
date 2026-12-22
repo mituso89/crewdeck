@@ -6,8 +6,8 @@ use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
     ClaudeSignIn, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
     InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review,
-    ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole,
+    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -2174,11 +2174,21 @@ impl Writer {
             move |tx, now| {
                 let mut fired = Vec::new();
                 for mut timer in queries::due_timers(tx, now)? {
-                    let body = InboxMessageBody::TimerFired {
-                        timer_id: timer.id,
-                        payload: timer.payload.clone(),
+                    let message = match queries::timer_schedule_id(tx, timer.id)? {
+                        Some(schedule_id) => run_schedule_in_tx(tx, schedule_id, now)?,
+                        None => {
+                            let body = InboxMessageBody::TimerFired {
+                                timer_id: timer.id,
+                                payload: timer.payload.clone(),
+                            };
+                            Some(queries::insert_inbox_message(
+                                tx,
+                                &timer.recipient,
+                                body,
+                                now,
+                            )?)
+                        }
                     };
-                    let message = queries::insert_inbox_message(tx, &timer.recipient, body, now)?;
                     let updated = tx.execute(
                         "UPDATE timers SET fired_at_ms = ?1 WHERE id = ?2 AND fired_at_ms IS NULL",
                         params![now, timer.id.to_string()],
@@ -2190,7 +2200,9 @@ impl Writer {
                         )));
                     }
                     timer.fired_at_ms = Some(now);
-                    fired.push(FiredTimer { timer, message });
+                    if let Some(message) = message {
+                        fired.push(FiredTimer { timer, message });
+                    }
                 }
                 Ok(fired)
             },
@@ -2203,6 +2215,168 @@ impl Writer {
         )
         .await
     }
+
+    pub async fn create_schedule(
+        &self,
+        project_id: ProjectId,
+        name: impl Into<String>,
+        text: impl Into<String>,
+        rule: ScheduleRule,
+    ) -> Result<Schedule> {
+        let name = required("schedule name", name.into())?.trim().to_owned();
+        let text = required("schedule text", text.into())?.trim().to_owned();
+        let rule = rule.normalized().map_err(|error| Error::Invalid(error.0))?;
+        let timers_version = self.timers_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                if queries::project(tx, project_id)?.is_none() {
+                    return Err(Error::NotFound {
+                        kind: "project",
+                        id: project_id.to_string(),
+                    });
+                }
+                let next_run_at_ms = rule
+                    .next_run_after(now)
+                    .map_err(|error| Error::Invalid(error.0))?;
+                let rule_json =
+                    serde_json::to_string(&rule).map_err(|e| Error::Corrupt(e.to_string()))?;
+                let id = ScheduleId::new();
+                tx.execute(
+                    "INSERT INTO schedules (id, project_id, name, text, rule, paused_at_ms, created_at_ms, last_run_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL)",
+                    params![id.to_string(), project_id.to_string(), name, text, rule_json, now],
+                )?;
+                insert_schedule_timer_in_tx(tx, id, next_run_at_ms, now)?;
+                queries::require_schedule(tx, id)
+            },
+            move |_| {
+                timers_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn set_schedule_paused(
+        &self,
+        schedule_id: ScheduleId,
+        paused: bool,
+    ) -> Result<Schedule> {
+        let timers_version = self.timers_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let schedule = queries::require_schedule(tx, schedule_id)?;
+                if schedule.paused == paused {
+                    return Ok(schedule);
+                }
+                if paused {
+                    tx.execute(
+                        "UPDATE schedules SET paused_at_ms = ?1 WHERE id = ?2",
+                        params![now, schedule_id.to_string()],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM timers WHERE schedule_id = ?1 AND fired_at_ms IS NULL",
+                        [schedule_id.to_string()],
+                    )?;
+                } else {
+                    let next_run_at_ms = schedule
+                        .rule
+                        .next_run_after(now)
+                        .map_err(|error| Error::Invalid(error.0))?;
+                    tx.execute(
+                        "UPDATE schedules SET paused_at_ms = NULL WHERE id = ?1",
+                        [schedule_id.to_string()],
+                    )?;
+                    insert_schedule_timer_in_tx(tx, schedule_id, next_run_at_ms, now)?;
+                }
+                queries::require_schedule(tx, schedule_id)
+            },
+            move |_| {
+                timers_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_schedule(&self, schedule_id: ScheduleId) -> Result<()> {
+        let timers_version = self.timers_version.clone();
+        self.write_with_hook(
+            move |tx, _now| {
+                queries::require_schedule(tx, schedule_id)?;
+                let id = schedule_id.to_string();
+                tx.execute(
+                    "DELETE FROM timers WHERE schedule_id = ?1 AND fired_at_ms IS NULL",
+                    [&id],
+                )?;
+                tx.execute(
+                    "UPDATE timers SET schedule_id = NULL WHERE schedule_id = ?1",
+                    [&id],
+                )?;
+                tx.execute("DELETE FROM schedules WHERE id = ?1", [&id])?;
+                Ok(())
+            },
+            move |()| {
+                timers_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+}
+
+fn insert_schedule_timer_in_tx(
+    tx: &Transaction<'_>,
+    schedule_id: ScheduleId,
+    wake_at_ms: i64,
+    now: i64,
+) -> Result<()> {
+    let (kind, session_id) = queries::recipient_parts(&InboxRecipient::Assistant);
+    tx.execute(
+        "INSERT INTO timers
+         (id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms, schedule_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?5)",
+        params![
+            TimerId::new().to_string(),
+            kind,
+            session_id,
+            wake_at_ms,
+            schedule_id.to_string(),
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+fn run_schedule_in_tx(
+    tx: &Transaction<'_>,
+    schedule_id: ScheduleId,
+    now: i64,
+) -> Result<Option<InboxMessage>> {
+    let Some(schedule) = queries::schedule(tx, schedule_id)? else {
+        return Ok(None);
+    };
+    if schedule.paused {
+        return Ok(None);
+    }
+    let message = if queries::project(tx, schedule.project_id)?.is_some() {
+        tx.execute(
+            "UPDATE schedules SET last_run_at_ms = ?1 WHERE id = ?2",
+            params![now, schedule_id.to_string()],
+        )?;
+        Some(queries::insert_inbox_message(
+            tx,
+            &InboxRecipient::Assistant,
+            InboxMessageBody::UserMessage {
+                project_id: schedule.project_id,
+                text: schedule.text,
+            },
+            now,
+        )?)
+    } else {
+        None
+    };
+    if let Ok(next_run_at_ms) = schedule.rule.next_run_after(now) {
+        insert_schedule_timer_in_tx(tx, schedule_id, next_run_at_ms, now)?;
+    }
+    Ok(message)
 }
 
 fn insert_task_in_tx(

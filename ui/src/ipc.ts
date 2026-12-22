@@ -8,11 +8,14 @@ import type {
   Card,
   ClaudeSignIn,
   Conversation,
+  CreateSchedule,
   InboxMessage,
   KeyboardView,
   RemoveProject,
+  Schedule,
   SetAgentModel,
   SetKeyBindings,
+  SetSchedulePaused,
   SettingsView,
   Snapshot,
   StartupView,
@@ -75,6 +78,22 @@ export function taskRecord(taskId: string): Promise<TaskRecord> {
 
 export function steerTask(input: SteerTask): Promise<InboxMessage> {
   return invoke<InboxMessage>("steer_task", { input });
+}
+
+export function schedules(): Promise<Schedule[]> {
+  return invoke<Schedule[]>("schedules");
+}
+
+export function createSchedule(input: CreateSchedule): Promise<Schedule> {
+  return invoke<Schedule>("create_schedule", { input });
+}
+
+export function setSchedulePaused(input: SetSchedulePaused): Promise<Schedule> {
+  return invoke<Schedule>("set_schedule_paused", { input });
+}
+
+export function deleteSchedule(scheduleId: string): Promise<void> {
+  return invoke<void>("delete_schedule", { scheduleId });
 }
 
 export function settings(): Promise<SettingsView> {

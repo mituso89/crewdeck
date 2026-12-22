@@ -136,6 +136,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "key_bindings",
             "key_hints",
             "projects",
+            "schedules",
             "task_events",
             "tasks",
             "timers"
