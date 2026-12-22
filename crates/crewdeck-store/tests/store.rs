@@ -5171,21 +5171,28 @@ async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
-    let mut request = test_request("head");
-    request.builder_model = Some(request.reviewer_model.clone());
+    for (builder, reviewer_model) in [
+        ("opus", "opus"),
+        ("opus", "claude-opus-5-5"),
+        ("claude-opus-5-5", "opus"),
+        ("claude-opus-5-5", "claude-opus-5-5[1m]"),
+    ] {
+        let mut request = test_request("head");
+        request.builder_model = Some(builder.to_owned());
+        request.reviewer_model = reviewer_model.to_owned();
+        let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
+        reviewer.model = Some(reviewer_model.to_owned());
 
-    let error = writer
-        .record_review_session(
-            test_session(task.id, SessionRole::Reviewer, "reviewer"),
-            request,
-        )
-        .await
-        .unwrap_err();
+        let error = writer
+            .record_review_session(reviewer, request)
+            .await
+            .unwrap_err();
 
-    assert!(
-        matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
-        "{error}"
-    );
+        assert!(
+            matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
+            "{builder} {reviewer_model}: {error}"
+        );
+    }
     let reader = fixture.store.reader().unwrap();
     assert!(reader.sessions(task.id).unwrap().is_empty());
     assert!(

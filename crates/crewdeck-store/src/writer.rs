@@ -1395,7 +1395,11 @@ impl Writer {
                 "a review session must have the reviewer role".to_owned(),
             ));
         }
-        if Some(&request.reviewer_model) == request.builder_model.as_ref() {
+        if request
+            .builder_model
+            .as_deref()
+            .is_some_and(|builder| crewdeck_types::same_model(builder, &request.reviewer_model))
+        {
             return Err(Error::Invalid(
                 "review could not run: no different model available".to_owned(),
             ));
@@ -1850,7 +1854,9 @@ impl Writer {
                 return Err(Error::Invalid(format!("session {session_id} is closed")));
             }
             tx.execute(
-                "UPDATE agent_sessions SET acp_session_id = ?1, resolved_model = ?2 WHERE id = ?3",
+                "UPDATE agent_sessions SET acp_session_id = ?1,
+                 resolved_model = CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(resolved_model, ?2) END
+                 WHERE id = ?3",
                 params![acp_session_id, resolved_model, session_id.to_string()],
             )?;
             session.acp_session_id = acp_session_id;
@@ -1870,16 +1876,40 @@ impl Writer {
         session_id: AgentSessionId,
         model: impl Into<String>,
     ) -> Result<()> {
-        let model = required("resolved model", model.into())?;
+        self.write_session_model_identity(
+            session_id,
+            model.into(),
+            "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
+        )
+        .await
+    }
+
+    pub async fn fill_session_model_identity(
+        &self,
+        session_id: AgentSessionId,
+        model: impl Into<String>,
+    ) -> Result<()> {
+        self.write_session_model_identity(
+            session_id,
+            model.into(),
+            "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2 AND resolved_model IS NULL",
+        )
+        .await
+    }
+
+    async fn write_session_model_identity(
+        &self,
+        session_id: AgentSessionId,
+        model: String,
+        sql: &'static str,
+    ) -> Result<()> {
+        let model = required("resolved model", model)?;
         self.write(move |tx, _now| {
             let session = queries::require_agent_session(tx, session_id)?;
             if session.state == SessionState::Closed {
                 return Err(Error::Invalid(format!("session {session_id} is closed")));
             }
-            tx.execute(
-                "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
-                params![model, session_id.to_string()],
-            )?;
+            tx.execute(sql, params![model, session_id.to_string()])?;
             Ok(())
         })
         .await

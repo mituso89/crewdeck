@@ -20,7 +20,7 @@ use crewdeck_types::{
     SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
     TaskId, TaskRecord,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
@@ -609,7 +609,7 @@ struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
 struct AssistantQuit(tokio::sync::watch::Sender<bool>);
 
-fn follow_assistant_setting(app: AppHandle, store: Arc<Store>, retry: bool) {
+fn follow_assistant_setting<R: Runtime>(app: AppHandle<R>, store: Arc<Store>, retry: bool) {
     let quit = app.state::<AssistantQuit>().0.subscribe();
     tauri::async_runtime::spawn(async move {
         let profiles = app.state::<AgentProfiles>();
@@ -807,12 +807,14 @@ async fn remove_anthropic_key_command(
 }
 
 #[tauri::command(rename = "add_project")]
-async fn add_project_command(
+async fn add_project_command<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
     profiles: tauri::State<'_, AgentProfiles>,
     input: AddProject,
 ) -> Result<SettingsView, CommandError> {
     crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    follow_assistant_setting(app, Arc::clone(&state.store), false);
     add_project(&state, input).await
 }
 
@@ -1161,4 +1163,143 @@ pub fn run() -> Result<(), StartupError> {
             _ => {}
         });
     Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/support/fake_agent.rs"]
+mod fake_agent;
+
+#[cfg(test)]
+mod tests {
+    use crewdeck_acp::Launch;
+
+    use super::*;
+
+    async fn install_claude_then_add_a_project(is_repo: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        if is_repo {
+            let init = std::process::Command::new("git")
+                .args(["init", "-b", "main"])
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            assert!(init.status.success());
+        }
+        let script = dir.path().join("claude.json");
+        std::fs::write(
+            &script,
+            serde_json::json!({
+                "initialize": {
+                    "loadSession": true,
+                    "close": true,
+                    "authMethods": [],
+                    "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
+                },
+                "sessionNew": {"sessionId":"claude-session"},
+                "configOptions": [{
+                    "id":"model",
+                    "name":"Model",
+                    "type":"select",
+                    "currentValue":"sonnet",
+                    "options":[{"value":"sonnet","name":"sonnet"}]
+                }],
+                "turns": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let fake_agent = fake_agent::fake_agent_path();
+        let mut devin_assistant = AgentProfile::devin();
+        devin_assistant.launch = Launch::new(dir.path().join("no-devin"));
+        let mut claude_assistant = AgentProfile::claude();
+        claude_assistant.launch = Launch::new(&fake_agent);
+        claude_assistant.launch.args = vec![
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--log".to_owned(),
+            dir.path()
+                .join("claude.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        let claude_program = dir
+            .path()
+            .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        let profiles = AgentProfiles {
+            devin_assistant,
+            claude_assistant,
+            claude_program: claude_program.clone(),
+            crew: Vec::new(),
+        };
+        let state = AppState::open_with_parts(
+            &dir.path().join("crewdeck.db"),
+            Arc::new(MemorySecretStore::default()),
+            HashMap::new(),
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let store = Arc::clone(&state.store);
+        let agent = crewdeck_core::settle_assistant_agent(&store, &profiles)
+            .await
+            .unwrap();
+        let seat = start_assistant(
+            Arc::clone(&store),
+            &dir.path().join("data"),
+            profiles.assistant_runtime(agent),
+            profiles.crew_runtimes(),
+        )
+        .await;
+        assert_eq!(seat.agent(), AgentKind::Devin);
+        assert!(seat.is_down());
+
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        app.manage(profiles);
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        app.manage(AssistantQuit(tokio::sync::watch::channel(false).0));
+        std::fs::copy(&fake_agent, &claude_program).unwrap();
+        let added = add_project_command(
+            app.handle().clone(),
+            app.state(),
+            app.state(),
+            AddProject {
+                path: folder.to_string_lossy().into_owned(),
+            },
+        )
+        .await;
+        assert_eq!(added.is_ok(), is_repo);
+
+        let seats = app.state::<SeatSlot>();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if seats
+                    .0
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|seat| seat.agent() == AgentKind::Claude && !seat.is_down())
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the assistant runs on Claude without a restart");
+        let seat = seats.0.lock().await.take().unwrap();
+        seat.shutdown().await;
+        store.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn adding_a_project_starts_the_assistant_it_settled_on() {
+        install_claude_then_add_a_project(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_project_still_starts_the_assistant_it_settled_on() {
+        install_claude_then_add_a_project(false).await;
+    }
 }

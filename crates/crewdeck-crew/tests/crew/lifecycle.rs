@@ -228,6 +228,29 @@ async fn a_fresh_recovery_session_records_the_reported_model() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_recovery_keeps_the_exact_model_stored_before_it() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    fixture
+        .store
+        .writer()
+        .record_session_model_identity(session_id, "claude-sonnet-5-5")
+        .await
+        .expect("exact model");
+    let supervisor = fixture.supervisor();
+
+    let row = supervisor.recover(session_id).await.expect("recover");
+
+    assert_eq!(row.acp_session_id, "fake-session");
+    assert_eq!(
+        model_identity(&fixture, session_id).as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_recovery_without_a_reported_model_clears_the_stored_identity() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = base_script(&json!([immediate_turn()]));

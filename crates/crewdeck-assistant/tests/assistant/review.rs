@@ -1798,3 +1798,190 @@ async fn a_claude_reviewer_pin_that_is_the_builder_model_or_not_offered_is_repla
         fixture.stop(assistant, crew).await;
     }
 }
+
+fn settle_task_turn(task_id: TaskId) -> Value {
+    json!({
+        "steps":[{"type":"mcpCall","tool":"settle_task","arguments":{
+            "taskId":task_id,
+            "outcome":"done",
+            "reason":"the work is finished"
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn builder_identity(fixture: &Fixture, task_id: TaskId) -> Option<String> {
+    let builder = fixture
+        .sessions(task_id)
+        .into_iter()
+        .find(|session| session.role == SessionRole::Builder)?;
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .session_model_identities(task_id)
+        .expect("model identities")
+        .remove(&builder.id)
+}
+
+async fn restart(
+    fixture: &Fixture,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+    assistant_turns: &Value,
+) -> (Assistant, CrewSupervisor<AcpRuntime>) {
+    assistant.shutdown().await.expect("assistant shutdown");
+    crew.shutdown().await;
+    fixture.replace_assistant_script(&base_script("assistant-session", assistant_turns));
+    let crew = fixture.supervisor();
+    let recovered = crew.recover_after_restart().await.expect("recover");
+    assert_eq!(recovered.len(), 1);
+    assert!(
+        matches!(recovered[0].2, crewdeck_crew::ResumeOutcome::Resumed(_)),
+        "{recovered:?}"
+    );
+    fixture.start_with_crew(crew).await
+}
+
+async fn opus_builder_that_runs_sonnet() -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, TaskId)
+{
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), immediate_turn()]),
+        &builder_turns,
+    )
+    .await;
+    let mut script = crew_script(
+        &builder_turns,
+        "unused",
+        &json!([]),
+        &["default", "opus", "sonnet"],
+        true,
+    );
+    script["limitedTurns"] = json!({"readOnly":[reviewer_turn(
+        "looksGood",
+        "the change is sound",
+        &json!([])
+    )]});
+    script["resolvedModels"] = json!({
+        "opus":"claude-sonnet-5-5",
+        "sonnet":"claude-sonnet-5-5"
+    });
+    fixture.replace_crew_script(&script);
+    let writer = fixture.store.writer();
+    writer
+        .set_project_crew_agent(fixture.project.id, AgentKind::Claude)
+        .await
+        .expect("crew agent");
+    writer
+        .set_reviewer_agent(Some(AgentKind::Claude))
+        .await
+        .expect("reviewer agent");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_assistant_empty().await;
+    let task_id = fixture.tasks().remove(0).id;
+    assert_eq!(
+        builder_identity(&fixture, task_id).as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    (fixture, assistant, crew, task_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_the_model_that_built_the_work_cannot_review_it() {
+    let (fixture, assistant, crew, task_id) = opus_builder_that_runs_sonnet().await;
+    let (assistant, crew) = restart(
+        &fixture,
+        assistant,
+        crew,
+        &json!([settle_task_turn(task_id), immediate_turn()]),
+    )
+    .await;
+    fixture.post_user("is it done?").await;
+
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+
+    let settle = &mcp_results(&lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], true, "{settle}");
+    assert!(
+        settle["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("no different model available")),
+        "{settle}"
+    );
+    assert!(latest_review_request(&task_events(&fixture, task_id)).is_none());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_work_reviewed_by_the_model_that_built_it_cannot_land() {
+    let (fixture, assistant, crew, task_id) = opus_builder_that_runs_sonnet().await;
+    let builder = fixture.sessions(task_id).remove(0);
+    let writer = fixture.store.writer();
+    writer
+        .record_session_model_identity(builder.id, "opus")
+        .await
+        .expect("short name");
+    let (assistant, crew) = restart(
+        &fixture,
+        assistant,
+        crew,
+        &json!([settle_task_turn(task_id), settle_task_turn(task_id)]),
+    )
+    .await;
+    fixture.post_user("is it done?").await;
+    fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    fixture.wait_for_assistant_empty().await;
+    let card_id = task_events(&fixture, task_id)
+        .iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(card_id),
+            _ => None,
+        })
+        .expect("merge card");
+    writer
+        .record_session_model_identity(builder.id, "claude-sonnet-5-5")
+        .await
+        .expect("exact model");
+    let repo = fixture.dir.path().join("repo");
+    let main = git_output(&repo, &["rev-parse", "main"]);
+    let (assistant, crew) = restart(
+        &fixture,
+        assistant,
+        crew,
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+
+    writer
+        .answer_decision(card_id, "land", None)
+        .await
+        .expect("answer the merge card");
+    crate::support::wait_until(|| {
+        task_events(&fixture, task_id).iter().any(|event| {
+            matches!(
+                event.kind,
+                TaskEventKind::LocalMergeRefused { .. } | TaskEventKind::LocalMerged { .. }
+            )
+        })
+    })
+    .await;
+
+    let events = task_events(&fixture, task_id);
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            TaskEventKind::LocalMergeRefused { reason, .. }
+                if reason.contains("has no matching review")
+        )),
+        "{events:?}"
+    );
+    assert_eq!(git_output(&repo, &["rev-parse", "main"]), main);
+    fixture.stop(assistant, crew).await;
+}
