@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::support::{
-    Fixture, TEST_START_MS, base_script, fake_agent_path, immediate_turn, mcp_results,
+    Fixture, TEST_START_MS, WAIT, base_script, fake_agent_path, immediate_turn, mcp_results,
     read_log_lines, received_prompts,
 };
 
@@ -24,7 +24,7 @@ fn delay_ms(delay: Duration) -> i64 {
 }
 
 async fn next_failure(events: &mut broadcast::Receiver<AssistantEvent>) -> (String, Option<i64>) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             match events.recv().await.expect("assistant events") {
                 AssistantEvent::TurnFailed {
@@ -274,7 +274,7 @@ async fn a_temporary_startup_failure_is_retried_and_then_handles_the_queued_mess
     .expect("a temporary startup failure keeps the seat");
     let mut events = assistant.subscribe();
 
-    let reason = tokio::time::timeout(Duration::from_secs(10), async {
+    let reason = tokio::time::timeout(WAIT, async {
         loop {
             if let AssistantEvent::Restarting { reason, .. } =
                 events.recv().await.expect("assistant events")
@@ -359,7 +359,7 @@ async fn an_agent_that_dies_and_is_then_missing_turns_the_message_into_an_instal
     assert!(!assistant.is_down());
     fixture.post_user("fix the login page").await;
 
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(WAIT, async {
         while !matches!(
             events.recv().await.expect("assistant events"),
             AssistantEvent::Restarting { .. }
@@ -779,7 +779,7 @@ fn empty_response_error() -> Value {
 }
 
 async fn next_turn_end(events: &mut broadcast::Receiver<AssistantEvent>) -> Result<(), String> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             match events.recv().await.expect("assistant events") {
                 AssistantEvent::TurnEnded { .. } => return Ok(()),

@@ -13,10 +13,9 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines, received_prompts,
+    Fixture, WAIT, base_script, git_output, immediate_turn, mcp_results, read_log_lines,
+    received_prompts,
 };
-
-const WAIT: Duration = Duration::from_secs(10);
 
 fn create_spawn_turn() -> Value {
     json!({
