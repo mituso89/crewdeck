@@ -487,6 +487,7 @@ Reviews time out after thirty minutes without a verdict.
 If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
 Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
 On Claude, crewdeck compares the exact model Claude reports when it runs, not a short name such as `opus`.
+Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count as the same model.
 Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
 It never chooses `fable` by itself, but you can pick it.
 If the reviewer model you picked resolves to the builder's model when the review starts, or Claude does not offer it, crewdeck uses automatic selection for that review instead and posts a note to the task.

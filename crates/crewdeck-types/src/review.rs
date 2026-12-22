@@ -177,16 +177,19 @@ pub fn same_model(left: &str, right: &str) -> bool {
 }
 
 const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+const EFFORT_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 fn plain_model(model: &str) -> String {
     let model = model.trim().to_ascii_lowercase().replace('.', "-");
-    let model = model.split('[').next().unwrap_or_default();
-    match model.rsplit_once('-') {
-        Some((name, date)) if date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()) => {
-            name.to_owned()
+    let mut model = model.split('[').next().unwrap_or_default();
+    while let Some((name, suffix)) = model.rsplit_once('-') {
+        let is_date = suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_digit());
+        if name.is_empty() || !(is_date || EFFORT_LEVELS.contains(&suffix)) {
+            break;
         }
-        _ => model.to_owned(),
+        model = name;
     }
+    model.to_owned()
 }
 
 fn names_same_claude_model(short: &str, long: &str) -> bool {
@@ -311,6 +314,13 @@ mod tests {
             ("claude-opus-5-5", "claude-opus-5-5-medium"),
             ("opus", "claude-opus-5-5"),
             ("opus[1m]", "opus"),
+            ("claude-opus-5-5-medium", "claude-opus-5-5-high"),
+            ("claude-opus-5.5-xhigh[1m]", "claude-opus-5-5-low"),
+            ("claude-haiku-5-5-20260901-high", "claude-haiku-5-5-max"),
+            ("opus-high", "claude-opus-5-5-medium"),
+            ("gpt-6-luna", "gpt-6-luna-medium"),
+            ("swe-2-high", "swe-2-medium"),
+            ("swe-2.1-medium", "swe-2-1"),
         ] {
             assert!(same_model(left, right), "{left} {right}");
             assert!(same_model(right, left), "{right} {left}");
@@ -322,6 +332,9 @@ mod tests {
             ("opus", "sonnet"),
             ("opus", "claude-sonnet-5-5"),
             ("gpt-6-luna", "opus"),
+            ("swe-2-high", "swe-2-1-medium"),
+            ("claude-opus-5-high", "claude-opus-5-5-high"),
+            ("gpt-6-luna-high", "gpt-6-high"),
         ] {
             assert!(!same_model(left, right), "{left} {right}");
             assert!(!same_model(right, left), "{right} {left}");
