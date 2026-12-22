@@ -156,22 +156,17 @@ impl ReadScope {
 
     pub(crate) fn denied_paths(&self) -> Vec<PathBuf> {
         let mut denied: Vec<PathBuf> = Vec::new();
-        let mut push = |path: PathBuf| {
-            for candidate in std::iter::once(path.clone()).chain(path.canonicalize().ok()) {
-                if !denied.contains(&candidate) {
-                    denied.push(candidate);
-                }
+        for path in self
+            .secrets
+            .iter()
+            .flat_map(|secret| [&secret.path, &secret.registered])
+            .chain(&self.data_dir)
+            .chain(&self.credential_files)
+        {
+            let target = deny_target(path);
+            if !denied.contains(&target) {
+                denied.push(target);
             }
-        };
-        for secret in &self.secrets {
-            push(secret.path.clone());
-            push(secret.registered.clone());
-            if let Some(current) = secret.current() {
-                push(current);
-            }
-        }
-        for path in self.data_dir.iter().chain(&self.credential_files) {
-            push(path.clone());
         }
         denied
     }
@@ -916,6 +911,16 @@ fn is_automount_path(path: &str) -> bool {
     false
 }
 
+fn deny_target(path: &Path) -> PathBuf {
+    let mut target = canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf());
+    if cfg!(target_os = "linux") {
+        while target.parent().is_some_and(|parent| !parent.exists()) {
+            target.pop();
+        }
+    }
+    target
+}
+
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut missing = Vec::new();
@@ -1482,8 +1487,53 @@ mod tests {
                 "{}",
                 store.display()
             );
-            assert!(scope.denied_paths().contains(&store), "{}", store.display());
+            let resolved = store.canonicalize().expect("resolved store");
+            assert!(
+                scope.denied_paths().contains(&resolved),
+                "{}",
+                store.display()
+            );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secrets_below_a_missing_folder_are_denied_once_at_that_folder() {
+        let fixture = Fixture::new();
+        let home = fixture.home.canonicalize().expect("home");
+        std::fs::create_dir_all(home.join(".local")).expect("local");
+
+        let denied = fixture.scope().denied_paths();
+
+        for (missing, parent) in [
+            (home.join(".config"), home.join(".config")),
+            (home.join(".local/share"), home.join(".local")),
+        ] {
+            let below = denied
+                .iter()
+                .filter(|path| path.starts_with(&parent))
+                .collect::<Vec<_>>();
+            assert_eq!(below, vec![&missing]);
+        }
+
+        std::fs::create_dir_all(home.join(".config")).expect("config");
+        let denied = fixture.scope().denied_paths();
+        assert!(!denied.contains(&home.join(".config")), "{denied:?}");
+        assert!(denied.contains(&home.join(".config/gh")), "{denied:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_behind_a_symlink_are_denied_only_at_their_real_path() {
+        let fixture = Fixture::new();
+        let real = fixture.root.canonicalize().expect("root").join("real");
+        std::fs::create_dir_all(real.join("ssh")).expect("real ssh");
+        std::os::unix::fs::symlink(real.join("ssh"), fixture.home.join(".ssh")).expect("symlink");
+
+        let denied = fixture.scope().denied_paths();
+
+        assert!(denied.contains(&real.join("ssh")), "{denied:?}");
+        assert!(!denied.contains(&fixture.home.join(".ssh")), "{denied:?}");
     }
 
     fn write(path: &Path, text: &str) {
@@ -1592,8 +1642,9 @@ mod tests {
             assert!(!grants.contains(&refused), "{refused:?} in {grants:?}");
         }
         let denied = fixture.scope().denied_paths();
-        assert!(denied.contains(&fixture.home.join(".aws")));
-        assert!(denied.contains(&fixture.home.join(".ssh")));
+        let home = fixture.home.canonicalize().expect("home");
+        assert!(denied.contains(&home.join(".aws")));
+        assert!(denied.contains(&home.join(".ssh")));
     }
 
     #[tokio::test]

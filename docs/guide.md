@@ -616,6 +616,7 @@ The builder must use `git add <files>` with the names of the files it changed in
 If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
 Commands have no network access.
 When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
+On Linux, when the folder of a secret store, such as `~/.config`, does not exist when a builder session starts, even an allowed command cannot create or use that folder until the builder is started again.
 crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.
 Rules in your user Codex configuration, such as `~/.codex/rules`, can still let a command run outside the sandbox without asking crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
