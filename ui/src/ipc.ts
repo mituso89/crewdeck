@@ -10,9 +10,11 @@ import type {
   CreateSchedule,
   InboxMessage,
   KeyboardView,
+  NotificationsChanged,
   RemoveProject,
   Schedule,
   SetAgentModel,
+  SetAppSwitch,
   SetFinishMode,
   SetKeyBindings,
   SetProjectAgent,
@@ -108,6 +110,10 @@ export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
 }
 
+export function setAppSwitch(input: SetAppSwitch): Promise<SettingsView> {
+  return invoke<SettingsView>("set_app_switch", { input });
+}
+
 export function keyboard(): Promise<KeyboardView> {
   return invoke<KeyboardView>("keyboard");
 }
@@ -168,4 +174,10 @@ export function onStoreChanged(
   handler: (payload: StoreChanged) => void,
 ): Promise<() => void> {
   return listen<StoreChanged>("store-changed", (event) => handler(event.payload));
+}
+
+export function onNotificationsChanged(
+  handler: (payload: NotificationsChanged) => void,
+): Promise<() => void> {
+  return listen<NotificationsChanged>("notifications-changed", (event) => handler(event.payload));
 }

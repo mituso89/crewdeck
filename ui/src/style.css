@@ -1052,6 +1052,53 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   color: var(--text);
 }
 
+.settings-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font: 400 13px "IBM Plex Sans", sans-serif;
+}
+.settings-switch-track {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--high);
+}
+.settings-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 160ms var(--ease);
+}
+.settings-switch[aria-checked="true"] { color: var(--text); }
+.settings-switch[aria-checked="true"] .settings-switch-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.settings-switch[aria-checked="true"] .settings-switch-track::after {
+  background: var(--bg);
+  transform: translateX(14px);
+}
+.settings-note {
+  margin-top: 6px;
+  color: var(--hot);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+
 .btn.secondary {
   background: var(--high);
   color: var(--text);

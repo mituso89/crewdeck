@@ -9,7 +9,8 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::{
-    AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings, queries,
+    AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings,
+    WaitingCard, queries,
 };
 
 #[derive(Debug)]
@@ -88,6 +89,14 @@ impl Reader {
 
     pub fn open_cards(&self) -> Result<Vec<Card>> {
         queries::open_cards(&self.conn)
+    }
+
+    pub fn unnoticed_cards(&self) -> Result<Vec<WaitingCard>> {
+        queries::unnoticed_cards(&self.conn)
+    }
+
+    pub fn local_crewmates_working(&self, since_ms: i64) -> Result<bool> {
+        queries::local_crewmates_working(&self.conn, since_ms)
     }
 
     pub fn cloud_reload_session(&self, card_id: CardId) -> Result<Option<AgentSessionId>> {

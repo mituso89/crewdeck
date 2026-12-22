@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow } from "./SettingsAgents";
-import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
+import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents, errorText } from "./ipc";
@@ -92,6 +92,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     keyError,
     savedModels,
     changeModel,
+    changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
@@ -182,6 +183,12 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     }
     if (id === "crew-actions") {
       return <CrewActionsRow key={id} />;
+    }
+    if (id === "notify-cards") {
+      return <NotifyCardsRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
+    if (id === "stay-awake") {
+      return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
     }
     if (id === "add-project") {
       return (
@@ -296,7 +303,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
           {view && !searchActive && (
             <div className="settings-group">
               {sectionHeading(section)}
-              {section === "general" && <GeneralSection />}
+              {section === "general" && <GeneralSection view={view} onSwitch={changeSwitch} />}
               {section === "keyboard" && <KeyboardSection />}
               {section === "projects" && (
                 <ProjectsSection

@@ -51,6 +51,8 @@ export interface AnswerCard {
   note?: string | null;
 }
 
+export type AppSwitch = "notifyCards" | "stayAwake";
+
 export interface Card {
   id: CardId;
   taskId: TaskId;
@@ -148,6 +150,10 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
+export interface NotificationsChanged {
+  unavailable: boolean;
+}
+
 export interface Project {
   id: ProjectId;
   name: string;
@@ -163,6 +169,8 @@ export interface Project {
 export type ProjectId = string;
 
 export type PullRequestEnd = "closed" | "merged";
+
+export type PullRequestNeed = "merge" | "failedCheck" | "conflict" | "review" | "closed" | "finish" | "attention";
 
 export interface RemoveProject {
   projectId: ProjectId;
@@ -222,6 +230,11 @@ export interface SetAgentModel {
   model?: string | null;
 }
 
+export interface SetAppSwitch {
+  switch: AppSwitch;
+  on: boolean;
+}
+
 export interface SetFinishMode {
   projectId: ProjectId;
   finishMode: FinishMode;
@@ -262,6 +275,9 @@ export interface SettingsView {
   agentModels: AgentModel[];
   projects: Project[];
   crewModels: AgentModel[];
+  notifyCards: boolean;
+  stayAwake: boolean;
+  notificationsUnavailable: boolean;
 }
 
 export interface Snapshot {
@@ -318,7 +334,7 @@ export type TaskEventKind =
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
-  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null; need?: PullRequestNeed | null }
   | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMerged"; url: string; head: string }
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }

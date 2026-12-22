@@ -17,6 +17,18 @@ pub enum PullRequestEnd {
     Merged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestNeed {
+    Merge,
+    FailedCheck,
+    Conflict,
+    Review,
+    Closed,
+    Finish,
+    Attention,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -75,6 +87,8 @@ pub enum TaskEventKind {
         task_head: Option<String>,
         #[serde(default)]
         ended: Option<PullRequestEnd>,
+        #[serde(default)]
+        need: Option<PullRequestNeed>,
     },
     PullRequestMergeSent {
         card_id: CardId,
@@ -217,6 +231,7 @@ mod tests {
                 checks: None,
                 task_head: None,
                 ended: None,
+                need: None,
                 ..
             }
         ));

@@ -4103,6 +4103,7 @@ async fn card_purpose_follows_the_insert_path() {
                 checks: vec!["build: passed".to_owned()],
                 task_head: "head".to_owned(),
                 ended: None,
+                need: Some(crewdeck_types::PullRequestNeed::Merge),
             },
             None,
         )
@@ -5887,7 +5888,7 @@ async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
 
 #[tokio::test]
 async fn a_database_from_before_finish_modes_opens_unchanged_and_keeps_landing_here() {
-    const BEFORE: [&str; 22] = [
+    const BEFORE: [&str; 23] = [
         include_str!("../migrations/0001_initial.sql"),
         include_str!("../migrations/0002_inbox.sql"),
         include_str!("../migrations/0003_ui.sql"),
@@ -5910,6 +5911,7 @@ async fn a_database_from_before_finish_modes_opens_unchanged_and_keeps_landing_h
         include_str!("../migrations/0020_schedules.sql"),
         include_str!("../migrations/0021_worker_location.sql"),
         include_str!("../migrations/0022_project_crew_agent.sql"),
+        include_str!("../migrations/0023_notify_and_stay_awake.sql"),
     ];
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("crewdeck.db");
@@ -5918,7 +5920,7 @@ async fn a_database_from_before_finish_modes_opens_unchanged_and_keeps_landing_h
         for migration in BEFORE {
             connection.execute_batch(migration).unwrap();
         }
-        connection.pragma_update(None, "user_version", 22).unwrap();
+        connection.pragma_update(None, "user_version", 23).unwrap();
         connection
             .execute_batch(
                 r#"INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES

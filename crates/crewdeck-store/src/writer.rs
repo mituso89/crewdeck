@@ -5,15 +5,16 @@ use std::thread;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
     Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
-    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, PullRequestEnd, Review,
-    ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole,
-    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, PullRequestEnd,
+    PullRequestNeed, Review, ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId,
+    ScheduleRule, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::queries::CardOrigin;
-use crate::{AssistantAction, Error, Result, queries};
+use crate::{AssistantAction, Error, Result, WaitingCard, queries};
 
 const QUEUE_DEPTH: usize = 256;
 const SESSION_PERMISSION_ENDED: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
@@ -56,6 +57,7 @@ pub struct PullRequestCardDetails {
     pub checks: Vec<String>,
     pub task_head: String,
     pub ended: Option<PullRequestEnd>,
+    pub need: Option<PullRequestNeed>,
 }
 
 pub struct LocalMergeCardDetails {
@@ -410,6 +412,38 @@ impl Writer {
                 params![agent.as_str(), model],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_notify_cards(&self, on: bool) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET notify_cards = ?1 WHERE id = 1",
+                [on],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_stay_awake(&self, on: bool) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute("UPDATE app_settings SET stay_awake = ?1 WHERE id = 1", [on])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_unnoticed_cards(&self) -> Result<Vec<WaitingCard>> {
+        self.write(move |tx, now| {
+            let waiting = queries::unnoticed_cards(tx)?;
+            tx.execute(
+                "UPDATE cards SET noticed_at_ms = ?1
+                 WHERE kind = 'decision' AND resolved_at_ms IS NULL AND noticed_at_ms IS NULL",
+                [now],
+            )?;
+            Ok(waiting)
         })
         .await
     }
@@ -1617,14 +1651,14 @@ impl Writer {
     }
 
     pub async fn start_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
-        self.write(move |tx, _now| {
+        self.write(move |tx, now| {
             let mut message = queries::require_inbox_message(tx, message_id)?;
             if message.acknowledged_at_ms.is_some() {
                 return Ok(message);
             }
             tx.execute(
-                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1 WHERE id = ?1",
-                [message_id.to_string()],
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts + 1, delivery_started_at_ms = ?2 WHERE id = ?1",
+                params![message_id.to_string(), now],
             )?;
             message.delivery_attempts = message.delivery_attempts.saturating_add(1);
             Ok(message)
@@ -1634,6 +1668,11 @@ impl Writer {
 
     pub async fn return_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
         self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_started_at_ms = NULL
+                 WHERE id = ?1 AND acknowledged_at_ms IS NULL",
+                [message_id.to_string()],
+            )?;
             tx.execute(
                 "UPDATE inbox_messages SET delivery_attempts = delivery_attempts - 1
                  WHERE id = ?1 AND acknowledged_at_ms IS NULL AND delivery_attempts > 1",
@@ -2944,6 +2983,18 @@ fn insert_task_card_in_tx(
     now: i64,
 ) -> Result<Card> {
     let card = insert_card(tx, draft, now)?;
+    if let Some(MergeCardRecord::PullRequest(merge)) = &merge_record {
+        let noticed = noticed_at(
+            merge.need,
+            &merge.head,
+            last_needing_card(tx, card.task_id)?,
+            now,
+        );
+        tx.execute(
+            "UPDATE cards SET noticed_at_ms = ?1 WHERE id = ?2",
+            params![noticed, card.id.to_string()],
+        )?;
+    }
     if let Some(record) = merge_record {
         let kind = match record {
             MergeCardRecord::PullRequest(merge) => TaskEventKind::PullRequestMergeCardPosted {
@@ -2954,6 +3005,7 @@ fn insert_task_card_in_tx(
                 checks: Some(merge.checks),
                 task_head: Some(merge.task_head),
                 ended: merge.ended,
+                need: merge.need,
             },
             MergeCardRecord::Local {
                 branch,
@@ -2971,6 +3023,53 @@ fn insert_task_card_in_tx(
         queries::append_event(tx, card.task_id, now, kind)?;
     }
     Ok(card)
+}
+
+struct NeedingCard {
+    need: PullRequestNeed,
+    head: String,
+    noticed_at_ms: Option<i64>,
+}
+
+fn noticed_at(
+    need: Option<PullRequestNeed>,
+    head: &str,
+    last: Option<NeedingCard>,
+    now: i64,
+) -> Option<i64> {
+    let Some(need) = need else {
+        return Some(now);
+    };
+    last.filter(|last| last.need == need && last.head == head)
+        .and_then(|last| last.noticed_at_ms)
+}
+
+fn last_needing_card(tx: &Transaction<'_>, task_id: TaskId) -> Result<Option<NeedingCard>> {
+    let last = queries::events(tx, task_id)?
+        .into_iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id,
+                head,
+                need: Some(need),
+                ..
+            } => Some((card_id, head, need)),
+            _ => None,
+        });
+    let Some((card_id, head, need)) = last else {
+        return Ok(None);
+    };
+    let noticed_at_ms = tx.query_row(
+        "SELECT noticed_at_ms FROM cards WHERE id = ?1",
+        [card_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(Some(NeedingCard {
+        need,
+        head,
+        noticed_at_ms,
+    }))
 }
 
 fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {

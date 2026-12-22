@@ -801,6 +801,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
                 checks: vec!["build: passed".to_owned()],
                 task_head: "head".to_owned(),
                 ended: None,
+                need: Some(crewdeck_types::PullRequestNeed::Merge),
             },
             None,
         )

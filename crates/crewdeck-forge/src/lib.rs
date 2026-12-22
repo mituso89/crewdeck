@@ -408,7 +408,7 @@ impl Forge {
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
         let work = self.task_work(state, &record).await;
         if let Some(problem) = card::merge_problem(state, &record, status, &work, self.now_ms()) {
-            return Ok(Some(format!("Nothing was merged. {problem}")));
+            return Ok(Some(format!("Nothing was merged. {}", problem.text)));
         }
         if shown.checks != Some(status.check_lines()) {
             return Ok(Some(

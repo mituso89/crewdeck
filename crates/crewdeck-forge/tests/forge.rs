@@ -180,6 +180,26 @@ impl Fixture {
         self.forge.merge_answered(card).await.unwrap()
     }
 
+    async fn notified_after_checks(&self, task: TaskId, checks: Vec<Value>) -> usize {
+        self.set_fake_checks(checks);
+        self.forge.refresh(task).await.unwrap();
+        self.take_notified().await
+    }
+
+    async fn take_notified(&self) -> usize {
+        self.store
+            .writer()
+            .take_unnoticed_cards()
+            .await
+            .unwrap()
+            .len()
+    }
+
+    fn reopen_store(&mut self) {
+        let path = self.state_path.with_file_name("crewdeck.db");
+        self.use_store(Arc::new(Store::open(path).unwrap()));
+    }
+
     fn events(&self, task: TaskId) -> Vec<TaskEventKind> {
         self.store
             .reader()
@@ -1448,4 +1468,97 @@ async fn merge_is_offered_without_checks_only_a_minute_after_the_push() {
             head
         }
     );
+}
+
+fn four_checks(finished: usize) -> Vec<Value> {
+    ["build", "lint", "test", "docs"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            if index < finished {
+                check_run(name, "COMPLETED", Some("SUCCESS"))
+            } else {
+                check_run(name, "IN_PROGRESS", None)
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn four_checks_finishing_one_by_one_notify_once_when_merge_is_offered() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(Vec::new());
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 0);
+
+    let mut notified = Vec::new();
+    for finished in 0..=4 {
+        notified.push(
+            fixture
+                .notified_after_checks(task.id, four_checks(finished))
+                .await,
+        );
+    }
+
+    assert_eq!(notified, [0, 0, 0, 0, 1]);
+    assert_eq!(option_ids(&fixture.card(task.id).await)[0], MERGE_OPTION_ID);
+}
+
+#[tokio::test]
+async fn a_failed_check_that_is_fixed_notifies_twice() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let failed = |other| {
+        vec![
+            check_run("build", "COMPLETED", Some("FAILURE")),
+            check_run("lint", "COMPLETED", Some(other)),
+        ]
+    };
+    fixture.set_fake_checks(failed("SUCCESS"));
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 1);
+    let same_need = fixture.notified_after_checks(task.id, failed("FAILURE"));
+    assert_eq!(same_need.await, 0);
+    let running = fixture.notified_after_checks(task.id, four_checks(1));
+    assert_eq!(running.await, 0);
+    let fixed = fixture.notified_after_checks(task.id, four_checks(4));
+    assert_eq!(fixed.await, 1);
+}
+
+#[tokio::test]
+async fn a_restart_or_a_passing_wait_does_not_repeat_a_notification() {
+    let mut fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(four_checks(4));
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 1);
+
+    fixture.reopen_store();
+    let waiting = fixture.notified_after_checks(task.id, four_checks(3));
+    assert_eq!(waiting.await, 0);
+    fixture.reopen_store();
+    let offered_again = fixture.notified_after_checks(task.id, four_checks(4));
+    assert_eq!(offered_again.await, 0);
+    assert_eq!(option_ids(&fixture.card(task.id).await)[0], MERGE_OPTION_ID);
+}
+
+#[tokio::test]
+async fn a_conflict_a_blocking_review_and_a_closed_pull_request_each_notify_once() {
+    for (field, value) in [
+        ("mergeable", json!("CONFLICTING")),
+        ("reviewDecision", json!("CHANGES_REQUESTED")),
+        ("state", json!("CLOSED")),
+    ] {
+        let fixture = Fixture::new();
+        let (task, _, _) = fixture.open_pr().await;
+        fixture.set_fake_checks(four_checks(1));
+        fixture.card(task.id).await;
+        assert_eq!(fixture.take_notified().await, 0, "{field}");
+        fixture.set_pr(field, value);
+        let blocked = fixture.notified_after_checks(task.id, four_checks(4));
+        assert_eq!(blocked.await, 1, "{field}");
+        fixture.forge.refresh(task.id).await.unwrap();
+        assert_eq!(fixture.take_notified().await, 0, "{field}");
+    }
 }

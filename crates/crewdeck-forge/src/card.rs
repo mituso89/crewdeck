@@ -1,11 +1,12 @@
 use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, DecisionOption, PullRequestEnd, TaskEvent, TaskEventKind,
-    unsettled_pull_request_merge,
+    Card, CardId, CardShape, CareLevel, DecisionOption, PullRequestEnd, PullRequestNeed, TaskEvent,
+    TaskEventKind, unsettled_pull_request_merge,
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
+use crate::pr::Problem;
 use crate::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FINISH_OPTION_ID, MERGE_OPTION_ID,
     PullRequest, PullRequestState, TaskState,
@@ -32,6 +33,7 @@ pub(crate) struct MergeCardRecord {
     pub(crate) checks: Option<Vec<String>>,
     pub(crate) task_head: Option<String>,
     pub(crate) ended: Option<PullRequestEnd>,
+    pub(crate) need: Option<PullRequestNeed>,
 }
 
 pub(crate) struct CardDraft {
@@ -70,6 +72,11 @@ impl CardDraft {
             Ok(status) => merge_problem(state, record, status, work, now_ms),
             Err(error) => Some(unread_problem(state, record, error)),
         };
+        let need = match &problem {
+            None => Some(PullRequestNeed::Merge),
+            Some(problem) => problem.need,
+        };
+        let problem = problem.map(|problem| problem.text);
         let title = match &problem {
             None => format!("Merge \"{}\"?", state.task.title),
             Some(_) => format!("Not ready to merge: {}", state.task.title),
@@ -86,6 +93,7 @@ impl CardDraft {
             checks,
             task_head: work.head.clone(),
             ended: None,
+            need,
         };
         Self {
             title,
@@ -143,6 +151,10 @@ impl CardDraft {
                 checks: Vec::new(),
                 task_head: ending.task_head.clone(),
                 ended: Some(ended.end),
+                need: Some(match ended.end {
+                    PullRequestEnd::Closed => PullRequestNeed::Closed,
+                    PullRequestEnd::Merged => PullRequestNeed::Finish,
+                }),
             },
             problem: Some(reason),
         }
@@ -158,16 +170,25 @@ impl CardDraft {
             && shown.checks.as_ref() == Some(&self.details.checks)
             && shown.task_head.as_ref() == Some(&self.details.task_head)
             && shown.ended == self.details.ended
+            && shown.need == self.details.need
     }
 }
 
-fn unread_problem(state: &TaskState, record: &PullRequestRecord, error: &Error) -> String {
-    let error = sentence(error);
+fn unread_problem(state: &TaskState, record: &PullRequestRecord, error: &Error) -> Problem {
+    let text = sentence(error);
     if unsettled_pull_request_merge(&state.events, &record.url, &record.head).is_some() {
         let unsettled = unsettled_reason(&state.events, &record.url, &record.head);
-        format!("{unsettled} {error}")
+        Problem::needs(PullRequestNeed::Attention, format!("{unsettled} {text}"))
+    } else if matches!(
+        error,
+        Error::GhMissing { .. }
+            | Error::NotSignedIn { .. }
+            | Error::NotPermitted { .. }
+            | Error::NoGitHubOrigin { .. }
+    ) {
+        Problem::needs(PullRequestNeed::Attention, text)
     } else {
-        error
+        Problem::waiting(text)
     }
 }
 
@@ -187,48 +208,63 @@ pub(crate) fn merge_problem(
     status: &PullRequest,
     work: &TaskWork,
     now_ms: i64,
-) -> Option<String> {
+) -> Option<Problem> {
     if status.head != record.head {
-        return Some(format!(
-            "The pull request is now at commit {}, which did not come from this task's reviewed work. Someone else may have pushed to its branch.",
-            short_head(&status.head)
+        return Some(Problem::needs(
+            PullRequestNeed::Attention,
+            format!(
+                "The pull request is now at commit {}, which did not come from this task's reviewed work. Someone else may have pushed to its branch.",
+                short_head(&status.head)
+            ),
         ));
     }
     if status.state == PullRequestState::Open
         && unsettled_pull_request_merge(&state.events, &record.url, &record.head).is_some()
     {
-        return Some(unsettled_reason(&state.events, &record.url, &record.head));
+        return Some(Problem::needs(
+            PullRequestNeed::Attention,
+            unsettled_reason(&state.events, &record.url, &record.head),
+        ));
     }
+    let just_pushed = now_ms - record.pushed_at_ms < CHECKS_GRACE_MS;
     status
-        .readiness_problem()
+        .problem()
+        .map(|problem| Problem {
+            need: problem
+                .need
+                .filter(|need| !(just_pushed && *need == PullRequestNeed::Attention)),
+            ..problem
+        })
         .or_else(|| {
             (state.project.care == CareLevel::Default && state.review_html.is_none()).then(|| {
-                format!(
+                Problem::waiting(format!(
                     "Commit {} has no matching review yet.",
                     short_head(&record.head)
-                )
+                ))
             })
         })
         .or_else(|| local_problem(record, work))
         .or_else(|| {
-            (status.checks.is_empty() && now_ms - record.pushed_at_ms < CHECKS_GRACE_MS).then(
-                || {
-                    "No checks are reported for this commit yet. crewdeck waits about a minute after a push for checks to start.".to_owned()
-                },
-            )
+            (status.checks.is_empty() && just_pushed).then(|| {
+                Problem::waiting(
+                    "No checks are reported for this commit yet. crewdeck waits about a minute after a push for checks to start.",
+                )
+            })
         })
 }
 
-fn local_problem(record: &PullRequestRecord, work: &TaskWork) -> Option<String> {
+fn local_problem(record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
     if work.head != record.head {
-        return Some(format!(
+        return Some(Problem::waiting(format!(
             "The task on this computer is now at commit {}, which is not in the pull request.",
             short_head(&work.head)
-        ));
+        )));
     }
-    work.blocked
-        .as_ref()
-        .map(|blocked| format!("The work on this computer is not ready: {blocked}."))
+    work.blocked.as_ref().map(|blocked| {
+        Problem::waiting(format!(
+            "The work on this computer is not ready: {blocked}."
+        ))
+    })
 }
 
 pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> String {
@@ -367,6 +403,7 @@ fn merge_card_records(
             checks,
             task_head,
             ended,
+            need,
         } => Some((
             *card_id,
             MergeCardRecord {
@@ -376,6 +413,7 @@ fn merge_card_records(
                 checks: checks.clone(),
                 task_head: task_head.clone(),
                 ended: *ended,
+                need: *need,
             },
         )),
         _ => None,

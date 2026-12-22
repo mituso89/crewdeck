@@ -46,6 +46,19 @@ export const crewActionsCopy: RowCopy = {
   sentence: "Ask first stops each command and edit until you answer its card, so the crew does only what you approve.",
 };
 
+export const notifyCardsCopy: RowCopy = {
+  title: "Card notifications",
+  sentence: "Shows a system notification when a card needs your answer and the crewdeck window is not in front.",
+};
+
+export const notificationsUnavailableNote =
+  "crewdeck could not reach a notification service on this computer, so cards show only in the crewdeck window.";
+
+export const stayAwakeCopy: RowCopy = {
+  title: "Stay awake while the crew works",
+  sentence: "Stops this computer from going to sleep while a crewmate works on it and it is plugged in. The display can still turn off.",
+};
+
 export const addProjectCopy: RowCopy = {
   title: "Add a project",
   sentence: "A folder on this computer that is a git repository.",
@@ -127,6 +140,18 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
       section: "general",
       ...crewActionsCopy,
       keywords: ["ask first", "permission", "commands", "edits"],
+    },
+    {
+      id: "notify-cards",
+      section: "general",
+      ...notifyCardsCopy,
+      keywords: ["notify", "alert", "desktop"],
+    },
+    {
+      id: "stay-awake",
+      section: "general",
+      ...stayAwakeCopy,
+      keywords: ["power", "battery", "suspend"],
     },
     {
       id: "add-project",

@@ -1,3 +1,27 @@
+use crewdeck_types::PullRequestNeed;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Problem {
+    pub(crate) text: String,
+    pub(crate) need: Option<PullRequestNeed>,
+}
+
+impl Problem {
+    pub(crate) fn waiting(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            need: None,
+        }
+    }
+
+    pub(crate) fn needs(need: PullRequestNeed, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            need: Some(need),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
     pub number: u64,
@@ -55,59 +79,88 @@ impl PullRequest {
 
     #[must_use]
     pub fn readiness_problem(&self) -> Option<String> {
+        self.problem().map(|problem| problem.text)
+    }
+
+    pub(crate) fn problem(&self) -> Option<Problem> {
         match &self.state {
             PullRequestState::Open => {}
             PullRequestState::Closed => {
-                return Some(
-                    "The pull request was closed on GitHub without merging. Reopen it there to merge it."
-                        .to_owned(),
-                );
+                return Some(Problem::needs(
+                    PullRequestNeed::Closed,
+                    "The pull request was closed on GitHub without merging. Reopen it there to merge it.",
+                ));
             }
             PullRequestState::Merged => {
-                return Some("The pull request was already merged on GitHub.".to_owned());
+                return Some(Problem::needs(
+                    PullRequestNeed::Finish,
+                    "The pull request was already merged on GitHub.",
+                ));
             }
             PullRequestState::Other(state) => {
-                return Some(format!("GitHub reports the pull request as {state}."));
+                return Some(Problem::needs(
+                    PullRequestNeed::Attention,
+                    format!("GitHub reports the pull request as {state}."),
+                ));
             }
         }
         if self.draft {
-            return Some(
-                "The pull request is a draft. Mark it ready for review on GitHub.".to_owned(),
-            );
+            return Some(Problem::needs(
+                PullRequestNeed::Attention,
+                "The pull request is a draft. Mark it ready for review on GitHub.",
+            ));
         }
         if self.rules.queued || self.rules.auto_merge {
-            return Some(
-                "GitHub is already set to merge this pull request by itself, so crewdeck will not merge it."
-                    .to_owned(),
-            );
+            return Some(Problem::waiting(
+                "GitHub is already set to merge this pull request by itself, so crewdeck will not merge it.",
+            ));
         }
         if self.rules.merge_queue {
-            return Some(format!(
-                "{} uses a merge queue. crewdeck does not add pull requests to a queue; merge it on GitHub.",
-                self.base
+            return Some(Problem::needs(
+                PullRequestNeed::Attention,
+                format!(
+                    "{} uses a merge queue. crewdeck does not add pull requests to a queue; merge it on GitHub.",
+                    self.base
+                ),
             ));
         }
         if self.mergeable == Mergeable::Conflicting || self.merge_state == MergeState::Dirty {
-            return Some(format!("The pull request conflicts with {}.", self.base));
+            return Some(Problem::needs(
+                PullRequestNeed::Conflict,
+                format!("The pull request conflicts with {}.", self.base),
+            ));
         }
         if !self.rules.can_write {
-            return Some(
-                "Your GitHub account is not allowed to merge in this repository.".to_owned(),
-            );
+            return Some(Problem::needs(
+                PullRequestNeed::Attention,
+                "Your GitHub account is not allowed to merge in this repository.",
+            ));
         }
         if !self.rules.squash_allowed {
-            return Some(
-                "The repository does not allow squash merging, which is the only way crewdeck merges. Merge it on GitHub."
-                    .to_owned(),
-            );
+            return Some(Problem::needs(
+                PullRequestNeed::Attention,
+                "The repository does not allow squash merging, which is the only way crewdeck merges. Merge it on GitHub.",
+            ));
         }
         self.check_problem()
             .or_else(|| self.review_problem())
             .or_else(|| self.merge_state_problem())
     }
 
-    fn check_problem(&self) -> Option<String> {
-        for state in [CheckState::Failed, CheckState::Pending, CheckState::Unknown] {
+    fn check_problem(&self) -> Option<Problem> {
+        for (state, need, lead) in [
+            (
+                CheckState::Failed,
+                Some(PullRequestNeed::FailedCheck),
+                "These checks failed",
+            ),
+            (CheckState::Pending, None, "These checks are still running"),
+            (
+                CheckState::Unknown,
+                Some(PullRequestNeed::Attention),
+                "GitHub does not say if these checks passed",
+            ),
+        ] {
             let names = self
                 .checks
                 .iter()
@@ -115,49 +168,40 @@ impl PullRequest {
                 .map(|check| check.name.as_str())
                 .collect::<Vec<_>>();
             if !names.is_empty() {
-                let lead = match state {
-                    CheckState::Failed => "These checks failed",
-                    CheckState::Pending => "These checks are still running",
-                    CheckState::Unknown | CheckState::Passed => {
-                        "GitHub does not say if these checks passed"
-                    }
-                };
-                return Some(format!("{lead}: {}.", names.join(", ")));
+                return Some(Problem {
+                    text: format!("{lead}: {}.", names.join(", ")),
+                    need,
+                });
             }
         }
         None
     }
 
-    fn review_problem(&self) -> Option<String> {
-        match self.rules.review {
-            ReviewDecision::Settled => None,
-            ReviewDecision::Required => {
-                Some("The repository needs an approving review on GitHub first.".to_owned())
-            }
-            ReviewDecision::ChangesRequested => {
-                Some("A reviewer on GitHub asked for changes.".to_owned())
-            }
-        }
+    fn review_problem(&self) -> Option<Problem> {
+        let text = match self.rules.review {
+            ReviewDecision::Settled => return None,
+            ReviewDecision::Required => "The repository needs an approving review on GitHub first.",
+            ReviewDecision::ChangesRequested => "A reviewer on GitHub asked for changes.",
+        };
+        Some(Problem::needs(PullRequestNeed::Review, text))
     }
 
-    fn merge_state_problem(&self) -> Option<String> {
+    fn merge_state_problem(&self) -> Option<Problem> {
         if self.is_undecided() {
-            return Some("GitHub is still working out if this can be merged.".to_owned());
+            return Some(Problem::waiting(
+                "GitHub is still working out if this can be merged.",
+            ));
         }
-        match &self.merge_state {
-            MergeState::Clean if self.mergeable == Mergeable::Mergeable => None,
-            MergeState::Behind => Some(format!(
+        let text = match &self.merge_state {
+            MergeState::Clean if self.mergeable == Mergeable::Mergeable => return None,
+            MergeState::Behind => format!(
                 "The repository wants the branch brought up to date with {} first.",
                 self.base
-            )),
-            MergeState::Blocked => {
-                Some("The repository's rules on GitHub block this merge.".to_owned())
-            }
-            state => Some(format!(
-                "GitHub reports the merge state as {}.",
-                state.as_str()
-            )),
-        }
+            ),
+            MergeState::Blocked => "The repository's rules on GitHub block this merge.".to_owned(),
+            state => format!("GitHub reports the merge state as {}.", state.as_str()),
+        };
+        Some(Problem::needs(PullRequestNeed::Attention, text))
     }
 }
 

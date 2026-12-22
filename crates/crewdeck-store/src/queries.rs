@@ -8,7 +8,7 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings};
+use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms";
 const TASK_COLUMNS: &str =
@@ -655,6 +655,64 @@ pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
     collect(conn, sql, [], card_row)
 }
 
+pub fn unnoticed_cards(conn: &Connection) -> Result<Vec<WaitingCard>> {
+    let sql = "SELECT cards.purpose, cards.title, tasks.id, tasks.project_id FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.kind = 'decision' AND cards.resolved_at_ms IS NULL AND cards.noticed_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    let mut statement = conn.prepare(sql)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut waiting = Vec::with_capacity(rows.len());
+    for (purpose, title, task_id, project_id) in rows {
+        let purpose = CardPurpose::from_db_str(&purpose)
+            .ok_or_else(|| Error::Corrupt(format!("unknown card purpose `{purpose}`")))?;
+        let task_id = task_id
+            .parse::<TaskId>()
+            .map_err(|error| Error::Corrupt(error.to_string()))?;
+        let project_id = project_id
+            .parse::<ProjectId>()
+            .map_err(|error| Error::Corrupt(error.to_string()))?;
+        let task = require_task(conn, task_id)?;
+        let project = project(conn, project_id)?.ok_or_else(|| Error::NotFound {
+            kind: "project",
+            id: project_id.to_string(),
+        })?;
+        waiting.push(WaitingCard {
+            purpose,
+            task_key: project.task_key(task.number),
+            title,
+        });
+    }
+    Ok(waiting)
+}
+
+pub fn local_crewmates_working(conn: &Connection, since_ms: i64) -> Result<bool> {
+    let sql = "SELECT EXISTS (
+        SELECT 1 FROM agent_sessions
+        JOIN inbox_messages ON inbox_messages.recipient_session_id = agent_sessions.id
+        WHERE agent_sessions.state = 'active'
+            AND agent_sessions.worker_location = 'local'
+            AND inbox_messages.acknowledged_at_ms IS NULL
+            AND inbox_messages.delivery_started_at_ms >= ?1
+            AND NOT (
+                agent_sessions.role = 'builder'
+                AND EXISTS (
+                    SELECT 1 FROM cards
+                    WHERE cards.task_id = agent_sessions.task_id
+                        AND cards.purpose = 'permission'
+                        AND cards.resolved_at_ms IS NULL
+                )
+            )
+    )";
+    Ok(conn.query_row(sql, [since_ms], |row| row.get(0))?)
+}
+
 pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
     let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
     let mut cards = collect(conn, sql, [limit], card_row)?;
@@ -680,10 +738,10 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {
-    let claude_api_key_was_chosen = conn.query_row(
-        "SELECT claude_sign_in = 'api_key' FROM app_settings WHERE id = 1",
+    let (claude_api_key_was_chosen, notify_cards, stay_awake) = conn.query_row(
+        "SELECT claude_sign_in = 'api_key', notify_cards, stay_awake FROM app_settings WHERE id = 1",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
     let rows = statement
@@ -704,6 +762,8 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
     Ok(StoredSettings {
         claude_api_key_was_chosen,
         agent_models,
+        notify_cards,
+        stay_awake,
     })
 }
 

@@ -198,6 +198,13 @@
         "cardId"
       ]
     },
+    "AppSwitch": {
+      "type": "string",
+      "enum": [
+        "notifyCards",
+        "stayAwake"
+      ]
+    },
     "Card": {
       "type": "object",
       "properties": {
@@ -782,6 +789,17 @@
         "discard"
       ]
     },
+    "NotificationsChanged": {
+      "type": "object",
+      "properties": {
+        "unavailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unavailable"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -837,6 +855,18 @@
       "enum": [
         "closed",
         "merged"
+      ]
+    },
+    "PullRequestNeed": {
+      "type": "string",
+      "enum": [
+        "merge",
+        "failedCheck",
+        "conflict",
+        "review",
+        "closed",
+        "finish",
+        "attention"
       ]
     },
     "RemoveProject": {
@@ -1057,6 +1087,21 @@
         "agent"
       ]
     },
+    "SetAppSwitch": {
+      "type": "object",
+      "properties": {
+        "switch": {
+          "$ref": "#/$defs/AppSwitch"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "switch",
+        "on"
+      ]
+    },
     "SetFinishMode": {
       "type": "object",
       "properties": {
@@ -1200,12 +1245,24 @@
           "items": {
             "$ref": "#/$defs/AgentModel"
           }
+        },
+        "notifyCards": {
+          "type": "boolean"
+        },
+        "stayAwake": {
+          "type": "boolean"
+        },
+        "notificationsUnavailable": {
+          "type": "boolean"
         }
       },
       "required": [
         "agentModels",
         "projects",
-        "crewModels"
+        "crewModels",
+        "notifyCards",
+        "stayAwake",
+        "notificationsUnavailable"
       ]
     },
     "Snapshot": {
@@ -1612,6 +1669,17 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/PullRequestEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "need": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PullRequestNeed"
                 },
                 {
                   "type": "null"
