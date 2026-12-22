@@ -1,4 +1,4 @@
-import type { DecisionOption } from "@contract";
+import type { Card, DecisionOption } from "@contract";
 
 export type OptionStyle = "primary" | "outlined" | "plain";
 
@@ -9,14 +9,16 @@ export interface OptionView {
   style: OptionStyle;
 }
 
-export function decisionOptions(options: DecisionOption[]): OptionView[] {
+export function decisionOptions(options: DecisionOption[], purpose: Card["purpose"] = "decision"): OptionView[] {
   if (options.length === 0) {
     return [];
   }
   const firstIndex = options.findIndex((option) => option.recommended);
-  const keyOne = firstIndex === -1 ? 0 : firstIndex;
+  const keyOne = firstIndex === -1 && purpose !== "merge" ? 0 : firstIndex;
   const keyed = new Map<number, number>();
-  keyed.set(keyOne, 1);
+  if (keyOne !== -1) {
+    keyed.set(keyOne, 1);
+  }
   let nextKey = 2;
   for (let index = 0; index < options.length; index += 1) {
     if (index !== keyOne) {
@@ -24,7 +26,7 @@ export function decisionOptions(options: DecisionOption[]): OptionView[] {
       nextKey += 1;
     }
   }
-  const highestKey = options.length;
+  const highestKey = nextKey - 1;
   const views = options.map((option, index) => {
     const key = keyed.get(index) ?? 0;
     let style: OptionStyle = "outlined";

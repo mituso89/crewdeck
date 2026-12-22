@@ -183,7 +183,7 @@ function cardChoices(card: Card): Array<{ key: number; label: string }> {
   if (card.shape.kind === "note") {
     return [{ key: 1, label: "Got it" }];
   }
-  return decisionOptions(card.shape.options)
+  return decisionOptions(card.shape.options, card.purpose)
     .map((option) => ({ key: option.key, label: option.label }))
     .filter((choice) => choice.key >= 1 && choice.key <= 9)
     .sort((a, b) => a.key - b.key);

@@ -6,7 +6,7 @@ export function cardAnswerForKey(card: Card, key: number): { optionId: string | 
   if (card.shape.kind === "note") {
     return key === 1 ? { optionId: null } : null;
   }
-  const option = decisionOptions(card.shape.options).find((view) => view.key === key);
+  const option = decisionOptions(card.shape.options, card.purpose).find((view) => view.key === key);
   return option ? { optionId: option.id } : null;
 }
 
