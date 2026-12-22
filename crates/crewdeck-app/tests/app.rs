@@ -246,6 +246,7 @@ async fn builder(fixture: &Fixture, task: &Task, acp: &str) -> crewdeck_types::A
                 acp_session_id: acp.to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -752,6 +753,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
                 acp_session_id: "permission-session".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
