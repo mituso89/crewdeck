@@ -327,6 +327,29 @@ pub(crate) fn card_origin(conn: &Connection, id: CardId) -> Result<Option<CardOr
     .transpose()
 }
 
+pub fn open_cloud_reload_cards(
+    conn: &Connection,
+    session_id: AgentSessionId,
+) -> Result<Vec<CardId>> {
+    let mut statement = conn.prepare(
+        "SELECT id FROM cards
+         WHERE cloud_reload_session_id = ?1 AND answer IS NULL AND expired_at_ms IS NULL",
+    )?;
+    let rows = statement.query_map([session_id.to_string()], |row| parse(row, 0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<CardId>>>()?)
+}
+
+pub fn cloud_reload_session(conn: &Connection, card_id: CardId) -> Result<Option<AgentSessionId>> {
+    Ok(conn
+        .query_row(
+            "SELECT cloud_reload_session_id FROM cards
+             WHERE id = ?1 AND cloud_reload_session_id IS NOT NULL",
+            [card_id.to_string()],
+            |row| parse(row, 0),
+        )
+        .optional()?)
+}
+
 pub fn cards(conn: &Connection, task_id: TaskId) -> Result<Vec<Card>> {
     let sql =
         format!("SELECT {CARD_COLUMNS} FROM cards WHERE task_id = ?1 ORDER BY created_at_ms, id");

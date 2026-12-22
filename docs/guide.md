@@ -128,10 +128,28 @@ crewdeck checks both before starting a cloud worker and refuses with a clear mes
 A cloud worker gets no crewdeck tools and no crewdeck permission cards; it acts inside its cloud machine on its own.
 crewdeck tells it to commit its work on the task branch `crewdeck/task/<id>` and push that branch to `origin`, and not to open a pull request.
 When the worker finishes a turn, crewdeck fetches that branch into the local task worktree and adds one line to the worker's report saying what came back.
-From there everything works as with a local worker: review, the merge card, and Land are unchanged.
+From there review, the merge card, and Land work as with a local worker.
+
+If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
+
+When another task lands first, the target branch moves and the next cloud task needs a rebase.
+crewdeck then gives the assistant the exact commit to rebase onto, and the cloud worker rebases its task branch and pushes it again with `--force-with-lease`.
+The cloud worker can only rebase onto commits that are on `origin`.
+Land only changes the target branch on this computer, so crewdeck checks this first and the assistant asks you to push the target branch when it is needed.
+crewdeck accepts a rewritten task branch only after it asked for a rebase and only when the task worktree has no uncommitted changes.
+It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
+Any other rewritten task branch is left on `origin`, and the worker's report says so.
 
 Cloud sessions bill your Devin organization.
 Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
+If crewdeck cannot load it, it never starts another cloud worker by itself, because the first one may still be running.
+It posts a card instead, and you choose:
+
+- `Try to reach it again` loads the same cloud session once more.
+- `Start a new cloud worker` closes the old session in crewdeck and lets the assistant start a new worker on the same task branch.
+- `Stop` closes the session in crewdeck.
+
+None of these choices stops the first cloud machine, so check your Devin sessions and stop the one you do not need.
 
 ## Talking to the assistant
 
@@ -378,6 +396,10 @@ crewdeck starts a review crewmate, which is a second Devin session using a diffe
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 
+Devin's cloud may not report which model a cloud builder uses.
+crewdeck then records the builder model as unknown and still runs the review with the local reviewer.
+It cannot prove that the two models are different, so the review line says `builder model unknown (cloud), different model not proven`.
+
 Under `Quick` care, this independent review is skipped.
 
 The reviewer only gives an opinion.
@@ -553,7 +575,8 @@ The assistant resumes its stored session when possible.
 If it cannot, it starts fresh with a summary of the open tasks and cards.
 
 Builder crewmates are resumed when possible.
-If a builder cannot be resumed, crewdeck starts a replacement only when it is safe to repeat the work.
+If a local builder cannot be resumed, crewdeck starts a replacement only when it is safe to repeat the work.
+If a cloud builder cannot be resumed, crewdeck asks you on a card; see [Devin cloud workers](#devin-cloud-workers).
 Otherwise the builder is marked stopped with the reason, and the assistant is told.
 
 Review crewmates are never resumed.

@@ -63,7 +63,7 @@ pub struct NewAgentSession {
     pub id: AgentSessionId,
     pub task_id: TaskId,
     pub agent: AgentKind,
-    pub model: String,
+    pub model: Option<String>,
     pub mode: Option<String>,
     pub acp_session_id: String,
     pub worktree_path: Option<String>,
@@ -989,6 +989,60 @@ impl Writer {
         .await
     }
 
+    pub async fn post_cloud_reload_card(
+        &self,
+        session_id: AgentSessionId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        options: Vec<DecisionOption>,
+    ) -> Result<Option<Card>> {
+        let title = required("card title", title.into())?;
+        let body_html = body_html.into();
+        let shape = CardShape::Decision {
+            options,
+            answer: None,
+            expired_at_ms: None,
+        };
+        let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, CardOrigin::Assistant, None);
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let session = require_live_session(tx, session_id)?;
+                if !queries::open_cloud_reload_cards(tx, session_id)?.is_empty() {
+                    return Ok(None);
+                }
+                let card = insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id: session.task_id,
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                        posted_by: CardOrigin::Assistant,
+                        purpose,
+                        resume_on_resolve: true,
+                    },
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE cards SET cloud_reload_session_id = ?1 WHERE id = ?2",
+                    params![session_id.to_string(), card.id.to_string()],
+                )?;
+                Ok(Some(card))
+            },
+            move |card| {
+                if card.is_some() {
+                    cards_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
+        .await
+    }
+
     pub async fn request_permission_card(
         &self,
         session_id: AgentSessionId,
@@ -1284,7 +1338,7 @@ impl Writer {
                 "a review session must have the reviewer role".to_owned(),
             ));
         }
-        if request.reviewer_model == request.builder_model {
+        if Some(&request.reviewer_model) == request.builder_model.as_ref() {
             return Err(Error::Invalid(
                 "review could not run: no different model available".to_owned(),
             ));
@@ -1300,7 +1354,21 @@ impl Writer {
         review_request: Option<ReviewRequest>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
-        let model = required("model", new.model)?;
+        let resolved_model = new
+            .model
+            .map(|model| required("model", model))
+            .transpose()?;
+        if resolved_model.is_none()
+            && (new.role != SessionRole::Builder
+                || new.worker_location != crewdeck_types::WorkerLocation::Cloud)
+        {
+            return Err(Error::Invalid(
+                "only a cloud builder can be recorded without a model".to_owned(),
+            ));
+        }
+        let model = resolved_model
+            .clone()
+            .unwrap_or_else(|| crewdeck_types::UNKNOWN_MODEL.to_owned());
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         if let Some(request) = &review_request
@@ -1324,7 +1392,7 @@ impl Writer {
                 )));
             }
             if let Some(request) = &review_request {
-                require_review_builder_model(tx, new.task_id, &request.builder_model)?;
+                require_review_builder_model(tx, new.task_id, request.builder_model.as_deref())?;
             }
             let open_session_sql = match new.role {
                 SessionRole::Builder => {
@@ -1376,7 +1444,7 @@ impl Writer {
                     session.role.as_str(),
                     session.worker_location.as_str(),
                     session.created_at_ms,
-                    session.model
+                    resolved_model
                 ],
             )?;
             queries::append_event(
@@ -1631,6 +1699,7 @@ impl Writer {
                     reviewer_model: request.reviewer_model.clone(),
                     summary,
                     findings,
+                    builder_model_unknown: request.builder_model.is_none(),
                 };
                 queries::append_event(
                     tx,
@@ -1793,6 +1862,16 @@ impl Writer {
                         },
                     )?;
                     session.state = to;
+                    if matches!(to, SessionState::Active | SessionState::Closed) {
+                        for card_id in queries::open_cloud_reload_cards(tx, session_id)? {
+                            expire_decision_in_tx(
+                                tx,
+                                card_id,
+                                "the cloud session no longer needs this answer",
+                                now,
+                            )?;
+                        }
+                    }
                     if to == SessionState::Dead {
                         queries::insert_inbox_message(
                             tx,
@@ -1820,8 +1899,8 @@ impl Writer {
                 Ok(session)
             },
             move |_| {
+                cards_version.send_modify(|version| *version += 1);
                 if stopping {
-                    cards_version.send_modify(|version| *version += 1);
                     inbox_version.send_modify(|version| *version += 1);
                 }
             },
@@ -3020,12 +3099,12 @@ fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<
 fn require_review_builder_model(
     tx: &Transaction<'_>,
     task_id: TaskId,
-    expected: &str,
+    expected: Option<&str>,
 ) -> Result<()> {
     let sessions = queries::sessions(tx, task_id)?;
     let identities = queries::session_model_identities(tx, task_id)?;
     let found = crewdeck_types::builder_model_identity(&sessions, &identities);
-    if found.map(String::as_str) == Some(expected) {
+    if found.is_some_and(|found| found.known() == expected) {
         Ok(())
     } else {
         Err(Error::Invalid(

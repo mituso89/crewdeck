@@ -170,6 +170,7 @@ export interface Review {
   reviewerModel: string;
   summary: string;
   findings: ReviewFinding[];
+  builderModelUnknown?: boolean;
 }
 
 export interface ReviewFinding {
@@ -181,7 +182,7 @@ export interface ReviewFinding {
 export interface ReviewRequest {
   head: string;
   base: string;
-  builderModel: string;
+  builderModel?: string | null;
   reviewerModel: string;
 }
 

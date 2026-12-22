@@ -1037,6 +1037,26 @@ impl AgentSession for AcpSession {
 }
 
 impl AcpSession {
+    async fn set_config_option(
+        &self,
+        id: &'static str,
+        value: &str,
+    ) -> std::result::Result<Vec<SessionConfigOption>, agent_client_protocol::Error> {
+        self.cx
+            .send_request(SetSessionConfigOptionRequest::new(
+                self.session_id.clone(),
+                id,
+                SessionConfigOptionValue::value_id(value.to_owned()),
+            ))
+            .block_task()
+            .await
+            .map(|response| response.config_options)
+    }
+
+    fn setup_error(&self, step: &str, error: agent_client_protocol::Error) -> Error {
+        startup_error(step, error, &self.profile, false, &self.auth_methods)
+    }
+
     async fn finish(self, allow_close_request: bool) -> Result<CloseOutcome> {
         let send_close = allow_close_request
             && self.close_supported
@@ -1294,7 +1314,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     };
 
     let loading = load.is_some();
-    let (session_id, mut config_options) = match load {
+    let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
                 &connection_task,
@@ -1331,87 +1351,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
     };
 
-    if let Some(mode) = req.mode.clone().or_else(|| profile.ask_mode.clone()) {
-        cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
-            .block_task()
-            .await
-            .map_err(|error| {
-                startup_error("session/set_mode", error, &profile, false, &auth_methods)
-            })?;
-    }
-    let mut model = current_model(&config_options).filter(|model| !model.is_empty());
-    if let ModelSelection::ConfigOption = profile.model_selection {
-        let chosen = req.model.clone().or_else(|| {
-            profile
-                .default_model
-                .clone()
-                .filter(|preferred| offers_model(&config_options, preferred))
-        });
-        if let Some(chosen) = chosen {
-            let response = cx
-                .send_request(SetSessionConfigOptionRequest::new(
-                    session_id.clone(),
-                    MODEL_CONFIG_ID,
-                    SessionConfigOptionValue::value_id(chosen.clone()),
-                ))
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error(
-                        "session/set_config_option",
-                        error,
-                        &profile,
-                        false,
-                        &auth_methods,
-                    )
-                })?;
-            model = current_model(&response.config_options).or(Some(chosen));
-        }
-    }
-
-    if let Placement::Cloud { repo } = &req.placement {
-        if !loading {
-            let response = cx
-                .send_request(SetSessionConfigOptionRequest::new(
-                    session_id.clone(),
-                    REPOS_CONFIG_ID,
-                    SessionConfigOptionValue::value_id(repo.clone()),
-                ))
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error(
-                        "session/set_config_option",
-                        error,
-                        &profile,
-                        false,
-                        &auth_methods,
-                    )
-                })?;
-            let connected = config_select_value(&response.config_options, REPOS_CONFIG_ID)
-                .is_some_and(|current| current == *repo);
-            if !connected {
-                let session = AcpSession {
-                    cx,
-                    session_id,
-                    profile,
-                    shared,
-                    close_supported,
-                    close_tx,
-                    connection_task,
-                    prompt_calls: Arc::new(AtomicUsize::new(0)),
-                    auth_methods,
-                };
-                let _ = session.close().await;
-                return Err(Error::CloudRepoNotConnected { repo: repo.clone() });
-            }
-            config_options = response.config_options;
-        }
-        model = config_select_value(&config_options, DEVIN_VERSION_CONFIG_ID)
-            .filter(|version| !version.is_empty())
-            .or_else(|| Some("devin-cloud".to_owned()));
-    }
-
     let session = AcpSession {
         cx,
         session_id,
@@ -1423,6 +1362,21 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         prompt_calls: Arc::new(AtomicUsize::new(0)),
         auth_methods,
     };
+    let cloud_repo = match &req.placement {
+        Placement::Cloud { repo } if !loading => Some(repo.as_str()),
+        Placement::Cloud { .. } | Placement::Local => None,
+    };
+    let configured =
+        configure_session(&session, req.mode, req.model, cloud_repo, &config_options).await;
+    let model = match configured {
+        Ok(model) => model,
+        Err(error) => {
+            if cloud_repo.is_some() {
+                let _ = session.close().await;
+            }
+            return Err(error);
+        }
+    };
     Ok(Started {
         session,
         events: event_rx,
@@ -1431,9 +1385,63 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     })
 }
 
+async fn configure_session(
+    session: &AcpSession,
+    mode: Option<String>,
+    model: Option<String>,
+    cloud_repo: Option<&str>,
+    config_options: &[SessionConfigOption],
+) -> Result<Option<String>> {
+    let profile = &session.profile;
+    if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
+        session
+            .cx
+            .send_request(SetSessionModeRequest::new(session.session_id.clone(), mode))
+            .block_task()
+            .await
+            .map_err(|error| session.setup_error("session/set_mode", error))?;
+    }
+    let mut current = current_model(config_options).filter(|model| !model.is_empty());
+    if let ModelSelection::ConfigOption = profile.model_selection {
+        let chosen = model.or_else(|| {
+            profile
+                .default_model
+                .clone()
+                .filter(|preferred| offers_model(config_options, preferred))
+        });
+        if let Some(chosen) = chosen {
+            let options = session
+                .set_config_option(MODEL_CONFIG_ID, &chosen)
+                .await
+                .map_err(|error| session.setup_error("session/set_config_option", error))?;
+            current = current_model(&options).or(Some(chosen));
+        }
+    }
+    if let Some(repo) = cloud_repo {
+        let options = session
+            .set_config_option(REPOS_CONFIG_ID, repo)
+            .await
+            .map_err(
+                |error| match session.setup_error("session/set_config_option", error) {
+                    Error::Rpc { message, .. } => Error::CloudRepoRefused {
+                        repo: repo.to_owned(),
+                        message,
+                    },
+                    other => other,
+                },
+            )?;
+        if config_select_value(&options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
+            return Err(Error::CloudRepoNotConnected {
+                repo: repo.to_owned(),
+            });
+        }
+        current = current_model(&options).filter(|model| !model.is_empty());
+    }
+    Ok(current)
+}
+
 const MODEL_CONFIG_ID: &str = "model";
 const REPOS_CONFIG_ID: &str = "repos";
-const DEVIN_VERSION_CONFIG_ID: &str = "devin_version";
 
 fn config_select_value(options: &[SessionConfigOption], id: &str) -> Option<String> {
     options

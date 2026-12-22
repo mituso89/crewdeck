@@ -14,13 +14,14 @@ use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, Credentials,
     McpServerSpec, ModelOption, Placement, StartRequest,
 };
-use crewdeck_git::{Git, ReviewDiffGuard};
+use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
-    SessionRole, SessionState, Task, TaskId, TaskState, WorkerLocation,
+    AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
+    InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
+    WorkerLocation,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -32,7 +33,7 @@ use driver::{
 pub use error::{Error, Result};
 use permissions::{
     BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
-    ReviewerPermissions,
+    ReviewerPermissions, escape_html,
 };
 use read_scope::ReadScope;
 
@@ -47,6 +48,10 @@ const REVIEW_TIMEOUT_REASON: &str =
     "the review crewmate did not finish within 30 minutes; it was stopped without a verdict";
 const REVIEW_TIMEOUT_REPORT: &str =
     "The review crewmate did not finish within 30 minutes. crewdeck stopped it without a verdict.";
+
+const CLOUD_RETRY_OPTION: &str = "retry";
+const CLOUD_NEW_OPTION: &str = "newWorker";
+const CLOUD_STOP_OPTION: &str = "stop";
 
 #[derive(Debug, Clone)]
 pub struct CrewConfig {
@@ -80,6 +85,14 @@ pub enum ResumeOutcome {
     Resumed(crewdeck_types::AgentSession),
     ClosedTaskFinished { task_id: TaskId, state: TaskState },
     Failed(Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudReloadAnswer {
+    Reached,
+    StillUnreachable { reason: String },
+    ClosedForNewWorker,
+    Stopped,
 }
 
 #[derive(Debug, Clone)]
@@ -244,23 +257,8 @@ where
         };
         let mut prompt = request.prompt.clone();
         if let Some(repo) = &cloud_repo {
-            let base_commit = git
-                .require_base_head(&worktree.base)
-                .await
-                .map_err(|source| Error::Cloud { task_id, source })?;
-            let on_remote = git
-                .base_on_remote(&base_commit)
-                .await
-                .map_err(|source| Error::Cloud { task_id, source })?;
-            if !on_remote {
-                return Err(Error::CloudBaseNotPushed {
-                    base: worktree.base.clone(),
-                });
-            }
-            prompt = format!(
-                "{}\n\n{prompt}",
-                cloud_preamble(repo, &worktree.base, &base_commit, &worktree.branch)
-            );
+            let start = cloud_start(&git, &worktree, session_was_started).await?;
+            prompt = format!("{}\n\n{prompt}", cloud_preamble(repo, &worktree, &start));
         }
         let worktree_path = canonical_worktree_path(&worktree.path);
         self.record_agent_config_warning(task_id, &worktree_path)
@@ -296,13 +294,14 @@ where
                 return Err(Error::Agent { session_id, source });
             }
         };
-        let Some(model) = started.model.clone() else {
+        let model = started.model.clone();
+        if model.is_none() && !cloud {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after unknown model refusal failed");
             }
             self.inner.mcp.revoke(grant.id);
             return Err(Error::AgentModelUnknown { session_id });
-        };
+        }
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -625,7 +624,7 @@ where
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
-        if reviewer_model == request.builder_model {
+        if Some(&reviewer_model) == request.builder_model.as_ref() {
             if let Err(close_error) = self
                 .close_untracked_reviewer_session(session_id, started.session, &checkout)
                 .await
@@ -648,7 +647,7 @@ where
                     id: session_id,
                     task_id,
                     agent: self.inner.runtime.profile().agent,
-                    model: reviewer_model,
+                    model: Some(reviewer_model),
                     mode: None,
                     acp_session_id: started.session.acp_session_id().to_owned(),
                     worktree_path: Some(checkout.to_string_lossy().into_owned()),
@@ -1076,18 +1075,21 @@ where
             row.model.clone(),
             row.mode.clone(),
             &grant,
-            placement.clone(),
+            placement,
         );
         let loaded = self
             .load_session_with_retries(start, row.acp_session_id.clone())
             .await;
         let mut fresh = false;
         let started = match loaded {
-            Err(source @ crewdeck_acp::Error::Rpc { .. }) if row.state == SessionState::Active => {
+            Err(source @ crewdeck_acp::Error::Rpc { .. })
+                if row.state == SessionState::Active
+                    && row.worker_location == WorkerLocation::Local =>
+            {
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant, placement.clone())
+                        self.start_fresh(session_id, &row, worktree_path, &grant)
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1104,7 +1106,20 @@ where
                     Error::Agent { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
-                self.mark_dead(session_id, death_reason(restart, cause), permission_reason)
+                let reason = if row.worker_location == WorkerLocation::Cloud {
+                    match self.ask_about_cloud_session(session_id, &cause).await {
+                        Ok(()) => {
+                            format!("{cause}; crewdeck asked the user on a card what to do next")
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, session_id = %session_id, "the cloud reload card could not be posted");
+                            cause
+                        }
+                    }
+                } else {
+                    cause
+                };
+                self.mark_dead(session_id, death_reason(restart, reason), permission_reason)
                     .await;
                 return Err(error);
             }
@@ -1372,7 +1387,6 @@ where
         row: &crewdeck_types::AgentSession,
         cwd: PathBuf,
         grant: &SessionGrant,
-        placement: Placement,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
         let start = self.start_request(
             session_id,
@@ -1380,7 +1394,7 @@ where
             row.model.clone(),
             row.mode.clone(),
             grant,
-            placement,
+            Placement::Local,
         );
         let started = self
             .inner
@@ -1405,6 +1419,75 @@ where
             return Err(error.into());
         }
         Ok(started)
+    }
+
+    pub async fn answer_cloud_reload(&self, card_id: CardId) -> Result<Option<CloudReloadAnswer>> {
+        let store = Arc::clone(&self.inner.store);
+        let found = tokio::task::spawn_blocking(move || {
+            let reader = store.reader()?;
+            let session_id = reader.cloud_reload_session(card_id)?;
+            Ok::<_, crewdeck_store::Error>(session_id.zip(reader.card(card_id)?))
+        })
+        .await??;
+        let Some((session_id, card)) = found else {
+            return Ok(None);
+        };
+        let CardShape::Decision {
+            answer: Some(answer),
+            ..
+        } = card.shape
+        else {
+            return Ok(None);
+        };
+        let outcome = match answer.as_str() {
+            CLOUD_RETRY_OPTION => match self.recover(session_id).await {
+                Ok(_) => CloudReloadAnswer::Reached,
+                Err(error) => CloudReloadAnswer::StillUnreachable {
+                    reason: error.to_string(),
+                },
+            },
+            CLOUD_NEW_OPTION => {
+                self.close_with_reason(
+                    session_id,
+                    "the user asked for a new cloud worker".to_owned(),
+                )
+                .await?;
+                CloudReloadAnswer::ClosedForNewWorker
+            }
+            _ => {
+                self.close_with_reason(session_id, "the user stopped the cloud worker".to_owned())
+                    .await?;
+                CloudReloadAnswer::Stopped
+            }
+        };
+        Ok(Some(outcome))
+    }
+
+    async fn ask_about_cloud_session(&self, session_id: AgentSessionId, cause: &str) -> Result<()> {
+        let option = |id: &str, label: &str, recommended| DecisionOption {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            recommended,
+        };
+        let body = format!(
+            "<p>crewdeck could not load this task's cloud worker again: {}</p><p>The cloud machine may still be working and billing your Devin organization. A new cloud worker does not stop the first one; check your Devin sessions and stop the one you do not need.</p>",
+            escape_html(cause)
+        );
+        self.inner
+            .store
+            .writer()
+            .post_cloud_reload_card(
+                session_id,
+                "The cloud worker could not be reached",
+                body,
+                vec![
+                    option(CLOUD_RETRY_OPTION, "Try to reach it again", true),
+                    option(CLOUD_NEW_OPTION, "Start a new cloud worker", false),
+                    option(CLOUD_STOP_OPTION, "Stop", false),
+                ],
+            )
+            .await?;
+        Ok(())
     }
 
     async fn close_for_finished_task(&self, task: &Task, session_id: AgentSessionId) -> Error {
@@ -1929,6 +2012,44 @@ fn missing_session(error: &crewdeck_acp::Error) -> bool {
         )
 }
 
+async fn cloud_start(
+    git: &Git,
+    worktree: &TaskWorktree,
+    session_was_started: bool,
+) -> Result<RemoteStart> {
+    let cloud_error = |source| Error::Cloud {
+        task_id: worktree.task_id,
+        source,
+    };
+    if !session_was_started {
+        git.move_unstarted_worktree(worktree)
+            .await
+            .map_err(cloud_error)?;
+    }
+    let start = git.remote_start(worktree).await.map_err(cloud_error)?;
+    if start.branch == RemoteBranch::Diverged {
+        return Err(Error::CloudBranchDiverged {
+            branch: worktree.branch.clone(),
+        });
+    }
+    if !start.commit_on_remote {
+        let is_base_commit = git
+            .base_contains(&worktree.base, &start.commit)
+            .await
+            .map_err(cloud_error)?;
+        return Err(if is_base_commit {
+            Error::CloudBaseNotPushed {
+                base: worktree.base.clone(),
+            }
+        } else {
+            Error::CloudBranchNotPushed {
+                branch: worktree.branch.clone(),
+            }
+        });
+    }
+    Ok(start)
+}
+
 enum Refusal {
     Detach,
     MarkDead(String),
@@ -1941,16 +2062,18 @@ fn is_finished(state: TaskState) -> bool {
     )
 }
 
-fn cloud_preamble(repo: &str, base: &str, base_commit: &str, branch: &str) -> String {
-    let is_commit =
-        (4..=64).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let start = if is_commit {
-        format!("start from commit {base_commit}")
+fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> String {
+    let TaskWorktree { base, branch, .. } = worktree;
+    let commit = &start.commit;
+    let start = if start.branch == RemoteBranch::Missing {
+        format!("start from commit {commit} (branch {base}); create branch `{branch}`")
     } else {
-        format!("start from commit {base_commit} (branch {base})")
+        format!(
+            "the task branch `{branch}` (made from branch {base}) already exists on origin with earlier work for this task; check it out, make sure it contains commit {commit}, and continue on it"
+        )
     };
     format!(
-        "You work in Devin's cloud on repo {repo}; {start}; create branch `{branch}`; commit your work there and push it to origin; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
+        "You work in Devin's cloud on repo {repo}; {start}; commit your work there and push it to origin; do not rewrite pushed commits unless you are asked to rebase, and then push the rebased branch with --force-with-lease; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
 }
 

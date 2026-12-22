@@ -286,18 +286,7 @@ async fn stop_started(started: StartedMerge) {
     fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test]
-async fn cloud_synced_work_lands_by_local_fast_forward() {
-    let fixture = quick_fixture(
-        &json!([
-            create_spawn_turn(),
-            settle_turn(),
-            immediate_turn(),
-            immediate_turn()
-        ]),
-        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
-    )
-    .await;
+async fn make_cloud_project(fixture: &Fixture) -> PathBuf {
     let dir = fixture.dir.path();
     let repo = dir.join("repo");
     run_git(dir, &["init", "-q", "--bare", "origin.git"]);
@@ -310,12 +299,12 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
             "https://github.com/owner/repo.git",
         ],
     );
-    let origin_text = dir.join("origin.git").to_string_lossy().into_owned();
+    let origin = dir.join("origin.git");
     run_git(
         &repo,
         &[
             "config",
-            &format!("url.{origin_text}.insteadOf"),
+            &format!("url.{}.insteadOf", origin.display()),
             "https://github.com/owner/repo.git",
         ],
     );
@@ -326,17 +315,20 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
         .set_project_worker_location(fixture.project.id, crewdeck_types::WorkerLocation::Cloud)
         .await
         .expect("cloud location");
+    origin
+}
 
-    let origin = dir.join("origin.git");
+fn cloud_work_turn(fixture: &Fixture) -> Value {
+    let dir = fixture.dir.path();
     let vm = dir.join("vm");
     let shell = format!(
         "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=$(git branch --show-current)\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
-        origin.display(),
+        dir.join("origin.git").display(),
         vm.display(),
         vm.display()
     );
     std::fs::write(dir.join("vm-work.sh"), shell).expect("vm script");
-    let vm_turn = json!({
+    json!({
         "steps":[
             {"type":"run","program":"sh","args":[dir.join("vm-work.sh").to_string_lossy(), "."]},
             {"type":"update","update":{
@@ -345,13 +337,37 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
             }}
         ],
         "response":{"stopReason":"end_turn","usage":null}
-    });
-    let crew_turns = json!([vm_turn, immediate_turn(), immediate_turn()]);
-    let mut crew_script = base_script("crew-session", &crew_turns);
-    crew_script["configOptions"] = json!([
+    })
+}
+
+fn cloud_options() -> Value {
+    json!([
         {"id":"repos","name":"Repositories","type":"select","currentValue":"","options":[{"value":"owner/repo","name":"owner/repo"}]},
         {"id":"devin_version","name":"Devin version","type":"select","currentValue":"devin-2-5","options":[{"value":"devin-2-5","name":"devin-2-5"}]}
+    ])
+}
+
+#[tokio::test]
+async fn cloud_synced_work_lands_by_local_fast_forward() {
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    let origin = make_cloud_project(&fixture).await;
+    let crew_turns = json!([
+        cloud_work_turn(&fixture),
+        immediate_turn(),
+        immediate_turn()
     ]);
+    let mut crew_script = base_script("crew-session", &crew_turns);
+    crew_script["configOptions"] = cloud_options();
     fixture.replace_crew_script(&crew_script);
 
     let (assistant, crew) = fixture.start().await;
@@ -361,7 +377,7 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
     let head = git_output(&repo, &["rev-parse", &branch]);
     let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
     assert_ne!(head, base_head, "the cloud worker pushed a commit");
-    let origin_head = git_output(&dir.join("origin.git"), &["rev-parse", &branch]);
+    let origin_head = git_output(&origin, &["rev-parse", &branch]);
     assert_eq!(head, origin_head, "the local task branch matches origin");
 
     answer(&fixture, &card, "land").await;
@@ -385,6 +401,209 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
         .next()
         .expect("landed file"),
         "cloud.txt"
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_cloud_task_lands_after_another_task_landed_first() {
+    let settle_and_steer = json!({
+        "steps":[
+            settle_turn()["steps"][0],
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{created.task.id}}",
+                "text":"rebase as asked"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            settle_and_steer,
+            settle_turn(),
+            immediate_turn()
+        ]),
+        &json!([]),
+    )
+    .await;
+    let dir = fixture.dir.path();
+    let repo = dir.join("repo");
+    make_cloud_project(&fixture).await;
+    let rebase = format!(
+        "#!/bin/sh\nset -e\ncd '{}'\ngit fetch -q origin\ngit rebase -q origin/crewdeck/task/first\ngit push -q --force-with-lease origin HEAD\n",
+        dir.join("vm").display()
+    );
+    std::fs::write(dir.join("vm-rebase.sh"), rebase).expect("rebase script");
+    let rebase_turn = json!({
+        "steps":[{"type":"run","program":"sh","args":[dir.join("vm-rebase.sh").to_string_lossy()]}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mut crew_script = base_script(
+        "crew-session",
+        &json!([cloud_work_turn(&fixture), rebase_turn]),
+    );
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (second, card) = wait_for_merge_card(&fixture).await;
+    let branch = format!("crewdeck/task/{}", second.id);
+    let before = git_output(&repo, &["rev-parse", &branch]);
+
+    std::fs::write(repo.join("first.txt"), "first\n").expect("first task work");
+    run_git(&repo, &["add", "first.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "first task"]);
+    run_git(
+        &repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/crewdeck/task/first",
+        ],
+    );
+    let moved = git_output(&repo, &["rev-parse", "refs/heads/main"]);
+    answer(&fixture, &card, "land").await;
+
+    let merge_cards = || {
+        events(&fixture, second.id)
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                TaskEventKind::LocalMergeCardPosted { card_id, head, .. } => Some((card_id, head)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    wait_until(|| merge_cards().len() == 3, "the card for the rebased head").await;
+    let settles = mcp_results(
+        &fixture.wait_for_assistant_log(|_| true).await,
+        "settle_task",
+    );
+    let steps = settles[1]["result"]["structuredContent"]["rebaseNeeded"]
+        .as_str()
+        .expect("rebase steps");
+    assert!(steps.contains(&moved), "{steps}");
+    assert!(steps.contains("--force-with-lease"), "{steps}");
+    assert!(!steps.contains("post_card"), "{steps}");
+
+    let (card_id, rebased) = merge_cards().remove(2);
+    assert_ne!(rebased, before);
+    assert_eq!(
+        git_output(
+            &repo,
+            &["rev-parse", &crewdeck_git::Git::kept_ref(second.id)]
+        ),
+        before
+    );
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "land", None)
+        .await
+        .expect("land the rebased work");
+    wait_until(
+        || task(&fixture, second.id).state == TaskState::Done,
+        "the rebased cloud work to land",
+    )
+    .await;
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        rebased
+    );
+    assert!(repo.join("first.txt").exists());
+    assert!(repo.join("cloud.txt").exists());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_cloud_builder_with_an_unknown_model_is_reviewed_and_the_card_says_so() {
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            settle_turn(),
+            immediate_turn()
+        ]),
+        &json!([]),
+    )
+    .await;
+    make_cloud_project(&fixture).await;
+    let mut crew_script = base_script("crew-session-{pid}", &json!([cloud_work_turn(&fixture)]));
+    crew_script["initialize"]["authStatus"] = json!(true);
+    crew_script["authStatus"] = json!({"state":"authenticated"});
+    crew_script["cloudConfigOptions"] = cloud_options();
+    crew_script["configOptions"] = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"opus","options":[{"value":"opus","name":"opus"}]}
+    ]);
+    crew_script["modelTurns"] = json!({"opus":[{
+        "steps":[{"type":"mcpCall","tool":"report_status","arguments":{
+            "reason":"the change is sound",
+            "review":{"verdict":"looksGood","findings":[]}
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    }]});
+    fixture.replace_crew_script(&crew_script);
+
+    let (assistant, crew) = fixture.start_with_nested_crew_state().await;
+    fixture.post_user("add hello.txt").await;
+    let (_, card) = wait_for_merge_card(&fixture).await;
+    assert!(
+        card.body_html
+            .contains("builder model unknown (cloud), different model not proven"),
+        "{}",
+        card.body_html
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn an_answered_cloud_reload_card_is_carried_out_before_the_assistant_hears_of_it() {
+    let fixture = quick_fixture(
+        &json!([create_spawn_turn(), immediate_turn(), immediate_turn()]),
+        &json!([]),
+    )
+    .await;
+    make_cloud_project(&fixture).await;
+    let mut crew_script = base_script("crew-session", &json!([immediate_turn()]));
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture.wait_for_assistant_empty().await;
+    let task_id = fixture.tasks().remove(0).id;
+    let session = fixture.sessions(task_id).remove(0);
+    let card = fixture
+        .store
+        .writer()
+        .post_cloud_reload_card(
+            session.id,
+            "The cloud worker could not be reached",
+            "",
+            vec![crewdeck_types::DecisionOption {
+                id: "stop".to_owned(),
+                label: "Stop".to_owned(),
+                recommended: false,
+            }],
+        )
+        .await
+        .expect("post card")
+        .expect("no other card is open");
+    answer(&fixture, &card, "stop").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("crewdeck closed the cloud session"))
+        })
+        .await;
+    assert!(!lines.is_empty());
+    assert_eq!(
+        fixture.sessions(task_id).remove(0).state,
+        SessionState::Closed
     );
     fixture.stop(assistant, crew).await;
 }

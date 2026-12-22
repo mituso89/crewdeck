@@ -110,6 +110,11 @@ async fn main() -> FakeResult<()> {
             source: std::env::VarError::NotPresent,
         })?;
     let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    if argv.iter().any(|arg| arg == "--cloud")
+        && let Some(options) = script.get("cloudConfigOptions").cloned()
+    {
+        script["configOptions"] = options;
+    }
     if let Some(model) = argument("--model") {
         let key = model.replace('~', "~0").replace('/', "~1");
         if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
@@ -335,11 +340,19 @@ async fn main() -> FakeResult<()> {
             }
             "session/set_mode" => {
                 if let Some(id) = message.get("id") {
-                    send(&outgoing, result_message(id, &json!({})));
+                    let response = match script.pointer("/setMode/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(id, &json!({})),
+                    };
+                    send(&outgoing, response);
                 }
             }
             "session/set_config_option" => {
-                if let Some(id) = message.get("id") {
+                if let Some(id) = message.get("id")
+                    && let Some(error) = script.pointer("/setConfigOption/error")
+                {
+                    send(&outgoing, error_message(id, error));
+                } else if let Some(id) = message.get("id") {
                     send(
                         &outgoing,
                         result_message(

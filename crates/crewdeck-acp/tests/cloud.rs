@@ -51,7 +51,7 @@ async fn cloud_launch_uses_acp_cloud_without_config_or_model_flags() {
         headers: Vec::new(),
     }];
     let started = runtime.new_session(request).await.unwrap();
-    assert_eq!(started.model.as_deref(), Some("devin-2-5"));
+    assert_eq!(started.model, None, "a Devin version is not a model id");
     close_session(started.session.clone()).await;
 
     let lines = fixture.log_lines();
@@ -133,19 +133,59 @@ async fn cloud_is_only_valid_for_the_devin_profile() {
 }
 
 #[tokio::test]
-async fn cloud_model_falls_back_to_devin_cloud_without_a_version_option() {
-    let fixture = FakeFixture::new(&cloud_script(
-        &json!([
-            {"id":"repos","name":"Repositories","type":"select","currentValue":"","options":[{"value":"owner/repo","name":"owner/repo"}]}
-        ]),
-        &json!({}),
+async fn a_model_the_cloud_reports_is_used() {
+    let mut options = cloud_options("owner/repo");
+    options.as_array_mut().unwrap().push(json!(
+        {"id":"model","name":"Model","type":"select","currentValue":"swe-2","options":[{"value":"swe-2","name":"swe-2"}]}
     ));
-    let runtime = fixture.runtime();
+    let fixture = FakeFixture::new(&cloud_script(&options, &json!({})));
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     request.placement = cloud_placement("owner/repo");
-    let started = runtime.new_session(request).await.unwrap();
-    assert_eq!(started.model.as_deref(), Some("devin-cloud"));
+    let started = fixture.runtime().new_session(request).await.unwrap();
+    assert_eq!(started.model.as_deref(), Some("swe-2"));
     close_session(started.session.clone()).await;
+}
+
+fn closed_sessions(fixture: &FakeFixture) -> usize {
+    fixture
+        .log_lines()
+        .iter()
+        .filter(|line| line["type"] == "received" && line["message"]["method"] == "session/close")
+        .count()
+}
+
+#[tokio::test]
+async fn a_refused_repo_names_the_repo_and_closes_the_cloud_session() {
+    let fixture = FakeFixture::new(&cloud_script(
+        &cloud_options("owner/repo"),
+        &json!({"setConfigOption":{"error":{"code":-32602,"message":"unknown repository"}}}),
+    ));
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.placement = cloud_placement("owner/repo");
+    let message = fixture
+        .runtime()
+        .new_session(request)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("owner/repo"), "{message}");
+    assert!(message.contains("not connected"), "{message}");
+    assert!(message.contains("unknown repository"), "{message}");
+    assert_eq!(closed_sessions(&fixture), 1);
+}
+
+#[tokio::test]
+async fn a_refused_mode_closes_the_cloud_session() {
+    let fixture = FakeFixture::new(&cloud_script(
+        &cloud_options("owner/repo"),
+        &json!({"setMode":{"error":{"code":-32602,"message":"unknown mode"}}}),
+    ));
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.placement = cloud_placement("owner/repo");
+    request.mode = Some("strange".to_owned());
+    let error = fixture.runtime().new_session(request).await.unwrap_err();
+    assert!(matches!(error, Error::Rpc { .. }), "{error}");
+    assert_eq!(closed_sessions(&fixture), 1);
 }
 
 #[tokio::test]
@@ -158,7 +198,7 @@ async fn cloud_load_does_not_resend_the_repos_option() {
         .load_session(request, "fake-cloud-session".to_owned())
         .await
         .unwrap();
-    assert_eq!(started.model.as_deref(), Some("devin-2-5"));
+    assert_eq!(started.model, None, "a Devin version is not a model id");
     close_session(started.session.clone()).await;
 
     let lines = fixture.log_lines();

@@ -68,7 +68,7 @@ impl Rig {
                     id: AgentSessionId::new(),
                     task_id,
                     agent: AgentKind::Devin,
-                    model: "swe-2-1-medium".to_owned(),
+                    model: Some("swe-2-1-medium".to_owned()),
                     mode: None,
                     acp_session_id: format!("acp-{}", AgentSessionId::new()),
                     worktree_path: None,
@@ -101,7 +101,7 @@ impl Rig {
                     id: AgentSessionId::new(),
                     task_id,
                     agent: AgentKind::Devin,
-                    model: "opus".to_owned(),
+                    model: Some("opus".to_owned()),
                     mode: None,
                     acp_session_id: acp.to_owned(),
                     worktree_path: None,
@@ -111,7 +111,7 @@ impl Rig {
                 ReviewRequest {
                     head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
                     base: "base".to_owned(),
-                    builder_model: "swe-2-1-medium".to_owned(),
+                    builder_model: Some("swe-2-1-medium".to_owned()),
                     reviewer_model: "opus".to_owned(),
                 },
             )

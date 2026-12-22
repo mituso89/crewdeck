@@ -24,6 +24,10 @@ pub enum Error {
     CloudUnsupported { agent: AgentKind },
     #[error("the repository {repo} is not connected to your Devin organization")]
     CloudRepoNotConnected { repo: String },
+    #[error(
+        "Devin refused the repository {repo}; it is most likely not connected to your Devin organization: {message}"
+    )]
+    CloudRepoRefused { repo: String, message: String },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

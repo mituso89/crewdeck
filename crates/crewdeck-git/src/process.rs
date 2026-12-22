@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
 
@@ -32,6 +33,14 @@ impl Executed {
     }
 }
 
+macro_rules! argv {
+    ($($arg:expr),* $(,)?) => {{
+        let mut args = Vec::<std::ffi::OsString>::new();
+        $(args.push(($arg).into());)*
+        args
+    }};
+}
+
 const REPOSITORY_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
@@ -51,6 +60,7 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 const STDERR_LIMIT: usize = 64 * 1024;
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn command(dir: &Path, args: &[OsString]) -> tokio::process::Command {
     command_with_env(dir, args, &[])
@@ -225,19 +235,52 @@ pub(crate) async fn run_with_env(
         .require_success()
 }
 
+pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+    let command_text = display_command(&args);
+    let ssh = batch_ssh_command(dir).await?;
+    let environment = ssh
+        .as_deref()
+        .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
+    match tokio::time::timeout(
+        NETWORK_TIMEOUT,
+        run_with_env(dir, args, environment.as_slice()),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(Error::NetworkTimeout {
+            command: command_text,
+            seconds: NETWORK_TIMEOUT.as_secs(),
+        }),
+    }
+}
+
+async fn batch_ssh_command(dir: &Path) -> Result<Option<String>> {
+    let configured = if let Some(command) = std::env::var_os("GIT_SSH_COMMAND") {
+        command.to_string_lossy().into_owned()
+    } else {
+        let output = execute(dir, argv!["config", "--get", "core.sshCommand"]).await?;
+        if output.status.success() {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        } else if std::env::var_os("GIT_SSH").is_some() {
+            return Ok(None);
+        } else {
+            "ssh".to_owned()
+        }
+    };
+    let is_openssh = configured
+        .split_whitespace()
+        .next()
+        .and_then(|program| Path::new(program).file_stem())
+        .is_some_and(|name| name == "ssh");
+    Ok(is_openssh.then(|| format!("{configured} -o BatchMode=yes")))
+}
+
 fn display_command(args: &[OsString]) -> String {
     std::iter::once("git".to_owned())
         .chain(args.iter().map(|arg| arg.to_string_lossy().into_owned()))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-macro_rules! argv {
-    ($($arg:expr),* $(,)?) => {{
-        let mut args = Vec::<std::ffi::OsString>::new();
-        $(args.push(($arg).into());)*
-        args
-    }};
 }
 
 pub(crate) use argv;

@@ -138,7 +138,7 @@ impl Fixture {
                     id: AgentSessionId::new(),
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: "swe".to_owned(),
+                    model: Some("swe".to_owned()),
                     mode: None,
                     acp_session_id: format!("builder-{}", AgentSessionId::new()),
                     worktree_path: None,
@@ -156,7 +156,7 @@ impl Fixture {
                     id: session_id,
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: "opus".to_owned(),
+                    model: Some("opus".to_owned()),
                     mode: None,
                     acp_session_id: format!("review-{session_id}"),
                     worktree_path: None,
@@ -166,7 +166,7 @@ impl Fixture {
                 ReviewRequest {
                     head: head.to_owned(),
                     base: "main".to_owned(),
-                    builder_model: "swe".to_owned(),
+                    builder_model: Some("swe".to_owned()),
                     reviewer_model: "opus".to_owned(),
                 },
             )
@@ -1955,7 +1955,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "swe-2-1-medium".to_owned(),
+                model: Some("swe-2-1-medium".to_owned()),
                 mode: None,
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
@@ -1974,7 +1974,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "opus<review>".to_owned(),
+                model: Some("opus<review>".to_owned()),
                 mode: None,
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: None,
@@ -1984,7 +1984,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
             ReviewRequest {
                 head: head.clone(),
                 base: "base".to_owned(),
-                builder_model: "swe-2-1-medium".to_owned(),
+                builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus<review>".to_owned(),
             },
         )

@@ -4,13 +4,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_crew::{CrewSupervisor, SpawnRequest};
+use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest};
 use crewdeck_git::Git;
 use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
 use crewdeck_store::{AssistantAction, Reader, Store};
 use crewdeck_types::{
     AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
-    TaskState,
+    TaskState, WorkerLocation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -573,9 +573,17 @@ where
                         "posted": posted,
                     });
                     if rebase_needed {
-                        result["rebaseNeeded"] = json!(
-                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again"
-                        );
+                        let in_cloud = open_session(&sessions).is_some_and(|session| {
+                            session.worker_location == WorkerLocation::Cloud
+                        });
+                        let how = if in_cloud {
+                            self.cloud_rebase_steps(&project, task_id).await?
+                        } else {
+                            "have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again".to_owned()
+                        };
+                        result["rebaseNeeded"] = json!(format!(
+                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; {how}"
+                        ));
                     }
                     return Ok(result);
                 }
@@ -649,6 +657,43 @@ where
         } else {
             Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
+    }
+
+    async fn cloud_rebase_steps(
+        &self,
+        project: &Project,
+        task_id: TaskId,
+    ) -> Result<String, AssistantToolError> {
+        let git = Git::new(
+            project.repo_path.clone(),
+            self.crew.worktrees_dir().to_path_buf(),
+        );
+        let refused = |error: crewdeck_git::Error| AssistantToolError::Refused(error_chain(&error));
+        let base = git.open_worktree(task_id).await.map_err(refused)?.base;
+        let commit = git.require_base_head(&base).await.map_err(refused)?;
+        let steer = format!(
+            "steer the cloud crewmate to fetch origin, rebase its task branch onto commit {commit} (the current {base}), and push it with --force-with-lease; when its report says crewdeck fetched the rebased branch, call settle_task with outcome done again"
+        );
+        Ok(match git.commit_on_remote(&commit).await {
+            Ok(true) => steer,
+            Ok(false) => format!(
+                "the cloud crewmate can only rebase onto commits that are on origin, and the current {base} is not there yet; first ask the user with post_card to push {base} to origin, and after that {steer}"
+            ),
+            Err(error) => format!(
+                "crewdeck could not check whether the current {base} is on origin ({}), and the cloud crewmate can only rebase onto commits that are there; make sure {base} is pushed, and after that {steer}",
+                error_chain(&error)
+            ),
+        })
+    }
+
+    pub(crate) async fn answer_cloud_reload(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Result<Option<CloudReloadAnswer>, AssistantToolError> {
+        self.crew
+            .answer_cloud_reload(card_id)
+            .await
+            .map_err(map_crew_error)
     }
 
     pub(crate) async fn answer_local_merge(
@@ -796,7 +841,9 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         crewdeck_crew::Error::Agent { .. }
         | crewdeck_crew::Error::DeliveryExhausted(_)
         | crewdeck_crew::Error::Cloud { .. }
-        | crewdeck_crew::Error::CloudBaseNotPushed { .. } => {
+        | crewdeck_crew::Error::CloudBaseNotPushed { .. }
+        | crewdeck_crew::Error::CloudBranchNotPushed { .. }
+        | crewdeck_crew::Error::CloudBranchDiverged { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)

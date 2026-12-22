@@ -89,4 +89,12 @@ pub enum Error {
         "the base {base} is not on origin; push {base} to origin first so the cloud worker can start from it"
     )]
     CloudBaseNotPushed { base: String },
+    #[error(
+        "the task branch {branch} has commits that are not on origin; push {branch} to origin first so the cloud worker can continue from them"
+    )]
+    CloudBranchNotPushed { branch: String },
+    #[error(
+        "the task branch {branch} on origin and in the local task worktree have different commits; make one contain the other before starting a cloud worker"
+    )]
+    CloudBranchDiverged { branch: String },
 }

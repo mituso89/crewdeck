@@ -20,6 +20,10 @@ pub enum Error {
         status: String,
         stderr: String,
     },
+    #[error(
+        "`{command}` did not finish within {seconds} seconds; check the network and the access to origin"
+    )]
+    NetworkTimeout { command: String, seconds: u64 },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]

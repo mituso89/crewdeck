@@ -361,7 +361,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     let (_, request) = latest_review_request(&events).expect("review request");
     assert!(!builder_worktree.exists());
     assert_eq!(request.head, builder_head);
-    assert_eq!(request.builder_model, "swe-2-1-medium");
+    assert_eq!(request.builder_model.as_deref(), Some("swe-2-1-medium"));
     assert_eq!(request.reviewer_model, "opus");
     let reviews = review_events(&fixture, task.id);
     assert_eq!(reviews.len(), 1);

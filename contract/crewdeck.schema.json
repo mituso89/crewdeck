@@ -856,6 +856,10 @@
           "items": {
             "$ref": "#/$defs/ReviewFinding"
           }
+        },
+        "builderModelUnknown": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -899,7 +903,10 @@
           "type": "string"
         },
         "builderModel": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reviewerModel": {
           "type": "string"
@@ -908,7 +915,6 @@
       "required": [
         "head",
         "base",
-        "builderModel",
         "reviewerModel"
       ]
     },

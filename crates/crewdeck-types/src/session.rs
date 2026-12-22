@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentSessionId, TaskId, UnknownVariant, WorkerLocation};
 
+pub const UNKNOWN_MODEL: &str = "unknown";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {

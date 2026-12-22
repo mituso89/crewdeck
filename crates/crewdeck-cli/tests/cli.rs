@@ -437,7 +437,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 id: crewdeck_types::AgentSessionId::new(),
                 task_id: task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "swe-2-1-medium".to_owned(),
+                model: Some("swe-2-1-medium".to_owned()),
                 mode: None,
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
@@ -453,7 +453,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 id: crewdeck_types::AgentSessionId::new(),
                 task_id: task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "opus".to_owned(),
+                model: Some("opus".to_owned()),
                 mode: None,
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: None,
@@ -463,7 +463,7 @@ fn task_prints_the_latest_review_and_json_detail() {
             crewdeck_types::ReviewRequest {
                 head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
                 base: "base".to_owned(),
-                builder_model: "swe-2-1-medium".to_owned(),
+                builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus".to_owned(),
             },
         ))
@@ -516,7 +516,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 id: crewdeck_types::AgentSessionId::new(),
                 task_id: task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "gemini".to_owned(),
+                model: Some("gemini".to_owned()),
                 mode: None,
                 acp_session_id: "review-acp-second".to_owned(),
                 worktree_path: None,
@@ -526,7 +526,7 @@ fn task_prints_the_latest_review_and_json_detail() {
             crewdeck_types::ReviewRequest {
                 head: "fedcba9876543210fedcba9876543210fedcba98".to_owned(),
                 base: "base".to_owned(),
-                builder_model: "swe-2-1-medium".to_owned(),
+                builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "gemini".to_owned(),
             },
         ))

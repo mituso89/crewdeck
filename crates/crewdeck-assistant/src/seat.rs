@@ -6,6 +6,7 @@ use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, Credentials, McpServerSpec, PermissionDecision,
     PermissionRequest, StartRequest,
 };
+use crewdeck_crew::CloudReloadAnswer;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
@@ -15,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::backend::{
     ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
+    open_session as open_crew_session,
 };
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
@@ -571,6 +573,7 @@ where
         let mut local_merge_failure = None;
         let mut local_merge_outcome = None;
         let mut overtaken_tasks = Vec::new();
+        let mut cloud_reload_answer = None;
         if let InboxMessageBody::DecisionAnswered {
             card_id,
             task_id,
@@ -611,6 +614,13 @@ where
                     | crewdeck_mcp::AssistantToolError::Internal(reason),
                 ) => local_merge_failure = Some(reason),
             }
+            cloud_reload_answer = match backend.answer_cloud_reload(*card_id).await {
+                Ok(answer) => answer,
+                Err(
+                    crewdeck_mcp::AssistantToolError::Refused(reason)
+                    | crewdeck_mcp::AssistantToolError::Internal(reason),
+                ) => Some(CloudReloadAnswer::StillUnreachable { reason }),
+            };
         }
 
         let project_id = match &message.body {
@@ -637,6 +647,7 @@ where
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
         context.overtaken_tasks = overtaken_tasks;
+        context.cloud_reload_answer = cloud_reload_answer;
         match &message.body {
             InboxMessageBody::ReviewReported { session_id, .. } => {
                 if let Err(error) = crew.close(*session_id).await {
@@ -1023,6 +1034,7 @@ async fn gather_context(
                 task_id, card_id, ..
             } => {
                 task = reader.task(*task_id)?;
+                session = open_crew_session(&reader.sessions(*task_id)?).cloned();
                 local_merge_refusal =
                     reader
                         .events(*task_id)?
@@ -1087,6 +1099,7 @@ async fn gather_context(
             local_merge_failure: None,
             local_merge_outcome: None,
             overtaken_tasks: Vec::new(),
+            cloud_reload_answer: None,
             prior_tasks,
             earlier_actions,
             action_tasks,

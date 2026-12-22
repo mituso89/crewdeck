@@ -3,7 +3,13 @@ use std::collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind};
+use crate::{
+    AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind,
+    WorkerLocation,
+};
+
+const UNKNOWN_BUILDER_MODEL_NOTE: &str =
+    "builder model unknown (cloud), different model not proven";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +41,7 @@ pub struct ReviewFinding {
 pub struct ReviewRequest {
     pub head: String,
     pub base: String,
-    pub builder_model: String,
+    pub builder_model: Option<String>,
     pub reviewer_model: String,
 }
 
@@ -47,6 +53,8 @@ pub struct Review {
     pub reviewer_model: String,
     pub summary: String,
     pub findings: Vec<ReviewFinding>,
+    #[serde(default)]
+    pub builder_model_unknown: bool,
 }
 
 impl Review {
@@ -61,7 +69,12 @@ impl Review {
             }
         };
         let head: String = self.head.chars().take(12).collect();
-        format!("Review: {verdict} · {} · head {head}", self.reviewer_model)
+        let line = format!("Review: {verdict} · {} · head {head}", self.reviewer_model);
+        if self.builder_model_unknown {
+            format!("{line} · {UNKNOWN_BUILDER_MODEL_NOTE}")
+        } else {
+            line
+        }
     }
 
     #[must_use]
@@ -92,10 +105,26 @@ pub fn latest_review(events: &[TaskEvent]) -> Option<(AgentSessionId, &Review)> 
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderModel<'a> {
+    Known(&'a str),
+    UnknownInCloud,
+}
+
+impl<'a> BuilderModel<'a> {
+    #[must_use]
+    pub fn known(self) -> Option<&'a str> {
+        match self {
+            Self::Known(model) => Some(model),
+            Self::UnknownInCloud => None,
+        }
+    }
+}
+
 pub fn builder_model_identity<'a>(
     sessions: &[AgentSession],
     model_identities: &'a HashMap<AgentSessionId, String>,
-) -> Option<&'a String> {
+) -> Option<BuilderModel<'a>> {
     let builder = sessions
         .iter()
         .rev()
@@ -109,7 +138,13 @@ pub fn builder_model_identity<'a>(
                 .rev()
                 .find(|session| session.role == SessionRole::Builder)
         })?;
-    model_identities.get(&builder.id)
+    match model_identities.get(&builder.id) {
+        Some(model) => Some(BuilderModel::Known(model)),
+        None if builder.worker_location == WorkerLocation::Cloud => {
+            Some(BuilderModel::UnknownInCloud)
+        }
+        None => None,
+    }
 }
 
 pub fn verified_review_at<'a>(
@@ -133,7 +168,7 @@ pub fn verified_review_at<'a>(
         return None;
     }
     let builder_model = builder_model_identity(sessions, model_identities)?;
-    (reviewer_model != builder_model).then_some((reviewer_id, review))
+    (Some(reviewer_model.as_str()) != builder_model.known()).then_some((reviewer_id, review))
 }
 
 pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &ReviewRequest)> {
@@ -179,6 +214,7 @@ mod tests {
                     note: "note".to_owned(),
                 })
                 .collect(),
+            builder_model_unknown: false,
         }
     }
 
@@ -189,6 +225,36 @@ mod tests {
             review.summary_line(),
             "Review: looks good · opus · head 1234567890ab"
         );
+    }
+
+    #[test]
+    fn summary_line_says_when_the_builder_model_is_unknown() {
+        let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
+        review.builder_model_unknown = true;
+        assert_eq!(
+            review.summary_line(),
+            "Review: looks good · opus · head 1234567890ab · builder model unknown (cloud), different model not proven"
+        );
+    }
+
+    #[test]
+    fn a_review_verifies_for_an_unknown_builder_only_in_the_cloud() {
+        let task_id = TaskId::new();
+        let mut builder = session(task_id, SessionRole::Builder);
+        let reviewer = session(task_id, SessionRole::Reviewer);
+        let events = [event(
+            1,
+            TaskEventKind::Reviewed {
+                session_id: reviewer.id,
+                review: review("head", ReviewVerdict::LooksGood, 0),
+            },
+        )];
+        let identities = [(reviewer.id, "opus".to_owned())].into();
+        let local = [builder.clone(), reviewer.clone()];
+        assert!(verified_review_at(&events, &local, &identities, "head").is_none());
+        builder.worker_location = crate::WorkerLocation::Cloud;
+        let cloud = [builder, reviewer];
+        assert!(verified_review_at(&events, &cloud, &identities, "head").is_some());
     }
 
     #[test]
@@ -292,7 +358,7 @@ mod tests {
                     request: ReviewRequest {
                         head: "head".to_owned(),
                         base: "base".to_owned(),
-                        builder_model: "swe".to_owned(),
+                        builder_model: Some("swe".to_owned()),
                         reviewer_model: "opus".to_owned(),
                     },
                 },

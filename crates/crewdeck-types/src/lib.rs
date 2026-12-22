@@ -24,14 +24,14 @@ pub use ipc::{
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
 pub use review::{
-    Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, latest_review,
-    latest_review_request, verified_review_at,
+    BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
+    latest_review, latest_review_request, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
     parse_time,
 };
-pub use session::{AgentKind, AgentSession, SessionRole, SessionState};
+pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, KeyState,
     RemoveProject, SetAgentModel, SetProjectCare, SetProjectReviewerModel, SetWorkerLocation,

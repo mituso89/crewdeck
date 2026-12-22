@@ -531,7 +531,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -549,7 +549,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-2".to_owned(),
                 worktree_path: None,
@@ -590,7 +590,7 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-3".to_owned(),
                 worktree_path: None,
@@ -621,7 +621,7 @@ async fn expired_decisions_leave_the_open_list_and_cannot_be_answered() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -1117,7 +1117,7 @@ async fn agent_sessions_round_trip_for_every_agent() {
                         id: AgentSessionId::new(),
                         task_id: task.id,
                         agent,
-                        model: format!("{agent}-model"),
+                        model: Some(format!("{agent}-model")),
                         mode: mode.map(str::to_owned),
                         acp_session_id: format!("{agent}-acp-1"),
                         worktree_path: None,
@@ -1160,7 +1160,7 @@ async fn agent_sessions_round_trip_for_every_agent() {
                 id: AgentSessionId::new(),
                 task_id: duplicate_task.id,
                 agent: AgentKind::Devin,
-                model: "m".to_owned(),
+                model: Some("m".to_owned()),
                 mode: None,
                 acp_session_id: "devin-acp-1".to_owned(),
                 worktree_path: None,
@@ -1232,7 +1232,7 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "old-model".to_owned(),
+                model: Some("old-model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -1437,7 +1437,7 @@ async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() 
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -1477,7 +1477,7 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -1883,7 +1883,7 @@ async fn recorded_session(fixture: &Fixture, task: &Task) -> crewdeck_types::Age
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: Some("ask".to_owned()),
                 acp_session_id: format!("acp-{}", AgentSessionId::new()),
                 worktree_path: Some("/worktrees/task".to_owned()),
@@ -3898,7 +3898,7 @@ async fn recording_a_session_for_a_finished_task_is_refused() {
                     id: AgentSessionId::new(),
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: "model".to_owned(),
+                    model: Some("model".to_owned()),
                     mode: None,
                     acp_session_id: format!("acp-{state}"),
                     worktree_path: None,
@@ -4126,10 +4126,10 @@ fn test_session(task_id: TaskId, role: SessionRole, acp: &str) -> NewAgentSessio
         id: AgentSessionId::new(),
         task_id,
         agent: AgentKind::Devin,
-        model: match role {
+        model: Some(match role {
             SessionRole::Builder => "swe-2-1-medium".to_owned(),
             SessionRole::Reviewer => "opus".to_owned(),
-        },
+        }),
         mode: None,
         acp_session_id: acp.to_owned(),
         worktree_path: None,
@@ -4142,7 +4142,7 @@ fn test_request(head: &str) -> ReviewRequest {
     ReviewRequest {
         head: head.to_owned(),
         base: "base".to_owned(),
-        builder_model: "swe-2-1-medium".to_owned(),
+        builder_model: Some("swe-2-1-medium".to_owned()),
         reviewer_model: "opus".to_owned(),
     }
 }
@@ -4218,7 +4218,7 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -4262,7 +4262,7 @@ async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
@@ -5026,12 +5026,66 @@ async fn a_dead_reviewer_does_not_block_a_replacement() {
 }
 
 #[tokio::test]
+async fn only_a_cloud_builder_can_be_recorded_without_a_model() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let mut builder = test_session(task.id, SessionRole::Builder, "builder");
+    builder.model = None;
+    let error = writer
+        .record_session(builder.clone(), "opening prompt".to_owned())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+
+    builder.worker_location = crewdeck_types::WorkerLocation::Cloud;
+    let recorded = writer
+        .record_session(builder, "opening prompt".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(recorded.model, crewdeck_types::UNKNOWN_MODEL);
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.session_model_identities(task.id).unwrap().is_empty());
+
+    let error = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "claims-known"),
+            test_request("head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("could not be verified"),
+        "{error}"
+    );
+    let mut request = test_request("head");
+    request.builder_model = None;
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            request,
+        )
+        .await
+        .unwrap();
+    let review = writer
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::LooksGood,
+            "sound".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert!(review.builder_model_unknown);
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let mut request = test_request("head");
-    request.reviewer_model = request.builder_model.clone();
+    request.builder_model = Some(request.reviewer_model.clone());
 
     let error = writer
         .record_review_session(
@@ -5070,7 +5124,7 @@ async fn a_review_session_whose_model_does_not_match_the_request_is_refused() {
         .await
         .unwrap();
     let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
-    reviewer.model = "gemini".to_owned();
+    reviewer.model = Some("gemini".to_owned());
 
     let error = writer
         .record_review_session(reviewer, test_request("head"))

@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crewdeck_crew::CrewEvent;
-use crewdeck_types::{InboxMessageBody, SessionState, WorkerLocation};
+use crewdeck_crew::{CloudReloadAnswer, CrewEvent, CrewSupervisor};
+use crewdeck_types::{
+    AgentSession, Card, CardShape, InboxMessageBody, SessionState, WorkerLocation,
+};
 use serde_json::{Value, json};
 
-use crate::support::{Fixture, immediate_turn, received_prompts, spawn_and_wait};
+use crate::support::{Fixture, immediate_turn, methods, received_prompts, spawn_and_wait};
 
 pub fn run_git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -37,7 +39,7 @@ pub fn cloud_script(turns: &Value, repo_id: &str) -> Value {
             "authMethods": [],
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
-        "sessionNew": {"sessionId":"fake-cloud-session"},
+        "sessionNew": {"sessionId":"fake-cloud-session-{pid}"},
         "configOptions": cloud_config_options(repo_id),
         "sessionLoad": {"requirePrompt": true},
         "turns": turns
@@ -131,7 +133,7 @@ async fn cloud_spawn_syncs_pushed_work_into_the_task_worktree() {
     let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
 
     assert_eq!(session.worker_location, WorkerLocation::Cloud);
-    assert_eq!(session.model, "devin-2-5");
+    assert_eq!(session.model, crewdeck_types::UNKNOWN_MODEL);
 
     let pushed = run_git(&cloud.origin, &["rev-parse", &branch]);
     let worktree = fixture
@@ -293,6 +295,291 @@ async fn cloud_spawn_does_not_pass_mcp_servers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_base_rewritten_after_a_refusal_is_the_new_start() {
+    let fixture = Fixture::new(&json!([immediate_turn()])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    let repo = fixture.dir.path().join("repo");
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    let refused = run_git(&repo, &["rev-parse", "HEAD"]);
+    let supervisor = fixture.supervisor();
+    supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect_err("the base is not pushed");
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "-m",
+            "rewritten",
+        ],
+    );
+    run_git(&repo, &["push", "-q", "origin", "main"]);
+    let rewritten = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree"));
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), rewritten);
+    let prompts = received_prompts(&fixture.log_lines());
+    assert!(prompts[0].contains(&rewritten), "{}", prompts[0]);
+    assert!(!prompts[0].contains(&refused), "{}", prompts[0]);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_cloud_worker_continues_the_task_branch() {
+    let fixture = Fixture::new(&json!([])).await;
+    let branch = format!("crewdeck/task/{}", fixture.task.id);
+    let cloud = make_cloud_project(&fixture).await;
+    let turn = cloud_vm_turn(fixture.dir.path(), &cloud.origin, &branch);
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let first = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.close(first.id).await.expect("close");
+    let pushed = run_git(&cloud.origin, &["rev-parse", &branch]);
+
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
+    let prompts = received_prompts(&fixture.log_lines());
+    let prompt = prompts.last().expect("second opening prompt");
+    assert!(prompt.contains(&pushed), "{prompt}");
+    assert!(prompt.contains("already exists on origin"), "{prompt}");
+    assert!(!prompt.contains("create branch"), "{prompt}");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unpushed_task_commits_stop_a_cloud_worker() {
+    let fixture = Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let local = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.close(local.id).await.expect("close");
+    let worktree = PathBuf::from(local.worktree_path.expect("worktree"));
+    run_git(
+        &worktree,
+        &["commit", "-q", "--allow-empty", "-m", "local work"],
+    );
+    make_cloud_project(&fixture).await;
+    let error = supervisor
+        .spawn(fixture.spawn_request("go on"))
+        .await
+        .expect_err("the local commits are not on origin")
+        .to_string();
+    let branch = format!("crewdeck/task/{}", fixture.task.id);
+    assert!(
+        error.contains(&format!("push {branch} to origin first")),
+        "{error}"
+    );
+    fixture.stop(supervisor).await;
+}
+
+fn reload_cards(fixture: &Fixture) -> Vec<Card> {
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .cards(fixture.task.id)
+        .expect("cards")
+}
+
+async fn restart_with_unreachable_cloud_worker() -> (
+    Fixture,
+    CrewSupervisor<crewdeck_acp::AcpRuntime>,
+    AgentSession,
+    Value,
+) {
+    let turn = json!({
+        "steps":[{"type":"sleepMs","ms":60_000}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let session = supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    fixture
+        .wait_for_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let reachable = cloud_script(&json!([immediate_turn()]), &cloud.repo_id);
+    let mut unreachable = reachable.clone();
+    unreachable["sessionLoad"] = json!({"error":{"code":-32016,"message":"Session not found"}});
+    fixture.rewrite_script(&unreachable);
+    supervisor
+        .recover_after_restart()
+        .await
+        .expect("recovery pass");
+    (fixture, supervisor, session, reachable)
+}
+
+fn new_sessions(fixture: &Fixture) -> usize {
+    methods(&fixture.log_lines())
+        .iter()
+        .filter(|method| *method == "session/new")
+        .count()
+}
+
+async fn answer_reload(
+    fixture: &Fixture,
+    supervisor: &CrewSupervisor<crewdeck_acp::AcpRuntime>,
+    card: &Card,
+    option: &str,
+) -> CloudReloadAnswer {
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, option, None)
+        .await
+        .expect("answer");
+    supervisor
+        .answer_cloud_reload(card.id)
+        .await
+        .expect("carry out the answer")
+        .expect("a cloud reload card")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreachable_cloud_worker_asks_the_user_and_can_be_retried() {
+    let (fixture, supervisor, session, reachable) = restart_with_unreachable_cloud_worker().await;
+    assert_eq!(new_sessions(&fixture), 1, "no second cloud session starts");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    let cards = reload_cards(&fixture);
+    assert_eq!(cards.len(), 1);
+    let CardShape::Decision { options, .. } = &cards[0].shape else {
+        panic!("the card must ask for a decision");
+    };
+    let ids: Vec<_> = options.iter().map(|option| option.id.as_str()).collect();
+    assert_eq!(ids, ["retry", "newWorker", "stop"]);
+
+    supervisor
+        .recover(session.id)
+        .await
+        .expect_err("still unreachable");
+    assert_eq!(reload_cards(&fixture).len(), 1, "one open card is enough");
+
+    let outcome = answer_reload(&fixture, &supervisor, &cards[0], "retry").await;
+    assert!(
+        matches!(outcome, CloudReloadAnswer::StillUnreachable { .. }),
+        "{outcome:?}"
+    );
+    let cards = reload_cards(&fixture);
+    assert_eq!(cards.len(), 2, "a failed retry asks again");
+    let open = cards
+        .iter()
+        .find(|card| card.resolved_at_ms.is_none())
+        .expect("open card");
+
+    let mut found = reachable;
+    found["sessionLoad"] = json!({});
+    fixture.rewrite_script(&found);
+    let outcome = answer_reload(&fixture, &supervisor, open, "retry").await;
+    assert_eq!(outcome, CloudReloadAnswer::Reached);
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    assert_eq!(new_sessions(&fixture), 1);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovered_cloud_worker_expires_its_open_card() {
+    let (fixture, supervisor, session, mut found) = restart_with_unreachable_cloud_worker().await;
+    found["sessionLoad"] = json!({});
+    fixture.rewrite_script(&found);
+    supervisor.recover(session.id).await.expect("recovered");
+    let card = reload_cards(&fixture).remove(0);
+    assert!(matches!(
+        card.shape,
+        CardShape::Decision {
+            expired_at_ms: Some(_),
+            ..
+        }
+    ));
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_cloud_worker_starts_only_after_the_user_asks() {
+    let (fixture, supervisor, session, reachable) = restart_with_unreachable_cloud_worker().await;
+    let card = reload_cards(&fixture).remove(0);
+    let outcome = answer_reload(&fixture, &supervisor, &card, "newWorker").await;
+    assert_eq!(outcome, CloudReloadAnswer::ClosedForNewWorker);
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    assert_eq!(new_sessions(&fixture), 1);
+
+    fixture.rewrite_script(&reachable);
+    let mut events = supervisor.subscribe();
+    let next = spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
+    assert_ne!(next.id, session.id);
+    assert_eq!(new_sessions(&fixture), 2);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_closes_the_unreachable_cloud_worker() {
+    let (fixture, supervisor, session, _) = restart_with_unreachable_cloud_worker().await;
+    let card = reload_cards(&fixture).remove(0);
+    let outcome = answer_reload(&fixture, &supervisor, &card, "stop").await;
+    assert_eq!(outcome, CloudReloadAnswer::Stopped);
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    assert_eq!(new_sessions(&fixture), 1);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_does_not_wait_for_a_hung_origin() {
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    let repo = fixture.dir.path().join("repo");
+    let repo_text = repo.to_string_lossy().into_owned();
+    let marker = fixture.dir.path().join("ssh-started");
+    let hang = format!(
+        "touch '{}'; sleep 20; :",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    let turn = json!({
+        "steps":[
+            {"type":"run","cwd":&repo_text,"program":"git","args":["config","core.sshCommand",hang]},
+            {"type":"run","cwd":&repo_text,"program":"git","args":["config","remote.origin.url","ssh://git@github.com/owner/repo.git"]}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    supervisor
+        .spawn(fixture.spawn_request("open"))
+        .await
+        .expect("spawn");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !marker.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the fetch started");
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), supervisor.shutdown())
+        .await
+        .expect("shutdown must not wait for origin");
+    let messages = fixture.assistant_messages();
+    let report = messages
+        .iter()
+        .find_map(crew_report_text)
+        .expect("the turn is still reported");
+    assert!(report.contains("still on origin"), "{report}");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "spawns a real Devin cloud session; set CREWDECK_CLOUD_TEST_REPO to a clone whose origin is connected to your Devin organization"]
 async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
     let repo = std::env::var("CREWDECK_CLOUD_TEST_REPO").unwrap_or_else(|_| {
@@ -325,7 +612,7 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
             .await
             .expect("mcp"),
     );
-    let supervisor = crewdeck_crew::CrewSupervisor::new(
+    let supervisor = CrewSupervisor::new(
         std::sync::Arc::clone(&store),
         std::sync::Arc::clone(&mcp),
         crewdeck_acp::AcpRuntime::new(crewdeck_acp::AgentProfile::devin()),
