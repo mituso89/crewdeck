@@ -87,11 +87,12 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "swe-2-1-medium".to_owned(),
+                model: Some("swe-2-1-medium".to_owned()),
                 mode: None,
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -105,7 +106,7 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
                 id: session_id,
                 task_id: task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "opus".to_owned(),
+                model: Some("opus".to_owned()),
                 mode: None,
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: Some(
@@ -116,11 +117,12 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
                         .into_owned(),
                 ),
                 role: SessionRole::Reviewer,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             ReviewRequest {
                 head: "head".to_owned(),
                 base: "base".to_owned(),
-                builder_model: "swe-2-1-medium".to_owned(),
+                builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus".to_owned(),
             },
         )

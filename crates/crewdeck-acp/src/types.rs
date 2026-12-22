@@ -83,6 +83,15 @@ pub enum BuiltInTools {
     Disabled,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Placement {
+    #[default]
+    Local,
+    Cloud {
+        repo: String,
+    },
+}
+
 #[derive(Clone)]
 pub struct StartRequest {
     pub cwd: PathBuf,
@@ -94,6 +103,7 @@ pub struct StartRequest {
     pub mcp_servers: Vec<McpServerSpec>,
     pub built_in_tools: BuiltInTools,
     pub review_only: bool,
+    pub placement: Placement,
 }
 
 #[derive(Clone)]

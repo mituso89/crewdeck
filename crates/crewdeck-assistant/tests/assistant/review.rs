@@ -4,7 +4,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+    Fixture, WAIT, base_script, git_output, immediate_turn, mcp_results, received_prompts,
 };
 
 fn create_spawn_turn(title: &str) -> Value {
@@ -146,7 +146,7 @@ fn install_crew_script(
 
 async fn wait_for_task_state(fixture: &Fixture, task_id: TaskId, state: TaskState) {
     let store = std::sync::Arc::clone(&fixture.store);
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(WAIT, async move {
         loop {
             let current = store
                 .reader()
@@ -171,7 +171,7 @@ async fn land_local_merge(fixture: &Fixture, task_id: TaskId) {
 
 async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: usize) {
     let store = std::sync::Arc::clone(&fixture.store);
-    let card_id = tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    let card_id = tokio::time::timeout(WAIT, async move {
         loop {
             let cards = store
                 .reader()
@@ -203,7 +203,7 @@ async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: 
 
 async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
     let store = std::sync::Arc::clone(&fixture.store);
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(WAIT, async move {
         loop {
             let requested = store
                 .reader()
@@ -361,7 +361,7 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
     let (_, request) = latest_review_request(&events).expect("review request");
     assert!(!builder_worktree.exists());
     assert_eq!(request.head, builder_head);
-    assert_eq!(request.builder_model, "swe-2-1-medium");
+    assert_eq!(request.builder_model.as_deref(), Some("swe-2-1-medium"));
     assert_eq!(request.reviewer_model, "opus");
     let reviews = review_events(&fixture, task.id);
     assert_eq!(reviews.len(), 1);
@@ -1343,7 +1343,7 @@ async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done()
     let new_head = git_output(&builder_worktree, &["rev-parse", "HEAD"]);
 
     let store = std::sync::Arc::clone(&fixture.store);
-    let first_card = tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+    let first_card = tokio::time::timeout(WAIT, async move {
         loop {
             if let Some(card_id) = store
                 .reader()

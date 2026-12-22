@@ -26,7 +26,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant and the crewmates are Devin, the same as in the desktop app; builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
+The assistant and the crewmates are Devin, the same as in the desktop app; local builder crewmates launch with the `swe-2` model, and review crewmates use the project's pinned or automatic reviewer model.
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -110,11 +110,25 @@ crewdeck-cli --data-dir ./data care --project ~/src/example quick
 New projects use `default`.
 Under `default` care, a verified independent review of the exact head is required before a merge card is offered and again before the merge is carried out.
 A verified review is recorded at that head by a reviewer whose resolved model differs from the builder's resolved model.
+The builder model of a cloud worker can be unknown; [the user guide](guide.md#review) says what happens then.
 Under `quick` care, that review is skipped.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> care is now <quick|default>`.
+
+### `worker-location <local|cloud>`
+
+```sh
+crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
+```
+
+`worker-location` chooses where the project's Devin builder crewmates run.
+`local` runs them on this computer, which is the default.
+`cloud` runs them in Devin's cloud; see [Devin cloud workers](guide.md#devin-cloud-workers) for the requirements and what comes back.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output is `project <name> worker location is now <local|cloud>`.
 
 ### `reviewer-model <MODEL|auto>`
 
@@ -250,7 +264,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 They never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
@@ -290,9 +304,10 @@ Release builds do not contain the hook.
 A core that is restarted on the same data folder picks up where it stopped.
 Builder crewmates that were live are resumed through ACP session loading when the agent supports it.
 Session loading is retried a few times for transient failures.
-When session loading still fails with an RPC error and the crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
+When session loading still fails with an RPC error and a local crewmate had not acknowledged any inbox message, crewdeck starts a replacement agent session for that crewmate and redelivers the unfinished message; `run` reports this recovery as `resumed crewmate`.
 Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the assistant is told, and `run` prints the `was stopped` line.
 A builder crewmate that had acknowledged a message is never restarted fresh.
+A cloud builder crewmate is never restarted fresh either; when its session cannot be loaded, crewdeck also posts a card that asks what to do, see [Devin cloud workers](guide.md#devin-cloud-workers).
 Review crewmates are not resumed.
 An active review at startup is closed where possible, marked stopped with the reason, and the assistant is told to settle the task as done again for a fresh review.
 The assistant loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
@@ -301,14 +316,17 @@ If a stop interrupts worktree creation before any crewmate starts, crewdeck recr
 An assistant interrupt or recovery request is recorded before it runs.
 When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the assistant to inspect the current session state and complete the request if it did not happen.
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
-For a crewmate, the session is marked stopped and the assistant is told instead of looping.
+For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
+Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
+A quit during `crewdeck-cli run` startup, or while the desktop app is starting the assistant again after an agent check in Settings, can wait for that start to finish first; until then a crewmate can still get its next message.
+Ending crewdeck by force during that wait counts as a crash, so the unfinished attempt is not given back.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.
 A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
-If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
+If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.
 Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run

@@ -90,6 +90,10 @@ impl Reader {
         queries::open_cards(&self.conn)
     }
 
+    pub fn cloud_reload_session(&self, card_id: CardId) -> Result<Option<AgentSessionId>> {
+        queries::cloud_reload_session(&self.conn, card_id)
+    }
+
     pub fn session(&self, id: AgentSessionId) -> Result<Option<AgentSession>> {
         queries::session(&self.conn, id)
     }

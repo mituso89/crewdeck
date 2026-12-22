@@ -18,6 +18,7 @@ import type {
   SetProjectCare,
   SetProjectReviewerModel,
   SetSchedulePaused,
+  SetWorkerLocation,
   SettingsView,
   Snapshot,
   StartupView,
@@ -148,6 +149,10 @@ export function setProjectCare(input: SetProjectCare): Promise<SettingsView> {
 
 export function setProjectReviewerModel(input: SetProjectReviewerModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_project_reviewer_model", { input });
+}
+
+export function setProjectWorkerLocation(input: SetWorkerLocation): Promise<SettingsView> {
+  return invoke<SettingsView>("set_project_worker_location", { input });
 }
 
 export function chooseProjectFolder(): Promise<string | null> {

@@ -63,11 +63,12 @@ pub struct NewAgentSession {
     pub id: AgentSessionId,
     pub task_id: TaskId,
     pub agent: AgentKind,
-    pub model: String,
+    pub model: Option<String>,
     pub mode: Option<String>,
     pub acp_session_id: String,
     pub worktree_path: Option<String>,
     pub role: SessionRole,
+    pub worker_location: crewdeck_types::WorkerLocation,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +169,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, reviewer_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -176,12 +177,15 @@ impl Writer {
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<i64>>(2)?,
                             row.get::<_, String>(3)?,
-                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, Option<String>>(5)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, reviewer_model)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model)) =
+                existing
+            {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -198,6 +202,9 @@ impl Writer {
                     care: care
                         .parse::<CareLevel>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    worker_location: worker_location
+                        .parse::<crewdeck_types::WorkerLocation>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
                     reviewer_model,
                     created_at_ms,
                 });
@@ -207,11 +214,12 @@ impl Writer {
                 name,
                 repo_path,
                 care: CareLevel::Default,
+                worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', NULL, ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -264,6 +272,30 @@ impl Writer {
             tx.execute(
                 "UPDATE projects SET care = ?1 WHERE id = ?2",
                 params![care.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_worker_location(
+        &self,
+        project_id: ProjectId,
+        worker_location: crewdeck_types::WorkerLocation,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
+            tx.execute(
+                "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
+                params![worker_location.as_str(), project_id.to_string()],
             )?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",
@@ -957,6 +989,60 @@ impl Writer {
         .await
     }
 
+    pub async fn post_cloud_reload_card(
+        &self,
+        session_id: AgentSessionId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        options: Vec<DecisionOption>,
+    ) -> Result<Option<Card>> {
+        let title = required("card title", title.into())?;
+        let body_html = body_html.into();
+        let shape = CardShape::Decision {
+            options,
+            answer: None,
+            expired_at_ms: None,
+        };
+        let (kind, options) = validate_card_shape(&shape)?;
+        let purpose = card_purpose(&shape, CardOrigin::Assistant, None);
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                let session = require_live_session(tx, session_id)?;
+                if !queries::open_cloud_reload_cards(tx, session_id)?.is_empty() {
+                    return Ok(None);
+                }
+                let card = insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id: session.task_id,
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                        posted_by: CardOrigin::Assistant,
+                        purpose,
+                        resume_on_resolve: true,
+                    },
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE cards SET cloud_reload_session_id = ?1 WHERE id = ?2",
+                    params![session_id.to_string(), card.id.to_string()],
+                )?;
+                Ok(Some(card))
+            },
+            move |card| {
+                if card.is_some() {
+                    cards_version.send_modify(|version| *version += 1);
+                }
+            },
+        )
+        .await
+    }
+
     pub async fn request_permission_card(
         &self,
         session_id: AgentSessionId,
@@ -1252,7 +1338,7 @@ impl Writer {
                 "a review session must have the reviewer role".to_owned(),
             ));
         }
-        if request.reviewer_model == request.builder_model {
+        if Some(&request.reviewer_model) == request.builder_model.as_ref() {
             return Err(Error::Invalid(
                 "review could not run: no different model available".to_owned(),
             ));
@@ -1268,7 +1354,21 @@ impl Writer {
         review_request: Option<ReviewRequest>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
-        let model = required("model", new.model)?;
+        let resolved_model = new
+            .model
+            .map(|model| required("model", model))
+            .transpose()?;
+        if resolved_model.is_none()
+            && (new.role != SessionRole::Builder
+                || new.worker_location != crewdeck_types::WorkerLocation::Cloud)
+        {
+            return Err(Error::Invalid(
+                "only a cloud builder can be recorded without a model".to_owned(),
+            ));
+        }
+        let model = resolved_model
+            .clone()
+            .unwrap_or_else(|| crewdeck_types::UNKNOWN_MODEL.to_owned());
         let acp_session_id = required("ACP session id", new.acp_session_id)?;
         let mode = new.mode.filter(|mode| !mode.trim().is_empty());
         if let Some(request) = &review_request
@@ -1292,7 +1392,7 @@ impl Writer {
                 )));
             }
             if let Some(request) = &review_request {
-                require_review_builder_model(tx, new.task_id, &request.builder_model)?;
+                require_review_builder_model(tx, new.task_id, request.builder_model.as_deref())?;
             }
             let open_session_sql = match new.role {
                 SessionRole::Builder => {
@@ -1327,11 +1427,12 @@ impl Writer {
                 worktree_path: new.worktree_path,
                 state: SessionState::Active,
                 role: new.role,
+                worker_location: new.worker_location,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms, resolved_model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?10)",
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?10, ?11)",
                 params![
                     session.id.to_string(),
                     session.task_id.to_string(),
@@ -1341,8 +1442,9 @@ impl Writer {
                     session.acp_session_id,
                     session.worktree_path,
                     session.role.as_str(),
+                    session.worker_location.as_str(),
                     session.created_at_ms,
-                    session.model
+                    resolved_model
                 ],
             )?;
             queries::append_event(
@@ -1429,6 +1531,18 @@ impl Writer {
             )?;
             message.delivery_attempts = message.delivery_attempts.saturating_add(1);
             Ok(message)
+        })
+        .await
+    }
+
+    pub async fn return_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts - 1
+                 WHERE id = ?1 AND acknowledged_at_ms IS NULL AND delivery_attempts > 1",
+                [message_id.to_string()],
+            )?;
+            queries::require_inbox_message(tx, message_id)
         })
         .await
     }
@@ -1597,6 +1711,7 @@ impl Writer {
                     reviewer_model: request.reviewer_model.clone(),
                     summary,
                     findings,
+                    builder_model_unknown: request.builder_model.is_none(),
                 };
                 queries::append_event(
                     tx,
@@ -1759,6 +1874,16 @@ impl Writer {
                         },
                     )?;
                     session.state = to;
+                    if matches!(to, SessionState::Active | SessionState::Closed) {
+                        for card_id in queries::open_cloud_reload_cards(tx, session_id)? {
+                            expire_decision_in_tx(
+                                tx,
+                                card_id,
+                                "the cloud session no longer needs this answer",
+                                now,
+                            )?;
+                        }
+                    }
                     if to == SessionState::Dead {
                         queries::insert_inbox_message(
                             tx,
@@ -1786,8 +1911,8 @@ impl Writer {
                 Ok(session)
             },
             move |_| {
+                cards_version.send_modify(|version| *version += 1);
                 if stopping {
-                    cards_version.send_modify(|version| *version += 1);
                     inbox_version.send_modify(|version| *version += 1);
                 }
             },
@@ -2986,12 +3111,12 @@ fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<
 fn require_review_builder_model(
     tx: &Transaction<'_>,
     task_id: TaskId,
-    expected: &str,
+    expected: Option<&str>,
 ) -> Result<()> {
     let sessions = queries::sessions(tx, task_id)?;
     let identities = queries::session_model_identities(tx, task_id)?;
     let found = crewdeck_types::builder_model_identity(&sessions, &identities);
-    if found.map(String::as_str) == Some(expected) {
+    if found.is_some_and(|found| found.known() == expected) {
         Ok(())
     } else {
         Err(Error::Invalid(

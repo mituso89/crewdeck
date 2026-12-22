@@ -89,7 +89,7 @@ The sign-in check cannot prove that a saved API key is valid.
 A bad key is found only on first real use.
 
 The Agents section also has model pickers.
-In v0.2 these choices are saved, but crewdeck still starts the assistant with Devin's default model and builder crewmates with the `swe-2` model.
+In v0.2 these choices are saved, but crewdeck still starts the assistant with Devin's default model and local builder crewmates with the `swe-2` model.
 
 ## Adding a project
 
@@ -113,6 +113,54 @@ When you have more than one project, name the project in the task text so the as
 The task key on cards, on the board, and in the assistant's replies starts with a short form of the project name.
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
+
+## Devin cloud workers
+
+By default every crewmate runs on this computer.
+A project can instead run its Devin builder crewmates in Devin's cloud.
+To turn it on, open Settings, open the Projects section, and choose `Devin cloud` on the project's row, or run `crewdeck-cli worker-location --project <dir> cloud`.
+Choose `Devin local` to run builders on this computer again.
+
+Cloud workers need the project's `origin` remote to be a GitHub repository that is connected to your own Devin organization.
+They also need the base branch pushed to `origin`, because the cloud machine starts from what is on the remote.
+crewdeck checks both before starting a cloud worker and refuses with a clear message when either is missing.
+If Devin is not signed in, crewdeck also refuses and tells you to run `devin auth login`.
+
+A cloud worker gets no crewdeck tools and no crewdeck permission cards; it acts inside its cloud machine on its own.
+crewdeck does not choose its model; Devin's cloud does.
+crewdeck tells it to commit its work on the task branch `crewdeck/task/<id>` and push that branch to `origin`, and not to open a pull request.
+When the worker finishes a turn, crewdeck fetches that branch into the local task worktree and adds one line to the worker's report saying what came back.
+From there review, the merge card, and Land work as with a local worker.
+
+When the assistant settles the task as done, crewdeck first fetches the branch again, so work that did not come back earlier is not lost.
+If the fetch keeps failing, or the branch on `origin` was rewritten in a way crewdeck did not ask for, the task stays open, its worktree is kept, and the assistant gets the reason.
+Land merges exactly the commit shown on the merge card and does not fetch again.
+Land, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
+
+If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
+crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.
+The same fetch happens when you switch the project back to `Devin local` and a local worker continues a cloud worker's task.
+If the fetch fails, crewdeck does not start the new worker and the assistant gets the reason.
+
+When another task lands first, the target branch moves and the next cloud task needs a rebase.
+crewdeck then gives the assistant the exact commit to rebase onto, and the cloud worker rebases its task branch and pushes it again with `--force-with-lease`.
+The cloud worker can only rebase onto commits that are on `origin`.
+Land only changes the target branch on this computer, so crewdeck checks this first and the assistant asks you to push the target branch when it is needed.
+crewdeck accepts a rewritten task branch only after it asked for a rebase and only when the task worktree has no uncommitted changes.
+It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
+Any other rewritten task branch is left on `origin`, and the worker's report says so.
+crewdeck does not settle the task as done or start a new worker for it until that branch contains the local commits again.
+
+Cloud sessions bill your Devin organization.
+Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
+If crewdeck cannot load it, it never starts another cloud worker by itself, because the first one may still be running.
+It posts a card instead, and you choose:
+
+- `Try to reach it again` loads the same cloud session once more.
+- `Start a new cloud worker` closes the old session in crewdeck and lets the assistant start a new worker on the same task branch.
+- `Stop` closes the session in crewdeck, and the assistant then cancels the task unless your note asks for something else.
+
+None of these choices stops the first cloud machine, so check your Devin sessions and stop the one you do not need.
 
 ## Talking to the assistant
 
@@ -359,6 +407,10 @@ crewdeck starts a review crewmate, which is a second Devin session using a diffe
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 
+Devin's cloud may not report which model a cloud builder uses.
+crewdeck then records the builder model as unknown and still runs the review with the local reviewer.
+It cannot prove that the two models are different, so the review line says `builder model unknown (cloud), different model not proven`.
+
 Under `Quick` care, this independent review is skipped.
 
 The reviewer only gives an opinion.
@@ -376,7 +428,8 @@ When that happens, the assistant tells you with a card, and you can fix it in th
 
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
-The list shows the models your Devin login offers, without `swe-2`, which builder crewmates use.
+The list shows the models your Devin login offers, without `swe-2`, which local builder crewmates use.
+For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.
@@ -479,6 +532,8 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 The assistant does not read or edit project files itself.
 It plans, delegates, posts cards, and reads crewdeck state.
 
+The builder rules in this section are for builders on this computer; for cloud builders, see [Devin cloud workers](#devin-cloud-workers).
+
 crewdeck can only mediate reads that the agent asks it about.
 A builder crewmate can read, grep, glob, and open a `file://` URL inside its own task worktree without asking.
 A file name search does not show file contents and can run inside the worktree.
@@ -534,8 +589,9 @@ The assistant resumes its stored session when possible.
 If it cannot, it starts fresh with a summary of the open tasks and cards.
 
 Builder crewmates are resumed when possible.
-If a builder cannot be resumed, crewdeck starts a replacement only when it is safe to repeat the work.
+If a local builder cannot be resumed, crewdeck starts a replacement only when it is safe to repeat the work.
 Otherwise the builder is marked stopped with the reason, and the assistant is told.
+If a cloud builder cannot be loaded again, crewdeck never starts a replacement by itself; see [Devin cloud workers](#devin-cloud-workers).
 
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.
@@ -558,13 +614,15 @@ A second `crewdeck-cli run` exits with an already-running error.
 
 ## Known limits
 
+- Devin cloud workers have only been tested against a scripted agent, not run end to end against Devin's cloud.
+- For cloud workers, the repository must appear in the Devin organization's connected repositories, otherwise crewdeck refuses with "not connected".
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - In v0.2, the assistant and every crewmate use Devin.
 - Codex is not confined: when the Codex profile is used, crewdeck does not confine its shell commands.
 - Claude and Codex can be checked in Settings, but they do not run crewdeck work in v0.2.
-- Agent model choices in Settings are saved, but v0.2 still uses Devin's default assistant model and `swe-2` for builder crewmates.
+- Agent model choices in Settings are saved, but v0.2 still uses Devin's default assistant model and `swe-2` for local builder crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -577,7 +635,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Ignored files are never copied to kept refs and are removed with the task worktree.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
-- If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
+- If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.
@@ -595,7 +653,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, pin the reviewer model, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
@@ -605,4 +663,4 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
 `tasks`, `task`, `cards`, and `schedule list` are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.

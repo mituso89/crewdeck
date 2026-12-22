@@ -13,6 +13,7 @@ pub struct Project {
     pub name: String,
     pub repo_path: String,
     pub care: CareLevel,
+    pub worker_location: WorkerLocation,
     pub reviewer_model: Option<String>,
     pub created_at_ms: i64,
 }
@@ -35,6 +36,42 @@ impl Project {
     #[must_use]
     pub fn task_key(&self, number: i64) -> String {
         format!("{}-{number}", self.key())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkerLocation {
+    Local,
+    Cloud,
+}
+
+impl WorkerLocation {
+    pub const ALL: [Self; 2] = [Self::Local, Self::Cloud];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+impl fmt::Display for WorkerLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for WorkerLocation {
+    type Err = UnknownVariant;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|location| location.as_str() == s)
+            .ok_or_else(|| UnknownVariant(s.to_owned()))
     }
 }
 
@@ -76,7 +113,7 @@ impl FromStr for CareLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CareLevel, Project};
+    use super::{CareLevel, Project, WorkerLocation};
     use crate::ProjectId;
 
     fn project(name: &str) -> Project {
@@ -86,6 +123,7 @@ mod tests {
             repo_path: "/repo".to_owned(),
             care: CareLevel::Default,
             reviewer_model: None,
+            worker_location: WorkerLocation::Local,
             created_at_ms: 0,
         }
     }
@@ -112,5 +150,17 @@ mod tests {
             assert_eq!(care.as_str().parse::<CareLevel>(), Ok(care));
         }
         assert!("careful".parse::<CareLevel>().is_err());
+    }
+
+    #[test]
+    fn worker_location_string_form_matches_serde() {
+        for location in WorkerLocation::ALL {
+            assert_eq!(
+                serde_json::to_string(&location).unwrap(),
+                format!("\"{location}\"")
+            );
+            assert_eq!(location.as_str().parse::<WorkerLocation>(), Ok(location));
+        }
+        assert!("orbit".parse::<WorkerLocation>().is_err());
     }
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::AcpRuntime;
+use crewdeck_acp::{AcpRuntime, AgentRuntime};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
@@ -167,6 +167,9 @@ impl AssistantSeat {
     }
 
     pub async fn shutdown(self) {
+        if let Some(crew) = &self.crew {
+            crew.stop_deliveries();
+        }
         stop_assistant(self.assistant).await;
         if let Some(crew) = self.crew {
             crew.shutdown().await;
@@ -179,12 +182,55 @@ impl AssistantSeat {
     }
 }
 
-pub async fn start_assistant(
+pub async fn start_assistant<M>(
     store: Arc<Store>,
     dir: &Path,
-    assistant_runtime: AcpRuntime,
+    assistant_runtime: M,
     crew_runtime: AcpRuntime,
-) -> AssistantSeat {
+) -> AssistantSeat
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    start_seat(store, dir, assistant_runtime, crew_runtime, &mut None).await
+}
+
+pub async fn start_assistant_unless_quit<M>(
+    store: Arc<Store>,
+    dir: &Path,
+    assistant_runtime: M,
+    crew_runtime: AcpRuntime,
+    quit: impl Future<Output = ()>,
+) -> Option<AssistantSeat>
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
+    let mut running_crew = None;
+    tokio::select! {
+        biased;
+        () = quit => {}
+        seat = start_seat(store, dir, assistant_runtime, crew_runtime, &mut running_crew) => {
+            return Some(seat);
+        }
+    }
+    if let Some(crew) = running_crew {
+        crew.shutdown().await;
+    }
+    None
+}
+
+async fn start_seat<M>(
+    store: Arc<Store>,
+    dir: &Path,
+    assistant_runtime: M,
+    crew_runtime: AcpRuntime,
+    running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
+) -> AssistantSeat
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
     let mcp = match McpServer::start(Arc::clone(&store)).await {
         Ok(mcp) => Arc::new(mcp),
         Err(error) => {
@@ -224,6 +270,7 @@ pub async fn start_assistant(
             recovered: Vec::new(),
         };
     }
+    *running_crew = Some(crew.clone());
     let recovered = match crew.recover_after_restart().await {
         Ok(recovered) => recovered,
         Err(error) => {
@@ -249,13 +296,17 @@ pub async fn start_assistant(
     }
 }
 
-async fn launch_assistant(
+async fn launch_assistant<M>(
     store: Arc<Store>,
     mcp: Arc<McpServer>,
-    assistant_runtime: AcpRuntime,
+    assistant_runtime: M,
     crew: CrewSupervisor<AcpRuntime>,
     dir: &Path,
-) -> (Assistant, Option<String>) {
+) -> (Assistant, Option<String>)
+where
+    M: AgentRuntime + 'static,
+    M::Session: Clone + 'static,
+{
     let config = AssistantConfig {
         cwd: dir.join("assistant"),
         state_dir: dir.join("assistant-state"),
@@ -330,6 +381,19 @@ pub async fn set_care(
     store
         .writer()
         .set_project_care(project_id, care)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_project_worker_location(
+    store: &Arc<Store>,
+    path: &Path,
+    worker_location: crewdeck_types::WorkerLocation,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_worker_location(project.id, worker_location)
         .await
         .map_err(|error| command_error(&error))
 }

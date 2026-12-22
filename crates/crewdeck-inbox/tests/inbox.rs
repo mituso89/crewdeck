@@ -34,11 +34,12 @@ async fn crew_recipient(store: &Store) -> InboxRecipient {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "swe".to_owned(),
+                model: Some("swe".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: crewdeck_types::SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )

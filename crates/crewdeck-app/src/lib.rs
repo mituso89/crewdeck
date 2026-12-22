@@ -17,8 +17,8 @@ use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     ClaudeSignIn, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
     RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskId, TaskRecord,
+    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -71,6 +71,7 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
+use crewdeck_core::start_assistant_unless_quit;
 pub use crewdeck_core::{AssistantSeat, TimerDriver, start_assistant, start_timers};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
@@ -314,6 +315,19 @@ pub async fn set_project_reviewer_model(
     input: SetProjectReviewerModel,
 ) -> Result<SettingsView, CommandError> {
     crewdeck_core::set_reviewer_model(&state.store, input.project_id, input.model).await?;
+    settings(state).await
+}
+
+pub async fn set_project_worker_location(
+    state: &AppState,
+    input: SetWorkerLocation,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_project_worker_location(input.project_id, input.worker_location)
+        .await
+        .map_err(|error| command_error(&error))?;
     settings(state).await
 }
 
@@ -657,6 +671,13 @@ fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
 #[derive(Default)]
 struct SeatSlot(tokio::sync::Mutex<Option<AssistantSeat>>);
 
+struct StartupTask {
+    quit: tokio::sync::oneshot::Sender<()>,
+    task: tauri::async_runtime::JoinHandle<()>,
+}
+
+struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
+
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
@@ -846,6 +867,14 @@ async fn set_project_reviewer_model_command(
     set_project_reviewer_model(&state, input).await
 }
 
+#[tauri::command(rename = "set_project_worker_location")]
+async fn set_project_worker_location_command(
+    state: tauri::State<'_, AppState>,
+    input: SetWorkerLocation,
+) -> Result<SettingsView, CommandError> {
+    set_project_worker_location(&state, input).await
+}
+
 #[tauri::command(rename = "choose_project_folder")]
 async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
     choose_project_folder(app).await
@@ -920,17 +949,24 @@ fn install_ready_state(
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let (quit, quit_requested) = tokio::sync::oneshot::channel();
+    let task = tauri::async_runtime::spawn(async move {
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
-        let seat = start_assistant(
+        let seat = start_assistant_unless_quit(
             store,
             &data_dir,
             AcpRuntime::new(assistant),
             AcpRuntime::new(crew),
+            async {
+                let _ = quit_requested.await;
+            },
         )
         .await;
-        *handle.state::<SeatSlot>().0.lock().await = Some(seat);
+        *handle.state::<SeatSlot>().0.lock().await = seat;
     });
+    app.manage(StartupTaskSlot(tokio::sync::Mutex::new(Some(
+        StartupTask { quit, task },
+    ))));
     Ok(())
 }
 
@@ -1106,6 +1142,7 @@ pub fn run() -> Result<(), StartupError> {
             remove_project_command,
             set_project_care_command,
             set_project_reviewer_model_command,
+            set_project_worker_location_command,
             choose_project_folder_command,
             check_agents_command
         ])
@@ -1125,6 +1162,14 @@ pub fn run() -> Result<(), StartupError> {
             tauri::RunEvent::Exit => {
                 save_window(app);
                 tauri::async_runtime::block_on(async {
+                    if let Some(startups) = app.try_state::<StartupTaskSlot>()
+                        && let Some(startup) = startups.0.lock().await.take()
+                    {
+                        let _ = startup.quit.send(());
+                        if let Err(error) = startup.task.await {
+                            eprintln!("crewdeck: startup stopped with an error: {error}");
+                        }
+                    }
                     if let Some(timers) = app.try_state::<TimerSlot>()
                         && let Some(driver) = timers.0.lock().await.take()
                         && let Err(error) = driver.shutdown().await

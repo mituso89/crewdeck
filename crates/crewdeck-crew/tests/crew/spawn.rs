@@ -515,8 +515,15 @@ async fn concurrent_spawns_for_one_task_leave_one_live_session() {
             .count(),
         1
     );
+    let lines = fixture
+        .wait_for_log(|lines| {
+            methods(lines)
+                .iter()
+                .any(|method| method.as_str() == "session/close")
+        })
+        .await;
     assert_eq!(
-        methods(&fixture.log_lines())
+        methods(&lines)
             .iter()
             .filter(|method| method.as_str() == "session/close")
             .count(),
@@ -685,11 +692,12 @@ async fn record_builder(fixture: &crate::support::Fixture) {
                 id: AgentSessionId::new(),
                 task_id: fixture.task.id,
                 agent: crewdeck_types::AgentKind::Devin,
-                model: "swe-2-1-medium".to_owned(),
+                model: Some("swe-2-1-medium".to_owned()),
                 mode: None,
                 acp_session_id: format!("builder-{}", AgentSessionId::new()),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -715,7 +723,7 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
         request: ReviewRequest {
             head,
             base: "main".to_owned(),
-            builder_model: "swe-2-1-medium".to_owned(),
+            builder_model: Some("swe-2-1-medium".to_owned()),
             reviewer_model: "opus".to_owned(),
         },
         prompt: "review this".to_owned(),
@@ -1152,7 +1160,7 @@ async fn a_pinned_reviewer_alias_that_resolves_to_the_builder_model_is_refused()
         .expect("run task");
     let supervisor = fixture.supervisor();
     let mut spawn = review_spawn(&fixture, head);
-    spawn.request.builder_model = "swe-2-high".to_owned();
+    spawn.request.builder_model = Some("swe-2-high".to_owned());
     spawn.request.reviewer_model = "swe-2".to_owned();
     fixture
         .store
@@ -1227,7 +1235,7 @@ async fn an_unpinned_reviewer_alias_that_resolves_to_the_builder_model_is_refuse
         .expect("run task");
     let supervisor = fixture.supervisor();
     let mut spawn = review_spawn(&fixture, head);
-    spawn.request.builder_model = "swe-2-high".to_owned();
+    spawn.request.builder_model = Some("swe-2-high".to_owned());
     spawn.request.reviewer_model = "swe-2".to_owned();
 
     let reviewer_session_id = spawn.session_id;

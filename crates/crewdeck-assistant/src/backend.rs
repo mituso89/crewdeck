@@ -1,16 +1,15 @@
-use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_crew::{CrewSupervisor, SpawnRequest};
+use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest, error_chain};
 use crewdeck_git::Git;
 use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
 use crewdeck_store::{AssistantAction, Reader, Store};
 use crewdeck_types::{
     AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
-    TaskState,
+    TaskState, WorkerLocation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -368,7 +367,7 @@ where
                     base,
                     model: self.crew_model.clone(),
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, &prompt),
+                    prompt: crewmate_brief(&task, project.worker_location, &prompt),
                 },
                 assistant_action,
             )
@@ -515,6 +514,9 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, AssistantToolError> {
+        if outcome == SettleOutcome::Done {
+            self.fetch_cloud_work(task_id).await?;
+        }
         let (task, project, sessions, model_identities, events) =
             read_store(&self.store, move |reader| {
                 let task = require_task(reader, task_id)?;
@@ -526,9 +528,8 @@ where
             })
             .await?;
         let to = TaskState::from(outcome);
-        let verify_reviewed_head = outcome == SettleOutcome::Done
-            && project.care == CareLevel::Default
-            && !is_finished(task.state);
+        let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
+        let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
         let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
@@ -551,7 +552,7 @@ where
                 task.state
             )));
         }
-        if outcome == SettleOutcome::Done && !is_finished(task.state) {
+        if settling_done {
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
             let merge_action = self.journal_action(task_id, &ActionKind::WaitingOnLocalMerge);
             match finish.prepare_done(task_id, merge_action).await? {
@@ -573,9 +574,14 @@ where
                         "posted": posted,
                     });
                     if rebase_needed {
-                        result["rebaseNeeded"] = json!(
-                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again"
-                        );
+                        let how = if works_in_cloud(&project, &sessions) {
+                            self.cloud_rebase_steps(&project, task_id).await?
+                        } else {
+                            "have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again".to_owned()
+                        };
+                        result["rebaseNeeded"] = json!(format!(
+                            "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; {how}"
+                        ));
                     }
                     return Ok(result);
                 }
@@ -607,13 +613,16 @@ where
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
         }
+        if settling_done && session_closed {
+            self.fetch_cloud_work(task_id).await?;
+        }
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
         }
-        let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
+        let cleanup = if settling_done {
             Some(
                 LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
                     .cleanup_landed(task_id)
@@ -649,6 +658,52 @@ where
         } else {
             Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
+    }
+
+    async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
+        self.crew.fetch_cloud_work(task_id).await.map_err(|error| {
+            AssistantToolError::Refused(format!(
+                "the task was not settled and stays open, because crewdeck could not take over the newest work from origin: {}; call settle_task again once this is fixed",
+                error_chain(&error)
+            ))
+        })
+    }
+
+    async fn cloud_rebase_steps(
+        &self,
+        project: &Project,
+        task_id: TaskId,
+    ) -> Result<String, AssistantToolError> {
+        let git = Git::new(
+            project.repo_path.clone(),
+            self.crew.worktrees_dir().to_path_buf(),
+        );
+        let refused = |error: crewdeck_git::Error| AssistantToolError::Refused(error_chain(&error));
+        let base = git.open_worktree(task_id).await.map_err(refused)?.base;
+        let commit = git.require_base_head(&base).await.map_err(refused)?;
+        let steer = format!(
+            "steer the cloud crewmate (use recover_crewmate first if it stopped, or spawn_crewmate if the task has no open crewmate session) to fetch origin, rebase its task branch onto commit {commit} (the current {base}), and push it with --force-with-lease; when its report says crewdeck fetched the rebased branch, call settle_task with outcome done again"
+        );
+        Ok(match git.commit_on_remote(&commit).await {
+            Ok(true) => steer,
+            Ok(false) => format!(
+                "the cloud crewmate can only rebase onto commits that are on origin, and the current {base} is not there yet; first ask the user with post_card to push {base} to origin, and after that {steer}"
+            ),
+            Err(error) => format!(
+                "crewdeck could not check whether the current {base} is on origin ({}), and the cloud crewmate can only rebase onto commits that are there; make sure {base} is pushed, and after that {steer}",
+                error_chain(&error)
+            ),
+        })
+    }
+
+    pub(crate) async fn answer_cloud_reload(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Result<Option<CloudReloadAnswer>, AssistantToolError> {
+        self.crew
+            .answer_cloud_reload(card_id)
+            .await
+            .map_err(map_crew_error)
     }
 
     pub(crate) async fn answer_local_merge(
@@ -716,6 +771,11 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     })
 }
 
+pub(crate) fn works_in_cloud(project: &Project, sessions: &[AgentSession]) -> bool {
+    open_session(sessions).map_or(project.worker_location, |session| session.worker_location)
+        == WorkerLocation::Cloud
+}
+
 pub(crate) fn is_finished(state: TaskState) -> bool {
     matches!(
         state,
@@ -737,19 +797,6 @@ pub(crate) fn escape_html(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-pub(crate) fn error_chain(error: &(dyn StdError + 'static)) -> String {
-    let mut parts = Vec::new();
-    let mut current = Some(error);
-    while let Some(error) = current {
-        let text = error.to_string();
-        if parts.last() != Some(&text) {
-            parts.push(text);
-        }
-        current = error.source();
-    }
-    parts.join(": ")
 }
 
 pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolError {
@@ -793,7 +840,13 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
-        crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
+        crewdeck_crew::Error::Agent { .. }
+        | crewdeck_crew::Error::DeliveryExhausted(_)
+        | crewdeck_crew::Error::Cloud { .. }
+        | crewdeck_crew::Error::CloudBaseNotPushed { .. }
+        | crewdeck_crew::Error::CloudBranchNotPushed { .. }
+        | crewdeck_crew::Error::CloudBranchDiverged { .. }
+        | crewdeck_crew::Error::CloudFetch { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)

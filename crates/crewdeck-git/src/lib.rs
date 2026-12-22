@@ -4,6 +4,7 @@ mod process;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::TaskId;
@@ -15,6 +16,8 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
+const REMOTE_HEADS_PREFIX: &str = "refs/crewdeck/origin/";
+const INCOMING_PREFIX: &str = "refs/crewdeck/incoming/";
 const KEPT_AUTHOR: &str = "crewdeck";
 const KEPT_EMAIL: &str = "crewdeck@localhost";
 const SNAPSHOT_MESSAGE: &str =
@@ -25,8 +28,11 @@ const REVIEW_LOG_CAPTURE_LIMIT: usize = 256 * 1024;
 const REVIEW_NUMSTAT_CAPTURE_LIMIT: usize = 1024 * 1024;
 const REVIEW_FILE_COUNT_LIMIT: usize = 10_000;
 
-static REPO_WRITES: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
-    LazyLock::new(Default::default);
+type RepoLocks = LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
+
+static REPO_WRITES: RepoLocks = LazyLock::new(Default::default);
+static REPO_FETCHES: RepoLocks = LazyLock::new(Default::default);
+static NEXT_INCOMING: AtomicU64 = AtomicU64::new(0);
 
 pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     if !path.exists() {
@@ -878,10 +884,14 @@ impl Git {
     }
 
     async fn lock_writes(&self) -> Result<OwnedMutexGuard<()>> {
+        self.lock_repo(&REPO_WRITES).await
+    }
+
+    async fn lock_repo(&self, locks: &RepoLocks) -> Result<OwnedMutexGuard<()>> {
         let common = process::run(&self.repo, argv!["rev-parse", "--git-common-dir"]).await?;
         let key = std::fs::canonicalize(self.repo.join(stdout_line(common)?))?;
         let lock = Arc::clone(
-            REPO_WRITES
+            locks
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .entry(key)
@@ -1572,6 +1582,212 @@ impl Git {
         self.commit_of(&Self::base_ref(base)).await
     }
 
+    pub async fn remote_repo_id(&self) -> Result<String> {
+        let output =
+            process::execute(&self.repo, argv!["config", "--get", "remote.origin.url"]).await?;
+        if !output.status.success() {
+            return Err(Error::NoOriginRemote);
+        }
+        let url = stdout_line(output)?;
+        parse_devin_repo_id(&url).ok_or_else(|| Error::UnsupportedOrigin {
+            url: without_credentials(&url),
+        })
+    }
+
+    pub async fn require_base_head(&self, base: &str) -> Result<String> {
+        self.validate_base(base).await?;
+        self.rev_parse(&self.repo, &Self::base_ref(base)).await
+    }
+
+    pub async fn commit_on_remote(&self, commit: &str) -> Result<bool> {
+        let _fetching = self.fetch_remote_heads().await?;
+        self.on_fetched_heads(commit).await
+    }
+
+    pub async fn remote_start(&self, worktree: &TaskWorktree) -> Result<RemoteStart> {
+        let _fetching = self.fetch_remote_heads().await?;
+        let commit = self.rev_parse(&worktree.path, "HEAD").await?;
+        let commit_on_remote = self.on_fetched_heads(&commit).await?;
+        let remote_branch = format!("{REMOTE_HEADS_PREFIX}{}", worktree.branch);
+        let branch = match self.commit_of(&remote_branch).await? {
+            None => RemoteBranch::Missing,
+            Some(remote)
+                if self.is_ancestor(&self.repo, &commit, &remote).await?
+                    || self.is_ancestor(&self.repo, &remote, &commit).await? =>
+            {
+                RemoteBranch::Continues
+            }
+            Some(_) => RemoteBranch::Diverged,
+        };
+        Ok(RemoteStart {
+            commit,
+            commit_on_remote,
+            branch,
+        })
+    }
+
+    async fn fetch_remote_heads(&self) -> Result<OwnedMutexGuard<()>> {
+        let fetching = self.lock_repo(&REPO_FETCHES).await?;
+        process::run_network(
+            &self.repo,
+            argv![
+                "fetch",
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--refmap=",
+                "origin",
+                format!("+refs/heads/*:{REMOTE_HEADS_PREFIX}*"),
+            ],
+        )
+        .await?;
+        Ok(fetching)
+    }
+
+    async fn on_fetched_heads(&self, commit: &str) -> Result<bool> {
+        let output = process::run(
+            &self.repo,
+            argv![
+                "for-each-ref",
+                "--count=1",
+                format!("--contains={commit}"),
+                "--format=%(refname)",
+                REMOTE_HEADS_PREFIX,
+            ],
+        )
+        .await?;
+        Ok(!output.stdout.is_empty())
+    }
+
+    pub async fn move_unstarted_worktree(
+        &self,
+        worktree: &TaskWorktree,
+        base: &str,
+    ) -> Result<TaskWorktree> {
+        let _writing = self.lock_writes().await?;
+        self.verify(worktree).await?;
+        let base_head = self.require_base_head(base).await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        if head != base_head {
+            let files = self.dirty_files(&worktree.path).await?;
+            if !files.is_empty() {
+                if worktree.base == base {
+                    return Ok(worktree.clone());
+                }
+                return Err(Error::WorktreeDirty {
+                    task_id: worktree.task_id,
+                    files,
+                });
+            }
+            if !self.base_contains(&worktree.base, &head).await? {
+                self.keep_head(worktree.task_id, &head).await?;
+            }
+            process::run(
+                &worktree.path,
+                argv!["reset", "--quiet", "--keep", base_head],
+            )
+            .await?;
+        }
+        if worktree.base != base {
+            process::run(
+                &self.repo,
+                argv!["config", Self::base_key(&worktree.branch), base.to_owned()],
+            )
+            .await?;
+        }
+        Ok(TaskWorktree {
+            base: base.to_owned(),
+            ..worktree.clone()
+        })
+    }
+
+    pub async fn fetch_task_branch(&self, worktree: &TaskWorktree) -> Result<Option<String>> {
+        let branch = Self::branch_ref(&worktree.branch);
+        let remote =
+            process::run_network(&self.repo, argv!["ls-remote", "origin", branch.clone()]).await?;
+        if remote.stdout.is_empty() {
+            return Ok(None);
+        }
+        let incoming = format!(
+            "{INCOMING_PREFIX}{}-{}",
+            worktree.task_id,
+            NEXT_INCOMING.fetch_add(1, Ordering::Relaxed)
+        );
+        process::run_network(
+            &self.repo,
+            argv![
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--refmap=",
+                "origin",
+                format!("+{branch}:{incoming}"),
+            ],
+        )
+        .await?;
+        let fetched = self.rev_parse(&self.repo, &incoming).await?;
+        process::run(&self.repo, argv!["update-ref", "-d", incoming]).await?;
+        Ok(Some(fetched))
+    }
+
+    pub async fn apply_task_branch(
+        &self,
+        worktree: &TaskWorktree,
+        fetched: &str,
+        requested_bases: &[String],
+    ) -> Result<SyncOutcome> {
+        let _writing = self.lock_writes().await?;
+        self.verify(worktree).await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        if fetched == head {
+            return Ok(SyncOutcome::Unchanged);
+        }
+        if self.is_ancestor(&worktree.path, &head, fetched).await? {
+            process::run(
+                &worktree.path,
+                argv!["merge", "--ff-only", fetched.to_owned()],
+            )
+            .await?;
+            return Ok(SyncOutcome::Updated {
+                head: fetched.to_owned(),
+            });
+        }
+        if self.is_ancestor(&worktree.path, fetched, &head).await? {
+            return Ok(SyncOutcome::Unchanged);
+        }
+        let mut rebased = false;
+        for base in requested_bases {
+            if !self.is_ancestor(&self.repo, base, &head).await?
+                && self.is_ancestor(&self.repo, base, fetched).await?
+            {
+                rebased = true;
+                break;
+            }
+        }
+        if !rebased {
+            return Ok(SyncOutcome::Diverged { local: head });
+        }
+        let files = self.dirty_files(&worktree.path).await?;
+        if !files.is_empty() {
+            return Err(Error::WorktreeDirty {
+                task_id: worktree.task_id,
+                files,
+            });
+        }
+        let kept = self.keep_head(worktree.task_id, &head).await?;
+        process::run(
+            &worktree.path,
+            argv!["reset", "--quiet", "--keep", fetched.to_owned()],
+        )
+        .await?;
+        Ok(SyncOutcome::Rebased {
+            head: fetched.to_owned(),
+            kept_ref: kept.reference,
+        })
+    }
+
     pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
         self.validate_base_name(base).await?;
         if !(4..=64).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1892,6 +2108,28 @@ pub struct LandReport {
     pub already_landed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Updated { head: String },
+    Rebased { head: String, kept_ref: String },
+    Unchanged,
+    Diverged { local: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteStart {
+    pub commit: String,
+    pub commit_on_remote: bool,
+    pub branch: RemoteBranch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteBranch {
+    Missing,
+    Continues,
+    Diverged,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscardUncommitted {
     No,
@@ -2119,6 +2357,56 @@ fn parse_review_numstat_count(bytes: &[u8]) -> Result<Option<u64>> {
     text.parse::<u64>()
         .map(Some)
         .map_err(|error| Error::MalformedOutput(format!("unexpected git numstat count: {error}")))
+}
+
+fn without_credentials(url: &str) -> String {
+    let url = url.trim();
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), url),
+    };
+    let address = rest.rsplit_once('@').map_or(rest, |(_, address)| address);
+    let address = address.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{address}")
+}
+
+fn parse_devin_repo_id(url: &str) -> Option<String> {
+    let url = url.trim();
+    if let Some(rest) = url.strip_prefix("git@github.com:") {
+        return github_repo_path(rest);
+    }
+    for scheme in ["https://", "http://", "ssh://"] {
+        let Some(rest) = url.strip_prefix(scheme) else {
+            continue;
+        };
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if host == "github.com" {
+            return github_repo_path(path);
+        }
+        return None;
+    }
+    None
+}
+
+fn github_repo_path(path: &str) -> Option<String> {
+    let path = path
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or_else(|| path.trim_end_matches('/'));
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

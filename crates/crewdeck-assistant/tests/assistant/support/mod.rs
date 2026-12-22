@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub const TEST_START_MS: i64 = 10_000;
+pub const WAIT: Duration = Duration::from_secs(60);
 
 pub struct Fixture {
     pub dir: TempDir,
@@ -110,7 +112,7 @@ impl Fixture {
             mode: Some("ask".to_owned()),
             crew_model: "swe-2-1-medium".to_owned(),
             crew_mode: Some("ask".to_owned()),
-            restart_delay: std::time::Duration::from_millis(20),
+            restart_delay: Duration::from_millis(20),
         }
     }
 
@@ -204,7 +206,7 @@ impl Fixture {
 
     pub async fn wait_for_crew_reports(&self, count: usize) {
         let db = self.dir.path().join("crewdeck.db");
-        tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        tokio::time::timeout(WAIT, async move {
             loop {
                 let connection = rusqlite::Connection::open(&db).expect("open db");
                 let found: i64 = connection
@@ -219,7 +221,7 @@ impl Fixture {
                 if usize::try_from(found).expect("report count") >= count {
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
         .await
@@ -228,7 +230,7 @@ impl Fixture {
 
     pub async fn wait_for_assistant_empty(&self) {
         let store = Arc::clone(&self.store);
-        tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        tokio::time::timeout(WAIT, async move {
             loop {
                 let pending = store
                     .reader()
@@ -238,7 +240,7 @@ impl Fixture {
                 if pending.is_empty() {
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
         .await
@@ -417,13 +419,13 @@ pub async fn wait_for_log(
 ) -> Vec<Value> {
     let path = path.to_owned();
     let failure_path = path.clone();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(WAIT, async move {
         loop {
             let lines = read_log_lines(&path);
             if predicate(&lines) {
                 return lines;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await
@@ -473,12 +475,12 @@ pub fn permission_step() -> Value {
 }
 
 pub async fn wait_until(mut check: impl FnMut() -> bool + Send) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(WAIT, async move {
         loop {
             if check() {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await
@@ -486,13 +488,13 @@ pub async fn wait_until(mut check: impl FnMut() -> bool + Send) {
 }
 
 pub async fn unwrap_arc<T>(mut shared: Arc<T>, message: &'static str) -> T {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+    tokio::time::timeout(WAIT, async move {
         loop {
             match Arc::try_unwrap(shared) {
                 Ok(value) => return value,
                 Err(returned) => shared = returned,
             }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await

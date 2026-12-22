@@ -18,7 +18,7 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", workerLocation: "local", reviewerModel: null, createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
   crewModel: "swe-2",
@@ -68,6 +68,7 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
         onConfirmRemove={noop}
         onCancelRemove={noop}
         onRemoveProject={noop}
+        onWorkerLocationChange={noop}
         onProjectPathChange={noop}
         onAddProject={noop}
         onChooseFolder={noop}
@@ -265,7 +266,7 @@ describe("refused project remove", () => {
   function renderProject(removeState: ProjectRemoveState): string {
     return decode(
       renderToStaticMarkup(
-        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} review={review} />,
+        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
       ),
     );
   }
@@ -275,5 +276,45 @@ describe("refused project remove", () => {
     expect(renderProject(refused)).toContain(refusal);
     expect(renderProject(clearProjectRemove())).not.toContain(refusal);
     expect(renderProject(confirmProjectRemove(project.id))).not.toContain(refusal);
+  });
+});
+
+describe("worker location control", () => {
+  it("offers Devin local and Devin cloud on each project row", () => {
+    const markup = renderToStaticMarkup(
+      <ProjectRow project={project} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+    );
+    expect(markup).toContain('aria-label="harbor worker location"');
+    expect(markup).toContain("Devin local");
+    expect(markup).toContain("Devin cloud");
+    expect(markup).toContain('value="local"');
+  });
+
+  it("states the cloud requirements plainly when cloud is selected", () => {
+    const cloudProject: Project = { ...project, workerLocation: "cloud" };
+    const markup = decode(renderToStaticMarkup(
+      <ProjectRow project={cloudProject} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+    ));
+    expect(markup).toContain("Cloud workers run in Devin's cloud");
+    expect(markup).toContain("connected to your own Devin organization");
+    expect(markup).toContain("the base branch must be pushed");
+    expect(markup).toContain("Cloud workers act without crewdeck permission cards");
+    expect(markup).not.toContain("/repos/harbor Cloud workers");
+    expect(markup).toContain('</div><div class="settings-row-sentence">Cloud workers run in Devin');
+  });
+
+  it("keeps the plain path sentence for local workers", () => {
+    const markup = decode(renderToStaticMarkup(
+      <ProjectRow project={project} removeState={clearProjectRemove()} onConfirm={noop} onCancel={noop} onRemove={noop} onWorkerLocationChange={noop} review={review} />,
+    ));
+    expect(markup).toContain("/repos/harbor");
+    expect(markup).not.toContain("Cloud workers run in Devin's cloud");
+  });
+
+  it("finds project rows by worker location keywords", () => {
+    const specs = settingRowSpecs({ projects: [project], claudeSignIn: "subscription", statuses: null, checking: false });
+    const row = specs.find((spec) => spec.id === "project-p1");
+    expect(row?.keywords).toContain("cloud");
+    expect(filterSettings(specs, "cloud").some((group) => group.rows.some((match) => match.id === "project-p1"))).toBe(true);
   });
 });

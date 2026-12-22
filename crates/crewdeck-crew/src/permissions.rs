@@ -893,7 +893,7 @@ fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
     body
 }
 
-fn escape_html(input: &str) -> String {
+pub(crate) fn escape_html(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -1124,11 +1124,12 @@ mod builder_credential_tests {
                         id: session_id,
                         task_id: task.id,
                         agent: AgentKind::Devin,
-                        model: "test-model".to_owned(),
+                        model: Some("test-model".to_owned()),
                         mode: Some("ask".to_owned()),
                         acp_session_id: format!("acp-{session_id}"),
                         worktree_path: Some(worktree.to_string_lossy().into_owned()),
                         role: SessionRole::Builder,
+                        worker_location: crewdeck_types::WorkerLocation::Local,
                     },
                     "work".to_owned(),
                 )
