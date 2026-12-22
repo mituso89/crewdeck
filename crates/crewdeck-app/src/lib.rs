@@ -1067,6 +1067,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(TimerSlot::default());
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
+            app.manage(window::FocusSlot::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1121,6 +1122,9 @@ pub fn run() -> Result<(), StartupError> {
                         window::remember_once_settled(app);
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    tauri::WindowEvent::Focused(focused) if cfg!(windows) => {
+                        app.state::<window::FocusSlot>().record(focused);
+                    }
                     _ => {}
                 }
             }
