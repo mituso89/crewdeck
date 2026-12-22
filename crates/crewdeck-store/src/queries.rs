@@ -680,10 +680,10 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {
-    let claude_api_key_was_chosen = conn.query_row(
-        "SELECT claude_sign_in = 'api_key' FROM app_settings WHERE id = 1",
+    let (claude_api_key_was_chosen, assistant_agent, reviewer_agent) = conn.query_row(
+        "SELECT claude_sign_in = 'api_key', assistant_agent, reviewer_agent FROM app_settings WHERE id = 1",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?)),
     )?;
     let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
     let rows = statement
@@ -704,6 +704,8 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
     Ok(StoredSettings {
         claude_api_key_was_chosen,
         agent_models,
+        assistant_agent,
+        reviewer_agent,
     })
 }
 

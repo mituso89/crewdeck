@@ -23,7 +23,7 @@ use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
     InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
-    WorkerLocation, reviewer_agent_for_builder,
+    WorkerLocation, same_model,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -116,7 +116,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
-    pub builder_agent: AgentKind,
+    pub reviewer_agent: AgentKind,
     pub request: ReviewRequest,
     pub prompt: String,
     pub diff_guard: ReviewDiffGuard,
@@ -533,12 +533,11 @@ where
         let ReviewSpawn {
             session_id,
             task_id,
-            builder_agent,
+            reviewer_agent: agent,
             mut request,
             prompt,
             diff_guard,
         } = spawn;
-        let agent = reviewer_agent_for_builder(builder_agent);
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);
@@ -630,7 +629,7 @@ where
             }
         };
         let prompt = format!(
-            "{prompt}\n\nThe checkout path is `{}`. Read files with absolute paths inside that folder.",
+            "{prompt}\n\nThe checkout path is `{}`. Read and search files with absolute paths inside that folder.",
             checkout.display()
         );
         let start = self.reviewer_start_request(
@@ -701,7 +700,11 @@ where
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
-        if Some(&reviewer_model) == request.builder_model.as_ref() {
+        if request
+            .builder_model
+            .as_deref()
+            .is_some_and(|builder| same_model(builder, &reviewer_model))
+        {
             if let Err(close_error) = self
                 .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await

@@ -24,6 +24,20 @@ pub struct SettingsView {
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
     pub crew_models: Vec<AgentModel>,
+    pub assistant_agent: Option<AgentKind>,
+    pub reviewer_agent: Option<AgentKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAssistantAgent {
+    pub agent: AgentKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetReviewerAgent {
+    pub agent: Option<AgentKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

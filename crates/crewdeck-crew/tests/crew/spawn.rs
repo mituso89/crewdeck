@@ -719,7 +719,7 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
     ReviewSpawn {
         session_id,
         task_id: fixture.task.id,
-        builder_agent: crewdeck_types::AgentKind::Devin,
+        reviewer_agent: crewdeck_types::AgentKind::Devin,
         request: ReviewRequest {
             head,
             base: "main".to_owned(),

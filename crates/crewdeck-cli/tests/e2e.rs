@@ -4,6 +4,7 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+mod assistant_agent;
 mod support;
 
 use std::sync::Arc;

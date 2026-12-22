@@ -331,7 +331,7 @@ where
 
     let stopped = 'driver: loop {
         while let Some(completion) = ready.pop_front() {
-            drain_events(&mut events, &context, &mut reply);
+            drain_events(&mut events, &context, &mut reply).await;
             if let ControlFlow::Break(stopped) = handle_completion(
                 completion,
                 &context,
@@ -368,13 +368,13 @@ where
             }
             event = event_recv => {
                 match event {
-                    Some(event) => record_event(&context, event, &mut reply),
+                    Some(event) => record_event(&context, event, &mut reply).await,
                     None => events = None,
                 }
                 false
             }
             completion = poll_in_flight(&mut in_flight) => {
-                drain_events(&mut events, &context, &mut reply);
+                drain_events(&mut events, &context, &mut reply).await;
                 if let ControlFlow::Break(stopped) = handle_completion(
                     completion,
                     &context,
@@ -411,12 +411,21 @@ where
     interrupted
 }
 
-fn record_event<S>(
+async fn record_event<S>(
     context: &DriverContext<S>,
     event: SessionEvent,
     reply: &mut crewdeck_acp::MessageText,
 ) {
     reply.push_event(&event);
+    if let SessionEvent::Model { model } = &event
+        && let Err(error) = context
+            .store
+            .writer()
+            .record_session_model_identity(context.session_id, model.clone())
+            .await
+    {
+        tracing::warn!(%error, session_id = %context.session_id, "the model identity could not be recorded");
+    }
     emit(
         &context.crew_events,
         CrewEvent::Session {
@@ -426,7 +435,7 @@ fn record_event<S>(
     );
 }
 
-fn drain_events<S>(
+async fn drain_events<S>(
     events: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
     context: &DriverContext<S>,
     reply: &mut crewdeck_acp::MessageText,
@@ -437,7 +446,7 @@ fn drain_events<S>(
     let mut closed = false;
     loop {
         match receiver.try_recv() {
-            Ok(event) => record_event(context, event, reply),
+            Ok(event) => record_event(context, event, reply).await,
             Err(mpsc::error::TryRecvError::Empty) => break,
             Err(mpsc::error::TryRecvError::Disconnected) => {
                 closed = true;

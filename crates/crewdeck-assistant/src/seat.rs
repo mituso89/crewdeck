@@ -34,10 +34,25 @@ const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
 const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    No,
+    AfterTurn,
+    Now,
+}
+
+pub(crate) async fn stop_requested(stop: &mut watch::Receiver<Stop>) {
+    let _ = stop.wait_for(|stop| *stop != Stop::No).await.is_ok();
+}
+
+async fn stop_now_requested(stop: &mut watch::Receiver<Stop>) {
+    let _ = stop.wait_for(|stop| *stop == Stop::Now).await.is_ok();
+}
+
 pub(crate) struct SeatParts {
     pub(crate) initial_resumed: Option<bool>,
     pub(crate) events: broadcast::Sender<AssistantEvent>,
-    pub(crate) stop: watch::Sender<bool>,
+    pub(crate) stop: watch::Sender<Stop>,
     pub(crate) task: JoinHandle<()>,
     pub(crate) terminal: Arc<Mutex<Option<Error>>>,
     pub(crate) down: Arc<AtomicBool>,
@@ -88,7 +103,7 @@ where
     let terminal = Arc::new(Mutex::new(None));
     let down = Arc::new(AtomicBool::new(false));
     let fallback_down = Arc::clone(&down);
-    let (stop, shutdown) = watch::channel(false);
+    let (stop, shutdown) = watch::channel(Stop::No);
     let fallback_shutdown = shutdown.clone();
     let fallback_terminal = Arc::clone(&terminal);
     let fallback_store = Arc::clone(&store);
@@ -473,7 +488,7 @@ async fn seat_loop<M, C>(
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
     events: broadcast::Sender<AssistantEvent>,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<Stop>,
 ) -> Option<Error>
 where
     M: AgentRuntime + 'static,
@@ -508,12 +523,10 @@ where
     loop {
         let outcome = {
             tokio::select! {
-                message = inbox.wait_for_message(&InboxRecipient::Assistant) => WaitOutcome::Message(message),
+                biased;
+                () = stop_requested(&mut shutdown) => WaitOutcome::Shutdown,
                 _ = &mut running.death => WaitOutcome::Death,
-                changed = shutdown.changed() => {
-                    let _ = changed;
-                    WaitOutcome::Shutdown
-                }
+                message = inbox.wait_for_message(&InboxRecipient::Assistant) => WaitOutcome::Message(message),
             }
         };
         let message = match outcome {
@@ -684,10 +697,7 @@ where
             tokio::select! {
                 result = prompting => TurnRace::Finished(result),
                 _ = &mut running.death => TurnRace::Death,
-                changed = shutdown.changed() => {
-                    let _ = changed;
-                    TurnRace::Shutdown
-                }
+                () = stop_now_requested(&mut shutdown) => TurnRace::Shutdown,
             }
         };
         let race = match race {
@@ -764,8 +774,7 @@ where
                     if let Some(retry_at_ms) = retry_at_ms {
                         tokio::select! {
                             () = clock.sleep_until(retry_at_ms) => {}
-                            changed = shutdown.changed() => {
-                                let _ = changed;
+                            () = stop_requested(&mut shutdown) => {
                                 finish_session(running, &mcp, false).await;
                                 return None;
                             }
@@ -830,7 +839,7 @@ async fn restart_after_death<M, C>(
     mcp: &Arc<McpServer>,
     backend: &Arc<Backend<C>>,
     events: &broadcast::Sender<AssistantEvent>,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<Stop>,
     backoff: &mut Duration,
     reason: String,
 ) -> Restart<M::Session>
@@ -860,7 +869,7 @@ async fn reopen_session<M, C>(
     mcp: &Arc<McpServer>,
     backend: &Arc<Backend<C>>,
     events: &broadcast::Sender<AssistantEvent>,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<Stop>,
     backoff: &mut Duration,
     mut reason: String,
 ) -> Restart<M::Session>
@@ -878,10 +887,7 @@ where
         });
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
-            changed = shutdown.changed() => {
-                let _ = changed;
-                return Restart::Shutdown;
-            }
+            () = stop_requested(shutdown) => return Restart::Shutdown,
         }
         *backoff = next_backoff(delay);
         match open_session(store, runtime, config, mcp, backend, events).await {
@@ -911,6 +917,7 @@ fn is_lasting(error: &Error) -> bool {
             crewdeck_acp::Error::SignInRequired { .. }
                 | crewdeck_acp::Error::NotInstalled { .. }
                 | crewdeck_acp::Error::BuiltInToolsUnsupported { .. }
+                | crewdeck_acp::Error::ToolsNotLimited { .. }
         )
     )
 }

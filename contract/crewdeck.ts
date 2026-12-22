@@ -217,6 +217,10 @@ export interface SetAgentModel {
   model?: string | null;
 }
 
+export interface SetAssistantAgent {
+  agent: AgentKind;
+}
+
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
@@ -237,6 +241,10 @@ export interface SetProjectReviewerModel {
   model?: string | null;
 }
 
+export interface SetReviewerAgent {
+  agent?: AgentKind | null;
+}
+
 export interface SetSchedulePaused {
   scheduleId: ScheduleId;
   paused: boolean;
@@ -252,6 +260,8 @@ export interface SettingsView {
   agentModels: AgentModel[];
   projects: Project[];
   crewModels: AgentModel[];
+  assistantAgent?: AgentKind | null;
+  reviewerAgent?: AgentKind | null;
 }
 
 export interface Snapshot {

@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
+use crewdeck_acp::{
+    AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, Launch, devin_auth_status,
+    resolve_launch,
+};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
@@ -17,12 +20,13 @@ use crewdeck_types::{
     InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused,
     Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
 const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
+const ASSISTANT_CHANGE_WAIT: Duration = Duration::from_secs(60);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -86,6 +90,14 @@ pub fn crew_model(agent: AgentKind) -> Option<&'static str> {
 }
 
 #[must_use]
+pub fn assistant_model(agent: AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Claude => Some("sonnet"),
+        AgentKind::Devin | AgentKind::Codex => None,
+    }
+}
+
+#[must_use]
 pub fn crew_models() -> Vec<AgentModel> {
     AgentKind::ALL
         .into_iter()
@@ -127,8 +139,76 @@ pub fn profile_from_env(mut profile: AgentProfile, variable: &str) -> Result<Age
     Ok(profile)
 }
 
+#[derive(Debug, Clone)]
+pub struct AgentProfiles {
+    pub devin_assistant: AgentProfile,
+    pub claude_assistant: AgentProfile,
+    pub claude_program: PathBuf,
+    pub crew: Vec<AgentProfile>,
+}
+
+impl AgentProfiles {
+    pub fn from_env() -> Result<Self, String> {
+        Ok(Self {
+            devin_assistant: profile_from_env(AgentProfile::devin(), ASSISTANT_COMMAND_VAR)?,
+            claude_assistant: profile_from_env(AgentProfile::claude(), ASSISTANT_COMMAND_VAR)?,
+            claude_program: PathBuf::from("claude"),
+            crew: crew_profiles_from_env()?,
+        })
+    }
+
+    #[must_use]
+    pub fn assistant_runtime(&self, agent: AgentKind) -> AcpRuntime {
+        AcpRuntime::new(match agent {
+            AgentKind::Claude => self.claude_assistant.clone(),
+            AgentKind::Devin | AgentKind::Codex => self.devin_assistant.clone(),
+        })
+    }
+
+    #[must_use]
+    pub fn crew_runtimes(&self) -> CrewRuntimes<AcpRuntime> {
+        crew_runtimes(self.crew.clone())
+    }
+
+    async fn usable_assistant_agent(&self) -> Option<AgentKind> {
+        if let Ok(devin) = resolve_launch(&self.devin_assistant).await
+            && devin_auth_status(&devin.program, &devin.path_env).await
+                != DevinAuthStatus::SignedOut
+        {
+            return Some(AgentKind::Devin);
+        }
+        let mut claude = self.claude_assistant.clone();
+        resolve_launch(&claude).await.ok()?;
+        claude.launch = Launch::new(self.claude_program.clone());
+        resolve_launch(&claude).await.ok()?;
+        Some(AgentKind::Claude)
+    }
+}
+
+pub async fn chosen_assistant_agent(store: &Arc<Store>) -> Result<Option<AgentKind>, CommandError> {
+    Ok(read(store, Reader::settings).await?.assistant_agent)
+}
+
+pub async fn settle_assistant_agent(
+    store: &Arc<Store>,
+    profiles: &AgentProfiles,
+) -> Result<AgentKind, CommandError> {
+    if let Some(agent) = chosen_assistant_agent(store).await? {
+        return Ok(agent);
+    }
+    let Some(agent) = profiles.usable_assistant_agent().await else {
+        return Ok(AgentKind::Devin);
+    };
+    store
+        .writer()
+        .settle_assistant_agent(agent)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 pub struct AssistantSeat {
-    assistant: Assistant,
+    agent: AgentKind,
+    assistant: Option<Assistant>,
     crew: Option<CrewSupervisor<AcpRuntime>>,
     mcp: Option<Arc<McpServer>>,
     dir: Option<PathBuf>,
@@ -139,7 +219,12 @@ pub struct AssistantSeat {
 impl AssistantSeat {
     #[must_use]
     pub fn is_down(&self) -> bool {
-        self.assistant.is_down()
+        self.assistant.as_ref().is_none_or(Assistant::is_down)
+    }
+
+    #[must_use]
+    pub fn agent(&self) -> AgentKind {
+        self.agent
     }
 
     #[must_use]
@@ -148,8 +233,8 @@ impl AssistantSeat {
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<AssistantEvent> {
-        self.assistant.subscribe()
+    pub fn subscribe(&self) -> Option<broadcast::Receiver<AssistantEvent>> {
+        self.assistant.as_ref().map(Assistant::subscribe)
     }
 
     #[must_use]
@@ -159,52 +244,107 @@ impl AssistantSeat {
 
     #[must_use]
     pub fn first_session_resumed(&self) -> Option<bool> {
-        self.assistant.initial_session_resumed()
+        self.assistant
+            .as_ref()
+            .and_then(Assistant::initial_session_resumed)
     }
 
     pub async fn retry_if_down(
-        self,
+        mut self,
         store: Arc<Store>,
         assistant_runtime: AcpRuntime,
         crew_runtimes: CrewRuntimes<AcpRuntime>,
     ) -> AssistantSeat {
-        let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
-            return self;
-        };
-        let AssistantSeat {
-            assistant,
-            crew: Some(crew),
-            mcp: Some(mcp),
-            ..
-        } = self
-        else {
-            self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtimes).await;
-        };
-        stop_assistant(assistant).await;
-        let (assistant, down_reason) = launch_assistant(
-            store,
-            Arc::clone(&mcp),
-            assistant_runtime,
-            crew.clone(),
-            &dir,
-        )
-        .await;
-        AssistantSeat {
-            assistant,
-            crew: Some(crew),
-            mcp: Some(mcp),
-            dir: Some(dir),
-            down_reason,
-            recovered: Vec::new(),
+        if self.is_down() {
+            self.restart(
+                store,
+                assistant_runtime,
+                crew_runtimes,
+                std::future::pending(),
+            )
+            .await;
         }
+        self
+    }
+
+    pub async fn follow_setting(
+        &mut self,
+        store: &Arc<Store>,
+        profiles: &AgentProfiles,
+        quit: watch::Receiver<bool>,
+    ) -> Result<bool, CommandError> {
+        let mut changed = false;
+        while !*quit.borrow()
+            && let Some(wanted) = chosen_assistant_agent(store).await?
+            && wanted != self.agent
+        {
+            let mut quit = quit.clone();
+            self.restart(
+                Arc::clone(store),
+                profiles.assistant_runtime(wanted),
+                profiles.crew_runtimes(),
+                async move {
+                    let _ = quit.wait_for(|quit| *quit).await.is_ok();
+                },
+            )
+            .await;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    async fn restart(
+        &mut self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        quit: impl Future<Output = ()>,
+    ) {
+        tokio::pin!(quit);
+        let mut quitting = false;
+        if let Some(assistant) = self.assistant.take() {
+            let hurry = async {
+                tokio::select! {
+                    biased;
+                    () = &mut quit => quitting = true,
+                    () = tokio::time::sleep(ASSISTANT_CHANGE_WAIT) => {}
+                }
+            };
+            if let Err(error) = assistant.finish(hurry).await {
+                eprintln!("crewdeck: the assistant stopped with an error: {error}");
+            }
+        }
+        let Some(dir) = self.dir.clone().filter(|_| !quitting) else {
+            return;
+        };
+        let agent = assistant_runtime.profile().agent;
+        let (Some(crew), Some(mcp)) = (self.crew.clone(), self.mcp.clone()) else {
+            let started =
+                start_assistant_unless_quit(store, &dir, assistant_runtime, crew_runtimes, quit)
+                    .await;
+            if let Some(seat) = started {
+                *self = seat;
+            }
+            return;
+        };
+        let launched = tokio::select! {
+            biased;
+            () = &mut quit => return,
+            launched = launch_assistant(store, mcp, assistant_runtime, crew, &dir) => launched,
+        };
+        self.agent = agent;
+        self.assistant = Some(launched.0);
+        self.down_reason = launched.1;
+        self.recovered = Vec::new();
     }
 
     pub async fn shutdown(self) {
         if let Some(crew) = &self.crew {
             crew.stop_deliveries();
         }
-        stop_assistant(self.assistant).await;
+        if let Some(assistant) = self.assistant {
+            stop_assistant(assistant).await;
+        }
         if let Some(crew) = self.crew {
             crew.shutdown().await;
         }
@@ -265,12 +405,14 @@ where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
+    let agent = assistant_runtime.profile().agent;
     let mcp = match McpServer::start(Arc::clone(&store)).await {
         Ok(mcp) => Arc::new(mcp),
         Err(error) => {
             let reason = cannot_start(&error);
             return AssistantSeat {
-                assistant: Assistant::unavailable(store, reason.clone()),
+                agent,
+                assistant: Some(Assistant::unavailable(store, reason.clone())),
                 crew: None,
                 mcp: None,
                 dir: Some(dir.to_path_buf()),
@@ -296,7 +438,8 @@ where
             let _ = mcp.shutdown().await;
         }
         return AssistantSeat {
-            assistant: Assistant::unavailable(store, reason.clone()),
+            agent,
+            assistant: Some(Assistant::unavailable(store, reason.clone())),
             crew: None,
             mcp: None,
             dir: Some(dir.to_path_buf()),
@@ -321,7 +464,8 @@ where
     )
     .await;
     AssistantSeat {
-        assistant,
+        agent,
+        assistant: Some(assistant),
         crew: Some(crew),
         mcp: Some(mcp),
         dir: Some(dir.to_path_buf()),
@@ -344,7 +488,7 @@ where
     let config = AssistantConfig {
         cwd: dir.join("assistant"),
         state_dir: dir.join("assistant-state"),
-        model: None,
+        model: assistant_model(assistant_runtime.profile().agent).map(str::to_owned),
         mode: None,
         crew_mode: None,
         restart_delay: ASSISTANT_RESTART_DELAY,
@@ -414,6 +558,25 @@ pub async fn set_care(
     store
         .writer()
         .set_project_care(project_id, care)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_assistant_agent(store: &Arc<Store>, agent: AgentKind) -> Result<(), CommandError> {
+    store
+        .writer()
+        .set_assistant_agent(agent)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_reviewer_agent(
+    store: &Arc<Store>,
+    agent: Option<AgentKind>,
+) -> Result<(), CommandError> {
+    store
+        .writer()
+        .set_reviewer_agent(agent)
         .await
         .map_err(|error| command_error(&error))
 }
