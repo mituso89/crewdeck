@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crewdeck_acp::{AgentRuntime, ModelOption};
-use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
+use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn, error_chain};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
@@ -11,7 +11,7 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
-use crate::backend::{error_chain, map_crew_error};
+use crate::backend::map_crew_error;
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 

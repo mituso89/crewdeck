@@ -2855,9 +2855,35 @@ async fn cloud_sync_reports_diverged_and_leaves_the_worktree() {
             .fixture
             .commit_file(&worktree.path, "local.txt", "local\n", "local divergence");
     let outcome = origin.sync(&worktree, &[]).await;
-    assert_eq!(outcome, Some(SyncOutcome::Diverged));
+    assert_eq!(
+        outcome,
+        Some(SyncOutcome::Diverged {
+            local: local.clone()
+        })
+    );
     let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
     assert_eq!(head, local, "diverged sync must not move the worktree");
+}
+
+#[tokio::test]
+async fn cloud_sync_has_nothing_to_take_when_the_worktree_is_ahead() {
+    let origin = OriginFixture::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    origin.cloud_push(&worktree.branch, "cloud.txt", "cloud\n");
+    origin.sync(&worktree, &[]).await;
+    let local = origin
+        .fixture
+        .commit_file(&worktree.path, "local.txt", "local\n", "local work");
+    assert_eq!(
+        origin.sync(&worktree, &[]).await,
+        Some(SyncOutcome::Unchanged)
+    );
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), local);
 }
 
 #[tokio::test]
@@ -2885,7 +2911,12 @@ async fn the_second_of_two_cloud_tasks_lands_after_the_requested_rebase() {
     let moved_base = origin.fixture.head();
     let rebased = origin.cloud_rebase(&b.branch, &moved_base);
     let unasked = origin.sync(&b, &[]).await;
-    assert_eq!(unasked, Some(SyncOutcome::Diverged));
+    assert_eq!(
+        unasked,
+        Some(SyncOutcome::Diverged {
+            local: before.clone()
+        })
+    );
     assert_eq!(git(&b.path, &argv!["rev-parse", "HEAD"]), before);
 
     write_file(&b.path, "notes.txt", "local edit\n");

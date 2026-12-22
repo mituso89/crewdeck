@@ -1,4 +1,5 @@
 mod agent_config;
+mod cloud;
 mod driver;
 mod error;
 mod permissions;
@@ -27,10 +28,9 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use agent_config::project_configures_agent_approval;
-use driver::{
-    Claim, CloudSync, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot,
-};
-pub use error::{Error, Result};
+use cloud::CloudSync;
+use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
+pub use error::{Error, Result, error_chain};
 use permissions::{
     BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
     ReviewerPermissions, escape_html,
@@ -255,9 +255,13 @@ where
                 }
             }
         };
+        let cloud_sync = cloud.then(|| CloudSync {
+            git: git.clone(),
+            worktree: worktree.clone(),
+        });
         let mut prompt = request.prompt.clone();
-        if let Some(repo) = &cloud_repo {
-            let start = cloud_start(&git, &worktree, session_was_started).await?;
+        if let (Some(repo), Some(sync)) = (&cloud_repo, &cloud_sync) {
+            let start = sync.start(&self.inner.store, session_was_started).await?;
             prompt = format!("{}\n\n{prompt}", cloud_preamble(repo, &worktree, &start));
         }
         let worktree_path = canonical_worktree_path(&worktree.path);
@@ -344,10 +348,6 @@ where
             }
         };
         crewdeck_types::crash_point("crew.spawn.after-record");
-        let cloud_sync = cloud_repo.is_some().then(|| CloudSync {
-            git: git.clone(),
-            worktree: worktree.clone(),
-        });
         self.start_driver(
             reservation,
             started,
@@ -950,7 +950,7 @@ where
             Err(error) => {
                 self.mark_dead(
                     session_id,
-                    death_reason(restart, error.to_string()),
+                    death_reason(restart, error_chain(&error)),
                     permission_reason,
                 )
                 .await;
@@ -973,7 +973,7 @@ where
                 };
                 self.mark_dead(
                     session_id,
-                    death_reason(restart, error.to_string()),
+                    death_reason(restart, error_chain(&error)),
                     permission_reason,
                 )
                 .await;
@@ -995,7 +995,7 @@ where
             };
             self.mark_dead(
                 session_id,
-                death_reason(restart, error.to_string()),
+                death_reason(restart, error_chain(&error)),
                 permission_reason,
             )
             .await;
@@ -1009,7 +1009,7 @@ where
         {
             self.mark_dead(
                 session_id,
-                death_reason(restart, error.to_string()),
+                death_reason(restart, error_chain(&error)),
                 permission_reason,
             )
             .await;
@@ -1037,7 +1037,7 @@ where
                 let error = Error::from(error);
                 self.mark_dead(
                     session_id,
-                    death_reason(restart, error.to_string()),
+                    death_reason(restart, error_chain(&error)),
                     permission_reason,
                 )
                 .await;
@@ -1060,7 +1060,7 @@ where
                     };
                     self.mark_dead(
                         session_id,
-                        death_reason(restart, error.to_string()),
+                        death_reason(restart, error_chain(&error)),
                         permission_reason,
                     )
                     .await;
@@ -1421,6 +1421,32 @@ where
         Ok(started)
     }
 
+    pub async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<()> {
+        let sessions = self.sessions_for_task(task_id).await?;
+        let in_cloud = sessions
+            .iter()
+            .rev()
+            .find(|session| session.role == SessionRole::Builder)
+            .is_some_and(|session| session.worker_location == WorkerLocation::Cloud);
+        if !in_cloud {
+            return Ok(());
+        }
+        let (task, project) = self.task_and_project(task_id).await?;
+        if is_finished(task.state) {
+            return Ok(());
+        }
+        let git = Git::new(
+            PathBuf::from(&project.repo_path),
+            self.inner.config.worktrees_dir.clone(),
+        );
+        let worktree = match git.open_worktree(task_id).await {
+            Ok(worktree) => worktree,
+            Err(crewdeck_git::Error::NotFound(_)) => return Ok(()),
+            Err(source) => return Err(Error::Worktree { task_id, source }),
+        };
+        CloudSync { git, worktree }.sync(&self.inner.store).await
+    }
+
     pub async fn answer_cloud_reload(&self, card_id: CardId) -> Result<Option<CloudReloadAnswer>> {
         let store = Arc::clone(&self.inner.store);
         let found = tokio::task::spawn_blocking(move || {
@@ -1443,7 +1469,7 @@ where
             CLOUD_RETRY_OPTION => match self.recover(session_id).await {
                 Ok(_) => CloudReloadAnswer::Reached,
                 Err(error) => CloudReloadAnswer::StillUnreachable {
-                    reason: error.to_string(),
+                    reason: error_chain(&error),
                 },
             },
             CLOUD_NEW_OPTION => {
@@ -2010,44 +2036,6 @@ fn missing_session(error: &crewdeck_acp::Error) -> bool {
             crewdeck_acp::Error::Rpc { code: -32016, message }
                 if message.eq_ignore_ascii_case("session not found")
         )
-}
-
-async fn cloud_start(
-    git: &Git,
-    worktree: &TaskWorktree,
-    session_was_started: bool,
-) -> Result<RemoteStart> {
-    let cloud_error = |source| Error::Cloud {
-        task_id: worktree.task_id,
-        source,
-    };
-    if !session_was_started {
-        git.move_unstarted_worktree(worktree)
-            .await
-            .map_err(cloud_error)?;
-    }
-    let start = git.remote_start(worktree).await.map_err(cloud_error)?;
-    if start.branch == RemoteBranch::Diverged {
-        return Err(Error::CloudBranchDiverged {
-            branch: worktree.branch.clone(),
-        });
-    }
-    if !start.commit_on_remote {
-        let is_base_commit = git
-            .base_contains(&worktree.base, &start.commit)
-            .await
-            .map_err(cloud_error)?;
-        return Err(if is_base_commit {
-            Error::CloudBaseNotPushed {
-                base: worktree.base.clone(),
-            }
-        } else {
-            Error::CloudBranchNotPushed {
-                branch: worktree.branch.clone(),
-            }
-        });
-    }
-    Ok(start)
 }
 
 enum Refusal {

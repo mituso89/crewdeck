@@ -1,10 +1,9 @@
-use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest};
+use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest, error_chain};
 use crewdeck_git::Git;
 use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
 use crewdeck_store::{AssistantAction, Reader, Store};
@@ -515,6 +514,9 @@ where
         outcome: SettleOutcome,
         reason: String,
     ) -> Result<Value, AssistantToolError> {
+        if outcome == SettleOutcome::Done {
+            self.fetch_cloud_work(task_id).await?;
+        }
         let (task, project, sessions, model_identities, events) =
             read_store(&self.store, move |reader| {
                 let task = require_task(reader, task_id)?;
@@ -526,9 +528,8 @@ where
             })
             .await?;
         let to = TaskState::from(outcome);
-        let verify_reviewed_head = outcome == SettleOutcome::Done
-            && project.care == CareLevel::Default
-            && !is_finished(task.state);
+        let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
+        let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
         let gate = ReviewGate::new(&self.crew, &project, &sessions, &events, &model_identities);
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
@@ -551,7 +552,7 @@ where
                 task.state
             )));
         }
-        if outcome == SettleOutcome::Done && !is_finished(task.state) {
+        if settling_done {
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
             let merge_action = self.journal_action(task_id, &ActionKind::WaitingOnLocalMerge);
             match finish.prepare_done(task_id, merge_action).await? {
@@ -615,13 +616,16 @@ where
             self.crew.close(session_id).await.map_err(map_crew_error)?;
             session_closed = true;
         }
+        if settling_done && session_closed {
+            self.fetch_cloud_work(task_id).await?;
+        }
         if verify_reviewed_head {
             match gate.before_done(&task).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
         }
-        let cleanup = if outcome == SettleOutcome::Done && !is_finished(task.state) {
+        let cleanup = if settling_done {
             Some(
                 LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
                     .cleanup_landed(task_id)
@@ -657,6 +661,15 @@ where
         } else {
             Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
+    }
+
+    async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
+        self.crew.fetch_cloud_work(task_id).await.map_err(|error| {
+            AssistantToolError::Refused(format!(
+                "the task was not settled and stays open, because crewdeck could not take over the newest work from origin: {}; call settle_task again once this is fixed",
+                error_chain(&error)
+            ))
+        })
     }
 
     async fn cloud_rebase_steps(
@@ -784,19 +797,6 @@ pub(crate) fn escape_html(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub(crate) fn error_chain(error: &(dyn StdError + 'static)) -> String {
-    let mut parts = Vec::new();
-    let mut current = Some(error);
-    while let Some(error) = current {
-        let text = error.to_string();
-        if parts.last() != Some(&text) {
-            parts.push(text);
-        }
-        current = error.source();
-    }
-    parts.join(": ")
-}
-
 pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolError {
     let chain = error_chain(&error);
     let refused = matches!(
@@ -843,7 +843,8 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::Cloud { .. }
         | crewdeck_crew::Error::CloudBaseNotPushed { .. }
         | crewdeck_crew::Error::CloudBranchNotPushed { .. }
-        | crewdeck_crew::Error::CloudBranchDiverged { .. } => {
+        | crewdeck_crew::Error::CloudBranchDiverged { .. }
+        | crewdeck_crew::Error::CloudFetch { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)

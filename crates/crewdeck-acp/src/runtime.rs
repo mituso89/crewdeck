@@ -1039,18 +1039,22 @@ impl AgentSession for AcpSession {
 impl AcpSession {
     async fn set_config_option(
         &self,
+        deadline: tokio::time::Instant,
         id: &'static str,
         value: &str,
-    ) -> std::result::Result<Vec<SessionConfigOption>, agent_client_protocol::Error> {
-        self.cx
-            .send_request(SetSessionConfigOptionRequest::new(
-                self.session_id.clone(),
-                id,
-                SessionConfigOptionValue::value_id(value.to_owned()),
-            ))
-            .block_task()
-            .await
-            .map(|response| response.config_options)
+    ) -> Result<Vec<SessionConfigOption>> {
+        let request = SetSessionConfigOptionRequest::new(
+            self.session_id.clone(),
+            id,
+            SessionConfigOptionValue::value_id(value.to_owned()),
+        );
+        startup_response(
+            deadline,
+            self.cx.send_request(request).block_task(),
+            |error| self.setup_error("session/set_config_option", error),
+        )
+        .await
+        .map(|response| response.config_options)
     }
 
     fn setup_error(&self, step: &str, error: agent_client_protocol::Error) -> Error {
@@ -1366,13 +1370,22 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         Placement::Cloud { repo } if !loading => Some(repo.as_str()),
         Placement::Cloud { .. } | Placement::Local => None,
     };
-    let configured =
-        configure_session(&session, req.mode, req.model, cloud_repo, &config_options).await;
+    let configured = configure_session(
+        &session,
+        startup_deadline,
+        req.mode,
+        req.model,
+        cloud_repo,
+        &config_options,
+    )
+    .await;
     let model = match configured {
         Ok(model) => model,
         Err(error) => {
             if cloud_repo.is_some() {
                 let _ = session.close().await;
+            } else if matches!(&error, Error::StartupTimeout) {
+                abort_startup_connection(&session.connection_task).await;
             }
             return Err(error);
         }
@@ -1387,6 +1400,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
 
 async fn configure_session(
     session: &AcpSession,
+    deadline: tokio::time::Instant,
     mode: Option<String>,
     model: Option<String>,
     cloud_repo: Option<&str>,
@@ -1394,12 +1408,13 @@ async fn configure_session(
 ) -> Result<Option<String>> {
     let profile = &session.profile;
     if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
-        session
-            .cx
-            .send_request(SetSessionModeRequest::new(session.session_id.clone(), mode))
-            .block_task()
-            .await
-            .map_err(|error| session.setup_error("session/set_mode", error))?;
+        let request = SetSessionModeRequest::new(session.session_id.clone(), mode);
+        startup_response(
+            deadline,
+            session.cx.send_request(request).block_task(),
+            |error| session.setup_error("session/set_mode", error),
+        )
+        .await?;
     }
     let mut current = current_model(config_options).filter(|model| !model.is_empty());
     if let ModelSelection::ConfigOption = profile.model_selection {
@@ -1411,25 +1426,22 @@ async fn configure_session(
         });
         if let Some(chosen) = chosen {
             let options = session
-                .set_config_option(MODEL_CONFIG_ID, &chosen)
-                .await
-                .map_err(|error| session.setup_error("session/set_config_option", error))?;
+                .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
+                .await?;
             current = current_model(&options).or(Some(chosen));
         }
     }
     if let Some(repo) = cloud_repo {
         let options = session
-            .set_config_option(REPOS_CONFIG_ID, repo)
+            .set_config_option(deadline, REPOS_CONFIG_ID, repo)
             .await
-            .map_err(
-                |error| match session.setup_error("session/set_config_option", error) {
-                    Error::Rpc { message, .. } => Error::CloudRepoRefused {
-                        repo: repo.to_owned(),
-                        message,
-                    },
-                    other => other,
+            .map_err(|error| match error {
+                Error::Rpc { message, .. } => Error::CloudRepoRefused {
+                    repo: repo.to_owned(),
+                    message,
                 },
-            )?;
+                other => other,
+            })?;
         if config_select_value(&options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
             return Err(Error::CloudRepoNotConnected {
                 repo: repo.to_owned(),

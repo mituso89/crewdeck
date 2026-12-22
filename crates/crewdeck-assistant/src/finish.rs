@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_crew::CrewSupervisor;
+use crewdeck_crew::{CrewSupervisor, error_chain};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
@@ -12,9 +12,7 @@ use crewdeck_types::{
     verified_review_at,
 };
 
-use crate::backend::{
-    error_chain, escape_html, is_finished, map_crew_error, map_store_error, read_store,
-};
+use crate::backend::{escape_html, is_finished, map_crew_error, map_store_error, read_store};
 use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
 
@@ -387,7 +385,7 @@ where
             .map_err(|error| map_git_error(&error))?;
         if !inspection.landed {
             return Err(AssistantToolError::Refused(format!(
-                "the target branch moved after the landed task head was verified; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
+                "the target branch moved after the landed task head was verified, or new cloud work arrived; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
                 Git::kept_ref(task_id)
             )));
         }

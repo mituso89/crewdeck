@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crewdeck_crew::{CloudReloadAnswer, CrewEvent, CrewSupervisor};
+use crewdeck_store::LocalMergeCardDetails;
 use crewdeck_types::{
-    AgentSession, Card, CardShape, InboxMessageBody, SessionState, WorkerLocation,
+    AgentSession, Card, CardShape, DecisionOption, InboxMessageBody, SessionState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -381,6 +382,128 @@ async fn unpushed_task_commits_stop_a_cloud_worker() {
     fixture.stop(supervisor).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_cloud_worker_starts_on_the_rebase_crewdeck_asked_for() {
+    let fixture = Fixture::new(&json!([])).await;
+    let dir = fixture.dir.path();
+    let repo = dir.join("repo");
+    let vm = dir.join("vm");
+    let branch = format!("crewdeck/task/{}", fixture.task.id);
+    let cloud = make_cloud_project(&fixture).await;
+    let turn = cloud_vm_turn(dir, &cloud.origin, &branch);
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let first = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor.close(first.id).await.expect("close");
+    let worktree = PathBuf::from(first.worktree_path.expect("worktree"));
+    let before = run_git(&worktree, &["rev-parse", "HEAD"]);
+
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    run_git(&repo, &["push", "-q", "origin", "main"]);
+    let moved = run_git(&repo, &["rev-parse", "HEAD"]);
+    run_git(&vm, &["fetch", "-q", "origin"]);
+    run_git(&vm, &["rebase", "-q", "origin/main"]);
+    run_git(&vm, &["push", "-q", "--force", "origin", &branch]);
+    let rebased = run_git(&cloud.origin, &["rev-parse", &branch]);
+    assert_ne!(rebased, before);
+
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    let refused = supervisor
+        .spawn(fixture.spawn_request("go on"))
+        .await
+        .expect_err("crewdeck did not ask for this rewrite")
+        .to_string();
+    assert!(refused.contains("did not ask for"), "{refused}");
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), before);
+
+    fixture
+        .store
+        .writer()
+        .emit_local_merge_card(
+            fixture.task.id,
+            "Merge?",
+            "<p>rebase needed</p>",
+            CardShape::Decision {
+                options: vec![DecisionOption {
+                    id: "discard".to_owned(),
+                    label: "Discard".to_owned(),
+                    recommended: false,
+                }],
+                answer: None,
+                expired_at_ms: None,
+            },
+            LocalMergeCardDetails {
+                branch: branch.clone(),
+                base: "main".to_owned(),
+                base_head: moved,
+                head: before.clone(),
+            },
+        )
+        .await
+        .expect("card that asks for the rebase");
+    spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), rebased);
+    let kept = crewdeck_git::Git::kept_ref(fixture.task.id);
+    assert_eq!(run_git(&repo, &["rev-parse", &kept]), before);
+    let prompts = received_prompts(&fixture.log_lines());
+    let prompt = prompts.last().expect("second opening prompt");
+    assert!(prompt.contains(&rebased), "{prompt}");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_fetch_reports_why_origin_could_not_be_read() {
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    let missing = fixture.dir.path().join("missing.git");
+    let turn = json!({
+        "steps":[{"type":"run","program":"git","args":["remote","set-url","origin",missing.to_string_lossy()]}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let message = fixture
+        .wait_for_assistant(|message| crew_report_text(message).is_some())
+        .await;
+    let report = crew_report_text(&message).expect("crew report");
+    assert!(report.contains("could not fetch"), "{report}");
+    assert!(report.contains("missing.git"), "{report}");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_worker_stopped_for_its_origin_says_what_is_wrong_with_it() {
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let repo = fixture.dir.path().join("repo");
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://git.example.test/owner/repo.git",
+        ],
+    );
+    supervisor.resume_all().await.expect("resume all");
+    let message = fixture
+        .wait_for_assistant(|message| matches!(message.body, InboxMessageBody::SessionDied { .. }))
+        .await;
+    let InboxMessageBody::SessionDied { reason, .. } = message.body else {
+        panic!("the worker must be reported as stopped");
+    };
+    assert!(reason.contains("git.example.test"), "{reason}");
+    fixture.stop(supervisor).await;
+}
+
 fn reload_cards(fixture: &Fixture) -> Vec<Card> {
     fixture
         .store
@@ -469,10 +592,10 @@ async fn an_unreachable_cloud_worker_asks_the_user_and_can_be_retried() {
     assert_eq!(reload_cards(&fixture).len(), 1, "one open card is enough");
 
     let outcome = answer_reload(&fixture, &supervisor, &cards[0], "retry").await;
-    assert!(
-        matches!(outcome, CloudReloadAnswer::StillUnreachable { .. }),
-        "{outcome:?}"
-    );
+    let CloudReloadAnswer::StillUnreachable { reason } = outcome else {
+        panic!("the worker is still unreachable: {outcome:?}");
+    };
+    assert!(reason.contains("Session not found"), "{reason}");
     let cards = reload_cards(&fixture);
     assert_eq!(cards.len(), 2, "a failed retry asks again");
     let open = cards

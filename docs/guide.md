@@ -130,7 +130,12 @@ crewdeck tells it to commit its work on the task branch `crewdeck/task/<id>` and
 When the worker finishes a turn, crewdeck fetches that branch into the local task worktree and adds one line to the worker's report saying what came back.
 From there review, the merge card, and Land work as with a local worker.
 
+When the assistant settles the task as done, crewdeck first fetches the branch again, so work that did not come back earlier is not lost.
+If the fetch keeps failing, or the branch on `origin` was rewritten in a way crewdeck did not ask for, the task stays open, its worktree is kept, and the assistant gets the reason.
+Land merges exactly the commit shown on the merge card and does not fetch again.
+
 If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
+crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.
 
 When another task lands first, the target branch moves and the next cloud task needs a rebase.
 crewdeck then gives the assistant the exact commit to rebase onto, and the cloud worker rebases its task branch and pushes it again with `--force-with-lease`.
@@ -139,6 +144,7 @@ Land only changes the target branch on this computer, so crewdeck checks this fi
 crewdeck accepts a rewritten task branch only after it asked for a rebase and only when the task worktree has no uncommitted changes.
 It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
 Any other rewritten task branch is left on `origin`, and the worker's report says so.
+crewdeck does not settle the task as done or start a new cloud worker until that branch contains the local commits again.
 
 Cloud sessions bill your Devin organization.
 Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.

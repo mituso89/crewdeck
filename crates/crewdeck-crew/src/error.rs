@@ -94,7 +94,26 @@ pub enum Error {
     )]
     CloudBranchNotPushed { branch: String },
     #[error(
-        "the task branch {branch} on origin and in the local task worktree have different commits; make one contain the other before starting a cloud worker"
+        "the task branch {branch} on origin was rewritten in a way crewdeck did not ask for; make it contain commit {commit} from the local task worktree again"
     )]
-    CloudBranchDiverged { branch: String },
+    CloudBranchDiverged { branch: String, commit: String },
+    #[error("crewdeck could not fetch the task branch {branch} from origin")]
+    CloudFetch {
+        branch: String,
+        #[source]
+        source: crewdeck_git::Error,
+    },
+}
+
+pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = Vec::new();
+    let mut current = Some(error);
+    while let Some(error) = current {
+        let text = error.to_string();
+        if parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        current = error.source();
+    }
+    parts.join(": ")
 }

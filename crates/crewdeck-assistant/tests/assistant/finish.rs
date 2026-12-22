@@ -405,6 +405,158 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
     fixture.stop(assistant, crew).await;
 }
 
+struct UnfetchedWork {
+    fixture: Fixture,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+    repo: PathBuf,
+    origin: PathBuf,
+}
+
+async fn start_cloud_work_that_could_not_be_fetched() -> UnfetchedWork {
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([]),
+    )
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    let origin = make_cloud_project(&fixture).await;
+    let missing = fixture.dir.path().join("missing.git");
+    let mut work = cloud_work_turn(&fixture);
+    work["steps"].as_array_mut().expect("steps").push(json!({
+        "type":"run","program":"git",
+        "args":["remote","set-url","origin",missing.to_string_lossy()]
+    }));
+    let mut crew_script = base_script("crew-session", &json!([work]));
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("could not fetch the task branch"))
+        })
+        .await;
+    UnfetchedWork {
+        fixture,
+        assistant,
+        crew,
+        repo,
+        origin,
+    }
+}
+
+fn restore_origin(repo: &Path) {
+    run_git(
+        repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+}
+
+async fn settle_is_refused_and_the_task_stays_open(work: &UnfetchedWork) -> String {
+    let fixture = &work.fixture;
+    let open = fixture.tasks().remove(0);
+    let branch = format!("crewdeck/task/{}", open.id);
+    let before = git_output(&work.repo, &["rev-parse", &branch]);
+    fixture.post_user("finish it").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
+    assert_eq!(settled["isError"], true, "{settled}");
+    assert_eq!(task(fixture, open.id).state, open.state);
+    assert_ne!(open.state, TaskState::Done);
+    assert!(cards(fixture, open.id).is_empty());
+    let session = fixture
+        .store
+        .reader()
+        .expect("reader")
+        .sessions(open.id)
+        .expect("sessions")
+        .remove(0);
+    assert_eq!(session.state, SessionState::Active);
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree"));
+    assert_eq!(git_output(&worktree, &["rev-parse", "HEAD"]), before);
+    settled.to_string()
+}
+
+#[tokio::test]
+async fn settling_fetches_cloud_work_that_had_not_come_back() {
+    let work = start_cloud_work_that_could_not_be_fetched().await;
+    restore_origin(&work.repo);
+    work.fixture.post_user("finish it").await;
+    let (cloud_task, card) = wait_for_merge_card(&work.fixture).await;
+    let branch = format!("crewdeck/task/{}", cloud_task.id);
+    let pushed = git_output(&work.origin, &["rev-parse", &branch]);
+    assert_eq!(git_output(&work.repo, &["rev-parse", &branch]), pushed);
+    answer(&work.fixture, &card, "land").await;
+    wait_until(
+        || task(&work.fixture, cloud_task.id).state == TaskState::Done,
+        "the fetched cloud work to land",
+    )
+    .await;
+    assert_eq!(
+        git_output(&work.repo, &["rev-parse", "refs/heads/main"]),
+        pushed
+    );
+    work.fixture.stop(work.assistant, work.crew).await;
+}
+
+#[tokio::test]
+async fn settling_stops_while_the_cloud_work_cannot_be_fetched() {
+    let work = start_cloud_work_that_could_not_be_fetched().await;
+    let reason = settle_is_refused_and_the_task_stays_open(&work).await;
+    assert!(reason.contains("stays open"), "{reason}");
+    assert!(reason.contains("missing.git"), "{reason}");
+    work.fixture.stop(work.assistant, work.crew).await;
+}
+
+#[tokio::test]
+async fn settling_stops_when_the_cloud_branch_was_rewritten_unasked() {
+    let work = start_cloud_work_that_could_not_be_fetched().await;
+    restore_origin(&work.repo);
+    let open = work.fixture.tasks().remove(0);
+    let session = work
+        .fixture
+        .store
+        .reader()
+        .expect("reader")
+        .sessions(open.id)
+        .expect("sessions")
+        .remove(0);
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree"));
+    run_git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "work that origin lost",
+        ],
+    );
+    let reason = settle_is_refused_and_the_task_stays_open(&work).await;
+    assert!(reason.contains("did not ask for"), "{reason}");
+    work.fixture.stop(work.assistant, work.crew).await;
+}
+
 #[tokio::test]
 async fn a_cloud_task_lands_after_another_task_landed_first() {
     let settle_and_steer = json!({

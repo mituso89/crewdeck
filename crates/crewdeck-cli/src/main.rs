@@ -334,7 +334,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             crewdeck_crew::ResumeOutcome::Failed(error) => {
                 println!(
                     "crewmate {session_id} for task {task_id} was stopped: {}",
-                    one_line(&error.to_string())
+                    one_line(&crewdeck_crew::error_chain(error))
                 );
             }
         }

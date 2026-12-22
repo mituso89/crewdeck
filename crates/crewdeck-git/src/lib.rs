@@ -4,6 +4,7 @@ mod process;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::TaskId;
@@ -31,6 +32,7 @@ type RepoLocks = LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
 
 static REPO_WRITES: RepoLocks = LazyLock::new(Default::default);
 static REPO_FETCHES: RepoLocks = LazyLock::new(Default::default);
+static NEXT_INCOMING: AtomicU64 = AtomicU64::new(0);
 
 pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     if !path.exists() {
@@ -1680,7 +1682,11 @@ impl Git {
         if remote.stdout.is_empty() {
             return Ok(None);
         }
-        let incoming = format!("{INCOMING_PREFIX}{}", worktree.task_id);
+        let incoming = format!(
+            "{INCOMING_PREFIX}{}-{}",
+            worktree.task_id,
+            NEXT_INCOMING.fetch_add(1, Ordering::Relaxed)
+        );
         process::run_network(
             &self.repo,
             argv![
@@ -1721,6 +1727,9 @@ impl Git {
                 head: fetched.to_owned(),
             });
         }
+        if self.is_ancestor(&worktree.path, fetched, &head).await? {
+            return Ok(SyncOutcome::Unchanged);
+        }
         let mut rebased = false;
         for base in requested_bases {
             if !self.is_ancestor(&self.repo, base, &head).await?
@@ -1731,7 +1740,7 @@ impl Git {
             }
         }
         if !rebased {
-            return Ok(SyncOutcome::Diverged);
+            return Ok(SyncOutcome::Diverged { local: head });
         }
         let files = self.dirty_files(&worktree.path).await?;
         if !files.is_empty() {
@@ -2077,7 +2086,7 @@ pub enum SyncOutcome {
     Updated { head: String },
     Rebased { head: String, kept_ref: String },
     Unchanged,
-    Diverged,
+    Diverged { local: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

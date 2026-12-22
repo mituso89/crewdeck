@@ -6,19 +6,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
 use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
-use crewdeck_git::{Git, SyncOutcome, TaskWorktree};
+use crewdeck_git::SyncOutcome;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    LocalMergeAction, SessionRole, TaskEventKind,
+    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, SessionRole,
 };
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason};
+use crate::cloud::CloudSync;
+use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason, error_chain};
 
 const MAX_REPORT_CHARS: usize = 8_000;
 const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
@@ -225,11 +225,6 @@ pub(crate) fn remove_if_owned<S>(
     {
         state.sessions.remove(&session_id);
     }
-}
-
-pub(crate) struct CloudSync {
-    pub(crate) git: Git,
-    pub(crate) worktree: TaskWorktree,
 }
 
 pub(crate) struct DriverParts<S> {
@@ -459,11 +454,11 @@ where
                 let mut report = report_text(reply.as_str(), outcome.stop_reason);
                 if let Some(sync) = &context.cloud_sync {
                     let fetched = tokio::select! {
-                        fetched = sync.git.fetch_task_branch(&sync.worktree) => Some(fetched),
+                        fetched = sync.fetch() => Some(fetched),
                         _ = control.recv() => None,
                     };
                     stopped = fetched.is_none();
-                    let line = cloud_sync_line(context, sync, fetched).await;
+                    let line = cloud_sync_line(&context.store, sync, fetched).await;
                     report = format!("{report}\n\n{line}");
                 }
                 context
@@ -560,34 +555,31 @@ fn report_text(reply: &str, stop_reason: StopReason) -> String {
     cap_report(&report)
 }
 
-async fn cloud_sync_line<S>(
-    context: &DriverContext<S>,
+async fn cloud_sync_line(
+    store: &Arc<Store>,
     sync: &CloudSync,
-    fetched: Option<crewdeck_git::Result<Option<String>>>,
+    fetched: Option<crate::Result<Option<String>>>,
 ) -> String {
     let branch = &sync.worktree.branch;
     let head = match fetched {
         None => {
             return format!(
-                "crewdeck stopped this worker before it could fetch {branch}; the pushed work is still on origin."
+                "crewdeck stopped this worker before it could fetch {branch}; the pushed work is still on origin, and crewdeck fetches it when the task is settled as done."
             );
         }
         Some(Ok(None)) => {
             return format!("The cloud worker did not push {branch}; nothing came back.");
         }
-        Some(Err(error)) => return format!("crewdeck could not fetch {branch}: {error}"),
+        Some(Err(error)) => {
+            return format!(
+                "{}; crewdeck tries again when the task is settled as done.",
+                error_chain(&error)
+            );
+        }
         Some(Ok(Some(head))) => head,
     };
-    let applied = match requested_rebase_bases(context, sync).await {
-        Ok(bases) => sync
-            .git
-            .apply_task_branch(&sync.worktree, &head, &bases)
-            .await
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
-    };
     let short: String = head.chars().take(12).collect();
-    match applied {
+    match sync.apply(store, &head).await {
         Ok(SyncOutcome::Updated { .. }) => {
             format!("crewdeck fetched {branch} at {short} into the task worktree.")
         }
@@ -595,46 +587,14 @@ async fn cloud_sync_line<S>(
             "crewdeck fetched the rebased {branch} at {short} into the task worktree; the commits from before the rebase are kept at {kept_ref}."
         ),
         Ok(SyncOutcome::Unchanged) => format!("{branch} on origin has no new commits."),
-        Ok(SyncOutcome::Diverged) => format!(
+        Ok(SyncOutcome::Diverged { .. }) => format!(
             "{branch} on origin does not fast-forward the local task branch, and it is not a rebase that crewdeck asked for; crewdeck left the worktree unchanged."
         ),
         Err(error) => format!(
-            "crewdeck fetched {branch} at {short} but could not update the task worktree: {error}"
+            "crewdeck fetched {branch} at {short} but could not update the task worktree: {}",
+            error_chain(&error)
         ),
     }
-}
-
-async fn requested_rebase_bases<S>(
-    context: &DriverContext<S>,
-    sync: &CloudSync,
-) -> crate::Result<Vec<String>> {
-    let store = Arc::clone(&context.store);
-    let task_id = sync.worktree.task_id;
-    let events = tokio::task::spawn_blocking(move || store.reader()?.events(task_id)).await??;
-    let mut bases = Vec::new();
-    let mut land_refused = false;
-    for event in events {
-        match event.kind {
-            TaskEventKind::LocalMergeCardPosted {
-                base_head: Some(base_head),
-                ..
-            } => bases.push(base_head),
-            TaskEventKind::LocalMergeRefused {
-                action: LocalMergeAction::Land,
-                ..
-            } => land_refused = true,
-            _ => {}
-        }
-    }
-    if land_refused {
-        let base_head = sync
-            .git
-            .require_base_head(&sync.worktree.base)
-            .await
-            .map_err(|source| crate::Error::Cloud { task_id, source })?;
-        bases.push(base_head);
-    }
-    Ok(bases)
 }
 
 fn stop_reason_text(reason: StopReason) -> &'static str {

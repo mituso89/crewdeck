@@ -339,7 +339,9 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/set_mode" => {
-                if let Some(id) = message.get("id") {
+                if let Some(id) = message.get("id")
+                    && script.pointer("/setMode/unanswered") != Some(&Value::Bool(true))
+                {
                     let response = match script.pointer("/setMode/error") {
                         Some(error) => error_message(id, error),
                         None => result_message(id, &json!({})),
@@ -352,7 +354,9 @@ async fn main() -> FakeResult<()> {
                     && let Some(error) = script.pointer("/setConfigOption/error")
                 {
                     send(&outgoing, error_message(id, error));
-                } else if let Some(id) = message.get("id") {
+                } else if let Some(id) = message.get("id")
+                    && script.pointer("/setConfigOption/unanswered") != Some(&Value::Bool(true))
+                {
                     send(
                         &outgoing,
                         result_message(

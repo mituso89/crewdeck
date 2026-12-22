@@ -1,5 +1,7 @@
 mod support;
 
+use std::time::Duration;
+
 use crewdeck_acp::{AgentProfile, AgentRuntime, Error, PermissionDecision, Placement};
 use serde_json::{Value, json};
 use support::{FakeFixture, close_session, decision_handler};
@@ -214,4 +216,45 @@ async fn cloud_load_does_not_resend_the_repos_option() {
         repos_sets, 0,
         "session/load must not resend repos: {lines:?}"
     );
+}
+
+#[tokio::test]
+async fn unanswered_cloud_setup_times_out_and_closes_the_session() {
+    for step in ["setMode", "setConfigOption"] {
+        let fixture = FakeFixture::new(&cloud_script(
+            &cloud_options("owner/repo"),
+            &json!({step:{"unanswered":true}}),
+        ));
+        let runtime = fixture.runtime().startup_timeout(Duration::from_secs(3));
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        request.placement = cloud_placement("owner/repo");
+        request.mode = Some("ask".to_owned());
+        let error = tokio::time::timeout(Duration::from_secs(20), runtime.new_session(request))
+            .await
+            .expect("setup must not wait forever")
+            .unwrap_err();
+        assert!(matches!(error, Error::StartupTimeout), "{step}: {error}");
+        assert_eq!(closed_sessions(&fixture), 1, "{step}");
+    }
+}
+
+#[tokio::test]
+async fn a_reload_that_times_out_leaves_the_running_cloud_session_open() {
+    let fixture = FakeFixture::new(&cloud_script(
+        &cloud_options("owner/repo"),
+        &json!({"setMode":{"unanswered":true}}),
+    ));
+    let runtime = fixture.runtime().startup_timeout(Duration::from_secs(3));
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.placement = cloud_placement("owner/repo");
+    request.mode = Some("ask".to_owned());
+    let error = tokio::time::timeout(
+        Duration::from_secs(20),
+        runtime.load_session(request, "running-cloud-session".to_owned()),
+    )
+    .await
+    .expect("setup must not wait forever")
+    .unwrap_err();
+    assert!(matches!(error, Error::StartupTimeout), "{error}");
+    assert_eq!(closed_sessions(&fixture), 0);
 }
