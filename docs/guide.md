@@ -69,7 +69,12 @@ You do not need Claude or Codex for crewdeck v0.2.
 The assistant and every crewmate use Devin in this version.
 
 The Agents section can still check Claude and Codex.
-Their sign-in commands are:
+Both checks start an adapter through `npx`, so they need Node.js: version 22 or newer for Claude, and version 20 or newer for Codex.
+crewdeck finds `node` as described in [How crewdeck finds agent programs](#how-crewdeck-finds-agent-programs).
+When an adapter does not start and that Node.js is too old, the row says which version it found, where it is, and which version the adapter needs.
+Install a newer Node.js from [nodejs.org](https://nodejs.org), put it first on your `PATH`, and restart crewdeck.
+
+The Claude and Codex sign-in commands are:
 
 ```sh
 claude auth login
