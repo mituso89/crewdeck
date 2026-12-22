@@ -36,7 +36,7 @@ use permissions::{
     BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
     ReviewerPermissions, escape_html,
 };
-use read_scope::{ReadScope, git_config_files};
+use read_scope::ReadScope;
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
@@ -350,14 +350,16 @@ where
             cwd: worktree_path.clone(),
             branch: worktree.branch.clone(),
         };
-        let mut start = self.start_request(
-            session_id,
-            checkout,
-            crew_runtime.builder_model.clone(),
-            request.mode,
-            &grant,
-            crew_runtime,
-        );
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout,
+                crew_runtime.builder_model.clone(),
+                request.mode,
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1156,14 +1158,16 @@ where
             cwd: worktree_path.clone(),
             branch: worktree.branch.clone(),
         };
-        let mut start = self.start_request(
-            session_id,
-            checkout.clone(),
-            Some(row.model.clone()),
-            row.mode.clone(),
-            &grant,
-            crew_runtime,
-        );
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout.clone(),
+                Some(row.model.clone()),
+                row.mode.clone(),
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1513,14 +1517,16 @@ where
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(
-            session_id,
-            checkout,
-            Some(row.model.clone()),
-            row.mode.clone(),
-            grant,
-            crew_runtime,
-        );
+        let start = self
+            .start_request(
+                session_id,
+                checkout,
+                Some(row.model.clone()),
+                row.mode.clone(),
+                grant,
+                crew_runtime,
+            )
+            .await;
         let started = crew_runtime
             .runtime
             .new_session(start)
@@ -1686,7 +1692,7 @@ where
         }
     }
 
-    fn start_request(
+    async fn start_request(
         &self,
         session_id: AgentSessionId,
         checkout: BuilderCheckout,
@@ -1698,11 +1704,11 @@ where
         let BuilderCheckout { repo, cwd, branch } = checkout;
         let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
         let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
-        sandbox
-            .read
-            .extend(git_config_files(&cwd, dirs::home_dir().as_deref(), |key| {
-                std::env::var_os(key)
-            }));
+        sandbox.read.extend(
+            read_scope
+                .git_config_files(|key| std::env::var_os(key))
+                .await,
+        );
         sandbox.deny = read_scope.denied_paths();
         let permissions = Arc::new(BuilderPermissions::new(
             read_scope,

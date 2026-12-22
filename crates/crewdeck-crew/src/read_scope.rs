@@ -176,6 +176,49 @@ impl ReadScope {
         denied
     }
 
+    pub(crate) async fn git_config_files(
+        &self,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Vec<PathBuf> {
+        let config_root = env_configured_path(&env, "XDG_CONFIG_HOME", &self.worktree)
+            .or_else(|| self.home.as_ref().map(|home| home.join(".config")));
+        let shared = |name: &str| config_root.as_ref().map(|root| root.join("git").join(name));
+        let values = ["HOME", "XDG_CONFIG_HOME"].map(|key| (key, env(key)));
+        let environment = values
+            .iter()
+            .filter_map(|(key, value)| Some((*key, value.as_deref()?)))
+            .collect::<Vec<_>>();
+        let mut files = match crewdeck_git::config_sources(&self.worktree, &environment).await {
+            Ok(sources) if !sources.loaded.iter().any(|path| self.in_worktree(path)) => {
+                [sources.loaded, sources.named].concat()
+            }
+            other => {
+                if let Err(error) = other {
+                    tracing::warn!(%error, "reading the Git configuration sources failed; using the default files");
+                }
+                self.home
+                    .iter()
+                    .map(|home| home.join(".gitconfig"))
+                    .chain(shared("config"))
+                    .collect()
+            }
+        };
+        files.extend(["ignore", "attributes"].into_iter().filter_map(shared));
+        files.retain(|path| {
+            path.is_file()
+                && !self.in_worktree(path)
+                && !matches!(self.classify(path), (Access::Secret, _))
+        });
+        files
+    }
+
+    fn in_worktree(&self, path: &Path) -> bool {
+        path.starts_with(&self.worktree)
+            || path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved.starts_with(&self.worktree))
+    }
+
     pub(crate) fn for_builder(worktree: &Path, data_dir: &Path) -> Self {
         Self::new(worktree, data_dir, dirs::home_dir(), |key| {
             std::env::var_os(key)
@@ -446,24 +489,6 @@ enum DirectoryAction {
     Enter { push: bool },
     Pop,
     Swap,
-}
-
-pub(crate) fn git_config_files(
-    worktree: &Path,
-    home: Option<&Path>,
-    env: impl Fn(&str) -> Option<OsString>,
-) -> Vec<PathBuf> {
-    let git_dir = env_configured_path(&env, "XDG_CONFIG_HOME", worktree)
-        .or_else(|| home.map(|home| home.join(".config")))
-        .map(|config| config.join("git"));
-    let shared = git_dir
-        .iter()
-        .flat_map(|dir| ["config", "ignore", "attributes"].map(|name| dir.join(name)));
-    home.map(|home| home.join(".gitconfig"))
-        .into_iter()
-        .chain(shared)
-        .filter(|path| path.is_file() && !path.starts_with(worktree))
-        .collect()
 }
 
 fn env_configured_path(
@@ -961,7 +986,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::{Access, ReadScope, git_config_files, is_network_path};
+    use super::{Access, ReadScope, is_network_path};
 
     struct Fixture {
         _temp: tempfile::TempDir,
@@ -1458,42 +1483,188 @@ mod tests {
         }
     }
 
-    #[test]
-    fn git_config_grants_name_only_config_files_and_ignore_an_empty_xdg_root() {
-        let fixture = Fixture::new();
-        let git = fixture.home.join(".config/git");
-        std::fs::create_dir_all(&git).expect("git config dir");
-        for path in [
-            fixture.home.join(".gitconfig"),
-            git.join("config"),
-            git.join("ignore"),
-            git.join("credentials"),
-        ] {
-            std::fs::write(path, "text\n").expect("file");
-        }
-        for xdg in [None, Some(OsString::new())] {
-            assert_eq!(
-                git_config_files(&fixture.worktree, Some(&fixture.home), |_| xdg.clone()),
-                vec![
-                    fixture.home.join(".gitconfig"),
-                    git.join("config"),
-                    git.join("ignore"),
-                ]
-            );
-        }
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        std::fs::write(path, text).expect("file");
     }
 
-    #[test]
-    fn git_config_grants_skip_files_a_builder_can_replace() {
+    fn run_git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    fn link_task_worktree(fixture: &Fixture) -> PathBuf {
+        let repo = fixture.root.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        run_git(&repo, &["init", "-q"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+        );
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "crewdeck/task/x",
+                &fixture.worktree.to_string_lossy(),
+            ],
+        );
+        repo
+    }
+
+    async fn git_config_grants(fixture: &Fixture, xdg: &Path) -> Vec<PathBuf> {
+        fixture
+            .scope()
+            .git_config_files(|key| match key {
+                "HOME" => Some(fixture.home.clone().into_os_string()),
+                "XDG_CONFIG_HOME" => Some(xdg.as_os_str().to_owned()),
+                _ => None,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_follow_includes_and_named_files_but_not_secrets() {
         let fixture = Fixture::new();
-        let git = fixture.worktree.join("xdg/git");
-        std::fs::create_dir_all(&git).expect("git config dir");
-        std::fs::write(git.join("config"), "text\n").expect("config");
+        let xdg = fixture.root.join("xdg");
+        link_task_worktree(&fixture);
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[includeIf \"gitdir:repo/\"]\n\tpath = ~/work.gitconfig\n[includeIf \"gitdir:elsewhere/\"]\n\tpath = ~/unused.gitconfig\n[include]\n\tpath = ~/.aws/config\n[core]\n\texcludesFile = ~/ignored-names\n\tattributesFile = ~/.ssh/attributes\n",
+        );
+        write(
+            &fixture.home.join("work.gitconfig"),
+            "[user]\n\temail = work@example.com\n",
+        );
+        write(
+            &fixture.home.join("unused.gitconfig"),
+            "[user]\n\temail = other@example.com\n",
+        );
+        write(
+            &fixture.home.join(".aws/config"),
+            "[default]\n\tregion = here\n",
+        );
+        write(&fixture.home.join("ignored-names"), "secret-notes.txt\n");
+        write(&fixture.home.join(".ssh/attributes"), "* text\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+        write(&xdg.join("git/ignore"), "*.log\n");
+        write(&xdg.join("git/attributes"), "* text\n");
+        write(&xdg.join("git/credentials"), "https://u:t@example.com\n");
+
+        let grants = git_config_grants(&fixture, &xdg).await;
+
+        for granted in [
+            fixture.home.join(".gitconfig"),
+            fixture.home.join("work.gitconfig"),
+            fixture.home.join("ignored-names"),
+            xdg.join("git/config"),
+            xdg.join("git/ignore"),
+            xdg.join("git/attributes"),
+        ] {
+            assert!(grants.contains(&granted), "{granted:?} not in {grants:?}");
+        }
+        for refused in [
+            fixture.home.join("unused.gitconfig"),
+            fixture.home.join(".aws/config"),
+            fixture.home.join(".ssh/attributes"),
+            xdg.join("git/credentials"),
+        ] {
+            assert!(!grants.contains(&refused), "{refused:?} in {grants:?}");
+        }
+        let denied = fixture.scope().denied_paths();
+        assert!(denied.contains(&fixture.home.join(".aws")));
+        assert!(denied.contains(&fixture.home.join(".ssh")));
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_use_the_home_config_folder_when_xdg_is_empty() {
+        let fixture = Fixture::new();
+        let git = fixture.home.join(".config/git");
+        write(&git.join("config"), "[user]\n\tname = someone\n");
+        write(&git.join("ignore"), "*.log\n");
+
+        let grants = git_config_grants(&fixture, Path::new("")).await;
+
+        assert!(grants.contains(&git.join("config")), "{grants:?}");
+        assert!(grants.contains(&git.join("ignore")), "{grants:?}");
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_fall_back_to_the_default_files_when_git_fails() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        write(&fixture.home.join(".gitconfig"), "[broken\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+
         assert_eq!(
-            git_config_files(&fixture.worktree, Some(&fixture.home), |_| Some(
-                OsString::from("xdg")
-            )),
-            Vec::<PathBuf>::new()
+            git_config_grants(&fixture, &xdg).await,
+            vec![fixture.home.join(".gitconfig"), xdg.join("git/config")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_config_file_in_the_worktree_cannot_add_git_config_grants() {
+        let fixture = Fixture::new();
+        let repo = link_task_worktree(&fixture);
+        let included = fixture.worktree.join(".gitconfig");
+        run_git(
+            &repo,
+            &["config", "include.path", &included.to_string_lossy()],
+        );
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[user]\n\tname = someone\n",
+        );
+        write(&fixture.home.join("private.txt"), "[private]\n\tkey = 1\n");
+        write(&fixture.home.join("private-names"), "private\n");
+        write(
+            &included,
+            "[include]\n\tpath = ~/private.txt\n[core]\n\texcludesFile = ~/private-names\n",
+        );
+
+        assert_eq!(
+            git_config_grants(&fixture, &fixture.root.join("xdg")).await,
+            vec![fixture.home.join(".gitconfig")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_named_file_that_a_builder_can_replace_is_not_granted() {
+        let fixture = Fixture::new();
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[core]\n\texcludesFile = names\n",
+        );
+        write(&fixture.home.join("private-names"), "private\n");
+        std::os::unix::fs::symlink(
+            fixture.home.join("private-names"),
+            fixture.worktree.join("names"),
+        )
+        .expect("symlink");
+
+        let grants = git_config_grants(&fixture, &fixture.root.join("xdg")).await;
+
+        assert!(
+            grants.iter().all(|path| !path.ends_with("names")),
+            "{grants:?}"
         );
     }
 

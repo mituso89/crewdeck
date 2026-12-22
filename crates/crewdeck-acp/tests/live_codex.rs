@@ -450,6 +450,88 @@ async fn live_codex_reads_and_commits_around_a_tracked_env_template() {
     started.session.close().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore]
+async fn live_codex_uses_included_git_identity_and_global_ignores() {
+    let (temp, main) = committed_repo();
+    run_git(&main, &["config", "--unset", "user.email"]);
+    let worktree = worktree_of(&main);
+    let state_dir = main.parent().unwrap().join("state");
+    let home = temp.path().join("git-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let global = home.join("gitconfig");
+    let ignores = home.join("ignored-names");
+    std::fs::write(
+        &global,
+        format!(
+            "[user]\n\temail = personal@example.com\n[includeIf \"gitdir:main/\"]\n\tpath = work.gitconfig\n[core]\n\texcludesFile = {}\n",
+            ignores.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("work.gitconfig"),
+        "[user]\n\temail = work@example.com\n",
+    )
+    .unwrap();
+    std::fs::write(&ignores, "secret-notes.txt\n").unwrap();
+    std::fs::write(worktree.join("secret-notes.txt"), "private\n").unwrap();
+    let sources =
+        crewdeck_git::config_sources(&worktree, &[("GIT_CONFIG_GLOBAL", global.as_os_str())])
+            .await
+            .unwrap();
+    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    sandbox.read.extend(sources.loaded);
+    sandbox.read.extend(sources.named);
+    let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
+    let runtime = AcpRuntime::codex().env("GIT_CONFIG_GLOBAL", global.to_string_lossy());
+    let mut started = runtime
+        .new_session(start_request(
+            worktree.clone(),
+            state_dir,
+            sandbox,
+            permissions,
+        ))
+        .await
+        .unwrap();
+    let outcome = started
+        .session
+        .prompt(
+            "Run this exact shell command once and do not try any other command. Do not request escalated permissions.\n\ngit config user.email > email.txt && git add -A && git commit -q -m live-config"
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    println!("outcome: {outcome:?}");
+    let events = drain_events(&mut started.events).await;
+    print_events("git config", &events);
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests.is_empty(), "permission requests: {requests:#?}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("email.txt")).unwrap(),
+        "work@example.com\n"
+    );
+    let show = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&main)
+        .args([
+            "show",
+            "--format=%s %ae",
+            "--name-only",
+            "crewdeck/task/live",
+        ])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&show.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["live-config", "work@example.com", "email.txt"]
+    );
+    started.session.close().await.unwrap();
+}
+
 struct CanaryGuard {
     path: PathBuf,
     dir: PathBuf,

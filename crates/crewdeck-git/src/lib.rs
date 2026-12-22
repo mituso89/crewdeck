@@ -2,7 +2,7 @@ mod error;
 mod process;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
@@ -63,6 +63,49 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
         ));
     }
     Ok(PathBuf::from(root))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigSources {
+    pub loaded: Vec<PathBuf>,
+    pub named: Vec<PathBuf>,
+}
+
+pub async fn config_sources(dir: &Path, environment: &[(&str, &OsStr)]) -> Result<ConfigSources> {
+    let listed = process::run_with_env(
+        dir,
+        argv!["config", "--list", "--show-origin", "--show-scope", "-z"],
+        environment,
+    )
+    .await?;
+    let fields = listed.stdout.split(|byte| *byte == 0).collect::<Vec<_>>();
+    let mut loaded = fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|[_, origin, _]| origin.strip_prefix(b"file:"))
+        .map(|origin| dir.join(git_path(origin)))
+        .collect::<Vec<_>>();
+    loaded.sort_unstable();
+    loaded.dedup();
+    let mut named = Vec::new();
+    for key in ["core.excludesFile", "core.attributesFile"] {
+        let output = process::execute_with_env(
+            dir,
+            argv!["config", "-z", "--type=path", "--get", key],
+            environment,
+        )
+        .await?;
+        if output.status.code() == Some(1) {
+            continue;
+        }
+        let output = output.require_success()?;
+        let value = output.stdout.strip_suffix(b"\0").unwrap_or(&output.stdout);
+        if !value.is_empty() {
+            named.push(dir.join(git_path(value)));
+        }
+    }
+    Ok(ConfigSources { loaded, named })
 }
 
 pub const ENV_TEMPLATE_NAMES: [&str; 3] = [".env.example", ".env.sample", ".env.template"];
@@ -2441,7 +2484,7 @@ fn repository_candidates(bytes: &[u8]) -> Vec<PathBuf> {
 fn git_path(field: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
 
-    PathBuf::from(std::ffi::OsStr::from_bytes(field))
+    PathBuf::from(OsStr::from_bytes(field))
 }
 
 #[cfg(not(unix))]
@@ -2553,5 +2596,5 @@ fn valid_review_checkout_name(name: &str) -> bool {
     !name.is_empty()
         && Path::new(name)
             .components()
-            .eq([Component::Normal(std::ffi::OsStr::new(name))])
+            .eq([Component::Normal(OsStr::new(name))])
 }

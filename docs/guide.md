@@ -597,14 +597,19 @@ When the Codex profile is used, crewdeck starts Codex with its own permission pr
 On Linux and macOS, Codex's sandbox enforces that profile for every shell command and file edit.
 On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
 The sandbox limits below therefore apply only on Linux and macOS.
-Commands can read and write inside the task worktree, and read the system paths that common tools need, your Git configuration, and the project's Git folder.
-On macOS, they cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
+Commands can read and write inside the task worktree, and read the system paths that common tools need, the project's Git folder, and the Git configuration files described next.
+When a builder session starts, crewdeck asks Git which configuration files it loads for the task worktree, including files pulled in by `include` and `includeIf`, and lets the builder read exactly those files.
+The builder can also read the files that `core.excludesFile` and `core.attributesFile` name, and `git/ignore` and `git/attributes` in your user config folder.
+It cannot change any of these files, and a file that is also a secret store stays unreadable.
+If Git loads a configuration file from inside the task worktree, or cannot list its configuration, crewdeck allows only `~/.gitconfig` and `git/config`, `git/ignore` and `git/attributes` in your user config folder.
+In that case, and for configuration you change while a builder is running, the builder's commits can use another author or include files you ignore globally.
+On macOS, commands cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
 This affects commands such as `rm -rf dist`, `cargo clean`, or `npm ci` when `node_modules` already exists.
-In the project's Git folder they can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
+In the project's Git folder, commands can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
 This means a Codex builder can change or delete the branch of any other crewdeck task in the same project, not only its own.
 The worktree files that tell Git which repository and settings to use stay read-only.
 Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
-They cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
+Commands cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
 In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or `.env.test`, a Codex builder cannot read it, and `git add -A` or `git commit -a` fail on it.
 The builder must use `git add <files>` with the names of the files it changed instead.
 If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
