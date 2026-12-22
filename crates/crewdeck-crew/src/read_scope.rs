@@ -110,7 +110,7 @@ impl ReadScope {
             }
         }
         if let Some(path) = env_path("NPM_CONFIG_USERCONFIG") {
-            credential_files.push(path);
+            credential_files.push(canonicalize_lenient(&path).unwrap_or(path));
         }
         if let Some(path) = env_path("DOCKER_CONFIG") {
             push_secret(&mut secrets, path.join("config.json"));
