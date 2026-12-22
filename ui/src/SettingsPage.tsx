@@ -37,8 +37,13 @@ function sectionTitle(name: SettingsSection): string {
   }
 }
 
-export function SettingsPage({ onClose }: { onClose: () => void }) {
-  const [ui, setUi] = useState(initialSettingsUiState);
+interface SettingsPageProps {
+  initialSection: SettingsSection;
+  onClose: () => void;
+}
+
+export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
+  const [ui, setUi] = useState(() => selectSection(initialSettingsUiState, initialSection));
   const [statuses, setStatuses] = useState<AgentStatusView[] | null>(null);
   const [checking, setChecking] = useState(false);
   const [checksStarted, setChecksStarted] = useState(false);

@@ -4,17 +4,25 @@ import { KeyHint, useShortcuts } from "./Shortcuts";
 
 interface InputPillProps {
   value: string;
-  disabled: boolean;
+  noProject: boolean;
   onChange: (value: string) => void;
   onSubmit: () => void;
   onTyping: (typing: boolean) => void;
+  onAddProject: () => void;
 }
 
 export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function InputPill(
-  { value, disabled, onChange, onSubmit, onTyping },
+  { value, noProject, onChange, onSubmit, onTyping, onAddProject },
   ref,
 ) {
   const { clicked } = useShortcuts();
+  if (noProject) {
+    return (
+      <button type="button" className="input add-project" onClick={onAddProject}>
+        Add a project to start
+      </button>
+    );
+  }
   return (
     <form
       className="input"
@@ -23,24 +31,10 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
         onSubmit();
       }}
     >
-      <svg
-        className="paperclip"
-        width="16"
-        height="16"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <path d="M13 8.2 7.8 13.4a3.54 3.54 0 0 1-5-5l5.6-5.6a2.36 2.36 0 0 1 3.34 3.34L6.2 11.7a1.18 1.18 0 0 1-1.67-1.67l4.9-4.9" />
-      </svg>
       <input
         ref={ref}
         value={value}
-        disabled={disabled}
-        placeholder={disabled ? "Add a project to start" : "Give your assistant a task"}
+        placeholder="Give your assistant a task"
         aria-label="Give your assistant a task"
         onChange={(event) => {
           onChange(event.target.value);
@@ -54,7 +48,7 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
           }
         }}
       />
-      {!disabled && value.length === 0 && <KeyHint id="input.focus" />}
+      {value.length === 0 && <KeyHint id="input.focus" />}
       <button className={value.trim() ? "send ready" : "send"} type="submit" aria-label="Send">
         <svg
           width="14"
