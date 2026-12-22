@@ -212,7 +212,9 @@ Permission cards do not have this field.
 
 A permission card appears when a crewmate asks to do something that needs your approval.
 Read the body before answering.
-It can show the tool kind, the command, and the file locations reported by the agent.
+The title says what kind of action it is, such as `Run a shell command`.
+The body shows the whole command once; scroll it when it is longer than the card.
+For other actions, it can show the tool kind and the file locations reported by the agent.
 
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.

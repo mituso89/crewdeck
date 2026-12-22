@@ -53,6 +53,12 @@ describe("buildCardDocument", () => {
     expect(code?.get("font-family")).toMatch(/monospace$/);
   });
 
+  it("wraps preformatted commands without losing their spacing", () => {
+    const pre = styleRules(doc).get("pre");
+    expect(pre?.get("white-space")).toBe("pre-wrap");
+    expect(pre?.get("overflow-wrap")).toBe("anywhere");
+  });
+
   it("keeps plain-text line breaks visible inside the card document", () => {
     const body = styleRules(doc).get("body");
     expect(body?.get("white-space")).toBe("pre-line");

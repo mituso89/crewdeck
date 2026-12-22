@@ -73,7 +73,7 @@ export function CardDeck({
   const kindLabel = cardKindLabel(card.purpose);
   const kindClass = `kind ${card.purpose}`;
 
-  const classes = ["card"];
+  const classes = ["card", card.purpose];
   if (maximized) {
     classes.push("maximized");
   }
@@ -91,8 +91,8 @@ export function CardDeck({
 
   return (
     <>
-      {!maximized && stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
-      {!maximized && stackDepth > 2 && <div className="stack-layer l2" aria-hidden="true" />}
+      {!maximized && stackDepth > 1 && <div className={`stack-layer l1 ${card.purpose}`} aria-hidden="true" />}
+      {!maximized && stackDepth > 2 && <div className={`stack-layer l2 ${card.purpose}`} aria-hidden="true" />}
       <article ref={articleRef} className={classes.join(" ")} aria-label={card.title} tabIndex={-1}>
         <div className="row">
           <span className={kindClass}>
@@ -131,7 +131,7 @@ export function CardDeck({
             </button>
           </div>
         </div>
-        <h3>{card.title}</h3>
+        <h3 title={card.title}>{card.title}</h3>
         <iframe
           ref={frameRef}
           className="card-frame"
