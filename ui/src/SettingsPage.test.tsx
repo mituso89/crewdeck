@@ -93,7 +93,7 @@ beforeEach(async () => {
 });
 
 async function openProjects() {
-  await act(async () => root.render(<SettingsPage onClose={() => {}} />));
+  await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
   const projects = [...container.querySelectorAll("button")].find((button) => button.textContent === "Projects");
   await act(async () => projects?.click());
 }
