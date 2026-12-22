@@ -26,10 +26,7 @@ enum Message {
 }
 
 enum MergeCardRecord {
-    PullRequest {
-        url: String,
-        head: String,
-    },
+    PullRequest(PullRequestCardDetails),
     Local {
         branch: String,
         base: String,
@@ -49,6 +46,14 @@ pub struct LocalMergeDetails {
     pub branch: String,
     pub base: String,
     pub head: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestCardDetails {
+    pub url: String,
+    pub head: String,
+    pub base: String,
+    pub checks: Vec<String>,
 }
 
 pub struct LocalMergeCardDetails {
@@ -169,7 +174,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -180,11 +185,12 @@ impl Writer {
                             row.get::<_, String>(4)?,
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, String>(6)?,
+                            row.get::<_, String>(7)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -208,6 +214,9 @@ impl Writer {
                     crew_agent: crew_agent
                         .parse::<AgentKind>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    finish_mode: finish_mode
+                        .parse::<crewdeck_types::FinishMode>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
                     created_at_ms,
                 });
             }
@@ -219,10 +228,11 @@ impl Writer {
                 worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
                 crew_agent: AgentKind::Devin,
+                finish_mode: crewdeck_types::FinishMode::Land,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, 'devin', ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, 'devin', 'land', ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -331,6 +341,24 @@ impl Writer {
             tx.execute(
                 "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
                 params![worker_location.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_finish_mode(
+        &self,
+        project_id: ProjectId,
+        finish_mode: crewdeck_types::FinishMode,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE projects SET finish_mode = ?1 WHERE id = ?2",
+                params![finish_mode.as_str(), project_id.to_string()],
             )?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",
@@ -610,11 +638,10 @@ impl Writer {
         title: impl Into<String>,
         body_html: impl Into<String>,
         shape: CardShape,
-        url: impl Into<String>,
-        head: impl Into<String>,
+        merge: PullRequestCardDetails,
+        assistant_action: Option<AssistantAction>,
     ) -> Result<Card> {
-        let url = required("pull request URL", url.into())?;
-        let head = required("pull request head", head.into())?;
+        let record = pull_request_card_record(merge)?;
         self.insert_task_card(
             task_id,
             CardContent {
@@ -622,10 +649,32 @@ impl Writer {
                 body_html: body_html.into(),
                 shape,
             },
-            CardOrigin::App,
-            Some(MergeCardRecord::PullRequest { url, head }),
-            true,
-            None,
+            CardOrigin::Assistant,
+            Some(record),
+            false,
+            assistant_action,
+        )
+        .await
+    }
+
+    pub async fn replace_open_pull_request_merge_card(
+        &self,
+        card_id: CardId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+        merge: PullRequestCardDetails,
+        reason: impl Into<String>,
+    ) -> Result<Option<Card>> {
+        let title = required("card title", title.into())?;
+        let record = pull_request_card_record(merge)?;
+        self.replace_open_merge_card(
+            card_id,
+            Some(title),
+            body_html.into(),
+            shape,
+            record,
+            reason.into(),
         )
         .await
     }
@@ -675,9 +724,28 @@ impl Writer {
         merge: LocalMergeCardDetails,
         reason: impl Into<String>,
     ) -> Result<Option<Card>> {
-        let reason = required("expiry reason", reason.into())?;
-        let body_html = body_html.into();
         let record = local_merge_card_record(merge)?;
+        self.replace_open_merge_card(
+            card_id,
+            None,
+            body_html.into(),
+            shape,
+            record,
+            reason.into(),
+        )
+        .await
+    }
+
+    async fn replace_open_merge_card(
+        &self,
+        card_id: CardId,
+        title: Option<String>,
+        body_html: String,
+        shape: CardShape,
+        record: MergeCardRecord,
+        reason: String,
+    ) -> Result<Option<Card>> {
+        let reason = required("expiry reason", reason)?;
         let (kind, options) = validate_card_shape(&shape)?;
         let purpose = card_purpose(&shape, CardOrigin::Assistant, Some(&record));
         let cards_version = self.cards_version.clone();
@@ -692,7 +760,7 @@ impl Writer {
                     CardDraft {
                         id: CardId::new(),
                         task_id: old.task_id,
-                        title: old.title,
+                        title: title.unwrap_or(old.title),
                         body_html,
                         shape,
                         kind,
@@ -819,7 +887,7 @@ impl Writer {
         .await
     }
 
-    pub async fn record_pull_request_merge_dropped(
+    pub async fn record_pull_request_merge_sent(
         &self,
         task_id: TaskId,
         card_id: CardId,
@@ -828,10 +896,21 @@ impl Writer {
     ) -> Result<TaskEvent> {
         let url = required("pull request URL", url.into())?;
         let head = required("pull request head", head.into())?;
-        self.record_event(
-            task_id,
-            TaskEventKind::PullRequestMergeDropped { card_id, url, head },
-        )
+        self.write(move |tx, now| {
+            queries::require_task(tx, task_id)?;
+            let events = queries::events(tx, task_id)?;
+            if crewdeck_types::unsettled_pull_request_merge(&events, &url, &head).is_some() {
+                return Err(Error::Invalid(format!(
+                    "a merge of {url} at {head} was already sent and its outcome is not known"
+                )));
+            }
+            queries::append_event(
+                tx,
+                task_id,
+                now,
+                TaskEventKind::PullRequestMergeSent { card_id, url, head },
+            )
+        })
         .await
     }
 
@@ -2839,6 +2918,13 @@ struct CardDraft {
     resume_on_resolve: bool,
 }
 
+fn pull_request_card_record(merge: PullRequestCardDetails) -> Result<MergeCardRecord> {
+    check_required("pull request URL", &merge.url)?;
+    check_required("pull request head", &merge.head)?;
+    check_required("pull request target", &merge.base)?;
+    Ok(MergeCardRecord::PullRequest(merge))
+}
+
 fn local_merge_card_record(merge: LocalMergeCardDetails) -> Result<MergeCardRecord> {
     Ok(MergeCardRecord::Local {
         branch: required("local merge branch", merge.branch)?,
@@ -2857,13 +2943,13 @@ fn insert_task_card_in_tx(
     let card = insert_card(tx, draft, now)?;
     if let Some(record) = merge_record {
         let kind = match record {
-            MergeCardRecord::PullRequest { url, head } => {
-                TaskEventKind::PullRequestMergeCardPosted {
-                    card_id: card.id,
-                    url,
-                    head,
-                }
-            }
+            MergeCardRecord::PullRequest(merge) => TaskEventKind::PullRequestMergeCardPosted {
+                card_id: card.id,
+                url: merge.url,
+                head: merge.head,
+                base: Some(merge.base),
+                checks: Some(merge.checks),
+            },
             MergeCardRecord::Local {
                 branch,
                 base,
