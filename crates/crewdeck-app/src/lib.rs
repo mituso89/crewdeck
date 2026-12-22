@@ -637,9 +637,10 @@ async fn follow_in_slot(
     let Some(seat) = slot.as_mut() else {
         return Ok(());
     };
-    let changed = seat.follow_setting(store, profiles, quit).await?;
+    let changed = seat.follow_setting(store, profiles, quit.clone()).await?;
     if retry
         && !changed
+        && !*quit.borrow()
         && let Some(seat) = slot.take()
     {
         let runtime = profiles.assistant_runtime(seat.agent());
@@ -1173,6 +1174,125 @@ mod tests {
 
     use super::*;
 
+    fn scripted(
+        mut profile: AgentProfile,
+        dir: &Path,
+        model: &str,
+        turns: &serde_json::Value,
+    ) -> AgentProfile {
+        let name = profile.agent.to_string();
+        let script = dir.join(format!("{name}.json"));
+        std::fs::write(
+            &script,
+            serde_json::json!({
+                "initialize": {
+                    "loadSession": true,
+                    "close": true,
+                    "authMethods": [],
+                    "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
+                },
+                "sessionNew": {"sessionId":format!("{name}-session")},
+                "configOptions": [{
+                    "id":"model",
+                    "name":"Model",
+                    "type":"select",
+                    "currentValue":model,
+                    "options":[{"value":model,"name":model}]
+                }],
+                "turns": turns
+            })
+            .to_string(),
+        )
+        .unwrap();
+        profile.launch = Launch::new(fake_agent::fake_agent_path());
+        profile.launch.args = vec![
+            "--script".to_owned(),
+            script.to_string_lossy().into_owned(),
+            "--log".to_owned(),
+            dir.join(format!("{name}.jsonl"))
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        profile
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quitting_during_an_assistant_change_does_not_start_the_old_assistant_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let project = store
+            .writer()
+            .create_project("demo", dir.path().to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let started = dir.path().join("devin.jsonl");
+        let profiles = AgentProfiles {
+            devin_assistant: scripted(
+                AgentProfile::devin(),
+                dir.path(),
+                "swe-2-1-medium",
+                &serde_json::json!([{
+                    "steps":[{"type":"sleepMs","ms":120_000}],
+                    "response":{"stopReason":"end_turn","usage":null}
+                }]),
+            ),
+            claude_assistant: scripted(
+                AgentProfile::claude(),
+                dir.path(),
+                "sonnet",
+                &serde_json::json!([]),
+            ),
+            claude_program: fake_agent::fake_agent_path(),
+            crew: Vec::new(),
+        };
+        let seat = start_assistant(
+            Arc::clone(&store),
+            &dir.path().join("data"),
+            profiles.assistant_runtime(AgentKind::Devin),
+            profiles.crew_runtimes(),
+        )
+        .await;
+        assert_eq!(seat.down_reason(), None);
+        crewdeck_core::submit_text(
+            &store,
+            SubmitText {
+                project_id: project.id,
+                text: "work for a long time".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !std::fs::read_to_string(&started)
+                .unwrap()
+                .contains("work for a long time")
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the turn starts");
+        crewdeck_core::set_assistant_agent(&store, AgentKind::Claude)
+            .await
+            .unwrap();
+
+        let (quit, quitting) = tokio::sync::watch::channel(false);
+        let mut slot = Some(seat);
+        let quit_soon = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            quit.send(true).unwrap();
+        };
+        let (followed, ()) = tokio::join!(
+            follow_in_slot(&mut slot, &store, &profiles, quitting, true),
+            quit_soon
+        );
+        followed.unwrap();
+        let seat = slot.take().unwrap();
+        assert!(seat.is_down());
+        seat.shutdown().await;
+        store.close().await;
+    }
+
     async fn install_claude_then_add_a_project(is_repo: bool) {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("project");
@@ -1185,43 +1305,15 @@ mod tests {
                 .unwrap();
             assert!(init.status.success());
         }
-        let script = dir.path().join("claude.json");
-        std::fs::write(
-            &script,
-            serde_json::json!({
-                "initialize": {
-                    "loadSession": true,
-                    "close": true,
-                    "authMethods": [],
-                    "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
-                },
-                "sessionNew": {"sessionId":"claude-session"},
-                "configOptions": [{
-                    "id":"model",
-                    "name":"Model",
-                    "type":"select",
-                    "currentValue":"sonnet",
-                    "options":[{"value":"sonnet","name":"sonnet"}]
-                }],
-                "turns": []
-            })
-            .to_string(),
-        )
-        .unwrap();
         let fake_agent = fake_agent::fake_agent_path();
         let mut devin_assistant = AgentProfile::devin();
         devin_assistant.launch = Launch::new(dir.path().join("no-devin"));
-        let mut claude_assistant = AgentProfile::claude();
-        claude_assistant.launch = Launch::new(&fake_agent);
-        claude_assistant.launch.args = vec![
-            "--script".to_owned(),
-            script.to_string_lossy().into_owned(),
-            "--log".to_owned(),
-            dir.path()
-                .join("claude.jsonl")
-                .to_string_lossy()
-                .into_owned(),
-        ];
+        let claude_assistant = scripted(
+            AgentProfile::claude(),
+            dir.path(),
+            "sonnet",
+            &serde_json::json!([]),
+        );
         let claude_program = dir
             .path()
             .join(format!("claude{}", std::env::consts::EXE_SUFFIX));

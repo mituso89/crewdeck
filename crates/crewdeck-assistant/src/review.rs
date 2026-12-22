@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crewdeck_acp::{AgentRuntime, ModelOption};
+use crewdeck_acp::{AgentRuntime, Error as AcpError, ModelOption};
 use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn, error_chain};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
@@ -210,7 +210,17 @@ where
                 Ok(session) => session,
                 Err(error) => {
                     if !matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
-                        return Err(map_crew_error(error));
+                        return Err(match configured.filter(|_| !automatic) {
+                            Some(pin) if reviewer_did_not_start(&error) => with_settings_fix(
+                                format!(
+                                    "the review could not run because the pinned reviewer model {pin} did not start on {}: {}",
+                                    reviewer_agent.title(),
+                                    error_chain(&error)
+                                ),
+                                builder_model,
+                            ),
+                            _ => map_crew_error(error),
+                        });
                     }
                     if automatic {
                         index += 1;
@@ -261,6 +271,17 @@ where
             return Ok(GateOutcome::Waiting(waiting));
         }
         Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, builder_model))
+    }
+}
+
+fn reviewer_did_not_start(error: &CrewError) -> bool {
+    match error {
+        CrewError::Agent { source, .. } => !matches!(
+            source,
+            AcpError::SignInRequired { .. } | AcpError::NotInstalled { .. }
+        ),
+        CrewError::AgentModelUnknown { .. } | CrewError::ReviewStartupTimeout { .. } => true,
+        _ => false,
     }
 }
 

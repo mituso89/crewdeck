@@ -288,7 +288,7 @@ impl AssistantSeat {
                 },
             )
             .await;
-            changed = true;
+            changed = self.agent == wanted;
         }
         Ok(changed)
     }

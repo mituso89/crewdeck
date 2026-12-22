@@ -1799,6 +1799,92 @@ async fn a_claude_reviewer_pin_that_is_the_builder_model_or_not_offered_is_repla
     }
 }
 
+async fn settle_with_a_claude_pin_that_devin_refuses(error: &Value) -> String {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &builder_turns,
+    )
+    .await;
+    let mut script = crew_script(
+        &builder_turns,
+        "opus",
+        &json!([]),
+        &["swe-2-1-medium", "opus"],
+        true,
+    );
+    script["modelErrors"] = json!({"haiku":error});
+    fixture.replace_crew_script(&script);
+    let writer = fixture.store.writer();
+    writer
+        .set_assistant_agent(AgentKind::Claude)
+        .await
+        .expect("claude assistant");
+    writer
+        .set_project_reviewer_model(fixture.project.id, Some("haiku".to_owned()))
+        .await
+        .expect("pin");
+    writer
+        .set_assistant_agent(AgentKind::Devin)
+        .await
+        .expect("devin assistant");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    fixture.wait_for_assistant_empty().await;
+
+    let settle = &mcp_results(&lines, "settle_task")[0]["result"];
+    assert_eq!(settle["isError"], true, "{settle}");
+    let message = settle["content"][0]["text"]
+        .as_str()
+        .expect("error text")
+        .to_owned();
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    assert!(
+        fixture
+            .sessions(task.id)
+            .iter()
+            .all(|session| session.role == SessionRole::Builder)
+    );
+    let launched = fixture
+        .wait_for_crew_log(|lines| launched_models(lines).len() >= 2)
+        .await;
+    assert_eq!(launched_models(&launched), ["swe-2", "haiku"]);
+    fixture.stop(assistant, crew).await;
+    message
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_pin_that_devin_refuses_says_which_setting_to_change() {
+    let message = settle_with_a_claude_pin_that_devin_refuses(
+        &json!({"code":-32602,"message":"unknown model"}),
+    )
+    .await;
+    for part in [
+        "haiku",
+        "Devin",
+        "unknown model",
+        "Settings > Projects",
+        "Reviewer model",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_reviewer_that_needs_a_sign_in_does_not_blame_the_model() {
+    let message = settle_with_a_claude_pin_that_devin_refuses(
+        &json!({"code":-32000,"message":"run devin auth login"}),
+    )
+    .await;
+    assert!(message.contains("sign-in required"), "{message}");
+    assert!(message.contains("run devin auth login"), "{message}");
+    assert!(!message.contains("Settings > Projects"), "{message}");
+}
+
 fn settle_task_turn(task_id: TaskId) -> Value {
     json!({
         "steps":[{"type":"mcpCall","tool":"settle_task","arguments":{

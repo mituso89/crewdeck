@@ -123,6 +123,9 @@ async fn main() -> FakeResult<()> {
         if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
             script["turns"] = turns.clone();
         }
+        if let Some(error) = script.pointer(&format!("/modelErrors/{key}")).cloned() {
+            script["sessionNew"]["error"] = error;
+        }
         let resolved = script
             .pointer(&format!("/modelAliases/{key}"))
             .and_then(Value::as_str)

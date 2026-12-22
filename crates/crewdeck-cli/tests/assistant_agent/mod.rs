@@ -228,13 +228,15 @@ async fn quitting_during_a_change_stops_quickly_and_keeps_the_message() {
         )
         .await
         .expect("a quit does not wait for the turn")
-        .expect("follow");
+        .expect("follow")
     };
     let quit_soon = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         quit.send(true).expect("quit");
     };
-    tokio::join!(follow, quit_soon);
+    let (changed, ()) = tokio::join!(follow, quit_soon);
+    assert!(!changed);
+    assert_eq!(seat.agent(), AgentKind::Devin);
     seat.shutdown().await;
     assert_eq!(studio.waiting_messages(), 1);
     assert_eq!(studio.work_prompts("claude"), 0);

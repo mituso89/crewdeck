@@ -491,6 +491,7 @@ Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count a
 Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
 It never chooses `fable` by itself, but you can pick it.
 If the reviewer model you picked resolves to the builder's model when the review starts, or Claude does not offer it, crewdeck uses automatic selection for that review instead and posts a note to the task.
+If the model you picked cannot start on the reviewer's agent, for example a Claude model after the reviewer moved to Devin, crewdeck keeps your choice and the review does not run until you change it.
 When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
