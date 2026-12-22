@@ -20,6 +20,7 @@ Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is n
 Open crewdeck.
 The first screen has one input pill at the bottom.
 Until you add a project, the pill says `Add a project to start`.
+Click it, or press Tab until it is focused and then Enter, to open Settings at the Projects section.
 
 Before the first task, sign in to Devin on the same computer:
 
@@ -91,6 +92,7 @@ A project is a folder on this computer that is a git repository.
 
 1. Open Settings.
 2. Open the Projects section.
+   Before the first project, choosing `Add a project to start` in the input pill does steps 1 and 2 at once.
 3. Type the repository path, or choose `Choose folder` and pick it.
 4. Choose `Add`.
 

@@ -239,7 +239,8 @@ button:focus-visible, input:focus-visible {
   box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent-tint);
   border-color: var(--accent-tint);
 }
-.input svg.paperclip { flex: none; }
+.input.add-project { text-align: left; }
+.input.add-project:hover { color: var(--text); }
 .input input {
   flex: 1;
   min-width: 0;
@@ -250,7 +251,6 @@ button:focus-visible, input:focus-visible {
   outline: none;
 }
 .input input::placeholder { color: var(--faint); }
-.input input:disabled { cursor: not-allowed; }
 .send {
   margin-left: auto;
   flex: none;

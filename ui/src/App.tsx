@@ -13,6 +13,7 @@ import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
 import { KeyHint, KeyTeaching, ShortcutsContext, useShortcutState } from "./Shortcuts";
 import { SettingsPage } from "./SettingsPage";
+import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
 import { commandForChord } from "./bindings";
@@ -50,7 +51,8 @@ export function App() {
   const [typing, setTyping] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>("none");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const settingsOpen = settingsSection !== null;
   const [view, setView] = useState<DeckView>("stack");
   const [thread, setThread] = useState<Conversation | null>(null);
   const [leavingCard, setLeavingCard] = useState<Card | null>(null);
@@ -95,7 +97,7 @@ export function App() {
   }, [refresher]);
 
   const closeSettings = useCallback(() => {
-    setSettingsOpen(false);
+    setSettingsSection(null);
     refresher.request();
   }, [refresher]);
 
@@ -459,7 +461,7 @@ export function App() {
       },
       {
         closeSettings,
-        openSettings: () => setSettingsOpen(true),
+        openSettings: () => setSettingsSection("general"),
         focusInput: () => setFocusRequest((count) => count + 1),
         focusReply: () => {
           setView("stack");
@@ -582,10 +584,10 @@ export function App() {
     <ShortcutsContext.Provider value={shortcuts.value}>{children}</ShortcutsContext.Provider>
   );
 
-  if (settingsOpen) {
+  if (settingsSection !== null) {
     return provide(
       <>
-        <SettingsPage onClose={closeSettings} />
+        <SettingsPage initialSection={settingsSection} onClose={closeSettings} />
         {search}
         {teaching}
       </>,
@@ -667,7 +669,7 @@ export function App() {
           aria-label="Settings"
           onClick={(event) => {
             shortcuts.value.clicked("settings.open", event);
-            setSettingsOpen(true);
+            setSettingsSection("general");
           }}
         >
           <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -794,10 +796,11 @@ export function App() {
       <InputPill
         ref={inputRef}
         value={input}
-        disabled={noProject}
+        noProject={noProject}
         onChange={setInput}
         onSubmit={submit}
         onTyping={setTyping}
+        onAddProject={() => setSettingsSection("projects")}
       />
       <ActivityDock
         activity={snap.activity}
