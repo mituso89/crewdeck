@@ -752,6 +752,9 @@ async fn send_prompt<S>(
 where
     S: AgentSession + Clone + 'static,
 {
+    if context.stop.load(Ordering::SeqCst) {
+        return true;
+    }
     if let Err(error) = context
         .store
         .writer()
@@ -761,6 +764,13 @@ where
         tracing::warn!(%error, session_id = %context.session_id, message_id = %message_id, "crew inbox delivery recording failed");
         delivery_write_failed(context, &error).await;
         return false;
+    }
+    if context.stop.load(Ordering::SeqCst) {
+        ready.push_back(Completion {
+            message_id,
+            result: Err(AcpError::Closed),
+        });
+        return true;
     }
     let text = if redelivered {
         format!(
@@ -958,7 +968,7 @@ mod tests {
     }
 
     struct Fixture {
-        _temp: tempfile::TempDir,
+        temp: tempfile::TempDir,
         store: Arc<Store>,
         supervisor: CrewSupervisor<FakeRuntime>,
         session_id: AgentSessionId,
@@ -1011,7 +1021,7 @@ mod tests {
             );
             let (events, event_rx) = mpsc::unbounded_channel();
             let fixture = Self {
-                _temp: temp,
+                temp,
                 store,
                 supervisor,
                 session_id,
@@ -1076,6 +1086,138 @@ mod tests {
                 })
                 .expect("crew inbox")
                 .remove(0)
+        }
+
+        fn driver_context(&self, session: &FakeSession) -> DriverContext<FakeSession> {
+            let inner = &self.supervisor.inner;
+            let registry = lock(&inner.live);
+            let Some(Slot::Live(live)) = registry.sessions.get(&self.session_id) else {
+                panic!("the session is not live")
+            };
+            DriverContext {
+                session_id: self.session_id,
+                session: session.clone(),
+                role: SessionRole::Builder,
+                grant: live.grant,
+                store: Arc::clone(&self.store),
+                inbox: inner.inbox.clone(),
+                mcp: Arc::clone(&inner.mcp),
+                live: Arc::clone(&inner.live),
+                crew_events: inner.events.clone(),
+                steer: SteerMode::Merge,
+                stop: Arc::clone(&live.stop),
+                cloud_sync: None,
+            }
+        }
+
+        fn session_state(&self) -> crewdeck_types::SessionState {
+            self.store
+                .reader()
+                .expect("reader")
+                .open_sessions()
+                .expect("open sessions")
+                .into_iter()
+                .find(|session| session.id == self.session_id)
+                .expect("the session is still open")
+                .state
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_a_delivery_is_recorded_sends_nothing_and_interrupts_it() {
+        for steer in [false, true] {
+            let session = FakeSession::new(false);
+            let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+            let context = fixture.driver_context(&session);
+            let message_id = fixture.message().id;
+            let write_lock =
+                rusqlite::Connection::open(fixture.temp.path().join("crewdeck.db")).expect("lock");
+            write_lock
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("hold the write lock");
+            let mut in_flight = Vec::new();
+            let mut ready = VecDeque::new();
+            {
+                let mut sending = std::pin::pin!(send_prompt(
+                    &context,
+                    message_id,
+                    "work".to_owned(),
+                    false,
+                    steer,
+                    &mut in_flight,
+                    &mut ready,
+                ));
+                let recording = std::future::poll_fn(|task_context| {
+                    Poll::Ready(sending.as_mut().poll(task_context).is_pending())
+                })
+                .await;
+                assert!(recording, "steer {steer}");
+                context.stop.store(true, Ordering::SeqCst);
+                write_lock
+                    .execute_batch("ROLLBACK")
+                    .expect("release the write lock");
+                assert!(sending.await, "steer {steer}");
+            }
+
+            assert_eq!(session.prompts.load(Ordering::SeqCst), 1, "steer {steer}");
+            assert_eq!(fixture.message().delivery_attempts, 2, "steer {steer}");
+            assert!(in_flight.is_empty(), "steer {steer}");
+            let mut interrupted = Vec::new();
+            let completion = ready.pop_front().expect("the interrupted delivery");
+            assert!(
+                !handle_completion(
+                    completion,
+                    &context,
+                    &mut in_flight,
+                    &mut interrupted,
+                    &crewdeck_acp::MessageText::default(),
+                )
+                .await,
+                "steer {steer}"
+            );
+            assert_eq!(interrupted, [message_id], "steer {steer}");
+            assert_eq!(
+                fixture.session_state(),
+                crewdeck_types::SessionState::Active,
+                "steer {steer}"
+            );
+            fixture.supervisor.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_a_delivery_is_recorded_uses_no_attempt() {
+        for steer in [false, true] {
+            let session = FakeSession::new(false);
+            let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+            let context = fixture.driver_context(&session);
+            context.stop.store(true, Ordering::SeqCst);
+            let mut in_flight = Vec::new();
+            let mut ready = VecDeque::new();
+
+            assert!(
+                send_prompt(
+                    &context,
+                    fixture.message().id,
+                    "work".to_owned(),
+                    false,
+                    steer,
+                    &mut in_flight,
+                    &mut ready,
+                )
+                .await,
+                "steer {steer}"
+            );
+
+            assert_eq!(session.prompts.load(Ordering::SeqCst), 1, "steer {steer}");
+            assert_eq!(fixture.message().delivery_attempts, 1, "steer {steer}");
+            assert!(in_flight.is_empty() && ready.is_empty(), "steer {steer}");
+            assert_eq!(
+                fixture.session_state(),
+                crewdeck_types::SessionState::Active,
+                "steer {steer}"
+            );
+            fixture.supervisor.shutdown().await;
         }
     }
 
