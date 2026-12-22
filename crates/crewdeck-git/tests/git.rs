@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crewdeck_git::{DiscardUncommitted, Error, Git};
+use crewdeck_git::{
+    DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
+};
 use crewdeck_types::TaskId;
 use tempfile::TempDir;
 

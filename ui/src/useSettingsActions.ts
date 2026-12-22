@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AgentKind, CareLevel, Project, SettingsView } from "@contract";
+import type { AgentKind, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -175,6 +175,7 @@ export function useSettingsActions() {
     savedModels,
     changeModel,
     changeProjectAgent,
+    changeWorkerLocation,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

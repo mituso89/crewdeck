@@ -8,8 +8,8 @@ use crewdeck_types::{
     AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AnswerCard, Card,
     CommandError, Conversation, CreateSchedule, InboxMessage, KeyBinding, KeyboardView, Project,
     RemoveProject, Schedule, SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, Timer,
+    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, Timer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};

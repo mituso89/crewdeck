@@ -355,6 +355,7 @@ where
                 .await
                 .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?,
         };
+        let (_, worker_location) = project.next_builder(&sessions);
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -363,7 +364,7 @@ where
                     task_id,
                     base,
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, project.worker_location, &prompt),
+                    prompt: crewmate_brief(&task, worker_location, &prompt),
                 },
                 assistant_action,
             )
@@ -524,9 +525,8 @@ where
             })
             .await?;
         let to = TaskState::from(outcome);
-        let verify_reviewed_head = outcome == SettleOutcome::Done
-            && project.care == CareLevel::Default
-            && !is_finished(task.state);
+        let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
+        let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
         let gate = ReviewGate::new(
             &self.crew,
             &self.store,
@@ -776,8 +776,11 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
 }
 
 pub(crate) fn works_in_cloud(project: &Project, sessions: &[AgentSession]) -> bool {
-    open_session(sessions).map_or(project.worker_location, |session| session.worker_location)
-        == WorkerLocation::Cloud
+    let location = open_session(sessions).map_or_else(
+        || project.next_builder(sessions).1,
+        |session| session.worker_location,
+    );
+    location == WorkerLocation::Cloud
 }
 
 pub(crate) fn is_finished(state: TaskState) -> bool {

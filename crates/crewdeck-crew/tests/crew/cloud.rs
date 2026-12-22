@@ -861,7 +861,10 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
     let supervisor = CrewSupervisor::new(
         std::sync::Arc::clone(&store),
         std::sync::Arc::clone(&mcp),
-        crewdeck_acp::AcpRuntime::new(crewdeck_acp::AgentProfile::devin()),
+        crewdeck_crew::CrewRuntimes::new([crewdeck_crew::CrewRuntime {
+            runtime: crewdeck_acp::AcpRuntime::new(crewdeck_acp::AgentProfile::devin()),
+            builder_model: Some("ignored-for-cloud".to_owned()),
+        }]),
         crewdeck_crew::CrewConfig {
             worktrees_dir: dir.path().join("worktrees"),
             state_dir: dir.path().join("agent-state"),
@@ -873,7 +876,6 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
         .spawn(crewdeck_crew::SpawnRequest {
             task_id: task.id,
             base: "main".to_owned(),
-            model: "ignored-for-cloud".to_owned(),
             mode: None,
             prompt: "add a file CLOUD_PROBE.md with one line".to_owned(),
         })

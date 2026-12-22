@@ -18,7 +18,7 @@ use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
     AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
     InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot,
-    SubmitText, TaskEventKind, TaskId, latest_review, latest_review_request,
+    SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 

@@ -25,12 +25,14 @@ use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
+use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Result, SessionEvent, SignInState, StartRequest, Started, StopReason,
-    ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    PermissionRequest, Placement, Result, SessionEvent, SignInState, StartRequest, Started,
+    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
+    UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -168,6 +170,16 @@ impl AcpRuntime {
             return Err(Error::BuiltInToolsUnsupported {
                 agent: self.profile.agent,
             });
+        }
+        let cloud = matches!(&req.placement, Placement::Cloud { .. });
+        if cloud && self.profile.agent != AgentKind::Devin {
+            return Err(Error::CloudUnsupported {
+                agent: self.profile.agent,
+            });
+        }
+        let mut req = req;
+        if cloud {
+            req.mcp_servers.clear();
         }
         let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
@@ -1274,7 +1286,8 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         auth_methods: auth_methods.clone(),
     };
 
-    let (session_id, mut config_options) = match load {
+    let loading = load.is_some();
+    let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
                 &connection_task,
@@ -1310,46 +1323,6 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
     };
 
-    if let Some(mode) = req.mode.clone().or_else(|| profile.ask_mode.clone()) {
-        cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
-            .block_task()
-            .await
-            .map_err(|error| {
-                startup_error("session/set_mode", error, &profile, false, &auth_methods)
-            })?;
-    }
-    let mut model = current_model(&config_options).filter(|model| !model.is_empty());
-    if let ModelSelection::ConfigOption = profile.model_selection {
-        let chosen = req.model.clone().or_else(|| {
-            profile
-                .default_model
-                .clone()
-                .filter(|preferred| offers_model(&config_options, preferred))
-        });
-        if let Some(chosen) = chosen {
-            let response = cx
-                .send_request(SetSessionConfigOptionRequest::new(
-                    session_id.clone(),
-                    MODEL_CONFIG_ID,
-                    SessionConfigOptionValue::value_id(chosen.clone()),
-                ))
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error(
-                        "session/set_config_option",
-                        error,
-                        &profile,
-                        false,
-                        &auth_methods,
-                    )
-                })?;
-            model = current_model(&response.config_options).or(Some(chosen));
-            config_options = response.config_options;
-        }
-    }
-    let model = model.map(|model| resolved_model(&config_options, &model).unwrap_or(model));
-
     let session = AcpSession {
         cx,
         session_id,
@@ -1371,7 +1344,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         req.mode,
         req.model,
         cloud_repo,
-        &config_options,
+        config_options,
     )
     .await;
     let model = match configured {
@@ -1399,7 +1372,7 @@ async fn configure_session(
     mode: Option<String>,
     model: Option<String>,
     cloud_repo: Option<&str>,
-    config_options: &[SessionConfigOption],
+    mut config_options: Vec<SessionConfigOption>,
 ) -> Result<Option<String>> {
     let profile = &session.profile;
     if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
@@ -1411,23 +1384,23 @@ async fn configure_session(
         )
         .await?;
     }
-    let mut current = current_model(config_options).filter(|model| !model.is_empty());
+    let mut current = current_model(&config_options).filter(|model| !model.is_empty());
     if let ModelSelection::ConfigOption = profile.model_selection {
         let chosen = model.or_else(|| {
             profile
                 .default_model
                 .clone()
-                .filter(|preferred| offers_model(config_options, preferred))
+                .filter(|preferred| offers_model(&config_options, preferred))
         });
         if let Some(chosen) = chosen {
-            let options = session
+            config_options = session
                 .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
                 .await?;
-            current = current_model(&options).or(Some(chosen));
+            current = current_model(&config_options).or(Some(chosen));
         }
     }
     if let Some(repo) = cloud_repo {
-        let options = session
+        config_options = session
             .set_config_option(deadline, REPOS_CONFIG_ID, repo)
             .await
             .map_err(|error| match error {
@@ -1437,14 +1410,14 @@ async fn configure_session(
                 },
                 other => other,
             })?;
-        if config_select_value(&options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
+        if config_select_value(&config_options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
             return Err(Error::CloudRepoNotConnected {
                 repo: repo.to_owned(),
             });
         }
-        current = current_model(&options).filter(|model| !model.is_empty());
+        current = current_model(&config_options).filter(|model| !model.is_empty());
     }
-    Ok(current)
+    Ok(current.map(|model| resolved_model(&config_options, &model).unwrap_or(model)))
 }
 
 const MODEL_CONFIG_ID: &str = "model";

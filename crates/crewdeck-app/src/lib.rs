@@ -16,8 +16,8 @@ use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
     RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot,
-    StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -282,6 +282,19 @@ pub async fn set_project_agent(
         .store
         .writer()
         .set_project_crew_agent(input.project_id, input.agent)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn set_project_worker_location(
+    state: &AppState,
+    input: SetWorkerLocation,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_project_worker_location(input.project_id, input.worker_location)
         .await
         .map_err(|error| command_error(&error))?;
     settings(state).await
@@ -753,6 +766,14 @@ async fn set_project_agent_command(
     set_project_agent(&state, input).await
 }
 
+#[tauri::command(rename = "set_project_worker_location")]
+async fn set_project_worker_location_command(
+    state: tauri::State<'_, AppState>,
+    input: SetWorkerLocation,
+) -> Result<SettingsView, CommandError> {
+    set_project_worker_location(&state, input).await
+}
+
 #[tauri::command(rename = "choose_project_folder")]
 async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
     choose_project_folder(app).await
@@ -1019,6 +1040,7 @@ pub fn run() -> Result<(), StartupError> {
             set_project_care_command,
             set_project_reviewer_model_command,
             set_project_agent_command,
+            set_project_worker_location_command,
             choose_project_folder_command,
             check_agents_command
         ])

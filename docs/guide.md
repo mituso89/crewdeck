@@ -97,7 +97,7 @@ Use Claude crews only on projects you trust.
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
 The assistant uses Devin's default model.
-Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+Local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 
 ## Adding a project
 
@@ -135,6 +135,9 @@ If the assistant chooses the wrong project, send a correction at once and name t
 
 By default every crewmate runs on this computer.
 A project can instead run its Devin builder crewmates in Devin's cloud.
+Only Devin runs in the cloud, so this choice is there only while the project's crew agent is Devin.
+Choosing Claude or Codex sets the project back to local builders.
+A task that started with a Claude or Codex builder keeps running on this computer, even if its project later moves to Devin's cloud.
 To turn it on, open Settings, open the Projects section, and choose `Devin cloud` on the project's row, or run `crewdeck-cli worker-location --project <dir> cloud`.
 Choose `Devin local` to run builders on this computer again.
 
@@ -450,7 +453,8 @@ When the review cannot run, the assistant tells you with a card, and you can fix
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
 The list shows the models your Devin login offers.
-It leaves out the model the project's builders use: `swe-2` for Devin projects and `opus` for Claude projects.
+It leaves out the model the project's local builders use: `swe-2` for Devin projects and `opus` for Claude projects.
+For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.
@@ -681,7 +685,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, pin the reviewer model, choose the crew agent, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew agent, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

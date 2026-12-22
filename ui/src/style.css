@@ -1213,6 +1213,11 @@ button:focus-visible, input:focus-visible {
   gap: 8px;
   margin-top: 10px;
 }
+.project-review-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .project-review-help {
   margin-top: 6px;
   color: var(--muted);

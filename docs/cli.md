@@ -27,7 +27,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
 The assistant is Devin, the same as in the desktop app.
-Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+Each project chooses the crew agent for builder crewmates: local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 Review crewmates use the builder's agent for Devin work.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 Review crewmates use the project's pinned or automatic reviewer model.
@@ -130,6 +130,7 @@ crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
 
 `worker-location` chooses where the project's Devin builder crewmates run.
 `local` runs them on this computer, which is the default.
+`cloud` needs Devin as the project's crew agent, and `crew-agent claude` or `crew-agent codex` sets the location back to `local`.
 `cloud` runs them in Devin's cloud; see [Devin cloud workers](guide.md#devin-cloud-workers) for the requirements and what comes back.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
@@ -289,7 +290,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.

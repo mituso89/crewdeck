@@ -9,11 +9,13 @@ use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
     mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, set_agent_model,
-    set_key_bindings, set_project_agent, set_project_care, set_project_reviewer_model, settings,
+    set_key_bindings, set_project_agent, set_project_care, set_project_reviewer_model,
+    set_project_worker_location, settings,
 };
 use crewdeck_types::{
     AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState, RemoveProject,
     SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
+    SetWorkerLocation,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -332,6 +334,59 @@ async fn set_project_agent_updates_the_project_settings_view() {
     .unwrap();
 
     assert_eq!(updated.projects[0].crew_agent, AgentKind::Codex);
+    state.store.close().await;
+}
+
+#[tokio::test]
+async fn set_project_worker_location_round_trips_through_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = script(Some("authenticated"), model_select());
+    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+    let repo = git_repo(dir.path());
+    let added = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let project = added.projects[0].clone();
+    assert_eq!(
+        project.worker_location,
+        crewdeck_types::WorkerLocation::Local
+    );
+
+    let updated = set_project_worker_location(
+        &state,
+        SetWorkerLocation {
+            project_id: project.id,
+            worker_location: crewdeck_types::WorkerLocation::Cloud,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        updated.projects[0].worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+
+    let reopened_settings = settings(&state).await.unwrap();
+    assert_eq!(
+        reopened_settings.projects[0].worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+
+    let missing = set_project_worker_location(
+        &state,
+        SetWorkerLocation {
+            project_id: crewdeck_types::ProjectId::new(),
+            worker_location: crewdeck_types::WorkerLocation::Cloud,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(missing.message.contains("not found"), "{}", missing.message);
     state.store.close().await;
 }
 

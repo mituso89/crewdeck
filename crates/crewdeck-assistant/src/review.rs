@@ -13,7 +13,7 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
-use crate::backend::{error_chain, escape_html, map_crew_error, map_store_error};
+use crate::backend::{escape_html, map_crew_error, map_store_error};
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
@@ -133,7 +133,7 @@ where
         };
         let builder_agent = builder.agent;
         let reviewer_agent = reviewer_agent_for_builder(builder_agent);
-        let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
+        let builder_model = builder_model_identity(self.sessions, self.model_identities);
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
                 "the review could not run because the builder model identity could not be verified"
@@ -147,7 +147,7 @@ where
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty());
-        let pinned = configured.filter(|model| *model != builder_model);
+        let pinned = configured.filter(|model| Some(*model) != builder_model);
         let mut automatic = pinned.is_none();
         let mut pin_fell_back = configured.is_some() && pinned.is_none();
         let mut advertised = if automatic {
@@ -155,8 +155,8 @@ where
         } else {
             Vec::new()
         };
-        let mut candidates = reviewer_model_candidates(&builder_model, pinned, &advertised)
-            .map_err(|error| with_settings_fix(error, &builder_model))?;
+        let mut candidates = reviewer_model_candidates(builder_model, pinned, &advertised)
+            .map_err(|error| with_settings_fix(error, builder_model))?;
         let mut index = 0;
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
@@ -200,8 +200,8 @@ where
                     automatic = true;
                     pin_fell_back = true;
                     advertised = self.advertised_models(reviewer_agent).await?;
-                    candidates = reviewer_model_candidates(&builder_model, None, &advertised)
-                        .map_err(|error| with_settings_fix(error, &builder_model))?
+                    candidates = reviewer_model_candidates(builder_model, None, &advertised)
+                        .map_err(|error| with_settings_fix(error, builder_model))?
                         .into_iter()
                         .filter(|candidate| Some(candidate.as_str()) != configured)
                         .collect();
@@ -279,7 +279,7 @@ pub(crate) fn reviewer_model_candidates(
     let candidates = advertised
         .iter()
         .filter(|model| {
-            model_identity(model) != builder && model.id != "default" && !routing_entry(model)
+            Some(model_identity(model)) != builder && model.id != "default" && !routing_entry(model)
         })
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn a_configured_reviewer_model_is_kept_for_the_review_time_identity_check() {
         assert_eq!(
-            reviewer_model_candidates("swe-2-1-medium", Some("swe-2-1-medium"), &[]),
+            reviewer_model_candidates(Some("swe-2-1-medium"), Some("swe-2-1-medium"), &[]),
             Ok(vec!["swe-2-1-medium".to_owned()])
         );
     }
@@ -354,7 +354,7 @@ mod tests {
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
         assert_eq!(
-            reviewer_model_candidates("swe-2-1-medium", None, &advertised),
+            reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
     }
@@ -415,7 +415,7 @@ mod tests {
             model("haiku", "Haiku", None),
             model("claude-opus-5", "Claude Opus 5", None),
         ];
-        let candidates = reviewer_model_candidates("opus", None, &advertised)
+        let candidates = reviewer_model_candidates(Some("opus"), None, &advertised)
             .expect("claude reviewer candidates");
         assert_eq!(candidates.first().map(String::as_str), Some("fable"));
         assert!(!candidates.iter().any(|candidate| candidate == "default"));

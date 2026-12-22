@@ -5,6 +5,7 @@
 )]
 
 mod agents;
+mod cloud;
 mod lifecycle;
 mod permissions;
 mod reports;

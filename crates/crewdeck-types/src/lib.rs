@@ -24,8 +24,9 @@ pub use ipc::{
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
 pub use review::{
-    Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, builder_session,
-    latest_review, latest_review_request, reviewer_agent_for_builder, verified_review_at,
+    BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
+    builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,
+    verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
@@ -35,7 +36,7 @@ pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MO
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, KeyState,
     RemoveProject, SetAgentModel, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SettingsView,
+    SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

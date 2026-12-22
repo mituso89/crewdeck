@@ -128,7 +128,8 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
     specs.push({
       id: `project-${project.id}`,
       section: "projects",
-      ...projectCopy(project),
+      ...copy,
+      sentence: project.workerLocation === "cloud" ? `${copy.sentence} ${cloudWorkerNote}` : copy.sentence,
       keywords: [
         "project",
         "folder",
@@ -141,6 +142,7 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
         "default",
         "review",
         "reviewer model",
+        ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
       ],
     });
   }

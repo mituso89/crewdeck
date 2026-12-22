@@ -36,32 +36,36 @@ function ProjectReview({
   return (
     <>
       <div className="project-review">
-        <span className="control-label">Care</span>
-        <SettingsSelect
-          value={project.care}
-          ariaLabel={`${project.name} care`}
-          onChange={(value) => onCareChange(project, value as CareLevel)}
-        >
-          {careChoices.map((choice) => (
-            <option key={choice.value} value={choice.value}>
-              {choice.label}
-            </option>
-          ))}
-        </SettingsSelect>
-        <span className="control-label">Reviewer model</span>
-        <SettingsSelect
-          value={saved ?? ""}
-          disabled={checking || choices.length === 1}
-          className="model-select"
-          ariaLabel={`${project.name} reviewer model`}
-          onChange={(value) => onReviewerModelChange(project, value || null)}
-        >
-          {choices.map((choice) => (
-            <option key={choice.value ?? "automatic"} value={choice.value ?? ""} title={choice.description ?? undefined}>
-              {choice.label}
-            </option>
-          ))}
-        </SettingsSelect>
+        <div className="project-review-field">
+          <span className="control-label">Care</span>
+          <SettingsSelect
+            value={project.care}
+            ariaLabel={`${project.name} care`}
+            onChange={(value) => onCareChange(project, value as CareLevel)}
+          >
+            {careChoices.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </SettingsSelect>
+        </div>
+        <div className="project-review-field">
+          <span className="control-label">Reviewer model</span>
+          <SettingsSelect
+            value={saved ?? ""}
+            disabled={checking || choices.length === 1}
+            className="model-select"
+            ariaLabel={`${project.name} reviewer model`}
+            onChange={(value) => onReviewerModelChange(project, value || null)}
+          >
+            {choices.map((choice) => (
+              <option key={choice.value ?? "automatic"} value={choice.value ?? ""} title={choice.description ?? undefined}>
+                {choice.label}
+              </option>
+            ))}
+          </SettingsSelect>
+        </div>
       </div>
       <div className="project-review-help">{reviewHelp(project, devin, crewModel, checking)}</div>
     </>
@@ -131,12 +135,23 @@ export function ProjectRow({
             <option value="claude">Claude</option>
             <option value="codex">Codex</option>
           </SettingsSelect>
+          {project.crewAgent === "devin" && (
+            <SettingsSelect
+              ariaLabel={`${project.name} worker location`}
+              value={project.workerLocation}
+              onChange={(value) => onWorkerLocationChange(project, value)}
+            >
+              <option value="local">Devin local</option>
+              <option value="cloud">Devin cloud</option>
+            </SettingsSelect>
+          )}
           <button type="button" className="btn ghost" onClick={() => onConfirm(project)}>
             Remove
           </button>
         </>
       }
     >
+      {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
       {(project.crewAgent === "claude" || project.crewAgent === "codex") && (
         <div className="agent-warning">

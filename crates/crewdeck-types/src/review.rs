@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent, TaskEventKind,
+    WorkerLocation,
 };
+
+const UNKNOWN_BUILDER_MODEL_NOTE: &str =
+    "builder model unknown (cloud), different model not proven";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -65,11 +69,16 @@ impl Review {
             }
         };
         let head: String = self.head.chars().take(12).collect();
-        format!(
+        let line = format!(
             "Review: {verdict} · {} on {} · head {head}",
             self.reviewer_model,
             reviewer_agent.title()
-        )
+        );
+        if self.builder_model_unknown {
+            format!("{line} · {UNKNOWN_BUILDER_MODEL_NOTE}")
+        } else {
+            line
+        }
     }
 
     #[must_use]
@@ -105,6 +114,22 @@ pub fn latest_review<'a>(
     Some((reviewer, review))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderModel<'a> {
+    Known(&'a str),
+    UnknownInCloud,
+}
+
+impl<'a> BuilderModel<'a> {
+    #[must_use]
+    pub fn known(self) -> Option<&'a str> {
+        match self {
+            Self::Known(model) => Some(model),
+            Self::UnknownInCloud => None,
+        }
+    }
+}
+
 pub fn builder_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     sessions
         .iter()
@@ -132,9 +157,15 @@ pub fn reviewer_agent_for_builder(builder: AgentKind) -> AgentKind {
 pub fn builder_model_identity<'a>(
     sessions: &[AgentSession],
     model_identities: &'a HashMap<AgentSessionId, String>,
-) -> Option<&'a String> {
+) -> Option<BuilderModel<'a>> {
     let builder = builder_session(sessions)?;
-    model_identities.get(&builder.id)
+    match model_identities.get(&builder.id) {
+        Some(model) => Some(BuilderModel::Known(model)),
+        None if builder.worker_location == WorkerLocation::Cloud => {
+            Some(BuilderModel::UnknownInCloud)
+        }
+        None => None,
+    }
 }
 
 pub fn verified_review_at<'a>(
@@ -161,8 +192,8 @@ pub fn verified_review_at<'a>(
     if reviewer_model != &review.reviewer_model {
         return None;
     }
-    let builder_model = model_identities.get(&builder.id)?;
-    (reviewer_model != builder_model).then_some((reviewer, review))
+    let builder_model = builder_model_identity(sessions, model_identities)?;
+    (Some(reviewer_model.as_str()) != builder_model.known()).then_some((reviewer, review))
 }
 
 pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &ReviewRequest)> {
@@ -242,8 +273,8 @@ mod tests {
         let mut review = review("1234567890abcdef", ReviewVerdict::LooksGood, 0);
         review.builder_model_unknown = true;
         assert_eq!(
-            review.summary_line(),
-            "Review: looks good · opus · head 1234567890ab · builder model unknown (cloud), different model not proven"
+            review.summary_line(AgentKind::Devin),
+            "Review: looks good · opus on Devin · head 1234567890ab · builder model unknown (cloud), different model not proven"
         );
     }
 

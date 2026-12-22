@@ -93,6 +93,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     savedModels,
     changeModel,
     changeProjectAgent,
+    changeWorkerLocation,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

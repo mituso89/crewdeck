@@ -138,7 +138,7 @@ impl Fixture {
                     id: AgentSessionId::new(),
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: "swe".to_owned(),
+                    model: Some("swe".to_owned()),
                     mode: None,
                     acp_session_id: format!("builder-{}", AgentSessionId::new()),
                     worktree_path: None,

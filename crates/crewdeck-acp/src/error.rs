@@ -18,6 +18,14 @@ pub enum Error {
     NotInstalled { agent: AgentKind, program: PathBuf },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
+    #[error("{agent} does not support cloud workers; only Devin runs in the cloud")]
+    CloudUnsupported { agent: AgentKind },
+    #[error("the repository {repo} is not connected to your Devin organization")]
+    CloudRepoNotConnected { repo: String },
+    #[error(
+        "Devin refused the repository {repo}; it is most likely not connected to your Devin organization: {message}"
+    )]
+    CloudRepoRefused { repo: String, message: String },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

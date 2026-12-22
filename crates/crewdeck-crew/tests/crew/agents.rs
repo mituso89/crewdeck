@@ -4,7 +4,7 @@ use crate::support::{base_script, immediate_turn, prepare_worktree, wait_for_tur
 use crewdeck_crew::ReviewSpawn;
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
-    TaskState,
+    TaskState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -339,6 +339,35 @@ async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_task_stays_local_after_the_project_moves_to_devin_cloud() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = script_with_model(&json!([immediate_turn()]), "opus");
+    script["sessionNew"]["sessionId"] = json!("fake-session-{pid}");
+    fixture.rewrite_script(&script);
+    set_crew_agent(&fixture, AgentKind::Claude).await;
+    let supervisor = fixture.supervisor();
+    let first = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("first spawn");
+    supervisor
+        .close(first.id)
+        .await
+        .expect("close first builder");
+    set_crew_agent(&fixture, AgentKind::Devin).await;
+    crate::cloud::make_cloud_project(&fixture).await;
+
+    let second = supervisor
+        .spawn(fixture.spawn_request("more work"))
+        .await
+        .expect("second spawn");
+
+    assert_eq!(second.agent, AgentKind::Claude);
+    assert_eq!(second.worker_location, WorkerLocation::Local);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_uses_the_agent_recorded_at_spawn_after_the_project_agent_changes() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let turns = json!([immediate_turn()]);
@@ -388,11 +417,12 @@ async fn reviewer_agent_case(
                 id: AgentSessionId::new(),
                 task_id: fixture.task.id,
                 agent: builder_agent,
-                model: builder_model.to_owned(),
+                model: Some(builder_model.to_owned()),
                 mode: None,
                 acp_session_id: format!("builder-{}", AgentSessionId::new()),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -429,7 +459,7 @@ async fn reviewer_agent_case(
             request: ReviewRequest {
                 head,
                 base: "main".to_owned(),
-                builder_model: builder_model.to_owned(),
+                builder_model: Some(builder_model.to_owned()),
                 reviewer_model: reviewer_model.to_owned(),
             },
             prompt: "review this".to_owned(),

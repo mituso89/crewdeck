@@ -4871,6 +4871,48 @@ async fn project_worker_location_round_trips_and_sessions_keep_theirs() {
 }
 
 #[tokio::test]
+async fn only_a_devin_project_can_use_cloud_workers() {
+    use crewdeck_types::WorkerLocation;
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer
+        .create_project("demo", "/repos/cloud-agent")
+        .await
+        .unwrap();
+    writer
+        .set_project_worker_location(project.id, WorkerLocation::Cloud)
+        .await
+        .unwrap();
+
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        let changed = writer
+            .set_project_crew_agent(project.id, agent)
+            .await
+            .unwrap();
+        assert_eq!(changed.worker_location, WorkerLocation::Local);
+        let refused = writer
+            .set_project_worker_location(project.id, WorkerLocation::Cloud)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, Error::Invalid(_)), "{refused}");
+    }
+
+    writer
+        .set_project_crew_agent(project.id, AgentKind::Devin)
+        .await
+        .unwrap();
+    writer
+        .set_project_worker_location(project.id, WorkerLocation::Cloud)
+        .await
+        .unwrap();
+    let kept = writer
+        .set_project_crew_agent(project.id, AgentKind::Devin)
+        .await
+        .unwrap();
+    assert_eq!(kept.worker_location, WorkerLocation::Cloud);
+}
+
+#[tokio::test]
 async fn migration_0021_defaults_existing_rows_to_local() {
     const BEFORE: [&str; 19] = [
         include_str!("../migrations/0001_initial.sql"),

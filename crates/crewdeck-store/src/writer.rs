@@ -169,7 +169,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, reviewer_model, crew_agent FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -177,13 +177,14 @@ impl Writer {
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<i64>>(2)?,
                             row.get::<_, String>(3)?,
-                            row.get::<_, Option<String>>(4)?,
-                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, String>(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, reviewer_model, crew_agent)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -221,7 +222,7 @@ impl Writer {
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', NULL, 'devin', ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, 'devin', ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -296,8 +297,40 @@ impl Writer {
                 });
             }
             tx.execute(
-                "UPDATE projects SET crew_agent = ?1 WHERE id = ?2",
+                "UPDATE projects SET crew_agent = ?1,
+                     worker_location = CASE ?1 WHEN 'devin' THEN worker_location ELSE 'local' END
+                 WHERE id = ?2",
                 params![agent.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_worker_location(
+        &self,
+        project_id: ProjectId,
+        worker_location: crewdeck_types::WorkerLocation,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            let project = queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })?;
+            if worker_location == crewdeck_types::WorkerLocation::Cloud
+                && project.crew_agent != AgentKind::Devin
+            {
+                return Err(Error::Invalid(format!(
+                    "cloud workers need Devin, but this project's crew agent is {}",
+                    project.crew_agent
+                )));
+            }
+            tx.execute(
+                "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
+                params![worker_location.as_str(), project_id.to_string()],
             )?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",

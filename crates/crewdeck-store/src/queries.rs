@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings};
 
 const PROJECT_COLUMNS: &str =
-    "id, name, repo_path, care, reviewer_model, crew_agent, created_at_ms";
+    "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
@@ -98,9 +98,10 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         name: row.get(1)?,
         repo_path: row.get(2)?,
         care: parse(row, 3)?,
-        reviewer_model: row.get(4)?,
-        crew_agent: parse(row, 5)?,
-        created_at_ms: row.get(6)?,
+        worker_location: parse(row, 4)?,
+        reviewer_model: row.get(5)?,
+        crew_agent: parse(row, 6)?,
+        created_at_ms: row.get(7)?,
     })
 }
 

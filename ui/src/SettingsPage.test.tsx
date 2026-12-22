@@ -47,7 +47,14 @@ function withProject(change: Partial<Project>): SettingsView {
   return view;
 }
 
-async function backend(command: string, args?: { input: { agent?: AgentKind; care?: Project["care"]; model?: string | null } }) {
+interface ProjectInput {
+  agent?: AgentKind;
+  care?: Project["care"];
+  model?: string | null;
+  workerLocation?: Project["workerLocation"];
+}
+
+async function backend(command: string, args?: { input: ProjectInput }) {
   switch (command) {
     case "settings":
       return view;
@@ -220,5 +227,16 @@ describe("project worker location", () => {
     });
     expect(container.querySelector(".settings-error")).toBeNull();
     expect(select("harbor worker location").value).toBe("cloud");
+  });
+
+  it("is offered only while the crew agent is Devin", async () => {
+    const offersLocation = () => container.querySelector('select[aria-label="harbor worker location"]') !== null;
+    expect(offersLocation()).toBe(true);
+
+    await choose("harbor crew agent", "claude");
+    expect(offersLocation()).toBe(false);
+
+    await choose("harbor crew agent", "devin");
+    expect(offersLocation()).toBe(true);
   });
 });
