@@ -119,6 +119,10 @@ When Codex is chosen, its builder shell commands are not confined by crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
+The `Finish` choice on the row is `Land here` or `Pull request`.
+`Land here` is the default and pushes nothing.
+With `Pull request`, crewdeck pushes each finished task branch to GitHub and opens a pull request; read [Pull request](#pull-request) before you choose it.
+
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
@@ -153,7 +157,8 @@ From there review, the merge card, and Land work as with a local worker.
 When the assistant settles the task as done, crewdeck first fetches the branch again, so work that did not come back earlier is not lost.
 If the fetch keeps failing, or the branch on `origin` was rewritten in a way crewdeck did not ask for, the task stays open, its worktree is kept, and the assistant gets the reason.
 Land merges exactly the commit shown on the merge card and does not fetch again.
-Land, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
+Land, Merge, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
+When the project finishes with a pull request, crewdeck opens it from the branch the cloud worker already pushed.
 
 If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
 crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.
@@ -319,6 +324,7 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
@@ -524,6 +530,57 @@ For Discard, tracked changes and new non-ignored files are saved there as a snap
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
 
+### Pull request
+
+Choose this per project: open Settings, open the Projects section, and set `Finish` to `Pull request`, or run `crewdeck-cli finish-mode --project <dir> pull-request`.
+
+It needs three things:
+
+- an `origin` remote on github.com; GitHub Enterprise servers are not supported
+- the target branch, with every commit your task started from, already on `origin`
+- the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`
+
+**What is sent to GitHub, and when.**
+When a task is finished, and reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
+It does this without asking again, because you chose it in Settings.
+The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
+Words in the title that look like home folder paths or secrets are replaced with `[removed]`; commit messages and file contents are not checked.
+crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
+
+**The card.**
+It shows the link, the target branch, each check, and the exact commit.
+
+- `Merge` squashes exactly that commit into the target branch on GitHub.
+- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, a closed pull request, missing permission, or GitHub being out of reach.
+- `Discard` removes the task worktree and branch on this computer, keeps the work at `refs/crewdeck/kept/<task-id>`, and leaves the pull request and its branch on GitHub. Close or delete them there if you do not want them.
+
+crewdeck reads the pull request about once a minute while its card is open.
+If the commit, the target branch, or a check changes, the card is replaced.
+If someone merges that same commit on GitHub, crewdeck finishes the task.
+
+**When you press Merge.**
+crewdeck reads the pull request once more and merges only if the commit, target branch and checks are still what the card showed.
+GitHub is also told the exact commit and refuses if the branch moved.
+GitHub has no such check for the target branch, so a change of target in the moment between that last read and the merge is not caught.
+New commits need a new review, when the project's care asks for one, and a new card.
+
+**If the answer from GitHub is lost.**
+crewdeck stores that it is about to merge before it sends anything.
+After a timeout, a lost connection or a crash it reads the pull request first, and it does not send that merge again unless GitHub clearly refused it.
+If the result stays unknown, the card says so and gives the link.
+If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
+
+**After the merge.**
+The task worktree and branch on this computer are removed, and the commits are kept at `refs/crewdeck/kept/<task-id>`.
+Your own checkout is not changed, so pull to get the merged work.
+The branch on GitHub is not deleted by crewdeck.
+
+**Changing the setting.**
+A task that already has a merge card, or a pull request, finishes the way it started.
+Every other task follows the setting at the moment its finished work is offered.
+
+If the pull request conflicts with its target branch, the crewmate merges the target branch into the task branch instead of rebasing, because a rebase would need a force push.
+
 ### Recovering a discarded task with git
 
 Open a terminal in the project repository.
@@ -548,11 +605,11 @@ Use a branch name you like; the example above is only a suggestion.
 
 ### GitHub pull requests
 
-crewdeck v0.2 does not wire its GitHub pull request merge automation into the running app or CLI.
-The running product does not create or answer its own GitHub merge cards.
+A project can finish its tasks with a GitHub pull request instead of Land; see [Pull request](#pull-request).
 
-A crewmate can still use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
-That kind of pull request is then managed outside crewdeck's built-in merge flow.
+A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
+A pull request made that way is managed outside crewdeck's own merge cards.
+crewdeck does not pass GitHub tokens from its environment to any agent, and it refuses a builder command that plainly prints the `gh` sign-in, such as `gh auth token`.
 
 ## What workers can read
 
@@ -649,7 +706,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
-- Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
+- Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
+- Pull request cards have been tested against a scripted `gh` and local repositories, not against GitHub itself.
 - The input pill has no project picker and does not show which project will receive the task.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
@@ -682,7 +740,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew agent, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the crew agent, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

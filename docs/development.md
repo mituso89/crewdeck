@@ -38,7 +38,7 @@ Install Rust with [rustup](https://rustup.rs).
 The toolchain version is pinned in `rust-toolchain.toml` and installs itself on first use.
 SQLite is bundled, so the store crates need no extra system packages.
 `crewdeck-git`, `crewdeck-crew`, `crewdeck-forge` and their tests need `git` on your `PATH`.
-`crewdeck-forge` also needs the GitHub CLI (`gh`), signed in with `gh auth login`; its tests use a fake `gh` instead.
+Projects that finish with a pull request also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
 
 On Linux the Tauri app needs the WebKitGTK development packages:
