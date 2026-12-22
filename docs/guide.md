@@ -233,7 +233,9 @@ See [What workers can read](#what-workers-can-read) before approving access outs
 
 A merge card appears when finished work is ready to leave its task branch.
 It summarizes the commits, files, branch, and head commit.
-When independent review ran, the card starts with the review summary.
+When independent review ran, the review summary comes before those facts.
+What landing and discarding do is explained at the end of the card.
+When the work cannot land until its branch is rebased, the card starts with that reason.
 
 Before choosing, you can inspect the committed work with git in the project repository.
 Use the branch name shown on the card:
