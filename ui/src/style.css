@@ -512,7 +512,7 @@ button:focus-visible, input:focus-visible {
   margin: 10px 0 8px;
   overflow-wrap: anywhere;
 }
-.card:not(.maximized) h3 {
+.card:not(.maximized) h3[title] {
   flex: none;
   display: -webkit-box;
   -webkit-box-orient: vertical;
