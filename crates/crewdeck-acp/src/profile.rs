@@ -4,6 +4,8 @@ use crewdeck_types::AgentKind;
 
 pub const CLAUDE_ADAPTER: &str = "@agentclientprotocol/claude-agent-acp@0.117.1";
 pub const CODEX_ADAPTER: &str = "@agentclientprotocol/codex-acp@2.15.0";
+const CLAUDE_ADAPTER_NODE_MAJOR: u32 = 22;
+const CODEX_ADAPTER_NODE_MAJOR: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -52,6 +54,7 @@ pub struct AgentProfile {
     pub model_selection: ModelSelection,
     pub default_model: Option<String>,
     pub can_disable_built_in_tools: bool,
+    pub minimum_node_major: Option<u32>,
 }
 
 impl AgentProfile {
@@ -71,6 +74,7 @@ impl AgentProfile {
             model_selection: ModelSelection::LaunchFlag,
             default_model: None,
             can_disable_built_in_tools: true,
+            minimum_node_major: None,
         }
     }
 
@@ -96,6 +100,7 @@ impl AgentProfile {
             model_selection: ModelSelection::ConfigOption,
             default_model: None,
             can_disable_built_in_tools: false,
+            minimum_node_major: Some(CLAUDE_ADAPTER_NODE_MAJOR),
         }
     }
 
@@ -117,6 +122,7 @@ impl AgentProfile {
             model_selection: ModelSelection::ConfigOption,
             default_model: Some("gpt-6-luna".to_owned()),
             can_disable_built_in_tools: false,
+            minimum_node_major: Some(CODEX_ADAPTER_NODE_MAJOR),
         }
     }
 
