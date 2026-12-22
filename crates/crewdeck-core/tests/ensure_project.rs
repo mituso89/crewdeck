@@ -92,6 +92,7 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -116,6 +117,7 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
                         .into_owned(),
                 ),
                 role: SessionRole::Reviewer,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             ReviewRequest {
                 head: "head".to_owned(),
