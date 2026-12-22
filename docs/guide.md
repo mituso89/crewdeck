@@ -157,7 +157,7 @@ It posts a card instead, and you choose:
 
 - `Try to reach it again` loads the same cloud session once more.
 - `Start a new cloud worker` closes the old session in crewdeck and lets the assistant start a new worker on the same task branch.
-- `Stop` closes the session in crewdeck.
+- `Stop` closes the session in crewdeck, and the assistant then cancels the task unless your note asks for something else.
 
 None of these choices stops the first cloud machine, so check your Devin sessions and stop the one you do not need.
 
