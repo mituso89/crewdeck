@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewdeck_acp::AcpRuntime;
@@ -16,7 +16,8 @@ use crate::finish::{
 };
 use crate::review::{install_crew_script, reviewer_turn, wait_for_review_request};
 use crate::support::{
-    FakeGh, Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+    FakeGh, Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines,
+    received_prompts,
 };
 
 const PR_URL: &str = "https://github.com/acme/demo/pull/1";
@@ -49,6 +50,56 @@ impl Started {
             "the task to finish",
         )
         .await;
+    }
+
+    fn worktree(&self) -> PathBuf {
+        let worktrees = self.fixture.dir.path().join("worktrees");
+        worktrees.join(self.task.id.to_string())
+    }
+
+    fn commit(&self, file: &str) -> String {
+        let worktree = self.worktree();
+        std::fs::write(worktree.join(file), "more\n").expect("write file");
+        run_git(&worktree, &["add", file]);
+        run_git(
+            &worktree,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                file,
+            ],
+        );
+        git_output(&worktree, &["rev-parse", "HEAD"])
+    }
+
+    fn open_card(&self) -> Card {
+        let mut open = open_cards(&self.fixture, self.task.id);
+        assert_eq!(open.len(), 1, "{open:?}");
+        open.remove(0)
+    }
+
+    async fn wait_for_card_showing(&self, text: &str) -> Card {
+        wait_until(
+            || {
+                open_cards(&self.fixture, self.task.id)
+                    .iter()
+                    .any(|card| card.body_html.contains(text))
+            },
+            text,
+        )
+        .await;
+        self.open_card()
+    }
+
+    fn has_kept(&self, commit: &str) -> bool {
+        let kept = kept_ref(self.task.id);
+        git_output(&self.repo(), &["rev-list", &kept])
+            .lines()
+            .any(|line| line == commit)
     }
 
     async fn stop(self) {
@@ -114,6 +165,23 @@ fn option_ids(card: &Card) -> Vec<&str> {
     }
 }
 
+fn open_cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .open_decisions(task_id)
+        .expect("open cards")
+}
+
+fn github_token_at_start(log: &Path) -> Vec<Value> {
+    read_log_lines(log)
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .map(|line| line["env"]["GH_TOKEN"].clone())
+        .collect()
+}
+
 fn settle_results(lines: &[Value]) -> Vec<Value> {
     mcp_results(lines, "settle_task")
 }
@@ -166,6 +234,7 @@ async fn finished_work_opens_a_pull_request_and_merges_only_after_the_press() {
         "{}",
         receipt.body_html
     );
+    assert!(!receipt.body_html.contains("<a "), "{}", receipt.body_html);
     started.stop().await;
 }
 
@@ -190,6 +259,8 @@ async fn changing_the_setting_does_not_change_a_task_with_an_open_card() {
             .any(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
     );
     assert!(!local.gh.log.exists(), "Land here never calls gh");
+    let tokens = github_token_at_start(&local.fixture.crew_log);
+    assert!(!tokens.is_empty() && !tokens.contains(&Value::from("")));
     assert!(!ref_exists(&local.origin(), &local.branch()));
     local.stop().await;
 
@@ -198,6 +269,8 @@ async fn changing_the_setting_does_not_change_a_task_with_an_open_card() {
     answer(&remote.fixture, &remote.card, "merge").await;
     remote.wait_done().await;
     assert_eq!(remote.gh.commands("merge"), 1);
+    assert_eq!(github_token_at_start(&remote.fixture.crew_log), [""]);
+    assert!(!github_token_at_start(&remote.fixture.assistant_log).contains(&Value::from("")));
     assert!(
         !events(&remote.fixture, remote.task.id)
             .iter()
@@ -225,7 +298,9 @@ async fn discard_cleans_this_computer_and_leaves_github_alone() {
     assert!(ref_exists(&started.repo(), &kept_ref(started.task.id)));
     let receipt = note(&started.fixture, started.task.id, "Discarded").expect("receipt");
     assert!(
-        receipt.body_html.contains("left on GitHub") && receipt.body_html.contains(PR_URL),
+        receipt.body_html.contains("left on GitHub")
+            && receipt.body_html.contains(PR_URL)
+            && !receipt.body_html.contains("<a "),
         "{}",
         receipt.body_html
     );
@@ -275,7 +350,7 @@ async fn a_refused_press_tells_the_user_and_the_assistant_and_keeps_the_task_ope
 }
 
 #[tokio::test]
-async fn an_unclear_merge_is_reported_with_the_link_and_not_sent_again() {
+async fn an_unclear_merge_is_reported_with_the_address_and_not_sent_again() {
     let started = start().await;
     started.gh.set("mergeMode", Value::from("answerIsLost"));
 
@@ -413,6 +488,9 @@ async fn nothing_reaches_github_before_the_independent_review() {
         "{}",
         card.body_html
     );
+    let tokens = github_token_at_start(&fixture.crew_log);
+    let withheld = tokens.iter().filter(|token| *token == "").count();
+    assert_eq!(withheld, 2, "builder and reviewer: {tokens:?}");
     answer(&fixture, &card, "merge").await;
     wait_until(
         || task(&fixture, task_id).state == TaskState::Done,
@@ -487,5 +565,211 @@ async fn a_note_on_the_press_reaches_the_assistant_with_the_outcome() {
     let prompt = prompts.last().expect("outcome prompt");
     assert!(prompt.contains("is merged on GitHub"), "{prompt}");
     assert!(prompt.contains("they need to pull"), "{prompt}");
+    started.stop().await;
+}
+
+async fn start_polling() -> Started {
+    let (mut fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    fixture.pull_request_poll = Duration::from_millis(100);
+    started(fixture, gh).await
+}
+
+#[tokio::test]
+async fn newer_commits_after_an_outside_merge_wait_for_the_user_across_a_restart() {
+    let mut started = start_polling().await;
+    let merged = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    let newer = started.commit("newer.txt");
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    let card = started.wait_for_card_showing(&newer).await;
+    let branch = started.branch().replace("refs/heads/", "");
+    for shown in [merged.as_str(), branch.as_str(), PR_URL, "not merged"] {
+        assert!(
+            card.body_html.contains(shown),
+            "{shown}: {}",
+            card.body_html
+        );
+    }
+    assert_eq!(option_ids(&card), ["finish"]);
+    assert_ne!(card.id, started.card.id);
+
+    started.assistant.shutdown().await.expect("assistant stop");
+    started.crew.shutdown().await;
+    let views = started.gh.commands("view");
+    let (assistant, crew) = started.fixture.start().await;
+    started.assistant = assistant;
+    started.crew = crew;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(
+        started.gh.commands("view"),
+        views,
+        "a recorded merge is not read again"
+    );
+    assert_eq!(started.open_card().id, card.id);
+    assert!(started.worktree().exists());
+    assert_ne!(
+        task(&started.fixture, started.task.id).state,
+        TaskState::Done
+    );
+
+    answer(&started.fixture, &card, "finish").await;
+    started.wait_done().await;
+
+    assert!(started.has_kept(&newer) && started.has_kept(&merged));
+    assert!(!started.worktree().exists());
+    assert!(!ref_exists(&started.repo(), &started.branch()));
+    let receipt = note(&started.fixture, started.task.id, "Merged").expect("receipt");
+    assert!(receipt.body_html.contains(&newer), "{}", receipt.body_html);
+    assert_eq!(started.gh.commands("create"), 1);
+    assert_eq!(started.gh.commands("merge"), 0);
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn settling_newer_commits_after_an_outside_merge_offers_only_to_finish() {
+    let (fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        settle_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let started = started(fixture, gh).await;
+    let newer = started.commit("newer.txt");
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    started.fixture.post_user("finish it").await;
+    let card = started.wait_for_card_showing(&newer).await;
+    started.fixture.post_user("finish it").await;
+    let lines = started
+        .fixture
+        .wait_for_assistant_log(|lines| settle_results(lines).len() == 3)
+        .await;
+
+    for result in &settle_results(&lines)[1..] {
+        let result = result.to_string();
+        assert!(result.contains("alreadyMerged"), "{result}");
+        assert!(result.contains(&newer), "{result}");
+    }
+    assert_eq!(started.open_card().id, card.id);
+
+    let newest = started.commit("newest.txt");
+    answer(&started.fixture, &card, "finish").await;
+    let card = started.wait_for_card_showing(&newest).await;
+    assert!(
+        started.worktree().exists(),
+        "an unseen commit needs a new yes"
+    );
+    answer(&started.fixture, &card, "finish").await;
+    started.wait_done().await;
+
+    assert!(started.has_kept(&newest));
+    assert_eq!(started.gh.commands("create"), 1);
+    assert_eq!(started.gh.commands("merge"), 0);
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn pressing_merge_after_an_outside_merge_keeps_the_newer_commits_until_told() {
+    for press in ["merge", "discard"] {
+        let started = start().await;
+        let newer = started.commit("newer.txt");
+        started.gh.set_pr("state", Value::from("MERGED"));
+
+        answer(&started.fixture, &started.card, press).await;
+        let card = started.wait_for_card_showing(&newer).await;
+        let lines = started
+            .fixture
+            .wait_for_assistant_log(|lines| {
+                received_prompts(lines)
+                    .iter()
+                    .any(|prompt| prompt.contains("does not open a second pull request"))
+            })
+            .await;
+
+        assert!(!lines.is_empty());
+        assert_eq!(option_ids(&card), ["finish"], "{press}");
+        assert!(started.worktree().exists(), "{press}");
+        assert_eq!(started.gh.commands("merge"), 0, "{press}");
+        started.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn uncommitted_changes_after_an_outside_merge_are_named_and_never_removed() {
+    let started = start_polling().await;
+    let draft = started.worktree().join("draft.txt");
+    std::fs::write(&draft, "draft\n").expect("draft");
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    let card = started.wait_for_card_showing("uncommitted changes").await;
+    answer(&started.fixture, &card, "finish").await;
+    wait_until(
+        || {
+            open_cards(&started.fixture, started.task.id)
+                .iter()
+                .any(|open| open.id != card.id)
+        },
+        "the card to come back",
+    )
+    .await;
+    assert!(draft.exists());
+
+    std::fs::remove_file(&draft).expect("remove draft");
+    started.wait_done().await;
+    assert!(!started.worktree().exists());
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_task_history_never_names_a_local_merge() {
+    let mut started = start().await;
+    started.commit("newer.txt");
+    started.assistant.shutdown().await.expect("assistant stop");
+    started.crew.shutdown().await;
+    answer(&started.fixture, &started.card, "discard").await;
+    started
+        .fixture
+        .store
+        .writer()
+        .transition_task(started.task.id, TaskState::Running, None)
+        .await
+        .expect("running again");
+
+    let (assistant, crew) = started.fixture.start().await;
+    started.assistant = assistant;
+    started.crew = crew;
+    wait_until(
+        || !open_cards(&started.fixture, started.task.id).is_empty(),
+        "a new card after the refused discard",
+    )
+    .await;
+
+    let reasons = events(&started.fixture, started.task.id)
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            TaskEventKind::StateChanged { reason, .. } => reason,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason == "the work is ready for a merge decision"),
+        "{reasons:?}"
+    );
+    assert!(
+        !reasons.iter().any(|reason| reason.contains("local merge")),
+        "{reasons:?}"
+    );
     started.stop().await;
 }

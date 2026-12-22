@@ -19,6 +19,7 @@ use crewdeck_types::{
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 
+pub use card::address_html;
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
 pub use pr::{
     CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,

@@ -478,12 +478,15 @@ async fn the_pull_request_text_has_no_home_path_secret_or_command_output() {
     let fixture = Fixture::new();
     let (task, _, _) = fixture.task_with_worktree().await;
     let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .expect("home folder");
     let secret = fixture
         .store
         .writer()
         .create_task(
             task.project_id,
-            "Fix /home/someone/app with ghp_abcdefghijklmnop1234",
+            format!("Fix {home}/app with ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
             "brief naming /home/someone/private",
         )
         .await
@@ -500,8 +503,7 @@ async fn the_pull_request_text_has_no_home_path_secret_or_command_output() {
     let text = create.join(" ");
     assert!(text.contains("Fix [removed] with [removed]"), "{text}");
     assert!(text.contains("1 commit touching 1 file."), "{text}");
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/".to_owned());
-    for private in ["/home/someone", "ghp_", "private", home.as_str()] {
+    for private in ["ghp_", "private", home.as_str()] {
         assert!(!text.contains(private), "{private} in {text}");
     }
 }
@@ -714,7 +716,7 @@ async fn gh_failures_are_told_apart() {
 }
 
 #[tokio::test]
-async fn a_ready_card_shows_link_target_checks_and_the_exact_commit() {
+async fn a_ready_card_shows_address_target_checks_and_the_exact_commit() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.open_pr().await;
     fixture.set_fake_checks(vec![check_run(
@@ -743,6 +745,7 @@ async fn a_ready_card_shows_link_target_checks_and_the_exact_commit() {
         );
     }
     assert!(!card.body_html.contains("<fast>"), "{}", card.body_html);
+    assert!(!card.body_html.contains("<a "), "{}", card.body_html);
     assert_eq!(fixture.card(task.id).await.id, card.id);
     assert_eq!(fixture.merges_sent(), 0);
 }
@@ -1027,6 +1030,68 @@ async fn each_github_state_that_blocks_a_merge_is_named_and_offers_no_merge() {
 }
 
 #[tokio::test]
+async fn only_the_newest_run_of_a_check_counts() {
+    let run = |workflow: &str, status: &str, conclusion: Option<&str>, started: &str| {
+        let mut check = check_run("build", status, conclusion);
+        check["workflowName"] = Value::from(workflow);
+        check["startedAt"] = Value::from(started);
+        check
+    };
+    let early = "2026-01-01T10:00:00Z";
+    let late = "2026-01-01T10:05:00Z";
+    let not_started = "0001-01-01T00:00:00Z";
+    let done = |conclusion, started| run("CI", "COMPLETED", Some(conclusion), started);
+    let cases = [
+        (
+            vec![done("CANCELLED", early), done("SUCCESS", late)],
+            None,
+            vec!["build: passed"],
+        ),
+        (
+            vec![done("SUCCESS", late), done("FAILURE", early)],
+            None,
+            vec!["build: passed"],
+        ),
+        (
+            vec![done("SUCCESS", early), done("FAILURE", late)],
+            Some("These checks failed: build"),
+            vec!["build: failed"],
+        ),
+        (
+            vec![
+                done("SUCCESS", early),
+                run("CI", "QUEUED", None, not_started),
+            ],
+            Some("still running: build"),
+            vec!["build: passed", "build: pending"],
+        ),
+        (
+            vec![
+                run("Nightly", "COMPLETED", Some("FAILURE"), early),
+                done("SUCCESS", late),
+            ],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+    ];
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    for (checks, expected, lines) in cases {
+        fixture.set_fake_checks(checks);
+        let (card, problem) = fixture.waiting(task.id).await;
+        match expected {
+            None => assert_eq!(problem, None),
+            Some(expected) => assert!(problem.unwrap().contains(expected), "{expected}"),
+        }
+        let shown = card.body_html.matches("<li>").count();
+        assert_eq!(shown, lines.len(), "{}", card.body_html);
+        for line in lines {
+            assert!(card.body_html.contains(line), "{line}: {}", card.body_html);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_pull_request_merged_by_someone_else_finishes_the_task_without_a_merge() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.open_pr().await;
@@ -1244,7 +1309,7 @@ async fn an_ambiguous_github_error_is_not_taken_as_a_refusal() {
 }
 
 #[tokio::test]
-async fn an_unreadable_pull_request_shows_the_reason_and_the_link() {
+async fn an_unreadable_pull_request_shows_the_reason_and_the_address() {
     let fixture = Fixture::new();
     let (task, _, _) = fixture.open_pr().await;
     let card = fixture.card(task.id).await;

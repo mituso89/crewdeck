@@ -244,6 +244,10 @@ struct RawCheck {
     typename: Option<String>,
     name: Option<String>,
     context: Option<String>,
+    #[serde(rename = "workflowName")]
+    workflow_name: Option<String>,
+    #[serde(rename = "startedAt")]
+    started_at: Option<String>,
     status: Option<String>,
     conclusion: Option<String>,
     state: Option<String>,
@@ -273,7 +277,12 @@ impl PullRequest {
         }
         let checks = raw.status_check_rollup.map_or_else(
             || vec![missing_checks()],
-            |raw_checks| raw_checks.into_iter().map(check_result).collect(),
+            |raw_checks| {
+                newest_runs(raw_checks)
+                    .into_iter()
+                    .map(check_result)
+                    .collect()
+            },
         );
         Ok(Self {
             number: raw.number,
@@ -307,6 +316,41 @@ fn missing_checks() -> CheckResult {
         state: CheckState::Unknown,
         url: None,
     }
+}
+
+impl RawCheck {
+    fn started(&self) -> Option<&str> {
+        self.started_at
+            .as_deref()
+            .filter(|at| !at.is_empty() && !at.starts_with("0001-"))
+    }
+
+    fn is_same_check(&self, other: &Self) -> bool {
+        self.typename == other.typename
+            && self.name == other.name
+            && self.context == other.context
+            && self.workflow_name == other.workflow_name
+    }
+
+    fn is_superseded_by(&self, other: &Self) -> bool {
+        self.is_same_check(other)
+            && self
+                .started()
+                .zip(other.started())
+                .is_some_and(|(own, newer)| own < newer)
+    }
+}
+
+fn newest_runs(checks: Vec<RawCheck>) -> Vec<RawCheck> {
+    let newest = checks
+        .iter()
+        .map(|check| !checks.iter().any(|other| check.is_superseded_by(other)))
+        .collect::<Vec<_>>();
+    checks
+        .into_iter()
+        .zip(newest)
+        .filter_map(|(check, newest)| newest.then_some(check))
+        .collect()
 }
 
 fn check_result(raw: RawCheck) -> CheckResult {

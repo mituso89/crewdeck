@@ -544,11 +544,13 @@ It needs three things:
 When a task is finished, and reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
 It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
-Words in the title that look like home folder paths or secrets are replaced with `[removed]`; commit messages and file contents are not checked.
+If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
 crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
 
 **The card.**
-It shows the link, the target branch, each check, and the exact commit.
+It shows the pull request's address, the target branch, each check, and the exact commit.
+The address is plain text: copy it into a browser to open the pull request.
+When a check ran more than once for the commit, only its newest run counts.
 
 - `Merge` squashes exactly that commit into the target branch on GitHub.
 - `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, a closed pull request, missing permission, or GitHub being out of reach.
@@ -557,6 +559,13 @@ It shows the link, the target branch, each check, and the exact commit.
 crewdeck reads the pull request about once a minute while its card is open.
 If the commit, the target branch, or a check changes, the card is replaced.
 If someone merges that same commit on GitHub, crewdeck finishes the task.
+
+**If it was merged on GitHub while the task had newer work.**
+If the task branch has commits that are not in the merged pull request, crewdeck replaces the card with one that names the merged commit, the newer commit and the branch.
+Its only choice is `Finish and keep the newer commits`: it closes the crewmate, keeps the commits at `refs/crewdeck/kept/<task-id>` without merging them, and removes the task worktree and branch on this computer.
+Until you press it nothing is removed, and the crewmate can go on.
+crewdeck does not open a second pull request for those commits.
+If the worktree has uncommitted changes, or cannot be cleaned up for another reason, the card says so; crewdeck never removes uncommitted changes here, and finishes once the reason is gone and you have agreed to any newer commits.
 
 **When you press Merge.**
 crewdeck reads the pull request once more and merges only if the commit, target branch and checks are still what the card showed.
@@ -567,7 +576,7 @@ New commits need a new review, when the project's care asks for one, and a new c
 **If the answer from GitHub is lost.**
 crewdeck stores that it is about to merge before it sends anything.
 After a timeout, a lost connection or a crash it reads the pull request first, and it does not send that merge again unless GitHub clearly refused it.
-If the result stays unknown, the card says so and gives the link.
+If the result stays unknown, the card says so and shows the address to copy into a browser.
 If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
 
 **After the merge.**
@@ -609,7 +618,13 @@ A project can finish its tasks with a GitHub pull request instead of Land; see [
 
 A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
 A pull request made that way is managed outside crewdeck's own merge cards.
-crewdeck does not pass GitHub tokens from its environment to any agent, and it refuses a builder command that plainly prints the `gh` sign-in, such as `gh auth token`.
+
+In a project set to `Pull request`, crewdeck does not pass GitHub tokens from its environment, such as `GH_TOKEN`, to the crewmates and reviewers it starts.
+It also refuses a builder command that plainly prints the `gh` sign-in, such as `gh auth token`, and tells the crewmate why.
+This is best effort: it recognizes a few common commands, and a crewmate can still use the stored `gh` sign-in in a command you approve.
+A project set to `Land here` has neither limit; such a command shows the ordinary permission card.
+A crewmate that is already running when you change the setting keeps what it started with until it is started again.
+The assistant belongs to no single project, so it still gets the environment as it is; its built-in tools are off, so it cannot run commands.
 
 ## What workers can read
 

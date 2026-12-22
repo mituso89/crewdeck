@@ -29,10 +29,10 @@ use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
-    Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Placement, Result, SessionEvent, SignInState, StartRequest, Started,
-    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
-    UsageSnapshot,
+    Error, GitHubTokens, McpServerSpec, ModelOption, ModelSelection, PermissionDecision,
+    PermissionOptionKind, PermissionRequest, Placement, Result, SessionEvent, SignInState,
+    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
+    TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -182,6 +182,11 @@ impl AcpRuntime {
             req.mcp_servers.clear();
         }
         let mut env = prepare_environment(&self.env, &self.profile);
+        if req.github_tokens == GitHubTokens::Withheld {
+            for name in GITHUB_TOKEN_ENV {
+                env.insert(name.to_owned(), String::new());
+            }
+        }
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -297,9 +302,6 @@ fn prepare_environment(
     profile: &AgentProfile,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
-    for name in GITHUB_TOKEN_ENV {
-        env.insert(name.to_owned(), String::new());
-    }
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }

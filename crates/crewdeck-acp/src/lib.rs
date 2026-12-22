@@ -20,7 +20,7 @@ pub use profile::{
 pub use programs::{LaunchResolution, command_search_path, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
 pub use types::{
-    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
+    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot, GitHubTokens,
     McpServerSpec, MessageText, ModelOption, Placement, SessionEvent, SignInState, StartRequest,
     Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome,
     TurnUsage, UsageSnapshot,

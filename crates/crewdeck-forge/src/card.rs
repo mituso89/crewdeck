@@ -161,7 +161,7 @@ pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> S
         "crewdeck asked GitHub to merge this commit, but the answer was lost."
     };
     format!(
-        "{what} crewdeck will not send the merge again. Open the pull request to see its state; if it is still open there, you can merge it on GitHub."
+        "{what} crewdeck will not send the merge again. Copy the pull request's address into a browser to see its state; if it is still open there, you can merge it on GitHub."
     )
 }
 
@@ -220,9 +220,17 @@ fn body(
         String::new()
     };
     format!(
-        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p><p><a href=\"{url}\">{url}</a></p><p>Checks:</p><ul>{checks}</ul><p class=\"faint\">commit <code>{}</code></p><p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p>",
+        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}<p>Checks:</p><ul>{checks}</ul><p class=\"faint\">commit <code>{}</code></p><p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p>",
         escape_html(&details.head),
-        url = escape_html(&details.url),
+        address = address_html(&details.url),
+    )
+}
+
+#[must_use]
+pub fn address_html(url: &str) -> String {
+    format!(
+        "<p>Pull request address, to copy into a browser: <code>{}</code></p>",
+        escape_html(url)
     )
 }
 

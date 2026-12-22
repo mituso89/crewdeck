@@ -1,27 +1,30 @@
 const TITLE_LIMIT: usize = 120;
 const MESSAGE_LIMIT: usize = 400;
 const REMOVED: &str = "[removed]";
-const LONG_TOKEN: usize = 32;
-const SECRET_PREFIXES: [&str; 14] = [
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "sk-",
-    "sk_live_",
-    "xoxb-",
-    "xoxp-",
-    "akia",
-    "aiza",
-    "eyj",
+const TOKEN_FORMATS: [(&str, usize); 15] = [
+    ("ghp_", 20),
+    ("gho_", 20),
+    ("ghu_", 20),
+    ("ghs_", 20),
+    ("ghr_", 20),
+    ("github_pat_", 20),
+    ("glpat-", 20),
+    ("sk-ant-", 20),
+    ("sk-proj-", 20),
+    ("sk_live_", 20),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("AKIA", 16),
+    ("AIza", 35),
+    ("eyJ", 20),
 ];
 
 pub(crate) fn pull_request_title(task_title: &str) -> String {
-    let words = without_private_words(task_title);
-    let title = shorten(&words, TITLE_LIMIT);
+    title_without(task_title, &home_folders())
+}
+
+fn title_without(task_title: &str, homes: &[String]) -> String {
+    let title = shorten(&without_private_words(task_title, homes), TITLE_LIMIT);
     if title.is_empty() {
         "Task from crewdeck".to_owned()
     } else {
@@ -32,48 +35,76 @@ pub(crate) fn pull_request_title(task_title: &str) -> String {
 pub(crate) fn pull_request_body(task_key: &str, commits: usize, files: usize) -> String {
     format!(
         "Opened by crewdeck for task {}.\n\nThis pull request has {commits} {} touching {files} {}.",
-        without_private_words(task_key),
+        without_private_words(task_key, &home_folders()),
         plural(commits, "commit", "commits"),
         plural(files, "file", "files"),
     )
 }
 
 pub(crate) fn command_message(stderr: &str) -> String {
-    shorten(&without_private_words(stderr), MESSAGE_LIMIT)
+    let words = stderr
+        .split_whitespace()
+        .map(|word| {
+            if has_url_credentials(word) {
+                REMOVED
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    shorten(
+        &without_private_words(&words, &home_folders()),
+        MESSAGE_LIMIT,
+    )
 }
 
 pub(crate) fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 { one } else { many }
 }
 
-fn without_private_words(text: &str) -> String {
+fn home_folders() -> Vec<String> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .map(|home| home.trim_end_matches(['/', '\\']).to_owned())
+        .filter(|home| !home.is_empty())
+        .collect()
+}
+
+fn without_private_words(text: &str, homes: &[String]) -> String {
+    let mut text = text.to_owned();
+    for home in homes {
+        text = without_home_folder(&text, home);
+    }
     text.split_whitespace()
-        .map(|word| {
-            if is_private(word) {
-                REMOVED.to_owned()
-            } else {
-                word.to_owned()
-            }
-        })
+        .map(|word| if has_token(word) { REMOVED } else { word })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn is_private(word: &str) -> bool {
-    has_home_path(word) || has_url_credentials(word) || has_secret(word)
-}
-
-fn has_home_path(word: &str) -> bool {
-    let lower = word.to_ascii_lowercase().replace('\\', "/");
-    if ["/home/", "/users/", "/root/", "~/", "file://"]
-        .iter()
-        .any(|mark| lower.contains(mark))
-    {
-        return !lower.contains("://") || lower.contains("file://");
+fn without_home_folder(text: &str, home: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let after = &rest[at + home.len()..];
+        kept.push_str(&rest[..at]);
+        if after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+        {
+            kept.push_str(home);
+            rest = after;
+        } else {
+            kept.push_str(REMOVED);
+            rest = after
+                .find(char::is_whitespace)
+                .map_or("", |end| &after[end..]);
+        }
     }
-    ["HOME", "USERPROFILE"].iter().any(|name| {
-        std::env::var(name).is_ok_and(|home| home.len() > 1 && word.contains(home.as_str()))
-    })
+    kept.push_str(rest);
+    kept
 }
 
 fn has_url_credentials(word: &str) -> bool {
@@ -84,26 +115,14 @@ fn has_url_credentials(word: &str) -> bool {
     })
 }
 
-fn has_secret(word: &str) -> bool {
-    if word.contains("-----BEGIN") {
-        return true;
-    }
+fn has_token(word: &str) -> bool {
     word.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
         .any(|part| {
-            let lower = part.to_ascii_lowercase();
-            let known = SECRET_PREFIXES
-                .iter()
-                .any(|prefix| lower.starts_with(prefix) && part.len() >= prefix.len() + 8);
-            known || looks_random(part)
+            TOKEN_FORMATS.iter().any(|(prefix, length)| {
+                part.strip_prefix(prefix)
+                    .is_some_and(|secret| secret.len() >= *length)
+            })
         })
-}
-
-fn looks_random(part: &str) -> bool {
-    part.len() >= LONG_TOKEN
-        && !part.contains(['-', '_'])
-        && !part.chars().all(|ch| ch.is_ascii_hexdigit())
-        && part.chars().any(|ch| ch.is_ascii_digit())
-        && part.chars().any(|ch| ch.is_ascii_alphabetic())
 }
 
 fn shorten(text: &str, limit: usize) -> String {
@@ -117,27 +136,39 @@ fn shorten(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_message, pull_request_body, pull_request_title};
+    use super::{command_message, pull_request_body, pull_request_title, title_without};
 
     #[test]
-    fn titles_drop_home_paths_and_secrets() {
+    fn titles_drop_the_real_home_folder_and_known_tokens() {
+        let homes = ["/home/someone".to_owned(), "C:\\Users\\Some One".to_owned()];
         for private in [
+            "/home/someone",
             "/home/someone/work/app",
-            "/Users/someone/app",
-            "C:\\Users\\someone\\app",
-            "~/app",
-            "file:///srv/app",
-            "ghp_abcdefghijklmnop1234",
-            "token=github_pat_11AAAAAAA0abcdefgh",
-            "sk-ant-REDACTED",
-            "https://someone:pass@github.com/acme/demo",
-            "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",
+            "C:\\Users\\Some One\\app",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "token=github_pat_11AAAAAAA0abcdefghijkl_mnop",
+            &format!("sk-ant-api03-{}", "a1B2".repeat(10)),
+            "AKIAIOSFODNN7EXAMPLE",
         ] {
             assert_eq!(
-                pull_request_title(&format!("Fix the bug in {private} today")),
+                title_without(&format!("Fix the bug in {private} today"), &homes),
                 "Fix the bug in [removed] today",
                 "{private}"
             );
+        }
+    }
+
+    #[test]
+    fn titles_that_only_resemble_something_private_are_unchanged() {
+        let homes = ["/home/someone".to_owned()];
+        for title in [
+            "Add the /home/settings route",
+            "Fix /home/someone-else and /users/list",
+            "Move ~/app docs to sk-learn-pipelines",
+            "Handle a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",
+            "Visit Eyjafjallajokull with ghp_ prefixes",
+        ] {
+            assert_eq!(title_without(title, &homes), title);
         }
     }
 
@@ -162,8 +193,8 @@ mod tests {
     #[test]
     fn command_messages_drop_credentials() {
         let message = command_message(
-            "fatal: unable to access 'https://x:gho_abcdefghijklmnop@github.com/acme/demo/'",
+            "fatal: unable to access 'https://someone:hunter2@github.com/acme/demo/' with gho_abcdefghijklmnopqrstuvwxyz0123456789",
         );
-        assert!(!message.contains("gho_"), "{message}");
+        assert_eq!(message, "fatal: unable to access [removed] with [removed]");
     }
 }

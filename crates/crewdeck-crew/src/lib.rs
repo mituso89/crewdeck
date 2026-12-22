@@ -13,17 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, McpServerSpec,
-    ModelOption, Placement, StartRequest, SteerMode,
+    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, GitHubTokens,
+    McpServerSpec, ModelOption, Placement, StartRequest, SteerMode,
 };
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
-    InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskId, TaskState,
-    WorkerLocation, reviewer_agent_for_builder,
+    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, FinishMode, InboxMessage,
+    InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task,
+    TaskId, TaskState, WorkerLocation, reviewer_agent_for_builder,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -347,9 +347,12 @@ where
         let mode = request.mode.clone();
         let mut start = self.start_request(
             session_id,
-            worktree_path.clone(),
-            crew_runtime.builder_model.clone(),
-            request.mode,
+            BuilderStart {
+                cwd: worktree_path.clone(),
+                model: crew_runtime.builder_model.clone(),
+                mode: request.mode,
+                github_tokens: github_tokens(&project),
+            },
             &grant,
             crew_runtime,
         );
@@ -639,6 +642,7 @@ where
             &state_dir,
             request.reviewer_model.clone(),
             &grant,
+            github_tokens(&project),
         );
         enum StartWait<T> {
             Finished(T),
@@ -1148,9 +1152,12 @@ where
         };
         let mut start = self.start_request(
             session_id,
-            worktree_path.clone(),
-            Some(row.model.clone()),
-            row.mode.clone(),
+            BuilderStart {
+                cwd: worktree_path.clone(),
+                model: Some(row.model.clone()),
+                mode: row.mode.clone(),
+                github_tokens: github_tokens(&project),
+            },
             &grant,
             crew_runtime,
         );
@@ -1169,8 +1176,15 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant, crew_runtime)
-                            .await
+                        self.start_fresh(
+                            session_id,
+                            &row,
+                            worktree_path,
+                            &grant,
+                            crew_runtime,
+                            github_tokens(&project),
+                        )
+                        .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
                     Err(error) => Err(error),
@@ -1502,12 +1516,16 @@ where
         cwd: PathBuf,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
+        github_tokens: GitHubTokens,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
         let start = self.start_request(
             session_id,
-            cwd,
-            Some(row.model.clone()),
-            row.mode.clone(),
+            BuilderStart {
+                cwd,
+                model: Some(row.model.clone()),
+                mode: row.mode.clone(),
+                github_tokens,
+            },
             grant,
             crew_runtime,
         );
@@ -1679,12 +1697,16 @@ where
     fn start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: PathBuf,
-        model: Option<String>,
-        mode: Option<String>,
+        builder: BuilderStart,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
+        let BuilderStart {
+            cwd,
+            model,
+            mode,
+            github_tokens,
+        } = builder;
         let permissions = Arc::new(BuilderPermissions::new(
             ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
             CardPermissions::new(
@@ -1705,6 +1727,7 @@ where
                 MCP_SERVER_NAME,
                 Arc::clone(&self.inner.shutting_down),
             ),
+            github_tokens,
         ));
         StartRequest {
             cwd,
@@ -1720,6 +1743,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            github_tokens,
         }
     }
 
@@ -1730,6 +1754,7 @@ where
         state_dir: &Path,
         model: String,
         grant: &SessionGrant,
+        github_tokens: GitHubTokens,
     ) -> StartRequest {
         StartRequest {
             cwd: state_dir.to_path_buf(),
@@ -1750,6 +1775,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            github_tokens,
         }
     }
 
@@ -1902,6 +1928,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            github_tokens: GitHubTokens::Withheld,
         };
         let close = async {
             let started = match crew_runtime
@@ -2174,6 +2201,20 @@ fn is_finished(state: TaskState) -> bool {
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
     )
+}
+
+struct BuilderStart {
+    cwd: PathBuf,
+    model: Option<String>,
+    mode: Option<String>,
+    github_tokens: GitHubTokens,
+}
+
+fn github_tokens(project: &Project) -> GitHubTokens {
+    match project.finish_mode {
+        FinishMode::Land => GitHubTokens::Inherited,
+        FinishMode::PullRequest => GitHubTokens::Withheld,
+    }
 }
 
 fn in_cloud(start: StartRequest, repo: String) -> StartRequest {

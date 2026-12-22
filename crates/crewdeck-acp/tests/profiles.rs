@@ -3,8 +3,8 @@
 mod support;
 
 use crewdeck_acp::{
-    AgentProfile, AgentRuntime, AgentSession, BuiltInTools, Error, MessageText, PermissionDecision,
-    SessionEvent, StopReason,
+    AgentProfile, AgentRuntime, AgentSession, BuiltInTools, Error, GitHubTokens, MessageText,
+    PermissionDecision, SessionEvent, StopReason,
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
@@ -660,31 +660,40 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
 }
 
 #[tokio::test]
-async fn no_agent_inherits_a_github_token_from_the_environment() {
+async fn github_tokens_reach_an_agent_only_when_they_are_not_withheld() {
     for profile in [
         AgentProfile::devin(),
         AgentProfile::claude(),
         AgentProfile::codex(),
     ] {
-        let fixture = FakeFixture::new(&base_script(&one_turn()));
-        let runtime = fixture
-            .runtime_for(profile)
-            .env("GH_TOKEN", "stray")
-            .env("GITHUB_TOKEN", "stray");
-        let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-        let started = runtime.new_session(request).await.unwrap();
-        close_session(started.session.clone()).await;
-        let lines = fixture.log_lines();
-        for name in [
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
+        for (tokens, expected) in [
+            (GitHubTokens::Inherited, "stray"),
+            (GitHubTokens::Withheld, ""),
         ] {
-            assert_eq!(start_env(&lines, name).as_deref(), Some(""), "{name}");
+            let fixture = FakeFixture::new(&base_script(&one_turn()));
+            let mut runtime = fixture.runtime_for(profile.clone());
+            for name in GITHUB_TOKENS {
+                runtime = runtime.env(name, "stray");
+            }
+            let mut request =
+                fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+            request.github_tokens = tokens;
+            let started = runtime.new_session(request).await.unwrap();
+            close_session(started.session.clone()).await;
+            let lines = fixture.log_lines();
+            for name in GITHUB_TOKENS {
+                assert_eq!(start_env(&lines, name).as_deref(), Some(expected), "{name}");
+            }
         }
     }
 }
+
+const GITHUB_TOKENS: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
 
 struct ToolStartup {
     lines: Vec<Value>,

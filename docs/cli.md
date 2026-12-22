@@ -236,6 +236,7 @@ If the worktree was already removed and the branch has moved, the refusal names 
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
 In a project whose finish mode is `pull-request`, the card is about the GitHub pull request instead.
 It offers `merge` when the pull request can be merged and `check-again` when it cannot, and always `discard`.
+If the pull request was merged on GitHub while the task had newer commits or uncommitted changes, the card offers only `finish`.
 See [Pull request](guide.md#pull-request) for what each choice does.
 A local merge answer is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.

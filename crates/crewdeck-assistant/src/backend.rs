@@ -18,7 +18,7 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
-use crate::prompt::{PULL_REQUEST_GUIDANCE, crewmate_brief, overtaken_guidance};
+use crate::prompt::{MERGED_GUIDANCE, PULL_REQUEST_GUIDANCE, crewmate_brief, overtaken_guidance};
 use crate::pull_request::{PreparePullRequest, PullRequestAnswer, PullRequestFinish};
 use crate::review::{GateOutcome, ReviewGate};
 
@@ -708,6 +708,23 @@ where
                     ));
                 }
                 Ok(Some(result))
+            }
+            PreparePullRequest::Held {
+                task,
+                card,
+                posted,
+                reason,
+            } => {
+                if !posted {
+                    self.journal_standalone(task_id, &kind).await?;
+                }
+                Ok(Some(json!({
+                    "task": task_json(&task, Some(project)),
+                    "pullRequestCard": card,
+                    "waitingFor": PULL_REQUEST_WAIT,
+                    "posted": posted,
+                    "alreadyMerged": format!("{reason} {MERGED_GUIDANCE}"),
+                })))
             }
             PreparePullRequest::Finished { task } => Ok(Some(json!({
                 "task": task_json(&task, Some(project)),

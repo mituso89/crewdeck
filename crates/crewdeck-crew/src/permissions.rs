@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::{
-    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
+    GitHubTokens, PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
+    ToolKind,
 };
 use crewdeck_store::Store;
 use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
@@ -16,6 +17,8 @@ pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdr
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
+
+const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 
 pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
@@ -121,11 +124,38 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
 pub(crate) struct BuilderPermissions {
     scope: ReadScope,
     cards: CardPermissions,
+    github_tokens: GitHubTokens,
+    explained_refusal: AtomicBool,
 }
 
 impl BuilderPermissions {
-    pub(crate) fn new(scope: ReadScope, cards: CardPermissions) -> Self {
-        Self { scope, cards }
+    pub(crate) fn new(
+        scope: ReadScope,
+        cards: CardPermissions,
+        github_tokens: GitHubTokens,
+    ) -> Self {
+        Self {
+            scope,
+            cards,
+            github_tokens,
+            explained_refusal: AtomicBool::new(false),
+        }
+    }
+
+    async fn explain_sign_in_refusal(&self) {
+        if self.explained_refusal.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Err(error) = self
+            .cards
+            .store
+            .writer()
+            .steer_session(self.cards.session_id, GITHUB_SIGN_IN_REFUSED)
+            .await
+        {
+            self.explained_refusal.store(false, Ordering::SeqCst);
+            tracing::warn!(%error, session_id = %self.cards.session_id, "the sign-in refusal could not be explained to the crewmate");
+        }
     }
 
     async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
@@ -175,11 +205,13 @@ impl BuilderPermissions {
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
             let commands = shell_commands(&request);
-            if commands
-                .iter()
-                .any(|command| prints_github_sign_in(command))
+            if self.github_tokens == GitHubTokens::Withheld
+                && commands
+                    .iter()
+                    .any(|command| prints_github_sign_in(command))
             {
                 tracing::info!(session_id = %self.cards.session_id, "builder shell command for the GitHub sign-in rejected");
+                self.explain_sign_in_refusal().await;
                 return PermissionDecision::RejectOnce;
             }
             let secret = secret.or_else(|| {
@@ -1077,11 +1109,14 @@ mod builder_credential_tests {
     use std::time::Duration;
 
     use crewdeck_acp::{
-        OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
+        GitHubTokens, OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
         PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
     };
     use crewdeck_store::{NewAgentSession, Store};
-    use crewdeck_types::{AgentKind, AgentSessionId, CardPurpose, SessionRole, TaskId};
+    use crewdeck_types::{
+        AgentKind, AgentSessionId, CardPurpose, InboxMessageBody, InboxRecipient, SessionRole,
+        TaskId,
+    };
 
     use super::{BuilderPermissions, CardPermissions};
     use crate::read_scope::ReadScope;
@@ -1095,6 +1130,7 @@ mod builder_credential_tests {
         home: PathBuf,
         data_container: PathBuf,
         permissions: BuilderPermissions,
+        session_id: AgentSessionId,
     }
 
     impl Fixture {
@@ -1171,7 +1207,8 @@ mod builder_credential_tests {
                 #[cfg(unix)]
                 home,
                 data_container,
-                permissions: BuilderPermissions::new(scope, cards),
+                permissions: BuilderPermissions::new(scope, cards, GitHubTokens::Inherited),
+                session_id,
             }
         }
     }
@@ -1395,8 +1432,9 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_command_that_prints_the_github_sign_in_is_rejected_without_a_card() {
-        let fixture = Fixture::new(None).await;
+    async fn a_command_that_prints_the_github_sign_in_is_rejected_and_explained_once() {
+        let mut fixture = Fixture::new(None).await;
+        fixture.permissions.github_tokens = GitHubTokens::Withheld;
         for command in [
             "gh auth token",
             "echo hi && gh  auth 'token'",
@@ -1404,12 +1442,43 @@ mod builder_credential_tests {
             "printf 'host=github.com' | git credential fill",
             "gh auth git-credential get",
         ] {
-            let mut request = read_request("README.md");
-            let call = request.tool_call.as_mut().expect("tool call");
-            call.kind = ToolKind::Execute;
-            call.raw_input = Some(serde_json::json!({ "command": command }));
-            assert_rejected_without_card(&fixture, request).await;
+            assert_rejected_without_card(&fixture, shell_request(command)).await;
         }
+
+        let told = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+                session_id: fixture.session_id,
+            })
+            .expect("crew inbox")
+            .into_iter()
+            .filter(|message| {
+                matches!(&message.body, InboxMessageBody::UserText { text } if text.contains("GitHub sign-in"))
+            })
+            .count();
+        assert_eq!(told, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_that_lands_here_asks_about_a_github_sign_in_command() {
+        let fixture = Fixture::new(None).await;
+
+        assert_posts_card(
+            &fixture,
+            shell_request("gh auth token"),
+            Path::new("gh auth token"),
+        )
+        .await;
+    }
+
+    fn shell_request(command: &str) -> PermissionRequest {
+        let mut request = read_request("README.md");
+        let call = request.tool_call.as_mut().expect("tool call");
+        call.kind = ToolKind::Execute;
+        call.raw_input = Some(serde_json::json!({ "command": command }));
+        request
     }
 
     #[tokio::test]

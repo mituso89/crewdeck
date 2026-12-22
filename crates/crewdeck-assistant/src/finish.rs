@@ -1010,9 +1010,9 @@ where
             escape_html(kept_ref)
         );
         if let Some(url) = left_on_github {
-            let url = escape_html(url);
             body.push_str(&format!(
-                "<p>The pull request and its branch were left on GitHub: <a href=\"{url}\">{url}</a>. Close the pull request and delete the branch there if you do not want them.</p>"
+                "<p>The pull request and its branch were left on GitHub. Close the pull request and delete the branch there if you do not want them.</p>{}",
+                crewdeck_forge::address_html(url)
             ));
         }
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)
@@ -1066,7 +1066,7 @@ where
                     .transition_task(
                         task_id,
                         TaskState::Waiting,
-                        Some("the work is ready for a local merge decision".to_owned()),
+                        Some("the work is ready for a merge decision".to_owned()),
                     )
                     .await;
                 match transitioned {
@@ -1082,7 +1082,7 @@ where
                 }
             }
             state => Err(AssistantToolError::Refused(format!(
-                "task {task_id} is {state} and cannot wait for a local merge decision"
+                "task {task_id} is {state} and cannot wait for a merge decision"
             ))),
         }
     }
@@ -1169,7 +1169,7 @@ where
     }
 }
 
-fn moved_actual_head(error: &crewdeck_git::Error) -> Option<&str> {
+pub(crate) fn moved_actual_head(error: &crewdeck_git::Error) -> Option<&str> {
     match error {
         crewdeck_git::Error::HeadMoved { actual, .. }
         | crewdeck_git::Error::PartialCleanupHeadMoved { actual, .. } => Some(actual),

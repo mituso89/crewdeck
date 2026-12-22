@@ -170,6 +170,7 @@ where
         built_in_tools: BuiltInTools::Disabled,
         review_only: false,
         placement: crewdeck_acp::Placement::Local,
+        github_tokens: crewdeck_acp::GitHubTokens::Inherited,
     };
     let agent = runtime.profile().agent;
     let stored = {
@@ -419,7 +420,7 @@ fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
             "Posted the merge question; the task is waiting for your answer.".to_owned()
         }
         ActionKind::WaitingOnPullRequest => {
-            "Opened the pull request; its card shows when it can be merged.".to_owned()
+            "The pull request has a card that shows its state.".to_owned()
         }
         ActionKind::WaitedForReview { started: true } => {
             "Started the independent review.".to_owned()
@@ -598,9 +599,9 @@ where
             crewdeck_types::crash_point("assistant.answer.before-act");
             match backend.answer_pull_request(*card_id).await {
                 Ok(PullRequestAnswer::NotPullRequest) => {}
-                Ok(PullRequestAnswer::Refused { reason }) => {
-                    pull_request_answer = Some(PullRequestAnswer::Refused { reason });
-                }
+                Ok(
+                    answer @ (PullRequestAnswer::Refused { .. } | PullRequestAnswer::Held { .. }),
+                ) => pull_request_answer = Some(answer),
                 Ok(answer) if has_note => pull_request_answer = Some(answer),
                 Ok(_) => {
                     if let Err(error) = inbox.acknowledge(message.id).await {

@@ -61,6 +61,7 @@ async fn live_codex_prompt_returns_end_turn_and_token_usage() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            github_tokens: crewdeck_acp::GitHubTokens::Inherited,
         })
         .await
         .unwrap();
@@ -102,6 +103,7 @@ async fn live_codex_workspace_write_sandbox_blocks_an_outside_workspace_write() 
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            github_tokens: crewdeck_acp::GitHubTokens::Inherited,
         })
         .await
         .unwrap();
@@ -148,6 +150,7 @@ async fn live_codex_default_mode_writes_a_workspace_file_only_after_approval() {
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            github_tokens: crewdeck_acp::GitHubTokens::Inherited,
         })
         .await
         .unwrap();
