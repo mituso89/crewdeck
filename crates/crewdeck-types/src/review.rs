@@ -182,14 +182,27 @@ const EFFORT_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "
 fn plain_model(model: &str) -> String {
     let model = model.trim().to_ascii_lowercase().replace('.', "-");
     let mut model = model.split('[').next().unwrap_or_default();
+    let claude_start = model.rfind("claude-");
+    if let Some(start) = claude_start {
+        model = model[start..].split('@').next().unwrap_or_default();
+    }
     while let Some((name, suffix)) = model.rsplit_once('-') {
         let is_date = suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_digit());
-        if name.is_empty() || !(is_date || EFFORT_LEVELS.contains(&suffix)) {
+        let is_provider_version = claude_start.is_some() && is_provider_version(suffix);
+        if name.is_empty() || !(is_date || is_provider_version || EFFORT_LEVELS.contains(&suffix)) {
             break;
         }
         model = name;
     }
     model.to_owned()
+}
+
+fn is_provider_version(suffix: &str) -> bool {
+    suffix.strip_prefix('v').is_some_and(|version| {
+        version
+            .split(':')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
 }
 
 fn names_same_claude_model(short: &str, long: &str) -> bool {
@@ -321,6 +334,34 @@ mod tests {
             ("gpt-6-luna", "gpt-6-luna-medium"),
             ("swe-2-high", "swe-2-medium"),
             ("swe-2.1-medium", "swe-2-1"),
+            ("us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5"),
+            ("anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5-medium"),
+            ("anthropic.claude-opus-5-5-v1", "claude-opus-5.5"),
+            (
+                "eu.anthropic.claude-haiku-5-5-20260901-v1:0",
+                "claude-haiku-5-5",
+            ),
+            (
+                "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0",
+                "claude-opus-5-5-high",
+            ),
+            ("us.anthropic.claude-opus-5-5-v1:0[1m]", "claude-opus-5-5"),
+            (
+                "us.anthropic.claude-opus-5-5-high-v1:0",
+                "claude-opus-5-5-low",
+            ),
+            (
+                "us.anthropic.claude-opus-5-5-v1:0-high[1m]",
+                "claude-opus-5-5",
+            ),
+            ("us.anthropic.claude-opus-5-5-v1:0", "opus"),
+            ("claude-opus-5-5@20260901", "claude-opus-5-5"),
+            ("claude-opus-5-5@20260901[1m]", "claude-opus-5-5-medium"),
+            ("claude-opus-5-5-high@20260901", "claude-opus-5-5"),
+            (
+                "claude-opus-5-5@20260901",
+                "us.anthropic.claude-opus-5-5-v1:0",
+            ),
         ] {
             assert!(same_model(left, right), "{left} {right}");
             assert!(same_model(right, left), "{right} {left}");
@@ -335,6 +376,15 @@ mod tests {
             ("swe-2-high", "swe-2-1-medium"),
             ("claude-opus-5-high", "claude-opus-5-5-high"),
             ("gpt-6-luna-high", "gpt-6-high"),
+            ("us.anthropic.claude-opus-5-v1:0", "claude-opus-5-5"),
+            ("claude-opus-5", "us.anthropic.claude-opus-5-5-v1:0"),
+            ("claude-opus-5@20260901", "claude-opus-5-5"),
+            ("claude-opus-5", "claude-opus-5-5@20260901"),
+            ("us.anthropic.claude-opus-5-5-v1:0", "claude-sonnet-5-5"),
+            ("claude-opus-5-5@20260901", "claude-sonnet-5-5@20260901"),
+            ("us.anthropic.claude-opus-5-5-v1:0", "sonnet"),
+            ("swe-2-v1", "swe-2"),
+            ("swe-2@20260901", "swe-2"),
         ] {
             assert!(!same_model(left, right), "{left} {right}");
             assert!(!same_model(right, left), "{right} {left}");
