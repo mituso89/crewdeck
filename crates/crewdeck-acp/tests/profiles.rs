@@ -113,22 +113,14 @@ async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
     let lines = startup_log(AgentProfile::claude(), None, None, None).await;
     let sessions = method_messages(&lines, "session/new");
     assert_eq!(sessions.len(), 1);
+    let settings = &sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"];
     assert_eq!(
-        sessions[0]["params"]["_meta"],
-        json!({
-            "claudeCode": {
-                "options": {
-                    "settings": {
-                        "env": {
-                            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"
-                        },
-                        "permissions": {
-                            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                        }
-                    }
-                }
-            }
-        })
+        settings["env"],
+        json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
+    );
+    assert_eq!(
+        settings["permissions"],
+        json!({"ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]})
     );
 }
 

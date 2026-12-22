@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
-use crate::programs::resolve_launch;
+use crate::programs::{is_on_path, resolve_launch};
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
@@ -43,24 +43,29 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+fn session_meta(profile: &AgentProfile, env: &BTreeMap<String, String>) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
-    let mut env = serde_json::Map::new();
-    env.insert(
-        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
-        Value::String("1".to_owned()),
-    );
+    let mut settings = serde_json::json!({
+        "env": {
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"
+        },
+        "permissions": {
+            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+        }
+    });
+    let path_env = env.get("PATH").map_or("", String::as_str);
+    if cfg!(target_os = "linux") && !is_on_path("socat", path_env) {
+        settings["sandbox"] = serde_json::json!({
+            "enabled": true,
+            "autoAllowBashIfSandboxed": false
+        });
+    }
     let Value::Object(meta) = serde_json::json!({
         "claudeCode": {
             "options": {
-                "settings": {
-                    "env": env,
-                    "permissions": {
-                        "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                    }
-                }
+                "settings": settings
             }
         }
     }) else {
@@ -421,6 +426,7 @@ async fn check_connected(
     req: CheckRequest,
     startup_timeout: Duration,
 ) -> Result<CheckReport> {
+    let session_meta = session_meta(&profile, &env);
     let connection = connect_check(program, args, env).await?;
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
     let initialize = match startup_response(
@@ -484,7 +490,7 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile)))
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1167,6 +1173,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         load,
         startup_timeout,
     } = params;
+    let session_meta = session_meta(&profile, &env);
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
     let (cancel_watch, _) = watch::channel(0);
@@ -1291,7 +1298,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1309,7 +1316,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
@@ -1599,6 +1606,43 @@ mod tests {
 
     use super::choose_outcome;
     use crate::{AgentProfile, PermissionDecision};
+
+    #[cfg(target_os = "linux")]
+    fn claude_settings(path: &std::path::Path) -> serde_json::Value {
+        let env = std::collections::BTreeMap::from([(
+            "PATH".to_owned(),
+            path.to_string_lossy().into_owned(),
+        )]);
+        let meta = super::session_meta(&AgentProfile::claude(), &env).unwrap();
+        meta["claudeCode"]["options"]["settings"].clone()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claude_without_socat_enables_the_sandbox_and_keeps_scrub_and_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = claude_settings(dir.path());
+        assert_eq!(
+            settings["sandbox"],
+            serde_json::json!({"enabled": true, "autoAllowBashIfSandboxed": false})
+        );
+        assert_eq!(settings["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1");
+        assert_eq!(settings["permissions"]["ask"][0], "Bash");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claude_with_socat_leaves_the_sandbox_settings_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socat = dir.path().join("socat");
+        std::fs::write(&socat, "").unwrap();
+        std::fs::set_permissions(&socat, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = claude_settings(dir.path());
+        assert_eq!(settings.get("sandbox"), None);
+        assert_eq!(settings["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1");
+    }
 
     fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption::new(id.to_owned(), id, kind)

@@ -90,6 +90,9 @@ Claude workers always use your Claude Code account sign-in.
 crewdeck does not use a saved Anthropic API key for Claude workers.
 If you saved a key in an earlier version, Settings > Agents says that it is no longer used and offers Remove.
 Whenever crewdeck starts Claude, it enables Claude Code subprocess environment scrubbing so project commands do not inherit Claude credentials in their own environment.
+On Linux this needs `bubblewrap`; Claude does not start without it.
+Install `socat` as well (`sudo apt-get install bubblewrap socat`).
+Without `socat`, Claude workers can still edit files and commit, but their shell commands have no network access.
 Claude workers still load the project Claude settings for everything else; use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.
