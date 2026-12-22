@@ -12,9 +12,17 @@ pub struct Snapshot {
     pub last_seq: i64,
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
+    pub task_keys: Vec<TaskKey>,
     pub open_cards: Vec<Card>,
     pub activity: Vec<TaskEvent>,
     pub exchange: Option<Exchange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskKey {
+    pub task_id: TaskId,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

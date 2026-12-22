@@ -69,7 +69,12 @@ You do not need Claude or Codex for crewdeck v0.2.
 The assistant and every crewmate use Devin in this version.
 
 The Agents section can still check Claude and Codex.
-Their sign-in commands are:
+Both checks start an adapter through `npx`, so they need Node.js: version 22 or newer for Claude, and version 20 or newer for Codex.
+crewdeck finds `node` as described in [How crewdeck finds agent programs](#how-crewdeck-finds-agent-programs).
+When an adapter does not start and that Node.js is too old, the row says which version it found, where it is, and which version the adapter needs.
+Install a newer Node.js from [nodejs.org](https://nodejs.org), put it first on your `PATH`, and restart crewdeck.
+
+The Claude and Codex sign-in commands are:
 
 ```sh
 claude auth login
@@ -105,7 +110,7 @@ crewdeck refuses to remove a project that still has open tasks.
 
 The input pill has no project picker and does not show which project will receive the task.
 When you have more than one project, name the project in the task text so the assistant does not have to guess.
-The task key on cards and the board starts with a short form of the project name.
+The task key on cards, on the board, and in the assistant's replies starts with a short form of the project name.
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
 

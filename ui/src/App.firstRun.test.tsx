@@ -26,6 +26,7 @@ const empty: Snapshot = {
   lastSeq: 0,
   projects: [],
   tasks: [],
+  taskKeys: [],
   openCards: [],
   activity: [],
   exchange: null,

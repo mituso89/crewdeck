@@ -624,6 +624,103 @@ async fn check_agents_maps_not_installed() {
     assert_eq!(claude.install_command, None);
 }
 
+#[cfg(unix)]
+fn write_program(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn details_with_node_first_on_path(node: &str) -> (Vec<String>, PathBuf, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    write_program(&bin.join("node"), node);
+    write_program(&bin.join("npx"), "exit 1");
+    let details = dir.path().join("details.json");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "adapter_details_child", "--test-threads=1"])
+        .env(DETAILS_FILE, &details)
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let details = serde_json::from_slice(&std::fs::read(details).unwrap()).unwrap();
+    (details, bin.join("node"), dir)
+}
+
+#[cfg(unix)]
+const DETAILS_FILE: &str = "CREWDECK_TEST_DETAILS_FILE";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn adapter_details_child() {
+    let Some(details) = std::env::var_os(DETAILS_FILE) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = [AgentProfile::claude(), AgentProfile::codex()]
+        .into_iter()
+        .map(|profile| (profile.agent, profile))
+        .collect();
+    let (_memory, state) = memory_and_state(&dir, profiles);
+
+    let statuses = check_agents(&state).await;
+
+    state.store.close().await;
+    let adapters: Vec<_> = statuses
+        .into_iter()
+        .filter(|status| status.agent != AgentKind::Devin)
+        .collect();
+    assert!(
+        adapters
+            .iter()
+            .all(|status| status.status == AgentStatus::CheckFailed),
+        "{adapters:?}"
+    );
+    let found: Vec<_> = adapters
+        .into_iter()
+        .map(|status| status.detail.unwrap())
+        .collect();
+    std::fs::write(details, serde_json::to_vec(&found).unwrap()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_adapter_that_fails_on_an_old_node_says_which_node_and_what_to_do() {
+    let (details, node, _dir) = details_with_node_first_on_path("echo v16.20.1");
+
+    let expected = |agent: &str, minimum: u32| {
+        format!(
+            "Node.js 16.20.1 is too old: the {agent} adapter needs Node.js {minimum} or newer. crewdeck found the old one at {}. Install a newer Node.js from https://nodejs.org, put it first on your PATH, then restart crewdeck.",
+            node.display()
+        )
+    };
+    assert_eq!(details, [expected("claude", 22), expected("codex", 20)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_adapter_that_fails_on_a_new_or_unreadable_node_keeps_its_own_message() {
+    for node in ["echo v22.23.2", "exit 1"] {
+        let (details, _node, _dir) = details_with_node_first_on_path(node);
+
+        assert_eq!(details.len(), 2);
+        for detail in details {
+            assert!(
+                detail.starts_with("the agent failed to start: "),
+                "{node}: {detail}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn claude_api_key_mode_without_a_key_needs_a_key_without_spawning() {
     let dir = tempfile::tempdir().unwrap();

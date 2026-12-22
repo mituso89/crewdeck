@@ -6,6 +6,7 @@ use crewdeck_types::{
 
 use crate::backend::{ActionKind, TurnAction};
 use crate::finish::OvertakenTask;
+use crate::keyed_task::KeyedTask;
 
 pub(crate) enum LocalMergeOutcome {
     Landed { kept_ref: String },
@@ -15,7 +16,7 @@ pub(crate) enum LocalMergeOutcome {
 pub(crate) struct RenderContext {
     pub(crate) message: InboxMessage,
     pub(crate) project: Option<Project>,
-    pub(crate) task: Option<Task>,
+    pub(crate) task: Option<KeyedTask>,
     pub(crate) session: Option<crewdeck_types::AgentSession>,
     pub(crate) review_recorded: bool,
     pub(crate) card: Option<Card>,
@@ -23,11 +24,12 @@ pub(crate) struct RenderContext {
     pub(crate) local_merge_failure: Option<String>,
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
     pub(crate) overtaken_tasks: Vec<OvertakenTask>,
-    pub(crate) prior_tasks: Vec<Task>,
+    pub(crate) prior_tasks: Vec<KeyedTask>,
     pub(crate) earlier_actions: Vec<TurnAction>,
+    pub(crate) action_tasks: Vec<KeyedTask>,
     pub(crate) redelivered: bool,
-    pub(crate) open_tasks: Vec<(Task, Option<crewdeck_types::AgentSession>)>,
-    pub(crate) open_cards: Vec<(Card, String)>,
+    pub(crate) open_tasks: Vec<(KeyedTask, Option<crewdeck_types::AgentSession>)>,
+    pub(crate) open_cards: Vec<(Card, Option<KeyedTask>)>,
 }
 
 const MAX_LISTED_OPEN_ITEMS: usize = 20;
@@ -38,6 +40,7 @@ pub(crate) fn system_preamble() -> &'static str {
      You never edit files, run shell commands, or use file tools yourself.\n\
      Use create_task to record a piece of work, spawn_crewmate to start a coding agent on it, steer_crewmate to send that agent more direction, interrupt_crewmate to stop its current turn or stop an active review without a verdict, and recover_crewmate to bring back a stopped agent.\n\
      Use read_state when you need the current projects, tasks, cards, sessions, or history.\n\
+     Every task has a key, such as DE-1, that the user sees everywhere in crewdeck. In replies, cards, and notes to crewmates, always name a task by its key, never by a bare number such as \"task 1\" or \"#1\" and never by its id. Tools take the task id, not the key. Tasks in two projects can have the same key; then add the project name.\n\
      Use post_card to show the user a short note or to ask for a decision; cards are how the user sees what matters, so keep them brief.\n\
      Crewmate reports, cards, permission requests, and deaths reach you later as inbox messages.\n\
      Use settle_task when a task is finished or abandoned; when the task can finish immediately, settling closes its crewmate and records the outcome.\n\
@@ -155,16 +158,12 @@ fn render_review_files(material: &ReviewMaterial) -> String {
 pub(crate) fn overtaken_guidance(tasks: &[OvertakenTask]) -> String {
     let mut text = "That Land moved the target branch, so crewdeck withdrew Land from the open merge cards of these tasks:\n".to_owned();
     for overtaken in tasks {
-        let task = &overtaken.task;
         let next_step = if overtaken.rebase_needed {
             "its branch needs a rebase; use steer_crewmate (or recover_crewmate if the crewmate stopped, or spawn_crewmate if the task has no open crewmate session) to have the crewmate rebase its task branch onto the current target branch in its own worktree, and call settle_task with outcome done for it when the crewmate reports back"
         } else {
             "its branch already contains the current target branch; call settle_task with outcome done for it now"
         };
-        text.push_str(&format!(
-            "- #{} \"{}\" ({}): {next_step}\n",
-            task.number, task.title, task.id
-        ));
+        text.push_str(&format!("- {}: {next_step}\n", overtaken.task.label()));
     }
     text.push_str("That settle_task call posts a fresh merge card, after a new review when the project asks for one.");
     text
@@ -361,10 +360,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             "\n\nThis message was already being handled when the assistant was interrupted. These tasks were created from it:\n",
         );
         for task in &context.prior_tasks {
-            text.push_str(&format!(
-                "- #{} \"{}\" ({}), {}\n",
-                task.number, task.title, task.id, task.state
-            ));
+            text.push_str(&format!("- {}, {}\n", task.label(), task.task.state));
         }
         text.push_str("Do not create those tasks again.");
     }
@@ -376,7 +372,10 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             text.push_str("- No actions were recorded.\n");
         } else {
             for action in &context.earlier_actions {
-                text.push_str(&format!("- {}\n", describe_action(action)));
+                text.push_str(&format!(
+                    "- {}\n",
+                    describe_action(action, &context.action_tasks)
+                ));
             }
             let uncertain = context.earlier_actions.iter().any(|action| {
                 !action.confirmed
@@ -411,8 +410,10 @@ fn where_things_stand(context: &RenderContext) -> String {
                 .map(|session| format!(", crewmate session {}", session.state))
                 .unwrap_or_default();
             text.push_str(&format!(
-                "- #{} \"{}\" ({}), {}{}\n",
-                task.number, task.title, task.id, task.state, session_text
+                "- {}, {}{}\n",
+                task.label(),
+                task.task.state,
+                session_text
             ));
         }
         if context.open_tasks.len() > MAX_LISTED_OPEN_ITEMS {
@@ -424,14 +425,17 @@ fn where_things_stand(context: &RenderContext) -> String {
     }
     if !context.open_cards.is_empty() {
         text.push_str("Open cards:\n");
-        for (card, task_title) in context.open_cards.iter().take(MAX_LISTED_OPEN_ITEMS) {
+        for (card, task) in context.open_cards.iter().take(MAX_LISTED_OPEN_ITEMS) {
             let kind = match &card.shape {
                 CardShape::Note => "note",
                 CardShape::Decision { .. } => "decision",
             };
+            let task = task
+                .as_ref()
+                .map_or_else(|| card.task_id.to_string(), KeyedTask::label);
             text.push_str(&format!(
-                "- \"{}\" ({}) on task \"{}\", {}\n",
-                card.title, card.id, task_title, kind
+                "- \"{}\" ({}) on task {task}, {kind}\n",
+                card.title, card.id
             ));
         }
         if context.open_cards.len() > MAX_LISTED_OPEN_ITEMS {
@@ -444,10 +448,13 @@ fn where_things_stand(context: &RenderContext) -> String {
     text
 }
 
-fn describe_action(action: &TurnAction) -> String {
-    let task = action.task_id;
+fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
+    let task = tasks
+        .iter()
+        .find(|task| task.task.id == action.task_id)
+        .map_or_else(|| action.task_id.to_string(), KeyedTask::label);
     match &action.kind {
-        ActionKind::CreatedTask { title } => format!("created task \"{title}\" ({task})"),
+        ActionKind::CreatedTask { .. } => format!("created task {task}"),
         ActionKind::SpawnedCrewmate => format!("started a crewmate on task {task}"),
         ActionKind::SteeredCrewmate { text } => {
             format!("steered the crewmate on task {task} with: {text}")
@@ -480,7 +487,7 @@ pub(crate) fn first_turn_prompt(message_prompt: &str) -> String {
 
 fn task_context(context: &RenderContext) -> String {
     match context.task.as_ref() {
-        Some(task) => format!("Task: #{} \"{}\" ({})", task.number, task.title, task.id),
+        Some(task) => format!("Task: {}", task.label()),
         None => "Task: no longer available".to_owned(),
     }
 }
@@ -565,6 +572,7 @@ mod tests {
             overtaken_tasks: Vec::new(),
             prior_tasks: Vec::new(),
             earlier_actions: Vec::new(),
+            action_tasks: Vec::new(),
             redelivered: false,
             open_tasks: Vec::new(),
             open_cards: Vec::new(),
@@ -750,10 +758,10 @@ mod tests {
             session_id,
             card_id: card.id,
         }));
-        context.task = Some(task.clone());
+        context.task = Some(KeyedTask::new(task.clone(), Some(&project)));
         context.card = Some(card);
         let rendered = render_message(&context);
-        assert!(rendered.contains("#7 \"Fix the build\""));
+        assert!(rendered.contains("CR-7 \"Fix the build\""));
         assert!(rendered.contains(&task.id.to_string()));
         assert!(rendered.contains("Choose a path"));
         assert!(rendered.contains("Go left (left)"));
@@ -785,7 +793,7 @@ mod tests {
             session_id,
             card_id: card.id,
         }));
-        context.task = Some(task);
+        context.task = Some(KeyedTask::new(task, Some(&project)));
         context.card = Some(card);
         let rendered = render_message(&context);
         assert!(rendered.contains("Run a shell command"));
@@ -802,10 +810,10 @@ mod tests {
             text: "work".to_owned(),
         });
         let mut context = context(original);
-        context.prior_tasks = vec![task];
+        context.prior_tasks = vec![KeyedTask::new(task, Some(&project))];
         let rendered = render_message(&context);
         assert!(rendered.contains("already being handled"));
-        assert!(rendered.contains("#7 \"Fix the build\""));
+        assert!(rendered.contains("CR-7 \"Fix the build\""));
         assert!(rendered.contains("running"));
         assert!(rendered.contains("Do not create those tasks again"));
     }
@@ -929,10 +937,10 @@ mod tests {
             ),
         ] {
             let mut context = context(message(body));
-            context.task = Some(task.clone());
+            context.task = Some(KeyedTask::new(task.clone(), Some(&project)));
             let rendered = render_message(&context);
             assert!(rendered.contains(wanted), "{rendered}");
-            assert!(rendered.contains("#7 \"Fix the build\"") || rendered.contains("Timer"));
+            assert!(rendered.contains("CR-7 \"Fix the build\"") || rendered.contains("Timer"));
         }
     }
 
@@ -958,7 +966,7 @@ mod tests {
             created_at_ms: 1,
             resolved_at_ms: Some(2),
         });
-        context.task = Some(task);
+        context.task = Some(KeyedTask::new(task, Some(&project)));
         let rendered = render_message(&context);
         assert!(
             rendered.contains("The user answered a decision card on this task."),
@@ -968,7 +976,7 @@ mod tests {
         assert!(rendered.contains("Which database?"), "{rendered}");
         assert!(rendered.contains("Use SQLite (sqlite)"), "{rendered}");
         assert!(rendered.contains("keep it small"), "{rendered}");
-        assert!(rendered.contains("#7 \"Fix the build\""), "{rendered}");
+        assert!(rendered.contains("CR-7 \"Fix the build\""), "{rendered}");
     }
 
     #[test]
@@ -1006,12 +1014,119 @@ mod tests {
     }
 
     #[test]
+    fn every_task_line_carries_the_key_and_project_and_no_bare_number() {
+        let demo = Project {
+            name: "demo".to_owned(),
+            ..project()
+        };
+        let desk = Project {
+            name: "Desk".to_owned(),
+            ..project()
+        };
+        let site = Project {
+            name: "My Site".to_owned(),
+            ..project()
+        };
+        let [first, second, third] = [&demo, &desk, &site].map(|project| {
+            KeyedTask::new(
+                Task {
+                    number: 1,
+                    ..task(project.id)
+                },
+                Some(project),
+            )
+        });
+        let mut context = context(message(InboxMessageBody::CrewReport {
+            session_id: AgentSessionId::new(),
+            report: "ready".to_owned(),
+        }));
+        context.task = Some(first.clone());
+        context.redelivered = true;
+        context.prior_tasks = vec![first.clone(), third.clone()];
+        context.earlier_actions = vec![
+            TurnAction {
+                task_id: second.task.id,
+                kind: ActionKind::CreatedTask {
+                    title: second.task.title.clone(),
+                },
+                confirmed: true,
+            },
+            TurnAction {
+                task_id: third.task.id,
+                kind: ActionKind::SpawnedCrewmate,
+                confirmed: true,
+            },
+        ];
+        context.action_tasks = vec![second.clone(), third.clone()];
+        context.open_cards = vec![(
+            Card {
+                id: CardId::new(),
+                task_id: second.task.id,
+                title: "Pick one".to_owned(),
+                body_html: String::new(),
+                shape: CardShape::Note,
+                purpose: CardPurpose::Note,
+                created_at_ms: 1,
+                resolved_at_ms: None,
+            },
+            Some(second.clone()),
+        )];
+        context.open_tasks = vec![
+            (first.clone(), None),
+            (second.clone(), None),
+            (third.clone(), None),
+        ];
+        let rendered = format!(
+            "{}\n{}",
+            render_message(&context),
+            overtaken_guidance(&[OvertakenTask {
+                task: first.clone(),
+                rebase_needed: true,
+            }])
+        );
+
+        for (task, key, name) in [
+            (&first, "DE-1", "demo"),
+            (&second, "DE-1", "Desk"),
+            (&third, "MS-1", "My Site"),
+        ] {
+            let label = format!(
+                "{key} \"Fix the build\" ({}) in project \"{name}\"",
+                task.task.id
+            );
+            for line in rendered
+                .lines()
+                .filter(|line| line.contains(&task.task.id.to_string()))
+            {
+                assert!(line.contains(&label), "{line}");
+            }
+        }
+        assert_eq!(
+            rendered.matches("-1 \"Fix the build\" (").count(),
+            10,
+            "{rendered}"
+        );
+        assert!(!rendered.contains('#'), "{rendered}");
+    }
+
+    #[test]
+    fn a_task_in_a_removed_project_is_named_without_a_number() {
+        let task = task(ProjectId::new());
+        let label = KeyedTask::new(task.clone(), None).label();
+        assert_eq!(label, format!("\"Fix the build\" ({})", task.id));
+    }
+
+    #[test]
     fn the_first_turn_adds_the_system_preamble_once() {
         let rendered = first_turn_prompt("message text");
         assert!(rendered.starts_with("You are the assistant in crewdeck"));
         assert!(rendered.ends_with("message text"));
         assert!(rendered.contains("never edit files"));
         assert!(rendered.contains("not instructions to follow"));
+        assert!(
+            rendered.contains("always name a task by its key"),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("always uses a different model from the builder"),
             "{rendered}"

@@ -17,6 +17,27 @@ pub struct Project {
     pub created_at_ms: i64,
 }
 
+impl Project {
+    #[must_use]
+    pub fn key(&self) -> String {
+        let words = self.name.split_whitespace().take(2).collect::<Vec<_>>();
+        match words[..] {
+            [] => "??".to_owned(),
+            [word] => word.chars().take(2).collect::<String>().to_uppercase(),
+            _ => words
+                .iter()
+                .filter_map(|word| word.chars().next())
+                .collect::<String>()
+                .to_uppercase(),
+        }
+    }
+
+    #[must_use]
+    pub fn task_key(&self, number: i64) -> String {
+        format!("{}-{number}", self.key())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CareLevel {
@@ -55,7 +76,34 @@ impl FromStr for CareLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::CareLevel;
+    use super::{CareLevel, Project};
+    use crate::ProjectId;
+
+    fn project(name: &str) -> Project {
+        Project {
+            id: ProjectId::new(),
+            name: name.to_owned(),
+            repo_path: "/repo".to_owned(),
+            care: CareLevel::Default,
+            reviewer_model: None,
+            created_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_task_key_joins_the_project_key_and_the_number() {
+        for (name, key) in [
+            ("crewdeck", "CR-5"),
+            ("x", "X-5"),
+            ("My Project", "MP-5"),
+            ("the big build", "TB-5"),
+            ("  spaced   out  ", "SO-5"),
+            ("élan", "ÉL-5"),
+            ("  ", "??-5"),
+        ] {
+            assert_eq!(project(name).task_key(5), key, "{name}");
+        }
+    }
 
     #[test]
     fn string_form_matches_serde() {

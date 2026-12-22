@@ -336,7 +336,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Put a card in front of the user. Use a decision when you need a choice and a note otherwise. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
+        description = "Put a card in front of the user. Use a decision when you need a choice and a note otherwise. Name tasks by their key, such as DE-1. The body is HTML shown in a sandboxed frame; plain text must escape & as &amp;, < as &lt;, and > as &gt;."
     )]
     async fn post_card(
         &self,

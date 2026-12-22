@@ -15,6 +15,7 @@ use crewdeck_types::{
 use crate::backend::{
     error_chain, escape_html, is_finished, map_crew_error, map_store_error, read_store,
 };
+use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
 
 pub(crate) const LAND_OPTION: &str = "land";
@@ -42,7 +43,7 @@ pub(crate) enum PrepareLocalMerge {
 }
 
 pub(crate) struct OvertakenTask {
-    pub(crate) task: Task,
+    pub(crate) task: KeyedTask,
     pub(crate) rebase_needed: bool,
 }
 
@@ -756,7 +757,7 @@ where
                 }
             };
             overtaken.push(OvertakenTask {
-                task,
+                task: KeyedTask::new(task, Some(&project)),
                 rebase_needed: !contains_target,
             });
         }

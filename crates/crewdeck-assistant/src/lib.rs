@@ -1,5 +1,6 @@
 mod backend;
 mod finish;
+mod keyed_task;
 mod prompt;
 mod review;
 mod seat;

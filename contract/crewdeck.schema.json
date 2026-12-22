@@ -1155,6 +1155,12 @@
             "$ref": "#/$defs/Task"
           }
         },
+        "taskKeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskKey"
+          }
+        },
         "openCards": {
           "type": "array",
           "items": {
@@ -1182,6 +1188,7 @@
         "lastSeq",
         "projects",
         "tasks",
+        "taskKeys",
         "openCards",
         "activity"
       ]
@@ -1933,6 +1940,21 @@
     "TaskId": {
       "type": "string",
       "format": "uuid"
+    },
+    "TaskKey": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "key"
+      ]
     },
     "TaskRecord": {
       "type": "object",

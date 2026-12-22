@@ -1,6 +1,7 @@
 mod credentials;
 mod devin_auth;
 mod error;
+mod node;
 mod permissions;
 mod profile;
 mod programs;
@@ -10,6 +11,7 @@ mod types;
 pub use credentials::{ApiKey, Credentials};
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
+pub use node::{OldNode, find_old_node};
 pub use permissions::{
     OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
 };
