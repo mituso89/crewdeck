@@ -869,10 +869,13 @@ name = "crewdeck-acp"
 version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
+ "crewdeck-git",
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
  "dirs",
+ "dunce",
+ "glob",
  "serde",
  "serde_json",
  "tempfile",
@@ -975,6 +978,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "dirs",
+ "dunce",
  "reqwest",
  "rmcp",
  "rusqlite",

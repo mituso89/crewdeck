@@ -1084,6 +1084,12 @@ mod tests {
                 "{name}"
             );
         }
+        for name in [".env.example", "sub/.env.sample", ".env.template"] {
+            assert!(
+                matches!(scope.classify(Path::new(name)), (Access::Inside, _)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

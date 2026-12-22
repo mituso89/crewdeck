@@ -23,11 +23,12 @@ impl SandboxPaths {
             return Self::default();
         }
         let mut write = vec![common.join("objects"), admin.clone()];
-        if let Some(namespace) = branch_namespace(branch) {
+        if let Some(namespace) = branch_namespace(branch)
+            && common.join("refs/heads").is_dir()
+        {
             write.push(common.join(&namespace));
             write.push(common.join("logs").join(&namespace));
         }
-        write.retain(|path| path.is_dir());
         Self {
             read: vec![
                 admin.join("commondir"),
@@ -157,6 +158,21 @@ mod tests {
         )
         .unwrap();
         std::fs::write(admin.join("HEAD"), "ref: refs/heads/release/one\n").unwrap();
+        assert_eq!(
+            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x"),
+            before
+        );
+    }
+
+    #[test]
+    fn grants_stay_when_git_removes_the_empty_branch_folder() {
+        let (_temp, main) = committed_repo();
+        let worktree = worktree(&main, "crewdeck/task/x", "wt");
+        let before = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x");
+        git(&main, &["pack-refs", "--all", "--prune"]);
+        git(&main, &["branch", "crewdeck/task/y"]);
+        git(&main, &["branch", "-D", "crewdeck/task/y"]);
+        assert!(!main.join(".git/refs/heads/crewdeck/task").exists());
         assert_eq!(
             SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x"),
             before

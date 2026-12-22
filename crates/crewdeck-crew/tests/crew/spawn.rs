@@ -1882,7 +1882,7 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
     let filesystem = plan["filesystem"].as_object().expect("filesystem map");
     let access = |path: &std::path::Path| {
         filesystem
-            .get(&path.to_string_lossy().into_owned())
+            .get(&dunce::simplified(path).to_string_lossy().into_owned())
             .and_then(serde_json::Value::as_str)
     };
 
@@ -1923,7 +1923,10 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
             .as_str()
             .expect("TMPDIR"),
     );
-    assert!(temp.starts_with(&admin), "{temp:?} is outside {admin:?}");
+    assert!(
+        temp.starts_with(dunce::simplified(&admin)),
+        "{temp:?} is outside {admin:?}"
+    );
     assert_eq!(access(&temp), Some("write"));
     std::fs::write(temp.join("left-behind"), "scratch").expect("temp file");
     assert_eq!(

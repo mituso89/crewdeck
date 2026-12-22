@@ -206,16 +206,17 @@ fn git_status(dir: &Path, args: &[OsString]) -> bool {
 }
 
 #[tokio::test]
-async fn sensitive_files_finds_a_tracked_env_example_at_the_root() {
+async fn sensitive_files_finds_a_tracked_env_file_but_not_an_env_template() {
     let fixture = Fixture::new();
     fixture.commit_file(&fixture.repo, ".env.example", "TOKEN=\n", "env example");
+    fixture.commit_file(&fixture.repo, ".env.test", "TOKEN=\n", "env test");
 
     let files = crewdeck_git::sensitive_files(&fixture.repo)
         .await
         .unwrap()
         .files;
 
-    assert_eq!(files, vec![fixture.repo.join(".env.example")]);
+    assert_eq!(files, vec![fixture.repo.join(".env.test")]);
 }
 
 #[tokio::test]
@@ -271,7 +272,10 @@ async fn sensitive_files_finds_an_env_file_inside_a_nested_git_repository() {
 fn is_env_file_name_matches_env_names_behind_a_stream_suffix() {
     for name in [
         ".env",
-        ".env.example",
+        ".env.",
+        ".env.exampl",
+        ".env.examples",
+        ".env.example.local",
         "sub/.env.local",
         ".env::$DATA",
         ".env.local:stream",
@@ -279,7 +283,16 @@ fn is_env_file_name_matches_env_names_behind_a_stream_suffix() {
     ] {
         assert!(crewdeck_git::is_env_file_name(Path::new(name)), "{name}");
     }
-    for name in ["env.txt", ".envx", "notes.txt:stream", ".envx:stream"] {
+    for name in [
+        "env.txt",
+        ".envx",
+        "notes.txt:stream",
+        ".envx:stream",
+        "dev.env",
+        ".env.example",
+        "sub/.env.sample",
+        ".env.template",
+    ] {
         assert!(!crewdeck_git::is_env_file_name(Path::new(name)), "{name}");
     }
 }
@@ -360,7 +373,7 @@ async fn sensitive_files_matches_env_names_case_insensitively() {
 #[tokio::test]
 async fn sensitive_files_in_a_subdirectory_only_lists_files_below_it() {
     let fixture = Fixture::new();
-    write_file(&fixture.repo, ".env.example", "TOKEN=\n");
+    write_file(&fixture.repo, ".env.local", "TOKEN=\n");
     write_file(&fixture.repo, "sub/.env", "TOKEN=secret\n");
 
     let files = crewdeck_git::sensitive_files(&fixture.repo.join("sub"))

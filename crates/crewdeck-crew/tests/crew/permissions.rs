@@ -213,11 +213,11 @@ fn search_script(glob: bool) -> serde_json::Value {
     }
 }
 
-fn commit_env_example(repo: &Path) {
-    std::fs::write(repo.join(".env.example"), "TOKEN=example\n").expect("env example");
+fn commit_env_file(repo: &Path) {
+    std::fs::write(repo.join(".env.test"), "TOKEN=secret\n").expect("env file");
     for args in [
-        vec!["add", ".env.example"],
-        vec!["commit", "-q", "-m", "env example"],
+        vec!["add", ".env.test"],
+        vec!["commit", "-q", "-m", "env file"],
     ] {
         let output = Command::new("git")
             .current_dir(repo)
@@ -813,7 +813,7 @@ async fn a_content_search_over_a_folder_with_a_gitignored_env_file_is_rejected_w
 async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_card() {
     let script = search_script(false);
     let fixture = crate::support::Fixture::new(&script).await;
-    commit_env_example(&fixture.dir.path().join("repo"));
+    commit_env_file(&fixture.dir.path().join("repo"));
 
     let outcome = outcome_without_card(fixture).await;
 
@@ -885,7 +885,7 @@ async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
 async fn a_file_glob_in_a_folder_with_an_env_file_is_allowed_without_a_card() {
     let script = search_script(true);
     let fixture = crate::support::Fixture::new(&script).await;
-    commit_env_example(&fixture.dir.path().join("repo"));
+    commit_env_file(&fixture.dir.path().join("repo"));
 
     let outcome = outcome_without_card(fixture).await;
 

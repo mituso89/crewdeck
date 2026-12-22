@@ -65,11 +65,13 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
+pub const ENV_TEMPLATE_NAMES: [&str; 3] = [".env.example", ".env.sample", ".env.template"];
+
 pub fn is_env_file_name(path: &Path) -> bool {
     let Some(base) = file_name_without_stream(path) else {
         return false;
     };
-    base == ".env" || base.starts_with(".env.")
+    base == ".env" || (base.starts_with(".env.") && !ENV_TEMPLATE_NAMES.contains(&base.as_str()))
 }
 
 pub fn is_package_credential_file_name(path: &Path) -> bool {

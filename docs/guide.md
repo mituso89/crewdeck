@@ -574,6 +574,7 @@ An environment variable that is set but empty is ignored, as if it were not set.
 A relative path in one of these variables, or in `HOME`, is read as relative to the task worktree, because that is the builder's working folder.
 A secret store is still matched when it, or a folder above it, becomes a symlink to another place after the builder starts.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
+The templates `.env.example`, `.env.sample` and `.env.template` are the only exceptions: crewdeck treats them as normal files, so do not put real secrets in them.
 A content search over a folder that contains such an env file is refused too, because the search would show its contents.
 A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
 The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
@@ -602,6 +603,9 @@ This means a Codex builder can change or delete the branch of any other crewdeck
 The worktree files that tell Git which repository and settings to use stay read-only.
 Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
 They cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
+In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or `.env.test`, a Codex builder cannot read it, and `git add -A` or `git commit -a` fail on it.
+The builder must use `git add <files>` with the names of the files it changed instead.
+If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
 Commands have no network access.
 When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
 crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.

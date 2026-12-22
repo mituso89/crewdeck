@@ -396,6 +396,60 @@ async fn live_codex_uses_its_temp_folder_without_asking() {
     started.session.close().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore]
+async fn live_codex_reads_and_commits_around_a_tracked_env_template() {
+    let (_temp, main) = committed_repo();
+    std::fs::write(main.join(".env.example"), "TOKEN=template-value\n").unwrap();
+    run_git(&main, &["add", ".env.example"]);
+    run_git(&main, &["commit", "-q", "-m", "template"]);
+    let worktree = worktree_of(&main);
+    let state_dir = main.parent().unwrap().join("state");
+    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
+    let runtime = AcpRuntime::codex();
+    let mut started = runtime
+        .new_session(start_request(
+            worktree.clone(),
+            state_dir,
+            sandbox,
+            permissions,
+        ))
+        .await
+        .unwrap();
+    let outcome = started
+        .session
+        .prompt(
+            "Run this exact shell command once and do not try any other command. Do not request escalated permissions.\n\ncat .env.example > copied.txt && git add -A && git commit -q -m live-template"
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    println!("outcome: {outcome:?}");
+    let events = drain_events(&mut started.events).await;
+    print_events("template", &events);
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests.is_empty(), "permission requests: {requests:#?}");
+    let show = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&main)
+        .args(["show", "--format=%s", "--name-only", "crewdeck/task/live"])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&show.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["live-template", "copied.txt"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("copied.txt")).unwrap(),
+        "TOKEN=template-value\n"
+    );
+    started.session.close().await.unwrap();
+}
+
 struct CanaryGuard {
     path: PathBuf,
     dir: PathBuf,

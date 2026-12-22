@@ -6,11 +6,14 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crewdeck_acp::{AgentProfile, AgentRuntime, PermissionDecision, SandboxPaths};
 use serde_json::json;
-use support::{FakeFixture, base_script, close_session, decision_handler};
+use support::{
+    FakeFixture, assert_workspace_rules, base_script, close_session, decision_handler,
+    take_workspace_rules,
+};
 
 fn node_binary() -> PathBuf {
     let name = if cfg!(windows) { "node.exe" } else { "node" };
@@ -21,6 +24,19 @@ fn node_binary() -> PathBuf {
         }
     }
     panic!("node is not on PATH");
+}
+
+fn node_real_path(path: &Path) -> String {
+    let output = std::process::Command::new(node_binary())
+        .args(["-p", "fs.realpathSync(process.argv[1])"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
 }
 
 fn fake_npx_install() -> tempfile::TempDir {
@@ -58,9 +74,10 @@ async fn launcher_passes_the_confined_profile_to_the_bundled_codex() {
     ));
     let runtime = fixture.runtime_for(AgentProfile::codex());
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    let granted = fixture.dir.path().join("write-one");
     request.sandbox = SandboxPaths {
         read: vec![PathBuf::from("/read\"quote")],
-        write: vec![PathBuf::from("/write-one")],
+        write: vec![granted.clone()],
         deny: vec![PathBuf::from("/deny\\backslash")],
         temp: None,
     };
@@ -111,34 +128,23 @@ async fn launcher_passes_the_confined_profile_to_the_bundled_codex() {
             "-c",
         ]
     );
-    let scope = fake
-        .path()
-        .join("node_modules/@openai")
-        .canonicalize()
-        .unwrap();
+    let scope = node_real_path(&fake.path().join("node_modules/@openai"));
     let parsed: toml::Table = toml::from_str(filesystem_arg).unwrap();
+    let mut parsed = serde_json::to_value(parsed).unwrap();
+    assert_workspace_rules(take_workspace_rules(
+        &mut parsed["permissions"]["crewdeck"]["filesystem"],
+    ));
     assert_eq!(
-        serde_json::to_value(parsed).unwrap(),
+        parsed,
         json!({
             "permissions": {
                 "crewdeck": {
                     "filesystem": {
-                        (scope.to_string_lossy()): "read",
+                        (scope): "read",
                         ":minimal": "read",
                         "/read\"quote": "read",
-                        "/write-one": "write",
+                        (granted.to_string_lossy()): "write",
                         "/deny\\backslash": "deny",
-                        ":workspace_roots": {
-                            ".": "write",
-                            "**/.env": "deny",
-                            "**/.env.*": "deny",
-                            "**/*.env": "deny",
-                            "**/.npmrc": "deny",
-                            "**/.yarnrc.yml": "deny",
-                            "**/.pypirc": "deny",
-                            "**/.netrc": "deny",
-                            "**/.git-credentials": "deny",
-                        },
                     },
                 },
             },

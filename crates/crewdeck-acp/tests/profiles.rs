@@ -8,7 +8,10 @@ use crewdeck_acp::{
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
-use support::{FakeFixture, base_script, close_session, decision_handler, update_tool_call};
+use support::{
+    FakeFixture, assert_workspace_rules, base_script, close_session, decision_handler,
+    take_workspace_rules, update_tool_call,
+};
 
 fn one_turn() -> Value {
     json!([{"steps":[],"response":{"stopReason":"end_turn","usage":null}}])
@@ -247,9 +250,10 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
     let runtime = fixture.runtime_for(AgentProfile::codex());
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     let temp = fixture.dir.path().join("session-temp");
+    let granted = fixture.dir.path().join("refs/heads/crewdeck/task");
     request.sandbox = crewdeck_acp::SandboxPaths {
         read: vec![std::path::PathBuf::from("/read-one")],
-        write: vec![std::path::PathBuf::from("/write-one")],
+        write: vec![granted.clone()],
         deny: vec![std::path::PathBuf::from("/deny-one")],
         temp: Some(temp.clone()),
     };
@@ -271,6 +275,7 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
             0o700
         );
     }
+    assert!(granted.is_dir());
     assert!(temp.is_dir());
     for name in ["TMPDIR", "TMP", "TEMP"] {
         assert_eq!(
@@ -286,7 +291,7 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
     let codex_config: Value =
         serde_json::from_str(lines[0]["env"]["CODEX_CONFIG"].as_str().unwrap()).unwrap();
     let projects = codex_config["projects"].as_object().unwrap();
-    let canonical = fixture.cwd.canonicalize().unwrap();
+    let canonical = dunce::canonicalize(&fixture.cwd).unwrap();
     for root in std::iter::once(&fixture.cwd).chain(std::iter::once(&canonical)) {
         assert_eq!(
             projects[&root.to_string_lossy().into_owned()]["trust_level"],
@@ -295,10 +300,11 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
     }
     assert_eq!(projects.len(), if canonical == fixture.cwd { 1 } else { 2 });
 
-    let plan: Value = serde_json::from_str(
+    let mut plan: Value = serde_json::from_str(
         &std::fs::read_to_string(fixture.state_dir.join("codex-launch.json")).unwrap(),
     )
     .unwrap();
+    assert_workspace_rules(take_workspace_rules(&mut plan["filesystem"]));
     assert_eq!(plan["profile"], "crewdeck");
     assert_eq!(
         plan["args"],
@@ -320,20 +326,9 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
         json!({
             ":minimal": "read",
             "/read-one": "read",
-            "/write-one": "write",
+            (granted.to_string_lossy()): "write",
             "/deny-one": "deny",
             (temp.to_string_lossy()): "write",
-            ":workspace_roots": {
-                ".": "write",
-                "**/.env": "deny",
-                "**/.env.*": "deny",
-                "**/*.env": "deny",
-                "**/.npmrc": "deny",
-                "**/.yarnrc.yml": "deny",
-                "**/.pypirc": "deny",
-                "**/.netrc": "deny",
-                "**/.git-credentials": "deny",
-            },
         })
     );
 }
