@@ -263,7 +263,7 @@ These are the default keys:
 | Ctrl+, | Open Settings |
 | Escape | Close an overlay or Settings, or remove focus from an input |
 
-Folding the docks, maximizing a card and closing Settings have no key by default; run them from command search.
+Folding the docks, maximizing a card, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
 Other keys reach the field as usual.
