@@ -278,7 +278,9 @@ fn reviewer_did_not_start(error: &CrewError) -> bool {
     match error {
         CrewError::Agent { source, .. } => !matches!(
             source,
-            AcpError::SignInRequired { .. } | AcpError::NotInstalled { .. }
+            AcpError::SignInRequired { .. }
+                | AcpError::NotInstalled { .. }
+                | AcpError::ToolsNotLimited { .. }
         ),
         CrewError::AgentModelUnknown { .. } | CrewError::ReviewStartupTimeout { .. } => true,
         _ => false,

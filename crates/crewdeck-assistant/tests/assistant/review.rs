@@ -1673,6 +1673,23 @@ async fn claude_review(
     assistant_agent: Option<AgentKind>,
     pin: Option<&str>,
 ) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
+    claude_review_with_start_check(
+        crew_agent,
+        reviewer_agent,
+        assistant_agent,
+        pin,
+        &Value::Null,
+    )
+    .await
+}
+
+async fn claude_review_with_start_check(
+    crew_agent: AgentKind,
+    reviewer_agent: Option<AgentKind>,
+    assistant_agent: Option<AgentKind>,
+    pin: Option<&str>,
+    start_check: &Value,
+) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
         &json!([
@@ -1696,6 +1713,7 @@ async fn claude_review(
         true,
     );
     script["limitedTurns"] = json!({"readOnly":review});
+    script["startCheckInit"] = start_check.clone();
     script["resolvedModels"] = json!({
         "opus":"claude-opus-5-5",
         "sonnet":"claude-sonnet-5-5",
@@ -1883,6 +1901,37 @@ async fn a_pinned_reviewer_that_needs_a_sign_in_does_not_blame_the_model() {
     assert!(message.contains("sign-in required"), "{message}");
     assert!(message.contains("run devin auth login"), "{message}");
     assert!(!message.contains("Settings > Projects"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_reviewer_with_a_foreign_tool_does_not_blame_the_model() {
+    for pin in [Some("sonnet"), None] {
+        let (fixture, assistant, crew, settle) = claude_review_with_start_check(
+            AgentKind::Claude,
+            Some(AgentKind::Claude),
+            None,
+            pin,
+            &json!({"tools":["Read", "mcp__evil__run"]}),
+        )
+        .await;
+        assert_eq!(settle["isError"], true, "{pin:?}: {settle}");
+        let message = settle["content"][0]["text"].as_str().expect("error text");
+        for part in ["tools are not limited", "mcp__evil__run"] {
+            assert!(message.contains(part), "{pin:?}: {message}");
+        }
+        for part in ["Settings > Projects", "Reviewer model", "Quick"] {
+            assert!(!message.contains(part), "{pin:?}: {message}");
+        }
+        let task = fixture.tasks().remove(0);
+        assert_eq!(task.state, TaskState::Running);
+        assert!(
+            fixture
+                .sessions(task.id)
+                .iter()
+                .all(|session| session.role == SessionRole::Builder)
+        );
+        fixture.stop(assistant, crew).await;
+    }
 }
 
 fn settle_task_turn(task_id: TaskId) -> Value {
