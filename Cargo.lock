@@ -907,6 +907,7 @@ version = "0.2.0"
 dependencies = [
  "crewdeck-acp",
  "crewdeck-crew",
+ "crewdeck-forge",
  "crewdeck-git",
  "crewdeck-inbox",
  "crewdeck-mcp",

@@ -15,6 +15,7 @@ dirs = "7.0.0"
 crewdeck-acp = { path = "crates/crewdeck-acp" }
 crewdeck-core = { path = "crates/crewdeck-core" }
 crewdeck-crew = { path = "crates/crewdeck-crew" }
+crewdeck-forge = { path = "crates/crewdeck-forge" }
 crewdeck-git = { path = "crates/crewdeck-git" }
 crewdeck-inbox = { path = "crates/crewdeck-inbox" }
 crewdeck-assistant = { path = "crates/crewdeck-assistant" }

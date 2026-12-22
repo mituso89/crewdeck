@@ -18,7 +18,8 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
-use crate::prompt::{crewmate_brief, overtaken_guidance};
+use crate::prompt::{PULL_REQUEST_GUIDANCE, crewmate_brief, overtaken_guidance};
+use crate::pull_request::{PreparePullRequest, PullRequestAnswer, PullRequestFinish};
 use crate::review::{GateOutcome, ReviewGate};
 
 #[derive(Debug, Clone)]
@@ -51,6 +52,7 @@ pub(crate) enum ActionKind {
     PostedCard { title: String },
     SettledTask { state: TaskState },
     WaitingOnLocalMerge,
+    WaitingOnPullRequest,
     WaitedForReview { started: bool },
 }
 
@@ -64,6 +66,8 @@ pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
     tasks
 }
 
+const PULL_REQUEST_WAIT: &str = "pullRequest";
+
 pub(crate) type CurrentTurnSlot = Arc<Mutex<Option<CurrentTurn>>>;
 
 pub(crate) fn current_turn_slot() -> CurrentTurnSlot {
@@ -75,6 +79,7 @@ pub(crate) struct Backend<C: AgentRuntime> {
     crew: CrewSupervisor<C>,
     crew_mode: Option<String>,
     current_turn: CurrentTurnSlot,
+    pull_requests: PullRequestFinish<C>,
 }
 
 impl<C> Backend<C>
@@ -86,8 +91,10 @@ where
         crew: CrewSupervisor<C>,
         crew_mode: Option<String>,
         current_turn: CurrentTurnSlot,
+        gh_search_path: Option<std::ffi::OsString>,
     ) -> Self {
         Self {
+            pull_requests: PullRequestFinish::new(Arc::clone(&store), crew.clone(), gh_search_path),
             store,
             crew,
             crew_mode,
@@ -173,9 +180,13 @@ where
                     Some(ActionKind::WaitedForReview {
                         started: value.get("started").and_then(Value::as_bool) == Some(true),
                     })
+                } else if value.get("waitingFor").and_then(Value::as_str) == Some(PULL_REQUEST_WAIT)
+                {
+                    Some(ActionKind::WaitingOnPullRequest)
                 } else if value.get("waitingFor").is_some() {
                     Some(ActionKind::WaitingOnLocalMerge)
                 } else if value.get("finishedByLocalMerge").and_then(Value::as_bool) == Some(true)
+                    || value.get("finishedByPullRequest").and_then(Value::as_bool) == Some(true)
                     || value.get("alreadySettled").and_then(Value::as_bool) == Some(true)
                 {
                     None
@@ -556,6 +567,9 @@ where
                 task.state
             )));
         }
+        if settling_done && let Some(result) = self.offer_pull_request(task_id, &project).await? {
+            return Ok(result);
+        }
         if settling_done {
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
             let merge_action = self.journal_action(task_id, &ActionKind::WaitingOnLocalMerge);
@@ -662,6 +676,65 @@ where
         } else {
             Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
+    }
+
+    async fn offer_pull_request(
+        &self,
+        task_id: TaskId,
+        project: &Project,
+    ) -> Result<Option<Value>, AssistantToolError> {
+        let kind = ActionKind::WaitingOnPullRequest;
+        let action = self.journal_action(task_id, &kind);
+        match self.pull_requests.prepare_done(task_id, action).await? {
+            PreparePullRequest::NotUsed => Ok(None),
+            PreparePullRequest::Waiting {
+                task,
+                card,
+                posted,
+                problem,
+            } => {
+                if !posted {
+                    self.journal_standalone(task_id, &kind).await?;
+                }
+                let mut result = json!({
+                    "task": task_json(&task, Some(project)),
+                    "pullRequestCard": card,
+                    "waitingFor": PULL_REQUEST_WAIT,
+                    "posted": posted,
+                });
+                if let Some(problem) = problem {
+                    result["notReady"] = json!(format!(
+                        "{problem} crewdeck checks GitHub again by itself and updates the card. {PULL_REQUEST_GUIDANCE}"
+                    ));
+                }
+                Ok(Some(result))
+            }
+            PreparePullRequest::Finished { task } => Ok(Some(json!({
+                "task": task_json(&task, Some(project)),
+                "finishedByPullRequest": true,
+            }))),
+            PreparePullRequest::DirtyWorktree { files } => {
+                Err(AssistantToolError::Refused(format!(
+                    "the task worktree has uncommitted changes: {}; ask the crewmate to commit or remove them before settling",
+                    dirty_file_list(&files)
+                )))
+            }
+        }
+    }
+
+    pub(crate) async fn answer_pull_request(
+        &self,
+        card_id: crewdeck_types::CardId,
+    ) -> Result<PullRequestAnswer, AssistantToolError> {
+        self.pull_requests.answer_card(card_id).await
+    }
+
+    pub(crate) async fn watch_pull_requests(
+        &self,
+        every: std::time::Duration,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) {
+        self.pull_requests.watch(every, stop).await;
     }
 
     async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<(), AssistantToolError> {

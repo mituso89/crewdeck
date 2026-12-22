@@ -6,6 +6,7 @@
 
 mod behavior;
 mod finish;
+mod pull_request;
 mod recovery;
 mod review;
 mod support;

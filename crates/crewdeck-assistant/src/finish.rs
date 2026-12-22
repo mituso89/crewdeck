@@ -108,17 +108,17 @@ struct Refusal<'a> {
     aftermath: RefusalAftermath,
 }
 
-struct LocalState {
-    task: Task,
-    project: Project,
-    sessions: Vec<AgentSession>,
-    cards: Vec<Card>,
-    events: Vec<TaskEvent>,
+pub(crate) struct LocalState {
+    pub(crate) task: Task,
+    pub(crate) project: Project,
+    pub(crate) sessions: Vec<AgentSession>,
+    pub(crate) cards: Vec<Card>,
+    pub(crate) events: Vec<TaskEvent>,
     model_identities: HashMap<AgentSessionId, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LocalMergeCard {
+pub(crate) struct LocalMergeCard {
     card_id: CardId,
     posted_seq: i64,
     branch: String,
@@ -434,7 +434,7 @@ where
                 Ok(LocalMergeAnswer::Refused)
             }
             LAND_OPTION => self.land_answered(state, &card, &record).await,
-            DISCARD_OPTION => self.discard_answered(state, &card, &record).await,
+            DISCARD_OPTION => self.discard_answered(state, &card, &record, None).await,
             other => Err(AssistantToolError::Internal(format!(
                 "local merge card {card_id} has unexpected answer `{other}`"
             ))),
@@ -767,11 +767,38 @@ where
         Ok(overtaken)
     }
 
+    pub(crate) async fn discard_pull_request_task(
+        &self,
+        card_id: CardId,
+        url: &str,
+    ) -> Result<LocalMergeAnswer, AssistantToolError> {
+        let Some((card, state)) = self.card_state(card_id).await? else {
+            return Ok(LocalMergeAnswer::NotLocal);
+        };
+        if has_local_refusal(&state.events, card_id) {
+            return Ok(LocalMergeAnswer::Refused);
+        }
+        let Some((branch, head, base)) = pull_request_branches(&state.events, card_id) else {
+            return Ok(LocalMergeAnswer::NotLocal);
+        };
+        let record = LocalMergeCard {
+            card_id,
+            posted_seq: 0,
+            branch,
+            base,
+            base_head: None,
+            head,
+        };
+        self.discard_answered(state, &card, &record, Some(url))
+            .await
+    }
+
     async fn discard_answered(
         &self,
         state: LocalState,
         card: &Card,
         record: &LocalMergeCard,
+        left_on_github: Option<&str>,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let existing = local_discarded_kept_ref(&state.events, card.id);
         let kept_ref = if let Some(kept_ref) = existing {
@@ -835,7 +862,8 @@ where
                 .map_err(map_store_error)?;
             kept_ref
         };
-        self.settle_discard(state.task.id, &kept_ref).await?;
+        self.settle_discard(state.task.id, &kept_ref, left_on_github)
+            .await?;
         Ok(LocalMergeAnswer::Discarded)
     }
 
@@ -944,7 +972,10 @@ where
         Ok(LocalMergeAnswer::Refused)
     }
 
-    async fn close_crew(&self, sessions: &[AgentSession]) -> Result<(), AssistantToolError> {
+    pub(crate) async fn close_crew(
+        &self,
+        sessions: &[AgentSession],
+    ) -> Result<(), AssistantToolError> {
         for session in sessions.iter().filter(|session| {
             matches!(
                 session.state,
@@ -972,16 +1003,23 @@ where
         &self,
         task_id: TaskId,
         kept_ref: &str,
+        left_on_github: Option<&str>,
     ) -> Result<(), AssistantToolError> {
-        let body = format!(
+        let mut body = format!(
             "<p>The task worktree and branch were removed without merging them.</p><p>Recover the work from kept ref <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
+        if let Some(url) = left_on_github {
+            let url = escape_html(url);
+            body.push_str(&format!(
+                "<p>The pull request and its branch were left on GitHub: <a href=\"{url}\">{url}</a>. Close the pull request and delete the branch there if you do not want them.</p>"
+            ));
+        }
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)
             .await
     }
 
-    async fn settle_done(
+    pub(crate) async fn settle_done(
         &self,
         task_id: TaskId,
         receipt_kind: &str,
@@ -1017,7 +1055,7 @@ where
         Ok(())
     }
 
-    async fn ensure_waiting(&self, task_id: TaskId) -> Result<Task, AssistantToolError> {
+    pub(crate) async fn ensure_waiting(&self, task_id: TaskId) -> Result<Task, AssistantToolError> {
         let task = self.current_task(task_id).await?;
         match task.state {
             TaskState::Waiting => Ok(task),
@@ -1061,7 +1099,7 @@ where
         .await
     }
 
-    async fn state(&self, task_id: TaskId) -> Result<LocalState, AssistantToolError> {
+    pub(crate) async fn state(&self, task_id: TaskId) -> Result<LocalState, AssistantToolError> {
         read_store(&self.store, move |reader| {
             let task = reader
                 .task(task_id)?
@@ -1123,7 +1161,7 @@ where
         .await
     }
 
-    fn git(&self, project: &Project) -> Git {
+    pub(crate) fn git(&self, project: &Project) -> Git {
         Git::new(
             project.repo_path.clone(),
             self.crew.worktrees_dir().to_path_buf(),
@@ -1147,7 +1185,7 @@ fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {
     }
 }
 
-fn review_html_at(state: &LocalState, head: &str) -> Option<String> {
+pub(crate) fn review_html_at(state: &LocalState, head: &str) -> Option<String> {
     verified_review_at(
         &state.events,
         &state.sessions,
@@ -1188,6 +1226,27 @@ fn local_merge_cards(events: &[TaskEvent]) -> Vec<LocalMergeCard> {
         .collect()
 }
 
+fn pull_request_branches(
+    events: &[TaskEvent],
+    card_id: CardId,
+) -> Option<(String, String, String)> {
+    let (branch, head) = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::PullRequestOpened { branch, head, .. } => {
+            Some((branch.clone(), head.clone()))
+        }
+        _ => None,
+    })?;
+    let base = events.iter().find_map(|event| match &event.kind {
+        TaskEventKind::PullRequestMergeCardPosted {
+            card_id: posted,
+            base,
+            ..
+        } if *posted == card_id => base.clone(),
+        _ => None,
+    })?;
+    Some((branch, head, base))
+}
+
 fn local_discarded_kept_ref(events: &[TaskEvent], card_id: CardId) -> Option<String> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::LocalDiscarded {
@@ -1199,7 +1258,7 @@ fn local_discarded_kept_ref(events: &[TaskEvent], card_id: CardId) -> Option<Str
     })
 }
 
-fn latest_local_merged_head(events: &[TaskEvent]) -> Option<String> {
+pub(crate) fn latest_local_merged_head(events: &[TaskEvent]) -> Option<String> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::LocalMerged { head, .. } => Some(head.clone()),
         _ => None,
@@ -1219,7 +1278,7 @@ fn has_local_refusal(events: &[TaskEvent], card_id: CardId) -> bool {
     local_refusal_reason(events, card_id).is_some()
 }
 
-fn answered_without_outcome(state: &LocalState) -> Option<CardId> {
+pub(crate) fn answered_without_outcome(state: &LocalState) -> Option<CardId> {
     local_merge_cards(&state.events)
         .into_iter()
         .rev()
@@ -1233,7 +1292,7 @@ fn answered_without_outcome(state: &LocalState) -> Option<CardId> {
         .map(|record| record.card_id)
 }
 
-fn local_refusal_reason(events: &[TaskEvent], card_id: CardId) -> Option<String> {
+pub(crate) fn local_refusal_reason(events: &[TaskEvent], card_id: CardId) -> Option<String> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::LocalMergeRefused {
             card_id: refused,
@@ -1255,7 +1314,7 @@ fn has_local_outcome(events: &[TaskEvent], card_id: CardId) -> bool {
         })
 }
 
-fn is_open_decision(card: &Card) -> bool {
+pub(crate) fn is_open_decision(card: &Card) -> bool {
     matches!(
         &card.shape,
         CardShape::Decision {
@@ -1266,7 +1325,10 @@ fn is_open_decision(card: &Card) -> bool {
     )
 }
 
-fn open_local_merge_card(cards: &[Card], events: &[TaskEvent]) -> Option<(Card, LocalMergeCard)> {
+pub(crate) fn open_local_merge_card(
+    cards: &[Card],
+    events: &[TaskEvent],
+) -> Option<(Card, LocalMergeCard)> {
     local_merge_cards(events)
         .into_iter()
         .rev()
@@ -1311,7 +1373,7 @@ fn unfinished_tasks(reader: &Reader, project_id: ProjectId) -> crewdeck_store::R
         .collect())
 }
 
-fn decision_answer(card: &Card) -> Option<&str> {
+pub(crate) fn decision_answer(card: &Card) -> Option<&str> {
     match &card.shape {
         CardShape::Decision {
             answer: Some(answer),
@@ -1412,7 +1474,7 @@ pub(crate) fn dirty_file_list(files: &[DirtyFile]) -> String {
     shown.join(", ")
 }
 
-fn map_git_error(error: &crewdeck_git::Error) -> AssistantToolError {
+pub(crate) fn map_git_error(error: &crewdeck_git::Error) -> AssistantToolError {
     if is_internal_git_error(error) {
         AssistantToolError::Internal(error_chain(error))
     } else {

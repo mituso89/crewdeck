@@ -89,7 +89,7 @@ fn review_report_step(verdict: &str, summary: &str, findings: &Value, once: bool
     })
 }
 
-fn reviewer_turn(verdict: &str, summary: &str, findings: &Value) -> Value {
+pub(crate) fn reviewer_turn(verdict: &str, summary: &str, findings: &Value) -> Value {
     json!({
         "steps":[
             {"type":"sleepMs","ms":400},
@@ -129,7 +129,7 @@ fn crew_script(
     script
 }
 
-fn install_crew_script(
+pub(crate) fn install_crew_script(
     fixture: &Fixture,
     builder_turns: &Value,
     reviewer_model: &str,
@@ -202,7 +202,7 @@ async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: 
     wait_for_task_state(fixture, task_id, TaskState::Done).await;
 }
 
-async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
+pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
     let store = std::sync::Arc::clone(&fixture.store);
     tokio::time::timeout(WAIT, async move {
         loop {
