@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Card, Conversation } from "@contract";
 
 import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews";
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "style.css"), "utf8");
 
 function card(id: string, purpose: Card["purpose"] = "decision", resolvedAtMs: number | null = null): Card {
   return {
@@ -181,6 +187,40 @@ describe("ConversationView", () => {
     click(container, '[aria-label="Open open title"]');
     expect(opened).toEqual(["open"]);
   });
+
+  it.each(["permission", "decision", "merge", "note"] as const)(
+    "keeps a %s card with a long title and task key on one line, cutting only the title",
+    (purpose) => {
+      const style = document.createElement("style");
+      style.textContent = css;
+      document.head.appendChild(style);
+      try {
+        const long = { ...card("long", purpose), title: "Rewrite the importer ".repeat(20).trim() };
+        const { container } = mount(
+          <ConversationView
+            conversation={{ messages: [], cards: [long] }}
+            openIds={new Set(["long"])}
+            keyOfTaskId={() => "DE-123456"}
+            now={now}
+            onOpen={() => {}}
+          />,
+        );
+        const row = container.querySelector<HTMLElement>(".thread-card");
+        const [chip, title, key] = [...(row?.children ?? [])].map((part) => getComputedStyle(part));
+        expect(row?.lastElementChild?.textContent).toBe("DE-123456");
+        expect(chip.flexShrink).toBe("0");
+        expect(chip.whiteSpace).toBe("nowrap");
+        expect(key.flexShrink).toBe("0");
+        expect(key.whiteSpace).toBe("nowrap");
+        expect(title.minWidth).toBe("0px");
+        expect(title.overflow).toBe("hidden");
+        expect(title.textOverflow).toBe("ellipsis");
+        expect(title.whiteSpace).toBe("nowrap");
+      } finally {
+        style.remove();
+      }
+    },
+  );
 
   it("says when nothing has been said yet", () => {
     const { container } = mount(
