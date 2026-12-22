@@ -1073,7 +1073,6 @@ button:focus-visible, input:focus-visible {
 }
 
 .project-path { width: 190px; }
-.key-input { width: 210px; }
 .key-state,
 .setting-value {
   color: var(--muted);
@@ -1192,7 +1191,6 @@ button:focus-visible, input:focus-visible {
   }
   .settings-control { max-width: 62%; }
   .project-path { width: 150px; }
-  .key-input { width: 170px; }
 }
 
 .agent-heading {

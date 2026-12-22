@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
-use crewdeck_types::TaskId;
+use crewdeck_types::{AgentKind, TaskId};
 use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -27,6 +27,25 @@ pub const REVIEW_DIFF_INLINE_CAP: usize = 200 * 1024;
 const REVIEW_LOG_CAPTURE_LIMIT: usize = 256 * 1024;
 const REVIEW_NUMSTAT_CAPTURE_LIMIT: usize = 1024 * 1024;
 const REVIEW_FILE_COUNT_LIMIT: usize = 10_000;
+const CLAUDE_SCRUB_PLACEHOLDERS: [&str; 17] = [
+    ".env",
+    ".env.development",
+    ".env.development.local",
+    ".env.local",
+    ".env.production",
+    ".env.production.local",
+    ".env.test",
+    ".env.test.local",
+    ".gitmodules",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "bunfig.toml",
+    "package-lock.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
 
 type RepoLocks = LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
 
@@ -131,6 +150,7 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
 pub struct Git {
     repo: PathBuf,
     worktrees: PathBuf,
+    builder: Option<AgentKind>,
 }
 
 impl Git {
@@ -139,7 +159,14 @@ impl Git {
         Self {
             repo: repo.into(),
             worktrees: worktrees.into(),
+            builder: None,
         }
+    }
+
+    #[must_use]
+    pub fn for_builder(mut self, builder: Option<AgentKind>) -> Self {
+        self.builder = builder;
+        self
     }
 
     #[must_use]
@@ -802,16 +829,19 @@ impl Git {
         uncommitted: DiscardUncommitted,
         artifacts: TaskArtifacts,
     ) -> Result<DiscardReport> {
-        let dirty_files = if artifacts.worktree_exists {
-            self.dirty_files(&worktree.path).await?
+        let (placeholders, dirty_files) = if artifacts.worktree_exists {
+            self.uncommitted_files(&worktree.path).await?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         if !dirty_files.is_empty() && uncommitted == DiscardUncommitted::No {
             return Err(Error::WorktreeDirty {
                 task_id: worktree.task_id,
                 files: dirty_files,
             });
+        }
+        for placeholder in &placeholders {
+            std::fs::remove_file(worktree.path.join(&placeholder.path))?;
         }
         let kept_head = if dirty_files.is_empty() {
             head.to_owned()
@@ -1485,7 +1515,27 @@ impl Git {
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
-        self.status(path, "--untracked-files=all").await
+        let (_, dirty_files) = self.uncommitted_files(path).await?;
+        Ok(dirty_files)
+    }
+
+    async fn uncommitted_files(&self, path: &Path) -> Result<(Vec<DirtyFile>, Vec<DirtyFile>)> {
+        Ok(self
+            .status(path, "--untracked-files=all")
+            .await?
+            .into_iter()
+            .partition(|file| self.is_claude_placeholder(path, file)))
+    }
+
+    fn is_claude_placeholder(&self, root: &Path, file: &DirtyFile) -> bool {
+        self.builder == Some(AgentKind::Claude)
+            && matches!(
+                (file.index_status, file.worktree_status),
+                ('?', '?') | ('!', '!')
+            )
+            && CLAUDE_SCRUB_PLACEHOLDERS.contains(&file.path.as_str())
+            && std::fs::symlink_metadata(root.join(&file.path))
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
     }
 
     pub async fn has_ignored_files(&self, path: &Path) -> Result<bool> {
@@ -1500,9 +1550,11 @@ impl Git {
             ],
         )
         .await?;
-        Ok(parse_dirty_files(&output.stdout)?
-            .into_iter()
-            .any(|file| file.index_status == '!' && file.worktree_status == '!'))
+        Ok(parse_dirty_files(&output.stdout)?.into_iter().any(|file| {
+            file.index_status == '!'
+                && file.worktree_status == '!'
+                && !self.is_claude_placeholder(path, &file)
+        }))
     }
 
     async fn tracked_changes(&self, path: &Path) -> Result<Vec<DirtyFile>> {

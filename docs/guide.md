@@ -14,7 +14,7 @@ Install Git and make sure `git --version` works in a terminal, as described in [
 
 crewdeck needs the Devin CLI for the assistant and for projects whose crew agent is Devin.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
-A project can instead use Claude or Codex for its builder crewmates; install and sign in to that agent before choosing it.
+A project can instead use Claude or Codex for its builder crewmates; before choosing it, sign in to that agent and install the software listed in [the install guide](install.md#other-software-needed).
 
 ## First start and signing in Devin
 
@@ -93,6 +93,9 @@ Whenever crewdeck starts Claude, it enables Claude Code subprocess environment s
 On Linux this needs `bubblewrap`; Claude does not start without it.
 Install `socat` as well (`sudo apt-get install bubblewrap socat`).
 Without `socat`, Claude workers can still edit files and commit, but their shell commands have no network access.
+With scrubbing on, Claude Code can leave empty files such as `.env` or `package.json` in the task worktree.
+crewdeck ignores those files when they are empty and untracked, and removes them with the worktree.
+A file with content, or one that git tracks, still has to be committed or removed before the task can finish.
 Claude workers still load the project Claude settings for everything else; use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.

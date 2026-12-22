@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crewdeck_git::{
-    DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
-};
-use crewdeck_types::TaskId;
+use crewdeck_git::{DiscardUncommitted, Error, Git};
+use crewdeck_types::{AgentKind, TaskId};
 use tempfile::TempDir;
 
 macro_rules! argv {
@@ -20,6 +18,26 @@ macro_rules! argv {
         args
     }};
 }
+
+const CLAUDE_CODE_PLACEHOLDERS: [&str; 17] = [
+    ".env",
+    ".env.development",
+    ".env.development.local",
+    ".env.local",
+    ".env.production",
+    ".env.production.local",
+    ".env.test",
+    ".env.test.local",
+    ".gitmodules",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "bunfig.toml",
+    "package-lock.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
 
 struct Fixture {
     _temp: TempDir,
@@ -1250,6 +1268,126 @@ async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded
     assert!(!fixture.branch_exists(&worktree.branch));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
+}
+
+#[tokio::test]
+async fn empty_claude_placeholders_do_not_block_landing_and_cleanup_removes_them() {
+    let fixture = Fixture::new();
+    let claude = fixture.git.clone().for_builder(Some(AgentKind::Claude));
+    let task = TaskId::new();
+    let worktree = claude.create_worktree(task, "main").await.unwrap();
+    let head = fixture.commit_file(&worktree.path, "work.txt", "work\n", "work");
+    for name in CLAUDE_CODE_PLACEHOLDERS {
+        write_file(&worktree.path, name, "");
+    }
+
+    let inspection = claude.inspect(&worktree).await.unwrap();
+    assert_eq!(inspection.dirty_files, vec![]);
+    let landed = claude.land(&worktree).await.unwrap();
+    assert_eq!(landed.base_after, head);
+    let report = claude
+        .discard(&worktree, DiscardUncommitted::No)
+        .await
+        .unwrap();
+
+    assert_eq!(report.kept.head, head);
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    assert_eq!(
+        git(&fixture.repo, &argv!["ls-tree", "--name-only", "main"]),
+        "initial.txt\nwork.txt"
+    );
+}
+
+#[tokio::test]
+async fn ignored_claude_placeholders_do_not_count_as_ignored_work() {
+    let fixture = Fixture::new();
+    let claude = fixture.git.clone().for_builder(Some(AgentKind::Claude));
+    let worktree = claude.create_worktree(TaskId::new(), "main").await.unwrap();
+    fixture.commit_file(&worktree.path, ".gitignore", ".env\n", "ignore env");
+
+    write_file(&worktree.path, ".env", "");
+    assert!(!claude.has_ignored_files(&worktree.path).await.unwrap());
+    write_file(&worktree.path, ".env", "TOKEN=local\n");
+    assert!(claude.has_ignored_files(&worktree.path).await.unwrap());
+}
+
+#[tokio::test]
+async fn files_that_are_not_empty_untracked_claude_placeholders_still_block() {
+    for (path, contents, staged, builder) in [
+        ("package.json", "{}\n", false, AgentKind::Claude),
+        ("package.json", "", true, AgentKind::Claude),
+        ("empty.txt", "", false, AgentKind::Claude),
+        ("nested/package.json", "", false, AgentKind::Claude),
+        ("package.json", "", false, AgentKind::Devin),
+        ("package.json", "", false, AgentKind::Codex),
+    ] {
+        let case = format!("{path} {contents:?} staged={staged} {builder}");
+        let fixture = Fixture::new();
+        let task_git = fixture.git.clone().for_builder(Some(builder));
+        let worktree = task_git
+            .create_worktree(TaskId::new(), "main")
+            .await
+            .unwrap();
+        write_file(&worktree.path, path, contents);
+        if staged {
+            git(&worktree.path, &argv!["add", "--", path]);
+        }
+
+        let inspection = task_git.inspect(&worktree).await.unwrap();
+        assert_eq!(inspection.dirty_files.len(), 1, "{case}");
+        assert_eq!(inspection.dirty_files[0].path, path, "{case}");
+        let refused = task_git
+            .discard(&worktree, DiscardUncommitted::No)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, Error::WorktreeDirty { .. }),
+            "{case}: {refused}"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.path.join(path)).unwrap(),
+            contents,
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tracked_file_emptied_by_a_claude_builder_still_blocks() {
+    let fixture = Fixture::new();
+    let claude = fixture.git.clone().for_builder(Some(AgentKind::Claude));
+    let worktree = claude.create_worktree(TaskId::new(), "main").await.unwrap();
+    fixture.commit_file(&worktree.path, "package.json", "{}\n", "add package");
+    write_file(&worktree.path, "package.json", "");
+
+    let inspection = claude.inspect(&worktree).await.unwrap();
+
+    assert_eq!(inspection.dirty_files.len(), 1);
+    assert_eq!(inspection.dirty_files[0].path, "package.json");
+}
+
+#[tokio::test]
+async fn an_explicit_discard_keeps_real_changes_without_claude_placeholders() {
+    let fixture = Fixture::new();
+    let claude = fixture.git.clone().for_builder(Some(AgentKind::Claude));
+    let worktree = claude.create_worktree(TaskId::new(), "main").await.unwrap();
+    write_file(&worktree.path, "package.json", "");
+    write_file(&worktree.path, "notes.txt", "keep me\n");
+
+    let report = claude
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["ls-tree", "--name-only", report.kept.head]
+        ),
+        "initial.txt\nnotes.txt"
+    );
+    assert!(!worktree.path.exists());
 }
 
 #[tokio::test]

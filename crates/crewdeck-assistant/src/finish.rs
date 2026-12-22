@@ -9,7 +9,7 @@ use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, 
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, CardShape, CareLevel, DecisionOption,
     LocalMergeAction, Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
-    verified_review_at,
+    builder_session, verified_review_at,
 };
 
 use crate::backend::{
@@ -147,7 +147,7 @@ where
         assistant_action: Option<AssistantAction>,
     ) -> Result<PrepareLocalMerge, AssistantToolError> {
         let state = self.state(task_id).await?;
-        let git = self.git(&state.project);
+        let git = self.task_git(&state);
         if let Some(card_id) = answered_without_outcome(&state) {
             return self.finish_answered(task_id, card_id).await;
         }
@@ -303,7 +303,7 @@ where
         &self,
         state: &LocalState,
     ) -> Result<PrepareLocalMerge, AssistantToolError> {
-        let git = self.git(&state.project);
+        let git = self.task_git(state);
         for record in local_merge_cards(&state.events) {
             if let Some(card) = state.cards.iter().find(|card| card.id == record.card_id)
                 && is_open_decision(card)
@@ -367,7 +367,7 @@ where
         task_id: TaskId,
     ) -> Result<LandedCleanup, AssistantToolError> {
         let state = self.state(task_id).await?;
-        let git = self.git(&state.project);
+        let git = self.task_git(&state);
         let cleanup = LandedCleanup {
             worktree_kept_for_ignored_files: false,
         };
@@ -447,7 +447,7 @@ where
         card: &Card,
         record: &LocalMergeCard,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
-        let git = self.git(&state.project);
+        let git = self.task_git(&state);
         if !has_local_merged(&state.events, card.id) {
             let worktree_missing = matches!(
                 git.open_worktree(state.task.id).await,
@@ -603,7 +603,7 @@ where
         state: &LocalState,
         record: &LocalMergeCard,
     ) -> Result<(), AssistantToolError> {
-        let git = self.git(&state.project);
+        let git = self.task_git(state);
         let base_head = git
             .base_head(&record.base)
             .await
@@ -778,7 +778,7 @@ where
             self.close_crew(&state.sessions).await?;
             kept_ref
         } else {
-            let git = self.git(&state.project);
+            let git = self.task_git(&state);
             if let Err(error) = git.validate_discard(state.task.id, &record.head).await {
                 let reason = error_chain(&error);
                 if is_internal_git_error(&error) {
@@ -1121,6 +1121,11 @@ where
             )))
         })
         .await
+    }
+
+    fn task_git(&self, state: &LocalState) -> Git {
+        self.git(&state.project)
+            .for_builder(builder_session(&state.sessions).map(|session| session.agent))
     }
 
     fn git(&self, project: &Project) -> Git {
