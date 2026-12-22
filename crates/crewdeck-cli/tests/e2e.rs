@@ -12,7 +12,7 @@ use crewdeck_acp::{
     AcpRuntime, AgentInfo, AgentProfile, AgentRuntime, AgentSession, CheckReport, CheckRequest,
     CloseOutcome, Launch, StartRequest, Started, SteerMode, TurnOutcome,
 };
-use crewdeck_crew::ResumeOutcome;
+use crewdeck_crew::{CrewRuntime, CrewRuntimes, ResumeOutcome};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, Card, InboxMessage, InboxRecipient, SessionRole, SessionState, SteerTask, SubmitText,
@@ -589,11 +589,13 @@ impl WaitingCrewmate {
         write_script(
             &assistant_script,
             "assistant-session",
+            &[],
             &json!([create_spawn_turn(), immediate_turn(), immediate_turn()]),
         );
         write_script(
             &dir.path().join("crew-script.json"),
             "crew-session",
+            &["swe-2"],
             &json!([{
                 "steps":[{
                     "type":"permission",
@@ -619,7 +621,7 @@ impl WaitingCrewmate {
             Arc::clone(&store),
             &data,
             scripted_runtime(&assistant_script, &dir.path().join("assistant.jsonl")),
-            crew_runtime(dir.path()),
+            crew_runtimes(dir.path()),
         )
         .await;
         assert_eq!(seat.down_reason(), None);
@@ -683,8 +685,11 @@ impl WaitingCrewmate {
     }
 }
 
-fn crew_runtime(dir: &std::path::Path) -> AcpRuntime {
-    scripted_runtime(&dir.join("crew-script.json"), &dir.join("crew.jsonl"))
+fn crew_runtimes(dir: &std::path::Path) -> CrewRuntimes<AcpRuntime> {
+    CrewRuntimes::new([CrewRuntime {
+        runtime: scripted_runtime(&dir.join("crew-script.json"), &dir.join("crew.jsonl")),
+        builder_model: Some("swe-2".to_owned()),
+    }])
 }
 
 fn first_open_card(store: &Store) -> Option<Card> {
@@ -716,7 +721,7 @@ async fn a_queued_crew_message_is_not_delivered_while_the_assistant_is_stopping(
         Arc::clone(&crewmate.store),
         &crewmate.data(),
         HeldAssistant::new(Some(held.clone())),
-        crew_runtime(crewmate.dir.path()),
+        crew_runtimes(crewmate.dir.path()),
     )
     .await;
     assert_eq!(seat.down_reason(), None);
@@ -774,7 +779,7 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         let (quit_tx, quit_rx) = tokio::sync::oneshot::channel::<()>();
         let store = Arc::clone(&crewmate.store);
         let data = crewmate.data();
-        let crew = crew_runtime(crewmate.dir.path());
+        let crew = crew_runtimes(crewmate.dir.path());
         let startup = tokio::spawn(async move {
             crewdeck_core::start_assistant_unless_quit(store, &data, assistant, crew, async {
                 let _ = quit_rx.await;
@@ -810,7 +815,7 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         Arc::clone(&crewmate.store),
         &crewmate.data(),
         HeldAssistant::new(Some(held)),
-        crew_runtime(crewmate.dir.path()),
+        crew_runtimes(crewmate.dir.path()),
     )
     .await;
     assert!(
