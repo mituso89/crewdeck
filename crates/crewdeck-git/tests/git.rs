@@ -3020,7 +3020,29 @@ fn hang_origin(repo: &Path) {
     git(repo, &argv!["config", "core.sshCommand", "sleep 20; :"]);
 }
 
-#[tokio::test(start_paused = true)]
+async fn a_minute_after_origin_hangs<T>(
+    connected: &Path,
+    operation: impl Future<Output = crewdeck_git::Result<T>>,
+) -> crewdeck_git::Result<T> {
+    let mut operation = std::pin::pin!(operation);
+    let connecting = async {
+        while !connected.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        outcome = &mut operation => return outcome,
+        () = connecting => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    let outcome = operation.await;
+    fs::remove_file(connected).unwrap();
+    outcome
+}
+
+#[tokio::test]
 async fn a_hung_origin_times_out() {
     let fixture = Fixture::new();
     let worktree = fixture
@@ -3028,13 +3050,27 @@ async fn a_hung_origin_times_out() {
         .create_worktree(TaskId::new(), "main")
         .await
         .unwrap();
+    let head = fixture.head();
     hang_origin(&fixture.repo);
+    let connected = fixture._temp.path().join("connected");
+    let connected_path = connected.to_string_lossy().replace('\\', "/");
+    git(&fixture.repo, &argv!["config", "ssh.variant", "ssh"]);
+    git(
+        &fixture.repo,
+        &argv![
+            "config",
+            "core.sshCommand",
+            format!("touch '{connected_path}'; sleep 20; :"),
+        ],
+    );
     for error in [
-        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
-        fixture.git.remote_start(&worktree).await.unwrap_err(),
-        fixture
-            .git
-            .commit_on_remote(&fixture.head())
+        a_minute_after_origin_hangs(&connected, fixture.git.fetch_task_branch(&worktree))
+            .await
+            .unwrap_err(),
+        a_minute_after_origin_hangs(&connected, fixture.git.remote_start(&worktree))
+            .await
+            .unwrap_err(),
+        a_minute_after_origin_hangs(&connected, fixture.git.commit_on_remote(&head))
             .await
             .unwrap_err(),
     ] {
