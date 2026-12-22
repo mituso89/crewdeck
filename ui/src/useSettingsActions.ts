@@ -9,10 +9,12 @@ import {
   removeAnthropicKey,
   removeProject,
   setAgentModel,
+  setAssistantAgent,
   setProjectAgent,
   setProjectCare,
   setProjectReviewerModel,
   setProjectWorkerLocation,
+  setReviewerAgent,
   settings,
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
@@ -44,6 +46,20 @@ export function useSettingsActions() {
   const changeModel = useCallback(
     (agent: AgentKind, value: string) => {
       setAgentModel({ agent, model: value || null }).then(applyView).catch(reportActionError);
+    },
+    [applyView, reportActionError],
+  );
+
+  const changeAssistantAgent = useCallback(
+    (agent: AgentKind) => {
+      setAssistantAgent({ agent }).then(applyView).catch(reportActionError);
+    },
+    [applyView, reportActionError],
+  );
+
+  const changeReviewerAgent = useCallback(
+    (agent: AgentKind | null) => {
+      setReviewerAgent({ agent }).then(applyView).catch(reportActionError);
     },
     [applyView, reportActionError],
   );
@@ -174,6 +190,8 @@ export function useSettingsActions() {
     keyError,
     savedModels,
     changeModel,
+    changeAssistantAgent,
+    changeReviewerAgent,
     changeProjectAgent,
     changeWorkerLocation,
     addProjectPath,

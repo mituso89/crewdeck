@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
-import { AgentRow, AgentsSection, AnthropicKeyRow } from "./SettingsAgents";
+import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
 import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
@@ -18,6 +18,7 @@ import {
   settingRowSpecs,
   settingsSections,
   shouldRunAgentChecks,
+  reviewerAgent,
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
@@ -97,6 +98,8 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
+    changeAssistantAgent,
+    changeReviewerAgent,
     changeCare,
     changeReviewerModel,
     startRemoveProject,
@@ -128,6 +131,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
         anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
+        assistantAgent: view?.assistantAgent ?? null,
       }),
     [view, statuses, checking],
   );
@@ -144,9 +148,18 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     }
   }, [modelsVisible, checksStarted, checking, runChecks]);
 
+  const reviewer = reviewerAgent(view?.reviewerAgent ?? null, view?.assistantAgent ?? null);
+  const seats = {
+    assistantAgent: view?.assistantAgent ?? null,
+    reviewerAgent: view?.reviewerAgent ?? null,
+    onAssistantChange: changeAssistantAgent,
+    onReviewerChange: changeReviewerAgent,
+  };
+
   const review = {
     crewModels: view?.crewModels ?? [],
-    devin: statusForAgent(statuses, "devin"),
+    reviewer,
+    reviewerStatus: statusForAgent(statuses, reviewer),
     checking,
     settingError: projectSettingError,
     onCareChange: changeCare,
@@ -164,6 +177,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   };
 
   const agentsProps = {
+    seats,
     statuses,
     checking,
     savedModels,
@@ -180,6 +194,12 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     }
     if (id === "crew-actions") {
       return <CrewActionsRow key={id} />;
+    }
+    if (id === "assistant-agent") {
+      return <AssistantAgentRow key={id} {...seats} />;
+    }
+    if (id === "reviewer-agent") {
+      return <ReviewerAgentRow key={id} {...seats} />;
     }
     if (id === "add-project") {
       return (

@@ -36,6 +36,16 @@ const devin: AgentStatusView = {
   ],
 };
 
+const claude: AgentStatusView = {
+  agent: "claude",
+  status: "signedIn",
+  detail: null,
+  models: [
+    { id: "opus", name: "Opus" },
+    { id: "sonnet", name: "Sonnet" },
+  ],
+};
+
 let offered: AgentStatusView["models"];
 let view: SettingsView;
 let refuse: boolean;
@@ -48,7 +58,7 @@ function withProject(change: Partial<Project>): SettingsView {
 }
 
 interface ProjectInput {
-  agent?: AgentKind;
+  agent?: AgentKind | null;
   care?: Project["care"];
   model?: string | null;
   workerLocation?: Project["workerLocation"];
@@ -59,12 +69,21 @@ async function backend(command: string, args?: { input: ProjectInput }) {
     case "settings":
       return view;
     case "check_agents":
-      return [{ ...devin, models: offered }];
+      return [{ ...devin, models: offered }, claude];
+    case "set_assistant_agent":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = { ...view, assistantAgent: args?.input.agent ?? null };
+      return view;
+    case "set_reviewer_agent":
+      view = { ...view, reviewerAgent: args?.input.agent ?? null };
+      return view;
     case "set_project_agent":
       if (refuse) {
         throw { message: refusal };
       }
-      return withProject({ crewAgent: args?.input.agent });
+      return withProject({ crewAgent: args?.input.agent ?? undefined });
     case "set_project_care":
       return withProject({ care: args?.input.care });
     case "set_project_reviewer_model":
@@ -103,6 +122,8 @@ beforeEach(async () => {
   view = {
     anthropicKey: null,
     agentModels: [],
+    assistantAgent: "devin",
+    reviewerAgent: null,
     projects: [project],
     crewModels: [
       { agent: "devin", model: "swe-2" },
@@ -119,6 +140,11 @@ beforeEach(async () => {
   root = createRoot(container);
   await openProjects();
 });
+
+async function openSection(name: string) {
+  const section = [...container.querySelectorAll("button")].find((button) => button.textContent === name);
+  await act(async () => section?.click());
+}
 
 async function openProjects() {
   await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
@@ -238,5 +264,51 @@ describe("project worker location", () => {
 
     await choose("harbor crew agent", "devin");
     expect(offersLocation()).toBe(true);
+  });
+});
+
+describe("assistant and reviewer agents", () => {
+  const values = (label: string) => [...select(label).options].map((option) => option.textContent);
+
+  it("offers Devin and Claude, with an automatic reviewer that follows the assistant", async () => {
+    await openSection("Agents");
+    expect(values("Assistant agent")).toEqual(["Devin", "Claude"]);
+    expect(values("Reviewer agent")).toEqual(["Automatic", "Devin", "Claude"]);
+    expect(container.textContent).toContain("Automatic follows the assistant, now Devin.");
+
+    await choose("Assistant agent", "claude");
+    expect(invokeMock).toHaveBeenCalledWith("set_assistant_agent", { input: { agent: "claude" } });
+    expect(select("Assistant agent").value).toBe("claude");
+    expect(container.textContent).toContain("Automatic follows the assistant, now Claude.");
+  });
+
+  it("lists the reviewer models of the agent that runs the review", async () => {
+    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus"]);
+    await openSection("Agents");
+    await choose("Reviewer agent", "claude");
+    expect(invokeMock).toHaveBeenCalledWith("set_reviewer_agent", { input: { agent: "claude" } });
+    await openSection("Projects");
+    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet"]);
+
+    await openSection("Agents");
+    await choose("Reviewer agent", "");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_reviewer_agent", { input: { agent: null } });
+  });
+
+  it("shows a refused change and keeps the saved assistant", async () => {
+    await openSection("Agents");
+    refuse = true;
+    await choose("Assistant agent", "claude");
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(select("Assistant agent").value).toBe("devin");
+  });
+
+  it("says when no assistant is chosen yet", async () => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    view = { ...view, assistantAgent: null };
+    await openProjects();
+    await openSection("Agents");
+    expect(values("Assistant agent")).toEqual(["Not chosen yet", "Devin", "Claude"]);
   });
 });

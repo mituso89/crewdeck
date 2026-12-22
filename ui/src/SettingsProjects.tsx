@@ -15,7 +15,8 @@ import {
 
 export interface ProjectReviewProps {
   crewModels: AgentModel[];
-  devin: AgentStatusView | null;
+  reviewer: AgentKind;
+  reviewerStatus: AgentStatusView | null;
   checking: boolean;
   settingError: ProjectSettingError | null;
   onCareChange: (project: Project, care: CareLevel) => void;
@@ -25,14 +26,20 @@ export interface ProjectReviewProps {
 function ProjectReview({
   project,
   crewModels,
-  devin,
+  reviewer,
+  reviewerStatus,
   checking,
   onCareChange,
   onReviewerModelChange,
 }: Omit<ProjectReviewProps, "settingError"> & { project: Project }) {
   const saved = project.reviewerModel ?? null;
   const crewModel = crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
-  const choices = reviewerModelChoices(saved, devin?.models ?? [], crewModel, !checking && devin !== null);
+  const choices = reviewerModelChoices(
+    saved,
+    reviewerStatus?.models ?? [],
+    crewModel,
+    !checking && reviewerStatus !== null,
+  );
   return (
     <>
       <div className="project-review">
@@ -67,7 +74,7 @@ function ProjectReview({
           </SettingsSelect>
         </div>
       </div>
-      <div className="project-review-help">{reviewHelp(project, devin, crewModel, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, crewModel, checking)}</div>
     </>
   );
 }
@@ -153,15 +160,8 @@ export function ProjectRow({
     >
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
-      {(project.crewAgent === "claude" || project.crewAgent === "codex") && (
-        <div className="agent-warning">
-          {project.crewAgent === "codex" && (
-            <>
-              Shell commands run by Codex builders are not confined by crewdeck.<br />
-            </>
-          )}
-          Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
-        </div>
+      {project.crewAgent === "codex" && (
+        <div className="agent-warning">Shell commands run by Codex builders are not confined by crewdeck.</div>
       )}
       <ProjectReview project={project} {...reviewProps} />
     </SettingsRow>
