@@ -1532,6 +1532,17 @@ async fn settling_after_the_target_moves_offers_discard_until_the_branch_is_reba
         "{}",
         discard_only.body_html
     );
+    let body = &discard_only.body_html;
+    let positions = [
+        "would not be a fast-forward onto <code>main</code>",
+        "Rebase onto main to land this",
+        "What changed: 1 commit",
+        "Add hello.txt",
+        "branch <code>",
+        "Discarding removes the task branch",
+    ]
+    .map(|part| body.find(part).expect(part));
+    assert!(positions.is_sorted(), "{body}");
     assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
     assert_eq!(
         git_output(&repo, &["rev-parse", "refs/heads/main"]),

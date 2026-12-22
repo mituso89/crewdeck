@@ -1362,21 +1362,24 @@ fn merge_card_body(
         ));
     }
     let short_head = head.chars().take(SHORT_HEAD_CHARS).collect::<String>();
-    let choices = if rebase_needed {
-        format!(
-            "The crewmate finished this work on its own branch, but landing it would not be a fast-forward onto <code>{}</code>. Rebase onto {} to land this; Discard is still available. Discarding removes the task branch and worktree without merging. The committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree.",
+    let (reason, choices) = if rebase_needed {
+        (format!(
+            "<p>The crewmate finished this work on its own branch, but landing it would not be a fast-forward onto <code>{}</code>. Rebase onto {} to land this; Discard is still available.</p>",
             escape_html(base),
             escape_html(base),
-        )
+        ), "Discarding removes the task branch and worktree without merging. The committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree.".to_owned())
     } else {
-        format!(
-            "The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine and removes the task branch and worktree. Discarding removes them without merging. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree on either choice.",
-            escape_html(base),
+        (
+            String::new(),
+            format!(
+                "The crewmate finished this work on its own branch. Landing fast-forwards <code>{}</code> on this machine and removes the task branch and worktree. Discarding removes them without merging. Either way the committed work stays recoverable from a kept ref; discard also keeps tracked changes and new non-ignored files. Ignored files are never copied to the kept ref and are removed with the worktree on either choice.",
+                escape_html(base),
+            ),
         )
     };
     let review = review_html.unwrap_or_default();
     format!(
-        "{review}<p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p><p>{choices}</p>",
+        "{reason}{review}<p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p><p>{choices}</p>",
         commit_count,
         plural(commit_count, "commit", "commits"),
         file_count,
