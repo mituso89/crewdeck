@@ -273,7 +273,7 @@ describe("keyboard shortcuts", () => {
 
   it("leaves typing keys alone in text fields but keeps the ones that work there", async () => {
     const container = await renderApp();
-    const input = container.querySelector<HTMLInputElement>(".input input");
+    const input = container.querySelector<HTMLTextAreaElement>(".input textarea");
     act(() => input?.focus());
     expect(await press("b", { ctrlKey: true })).toBe(false);
     expect(board(container)).toBeNull();

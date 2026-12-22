@@ -183,6 +183,8 @@ None of these choices stops the first cloud machine, so check your Devin session
 ## Talking to the assistant
 
 Type in the input pill and press Enter or the send button.
+Shift+Enter adds a new line, and pasted text keeps its line breaks.
+The pill grows up to six lines and then scrolls.
 For example:
 
 ```text

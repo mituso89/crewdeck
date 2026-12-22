@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import type { Card, Conversation, CreateSchedule, Schedule, Snapshot, Task, TaskRecord } from "@contract";
 
@@ -47,6 +47,7 @@ export function App() {
   const [deck, dispatchDeck] = useReducer(deckReducer, emptyDeck);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [input, setInput] = useState("");
+  const [inputGrow, setInputGrow] = useState(0);
   const [typing, setTyping] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
   const [overlay, setOverlay] = useState<Overlay>("none");
@@ -59,7 +60,7 @@ export function App() {
   const [now, setNow] = useState(() => Date.now());
   const loaded = useRef(false);
   const prevCardCount = useRef<number | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
@@ -526,7 +527,10 @@ export function App() {
       if (event.key === "Escape") {
         if (overlay !== "none") {
           setOverlay("none");
-        } else if (document.activeElement instanceof HTMLInputElement) {
+        } else if (
+          document.activeElement instanceof HTMLInputElement ||
+          document.activeElement instanceof HTMLTextAreaElement
+        ) {
           document.activeElement.blur();
         }
       }
@@ -618,7 +622,7 @@ export function App() {
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
 
   return provide(
-    <main className="win">
+    <main className="win" style={{ "--input-grow": `${inputGrow}px` } as CSSProperties}>
       <div className="chip">
         {chipName}
         <span className="mono">
@@ -802,6 +806,7 @@ export function App() {
         onChange={setInput}
         onSubmit={submit}
         onTyping={setTyping}
+        onGrow={setInputGrow}
         onAddProject={() => setSettingsSection("projects")}
       />
       <ActivityDock

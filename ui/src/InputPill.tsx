@@ -1,6 +1,14 @@
-import { forwardRef } from "react";
+import { type KeyboardEvent, forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
 
 import { KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
+
+const LINE_PX = 22;
+const MAX_LINES = 6;
+const COMPOSING_KEY_CODE = 229;
+
+function isComposing(event: KeyboardEvent): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === COMPOSING_KEY_CODE;
+}
 
 interface InputPillProps {
   value: string;
@@ -8,14 +16,34 @@ interface InputPillProps {
   onChange: (value: string) => void;
   onSubmit: () => void;
   onTyping: (typing: boolean) => void;
+  onGrow: (px: number) => void;
   onAddProject: () => void;
 }
 
-export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function InputPill(
-  { value, noProject, onChange, onSubmit, onTyping, onAddProject },
+export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(function InputPill(
+  { value, noProject, onChange, onSubmit, onTyping, onGrow, onAddProject },
   ref,
 ) {
   const { clicked } = useShortcuts();
+  const field = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(ref, () => field.current as HTMLTextAreaElement);
+
+  useLayoutEffect(() => {
+    const fit = () => {
+      const element = field.current;
+      if (!element) {
+        return;
+      }
+      element.style.height = "auto";
+      const height = Math.max(LINE_PX, Math.min(element.scrollHeight, LINE_PX * MAX_LINES));
+      element.style.height = `${height}px`;
+      onGrow(height - LINE_PX);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [value, noProject, onGrow]);
+
   if (noProject) {
     return (
       <button type="button" className="input add-project" onClick={onAddProject}>
@@ -31,14 +59,21 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
         onSubmit();
       }}
     >
-      <input
-        ref={ref}
+      <textarea
+        ref={field}
+        rows={1}
         value={value}
         placeholder="Give your assistant a task"
         aria-label="Give your assistant a task"
         onChange={(event) => {
           onChange(event.target.value);
           onTyping(event.target.value.length > 0);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
+            event.preventDefault();
+            onSubmit();
+          }
         }}
         onFocus={(event) => onTyping(event.target.value.length > 0)}
         onBlur={() => onTyping(false)}

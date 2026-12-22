@@ -19,8 +19,6 @@
   --danger: #ff6b52;
   --ease: cubic-bezier(.32,.72,0,1);
   --stack-top: 56px;
-  --card-height: clamp(256px, calc(100vh - 253px), 520px);
-  --note-card-height: clamp(256px, calc(100vh - 276px), 520px);
 }
 
 html, body {
@@ -211,7 +209,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .receipt {
   position: absolute;
   left: 50%;
-  bottom: 126px;
+  bottom: calc(126px + var(--input-grow, 0px));
   transform: translateX(-50%);
   font-size: 12.5px;
   color: var(--muted);
@@ -226,13 +224,13 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   bottom: 64px;
   transform: translateX(-50%);
   width: min(560px, 80%);
-  height: 52px;
+  min-height: 52px;
   border-radius: 26px;
   border: 1px solid var(--edge);
   background: var(--raised);
   display: flex;
-  align-items: center;
-  padding: 0 8px 0 18px;
+  align-items: flex-end;
+  padding: 8px 8px 8px 18px;
   gap: 12px;
   color: var(--faint);
   font-size: 15px;
@@ -243,18 +241,22 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent);
   border-color: var(--accent);
 }
-.input.add-project { text-align: left; }
+.input.add-project { align-items: center; text-align: left; }
 .input.add-project:hover { color: var(--text); }
-.input input {
+.input textarea {
   flex: 1;
   min-width: 0;
+  margin: 6px 0;
+  padding: 0;
+  resize: none;
+  scrollbar-width: thin;
   background: transparent;
   border: 0;
   color: var(--text);
-  font: 400 15px "IBM Plex Sans", sans-serif;
+  font: 400 15px/22px "IBM Plex Sans", sans-serif;
   outline: none;
 }
-.input input::placeholder { color: var(--faint); }
+.input textarea::placeholder { color: var(--faint); }
 .send {
   margin-left: auto;
   flex: none;
@@ -420,6 +422,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .mark.done { background: var(--line2); }
 
 .stack {
+  --card-height: clamp(256px, calc(100vh - 253px - var(--input-grow, 0px)), 520px);
   position: absolute;
   left: 50%;
   top: var(--stack-top);
@@ -452,7 +455,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   padding: 18px 20px 16px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 24px 48px rgba(0,0,0,.5);
 }
-.stack:not(.maximized):has(> .card.note) { --card-height: var(--note-card-height); }
+.stack:not(.maximized):has(> .card.note) {
+  --card-height: clamp(256px, calc(100vh - 276px - var(--input-grow, 0px)), 520px);
+}
 .stack.maximized {
   left: 12px;
   right: 12px;
@@ -691,7 +696,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 
 .card.deck-panel {
   height: auto;
-  max-height: calc(100vh - 294px);
+  max-height: calc(100vh - 294px - var(--input-grow, 0px));
 }
 .panel-heading {
   font: 500 11px "IBM Plex Mono", ui-monospace, monospace;
@@ -1248,7 +1253,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .exchange {
   position: absolute;
   left: 50%;
-  bottom: 126px;
+  bottom: calc(126px + var(--input-grow, 0px));
   transform: translateX(-50%);
   width: min(560px, 80%);
   display: flex;
@@ -1304,7 +1309,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .card.board {
   bottom: auto;
   height: auto;
-  max-height: calc(100vh - 240px);
+  max-height: calc(100vh - 240px - var(--input-grow, 0px));
 }
 .stack.wide { width: min(1080px, 94%); }
 .card.maximized.board > .board-body { width: 100%; }
@@ -1404,7 +1409,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .board-row .row-open { white-space: nowrap; }
 
 .card.schedules {
-  height: min(560px, calc(100vh - 250px));
+  height: min(560px, calc(100vh - 250px - var(--input-grow, 0px)));
   padding-bottom: 14px;
 }
 .schedule-row {
@@ -1494,7 +1499,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .figure-dim.dim .orbit { pointer-events: none; }
 
 .card.record {
-  height: min(560px, calc(100vh - 250px));
+  height: min(560px, calc(100vh - 250px - var(--input-grow, 0px)));
   padding-bottom: 14px;
 }
 .kind.state.hot { color: var(--hot); background: rgba(255,162,87,.12); }
@@ -1959,7 +1964,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .dock-line .k { flex: none; }
 .input .k,
 .reply .k { flex: none; }
-.input .k { margin-right: 4px; }
+.input .k { align-self: center; margin-right: 4px; }
 .reply input { min-width: 0; }
 
 .k.hint { display: none; }
