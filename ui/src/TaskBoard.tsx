@@ -51,14 +51,16 @@ function Row({ task, keyOf, projectNameOf, now, onOpen }: RowProps) {
 
 interface GroupProps extends RowContext {
   label: string;
+  counted?: boolean;
   tasks: Task[];
 }
 
-function Group({ label, tasks, ...row }: GroupProps) {
+function Group({ label, counted = true, tasks, ...row }: GroupProps) {
   return (
     <div className="board-group">
       <div className="board-label">
-        {label} &middot; {tasks.length}
+        {label}
+        {counted && <> &middot; {tasks.length}</>}
       </div>
       <div role="list" aria-label={label}>
         {tasks.map((task) => (
@@ -97,7 +99,7 @@ export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onOpen }:
         ) : (
           <div className="board-body">
             {groups.waiting.length > 0 && (
-              <Group label="Waiting on you" tasks={groups.waiting} {...row} />
+              <Group label="Waiting on you" counted={false} tasks={groups.waiting} {...row} />
             )}
             <div className="board-columns">
               <Group label="Queued" tasks={groups.queued} {...row} />

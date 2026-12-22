@@ -128,7 +128,11 @@ export function App() {
     if (!snap) {
       return;
     }
-    dispatchDeck({ type: "sync", ids: openCards.map((card) => card.id) });
+    dispatchDeck({
+      type: "sync",
+      ids: openCards.map((card) => card.id),
+      notes: openCards.filter((card) => card.shape.kind === "note").map((card) => card.id),
+    });
     const count = openCards.length;
     if (loaded.current && prevCardCount.current !== null && count > prevCardCount.current) {
       setPulseKey((key) => key + 1);
@@ -592,7 +596,7 @@ export function App() {
   }
 
   const counts = countTasksByState(snap.tasks);
-  const waitingCount = counts.waiting ?? 0;
+  const waitingCount = deck.order.length;
   const workingCount = counts.running ?? 0;
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
   const chipName = projectName ?? "All projects";
@@ -811,6 +815,7 @@ export function App() {
       />
       <TasksDock
         tasks={snap.tasks}
+        waiting={waitingCount}
         keyOf={keyOfTask}
         expanded={overlay === "tasks"}
         onToggle={(event) => {

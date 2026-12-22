@@ -14,6 +14,7 @@ export interface DockTaskInfo {
 
 interface TasksDockProps {
   tasks: Task[];
+  waiting: number;
   keyOf: (task: Task) => string;
   expanded: boolean;
   onToggle: (event: { detail: number }) => void;
@@ -21,9 +22,8 @@ interface TasksDockProps {
   glance: (task: Task) => GlanceProps;
 }
 
-export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
+export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
   const groups = groupTasks(tasks);
-  const waiting = groups.waiting.length;
   const working = groups.working.length;
   return (
     <>
@@ -45,7 +45,8 @@ export function TasksDock({ tasks, keyOf, expanded, onToggle, onOpen, glance }: 
             .map(([label, list]) => (
               <div key={label}>
                 <div className="group-label">
-                  {label} &middot; {list.length}
+                  {label}
+                  {list !== groups.waiting && <> &middot; {list.length}</>}
                 </div>
                 {list.map((task) => (
                   <div className="dock-row" key={task.id} role="listitem">

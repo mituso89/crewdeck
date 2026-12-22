@@ -124,6 +124,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("waiting count", () => {
+  it("is the number of cards in the deck on the chip, the dock and the pager", async () => {
+    const container = await renderDeck("note");
+    expect(container.querySelector(".chip")?.textContent).toContain("2 waiting");
+    expect(container.querySelector('button[aria-label="Tasks"]')?.textContent).toContain("2 waiting");
+    expect(container.querySelector(".pager")?.textContent).toContain("1 / 2");
+    await act(async () => {
+      container
+        .querySelector('button[aria-label="Put card aside"]')
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector(".chip")?.textContent).toContain("1 waiting");
+    expect(container.querySelector('button[aria-label="Tasks"]')?.textContent).toContain("1 waiting");
+    expect(container.querySelector(".pager")?.textContent).toContain("1 / 1");
+  });
+});
+
 describe("card height in the stack", () => {
   it.each(
     (["decision", "merge", "permission"] as const).flatMap((purpose) =>

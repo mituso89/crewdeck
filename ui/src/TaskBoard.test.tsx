@@ -85,7 +85,7 @@ describe("TaskBoard", () => {
 
     const body = board.querySelector(".board-body")!;
     const labels = Array.from(body.querySelectorAll(".board-label"), (label) => label.textContent);
-    expect(labels).toEqual(["Waiting on you · 1", "Queued · 1", "Working · 1", "Done · 1"]);
+    expect(labels).toEqual(["Waiting on you", "Queued · 1", "Working · 1", "Done · 1"]);
     expect(body.querySelectorAll(".board-row")).toHaveLength(4);
   });
 
@@ -100,7 +100,7 @@ describe("TaskBoard", () => {
   it("lets every column shrink below its longest title", () => {
     const container = mountBoard([{ ...task("done", 1), title: "long ".repeat(40) }]);
     const columns = getComputedStyle(container.querySelector(".board-columns")!).gridTemplateColumns;
-    expect(columns).toBe("repeat(3, minmax(0, 1fr))");
+    expect(columns).toBe("repeat(3, minmax(0px, 1fr))");
     expect(getComputedStyle(container.querySelector(".board-text")!).minWidth).toBe("0px");
   });
 
