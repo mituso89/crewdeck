@@ -352,6 +352,15 @@ async fn main() -> FakeResult<()> {
                     send(&outgoing, response);
                 }
             }
+            "session/set_title" => {
+                if let Some(id) = message.get("id") {
+                    let response = match script.pointer("/setTitle/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(id, &json!({"title":message["params"]["title"]})),
+                    };
+                    send(&outgoing, response);
+                }
+            }
             "session/set_config_option" => {
                 if let Some(id) = message.get("id")
                     && let Some(error) = script.pointer("/setConfigOption/error")

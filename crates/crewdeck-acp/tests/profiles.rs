@@ -210,6 +210,54 @@ async fn codex_loaded_session_sets_the_confined_mode_before_model_config() {
 }
 
 #[tokio::test]
+async fn codex_sessions_have_a_title_before_the_first_prompt() {
+    for load_id in [None, Some("old-codex")] {
+        let fixture = FakeFixture::new(&base_script(&one_turn()));
+        let runtime = fixture.runtime_for(AgentProfile::codex());
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        request.model = None;
+        let started = match load_id {
+            Some(session_id) => runtime
+                .load_session(request, session_id.to_owned())
+                .await
+                .unwrap(),
+            None => runtime.new_session(request).await.unwrap(),
+        };
+        started.session.prompt("go".to_owned()).await.unwrap();
+        close_session(started.session).await;
+        let lines = fixture.log_lines();
+        let names = methods(&lines);
+        let title_at = names
+            .iter()
+            .position(|method| method == "session/set_title")
+            .unwrap();
+        let prompt_at = names
+            .iter()
+            .position(|method| method == "session/prompt")
+            .unwrap();
+        assert!(title_at < prompt_at, "{names:?}");
+        let params = &method_messages(&lines, "session/set_title")[0]["params"];
+        assert_eq!(params["sessionId"], load_id.unwrap_or("fake-session"));
+        assert!(!params["title"].as_str().unwrap().trim().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn codex_session_does_not_start_when_its_title_is_refused() {
+    let mut script = base_script(&one_turn());
+    script["setTitle"] = json!({"error":{"code":-32603,"message":"title refused"}});
+    let fixture = FakeFixture::new(&script);
+    let runtime = fixture.runtime_for(AgentProfile::codex());
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.model = None;
+    let error = runtime.new_session(request).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Rpc { message, .. } if message.contains("title refused")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
 async fn codex_caller_mode_equal_to_the_confined_mode_is_accepted() {
     let lines = startup_log(
         AgentProfile::codex(),

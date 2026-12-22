@@ -8,6 +8,7 @@ use crate::{Result, SandboxPaths};
 
 pub const CODEX_PERMISSION_PROFILE: &str = "crewdeck";
 pub const CODEX_CONFINED_MODE: &str = "permission-profile:crewdeck";
+pub(crate) const SESSION_TITLE: &str = "crewdeck task";
 const LAUNCHER: &str = include_str!("codex_launch.mjs");
 const LAUNCHER_FILE: &str = "codex-launch.mjs";
 const PLAN_FILE: &str = "codex-launch.json";

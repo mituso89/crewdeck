@@ -16,7 +16,8 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    TextContent, ToolCall as WireToolCall, ToolCallUpdate as WireToolCallUpdate, Usage,
+    SetSessionTitleRequest, TextContent, ToolCall as WireToolCall,
+    ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
@@ -1395,6 +1396,16 @@ async fn configure_session(
             deadline,
             session.cx.send_request(request).block_task(),
             |error| session.setup_error("session/set_mode", error),
+        )
+        .await?;
+    }
+    if profile.agent == AgentKind::Codex {
+        let request =
+            SetSessionTitleRequest::new(session.session_id.clone(), crate::codex::SESSION_TITLE);
+        startup_response(
+            deadline,
+            session.cx.send_request(request).block_task(),
+            |error| session.setup_error("session/set_title", error),
         )
         .await?;
     }
