@@ -20,6 +20,7 @@ const project: Project = {
   name: "harbor",
   repoPath: "/repos/harbor",
   care: "default",
+  workerLocation: "local",
   reviewerModel: null,
   createdAtMs: 1,
 };
@@ -45,7 +46,13 @@ function withProject(change: Partial<Project>): SettingsView {
   return view;
 }
 
-async function backend(command: string, args?: { input: { care?: Project["care"]; model?: string | null } }) {
+interface ProjectInput {
+  care?: Project["care"];
+  model?: string | null;
+  workerLocation?: Project["workerLocation"];
+}
+
+async function backend(command: string, args?: { input: ProjectInput }) {
   switch (command) {
     case "settings":
       return view;
@@ -58,6 +65,11 @@ async function backend(command: string, args?: { input: { care?: Project["care"]
         throw { message: refusal };
       }
       return withProject({ reviewerModel: args?.input.model });
+    case "set_project_worker_location":
+      if (refuse) {
+        throw { message: "project not found" };
+      }
+      return withProject({ workerLocation: args?.input.workerLocation });
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -156,5 +168,22 @@ describe("project review settings", () => {
     refuse = false;
     await choose("harbor reviewer model", "opus");
     expect(container.querySelector(".settings-error")).toBeNull();
+  });
+});
+
+describe("project worker location", () => {
+  it("shows a refused change on the project, then saves the next choice", async () => {
+    refuse = true;
+    await choose("harbor worker location", "cloud");
+    expect(container.querySelector(".settings-error")?.textContent).toBe("project not found");
+    expect(select("harbor worker location").value).toBe("local");
+
+    refuse = false;
+    await choose("harbor worker location", "cloud");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_worker_location", {
+      input: { projectId: "p1", workerLocation: "cloud" },
+    });
+    expect(container.querySelector(".settings-error")).toBeNull();
+    expect(select("harbor worker location").value).toBe("cloud");
   });
 });
