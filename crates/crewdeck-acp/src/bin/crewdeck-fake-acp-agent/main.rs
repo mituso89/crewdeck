@@ -142,7 +142,7 @@ async fn main() -> FakeResult<()> {
     {
         substitute_env_marker(&mut script, "$ANTHROPIC_API_KEY", &key);
     }
-    let mut log_file = std::fs::OpenOptions::new()
+    let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)?;
@@ -151,10 +151,10 @@ async fn main() -> FakeResult<()> {
         .find(|pair| pair[0] == "--config")
         .map(|pair| std::fs::read_to_string(&pair[1]))
         .transpose()?;
-    writeln!(
-        &mut log_file,
-        "{}",
-        json!({
+    let log = Arc::new(Mutex::new(log_file));
+    append_log(
+        &log,
+        &json!({
             "type":"start",
             "pid":std::process::id(),
             "argv":argv,
@@ -173,8 +173,6 @@ async fn main() -> FakeResult<()> {
             }
         }),
     )?;
-    log_file.flush()?;
-    let log = Arc::new(Mutex::new(log_file));
     let session_id = script
         .pointer("/sessionNew/sessionId")
         .and_then(Value::as_str)
@@ -1417,6 +1415,6 @@ fn append_log(log: &Log, value: &Value) -> std::io::Result<()> {
     let mut file = log
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    writeln!(file, "{value}")?;
+    file.write_all(format!("{value}\n").as_bytes())?;
     file.flush()
 }

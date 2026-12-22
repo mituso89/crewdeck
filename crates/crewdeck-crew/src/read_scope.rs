@@ -182,28 +182,31 @@ impl ReadScope {
     ) -> Vec<PathBuf> {
         let config_root = env_configured_path(&env, "XDG_CONFIG_HOME", &self.worktree)
             .or_else(|| self.home.as_ref().map(|home| home.join(".config")));
-        let shared = |name: &str| config_root.as_ref().map(|root| root.join("git").join(name));
+        let shared = config_root.iter().flat_map(|root| {
+            ["config", "ignore", "attributes"].map(|name| root.join("git").join(name))
+        });
+        let mut files = self
+            .home
+            .iter()
+            .map(|home| home.join(".gitconfig"))
+            .chain(shared)
+            .collect::<Vec<_>>();
         let values = ["HOME", "XDG_CONFIG_HOME"].map(|key| (key, env(key)));
         let environment = values
             .iter()
             .filter_map(|(key, value)| Some((*key, value.as_deref()?)))
             .collect::<Vec<_>>();
-        let mut files = match crewdeck_git::config_sources(&self.worktree, &environment).await {
-            Ok(sources) if !sources.loaded.iter().any(|path| self.in_worktree(path)) => {
-                [sources.loaded, sources.named].concat()
-            }
-            other => {
-                if let Err(error) = other {
-                    tracing::warn!(%error, "reading the Git configuration sources failed; using the default files");
+        match crewdeck_git::config_sources(&self.worktree, &environment).await {
+            Ok(sources) => {
+                if !sources.loaded.iter().any(|path| self.in_worktree(path)) {
+                    files.extend(sources.loaded);
+                    files.extend(sources.named);
                 }
-                self.home
-                    .iter()
-                    .map(|home| home.join(".gitconfig"))
-                    .chain(shared("config"))
-                    .collect()
             }
-        };
-        files.extend(["ignore", "attributes"].into_iter().filter_map(shared));
+            Err(error) => {
+                tracing::warn!(%error, "reading the Git configuration sources failed; using the default files");
+            }
+        }
         files.retain(|path| {
             path.is_file()
                 && !self.in_worktree(path)
@@ -1604,6 +1607,22 @@ mod tests {
 
         assert!(grants.contains(&git.join("config")), "{grants:?}");
         assert!(grants.contains(&git.join("ignore")), "{grants:?}");
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_keep_a_user_config_file_without_entries() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        write(&fixture.home.join(".gitconfig"), "# nothing set yet\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+
+        let grants = git_config_grants(&fixture, &xdg).await;
+
+        assert!(
+            grants.contains(&fixture.home.join(".gitconfig")),
+            "{grants:?}"
+        );
+        assert!(grants.contains(&xdg.join("git/config")), "{grants:?}");
     }
 
     #[tokio::test]

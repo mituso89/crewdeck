@@ -598,10 +598,11 @@ On Linux and macOS, Codex's sandbox enforces that profile for every shell comman
 On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
 The sandbox limits below therefore apply only on Linux and macOS.
 Commands can read and write inside the task worktree, and read the system paths that common tools need, the project's Git folder, and the Git configuration files described next.
-When a builder session starts, crewdeck asks Git which configuration files it loads for the task worktree, including files pulled in by `include` and `includeIf`, and lets the builder read exactly those files.
-The builder can also read the files that `core.excludesFile` and `core.attributesFile` name, and `git/ignore` and `git/attributes` in your user config folder.
-It cannot change any of these files, and a file that is also a secret store stays unreadable.
-If Git loads a configuration file from inside the task worktree, or cannot list its configuration, crewdeck allows only `~/.gitconfig` and `git/config`, `git/ignore` and `git/attributes` in your user config folder.
+The builder can always read `~/.gitconfig`, and `git/config`, `git/ignore` and `git/attributes` in your user config folder.
+When a builder session starts, crewdeck also asks Git which configuration files it takes settings from for the task worktree, including files pulled in by `include` and `includeIf`, and lets the builder read those files and the files that `core.excludesFile` and `core.attributesFile` name.
+Git does not report a file that has no settings in it, such as an included file with only comments, so the builder cannot read that file; on macOS this can make the builder's Git commands fail until you add a setting to the file or remove the include.
+The builder cannot change any of these files, and a file that is also a secret store stays unreadable.
+If Git loads a configuration file from inside the task worktree, or cannot list its configuration, crewdeck allows only the files that are always readable.
 In that case, and for configuration you change while a builder is running, the builder's commits can use another author or include files you ignore globally.
 On macOS, commands cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
 This affects commands such as `rm -rf dist`, `cargo clean`, or `npm ci` when `node_modules` already exists.

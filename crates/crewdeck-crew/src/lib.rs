@@ -1703,13 +1703,18 @@ where
     ) -> StartRequest {
         let BuilderCheckout { repo, cwd, branch } = checkout;
         let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
-        let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
-        sandbox.read.extend(
-            read_scope
-                .git_config_files(|key| std::env::var_os(key))
-                .await,
-        );
-        sandbox.deny = read_scope.denied_paths();
+        let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
+            let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
+            sandbox.read.extend(
+                read_scope
+                    .git_config_files(|key| std::env::var_os(key))
+                    .await,
+            );
+            sandbox.deny = read_scope.denied_paths();
+            sandbox
+        } else {
+            crewdeck_acp::SandboxPaths::default()
+        };
         let permissions = Arc::new(BuilderPermissions::new(
             read_scope,
             CardPermissions::new(
