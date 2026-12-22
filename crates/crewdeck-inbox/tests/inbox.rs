@@ -39,6 +39,7 @@ async fn crew_recipient(store: &Store) -> InboxRecipient {
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: crewdeck_types::SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )

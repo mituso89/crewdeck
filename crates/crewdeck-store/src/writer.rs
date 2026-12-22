@@ -68,6 +68,7 @@ pub struct NewAgentSession {
     pub acp_session_id: String,
     pub worktree_path: Option<String>,
     pub role: SessionRole,
+    pub worker_location: crewdeck_types::WorkerLocation,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +169,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, reviewer_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -176,12 +177,15 @@ impl Writer {
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<i64>>(2)?,
                             row.get::<_, String>(3)?,
-                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, Option<String>>(5)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, reviewer_model)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model)) =
+                existing
+            {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -198,6 +202,9 @@ impl Writer {
                     care: care
                         .parse::<CareLevel>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    worker_location: worker_location
+                        .parse::<crewdeck_types::WorkerLocation>()
+                        .map_err(|e| Error::Corrupt(e.to_string()))?,
                     reviewer_model,
                     created_at_ms,
                 });
@@ -207,11 +214,12 @@ impl Writer {
                 name,
                 repo_path,
                 care: CareLevel::Default,
+                worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', NULL, ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4)",
                 params![
                     project.id.to_string(),
                     project.name,
@@ -264,6 +272,30 @@ impl Writer {
             tx.execute(
                 "UPDATE projects SET care = ?1 WHERE id = ?2",
                 params![care.as_str(), project_id.to_string()],
+            )?;
+            queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
+                kind: "project",
+                id: project_id.to_string(),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_project_worker_location(
+        &self,
+        project_id: ProjectId,
+        worker_location: crewdeck_types::WorkerLocation,
+    ) -> Result<Project> {
+        self.write(move |tx, _now| {
+            if queries::project(tx, project_id)?.is_none() {
+                return Err(Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                });
+            }
+            tx.execute(
+                "UPDATE projects SET worker_location = ?1 WHERE id = ?2",
+                params![worker_location.as_str(), project_id.to_string()],
             )?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",
@@ -1327,11 +1359,12 @@ impl Writer {
                 worktree_path: new.worktree_path,
                 state: SessionState::Active,
                 role: new.role,
+                worker_location: new.worker_location,
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms, resolved_model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?10)",
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9, ?10, ?11)",
                 params![
                     session.id.to_string(),
                     session.task_id.to_string(),
@@ -1341,6 +1374,7 @@ impl Writer {
                     session.acp_session_id,
                     session.worktree_path,
                     session.role.as_str(),
+                    session.worker_location.as_str(),
                     session.created_at_ms,
                     session.model
                 ],

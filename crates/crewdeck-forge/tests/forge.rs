@@ -143,6 +143,7 @@ impl Fixture {
                     acp_session_id: format!("builder-{}", AgentSessionId::new()),
                     worktree_path: None,
                     role: SessionRole::Builder,
+                    worker_location: crewdeck_types::WorkerLocation::Local,
                 },
                 "opening prompt".to_owned(),
             )
@@ -160,6 +161,7 @@ impl Fixture {
                     acp_session_id: format!("review-{session_id}"),
                     worktree_path: None,
                     role: SessionRole::Reviewer,
+                    worker_location: crewdeck_types::WorkerLocation::Local,
                 },
                 ReviewRequest {
                     head: head.to_owned(),
@@ -1958,6 +1960,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 acp_session_id: "builder-acp".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1976,6 +1979,7 @@ async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
                 acp_session_id: "review-acp".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Reviewer,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             ReviewRequest {
                 head: head.clone(),

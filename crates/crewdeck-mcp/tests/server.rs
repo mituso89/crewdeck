@@ -73,6 +73,7 @@ impl Rig {
                     acp_session_id: format!("acp-{}", AgentSessionId::new()),
                     worktree_path: None,
                     role: SessionRole::Builder,
+                    worker_location: crewdeck_types::WorkerLocation::Local,
                 },
                 "opening prompt".to_owned(),
             )
@@ -105,6 +106,7 @@ impl Rig {
                     acp_session_id: acp.to_owned(),
                     worktree_path: None,
                     role: SessionRole::Reviewer,
+                    worker_location: crewdeck_types::WorkerLocation::Local,
                 },
                 ReviewRequest {
                     head: "0123456789abcdef0123456789abcdef01234567".to_owned(),
