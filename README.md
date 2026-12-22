@@ -4,13 +4,14 @@ crewdeck is a desktop AI studio for supervised software work.
 You talk to one assistant.
 It plans the work and hands tasks to crewmate coding agents, each in its own git worktree.
 Work comes back as cards: a decision to make, a permission to approve, or a result to review.
-In v0.1, the assistant and crewmates run through the Devin CLI.
+In v0.2, the assistant and crewmates run through the Devin CLI.
 
 ![crewdeck main screen with a merge decision card](docs/images/crewdeck-main-decision.png)
 
 ## Quick start
 
-1. Install crewdeck with [the install guide](docs/install.md).
+1. Download the installer for your platform from the [latest release](https://github.com/mituso89/crewdeck/releases/latest) and install it with [the install guide](docs/install.md).
+   [The v0.2.0 release notes](docs/releases/v0.2.0.md) list what is in this release.
 2. Make sure `git --version` works in a terminal.
    The install guide has [per-platform Git installation notes](docs/install.md#other-software-needed).
 3. Install the [Devin CLI](https://docs.devin.ai/cli) and sign in with `devin auth login`.

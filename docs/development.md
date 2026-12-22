@@ -23,7 +23,7 @@ For user documentation, start with [the user guide](guide.md).
 | `ui/` | The React/TypeScript UI (Vite) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
 
-`crewdeck-forge` is a library crate in v0.1.
+`crewdeck-forge` is a library crate in v0.2.
 It is not wired into the running app or CLI core yet.
 
 The headless CLI is documented in [the CLI reference](cli.md).
@@ -125,6 +125,14 @@ To see the window yourself:
 ```sh
 ./target/release/crewdeck
 ```
+
+## Publish a release
+
+Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers and publishes them with a `SHA256SUMS` file as a GitHub Release.
+The tag must be `v` followed by the workspace version in `Cargo.toml`.
+The release text comes from `docs/releases/<tag>.md`, which must be in the tagged commit.
+Use absolute links pinned to the tag in that file, because it is also the body of the release page.
+Running the workflow by hand only builds the installers and does not publish a release.
 
 ## Contract
 

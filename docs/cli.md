@@ -179,7 +179,7 @@ If such a card cannot be replaced, for example while a rebase is in progress or 
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
-The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.1, so crewdeck does not post GitHub merge cards.
+The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.2, so crewdeck does not post GitHub merge cards.
 A local merge answer is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.
@@ -305,7 +305,7 @@ If crewdeck stops at the exact moment a merge is refused, the refusal note card 
 A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
-If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.1 can leave the cloud session untracked.
+If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
 Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run

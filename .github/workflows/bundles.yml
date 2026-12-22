@@ -92,3 +92,69 @@ jobs:
           name: crewdeck-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+
+  release:
+    name: release
+    needs: bundle
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crewdeck-*
+          path: release
+          merge-multiple: true
+      - name: Check the tag, installers and release notes
+        id: check
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::Cannot read the workspace version from Cargo.toml"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the app version $version (expected v$version)"
+            exit 1
+          fi
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::Release notes $notes are missing"
+            exit 1
+          fi
+          expected="crewdeck_${version}_amd64.AppImage crewdeck_${version}_amd64.deb crewdeck_${version}_universal.dmg crewdeck_${version}_x64-setup.exe"
+          for file in $expected; do
+            if [ ! -s "release/$file" ]; then
+              echo "::error::Installer release/$file is missing"
+              exit 1
+            fi
+          done
+          actual=$(cd release && ls | sort | tr '\n' ' ')
+          wanted=$(printf '%s\n' $expected | sort | tr '\n' ' ')
+          if [ "$actual" != "$wanted" ]; then
+            echo "::error::Unexpected release files: $actual"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+      - name: Write SHA256SUMS
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+          NOTES: ${{ steps.check.outputs.notes }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "crewdeck $VERSION" \
+            --notes-file "$NOTES"
