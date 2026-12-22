@@ -99,7 +99,7 @@ impl AgentProfile {
             steer: SteerMode::Interrupt,
             model_selection: ModelSelection::ConfigOption,
             default_model: None,
-            can_disable_built_in_tools: false,
+            can_disable_built_in_tools: true,
             minimum_node_major: Some(CLAUDE_ADAPTER_NODE_MAJOR),
         }
     }
@@ -239,9 +239,9 @@ mod tests {
     }
 
     #[test]
-    fn only_devin_can_turn_off_built_in_tools() {
+    fn devin_and_claude_can_turn_off_built_in_tools_and_codex_cannot() {
         assert!(AgentProfile::devin().can_disable_built_in_tools);
-        assert!(!AgentProfile::claude().can_disable_built_in_tools);
+        assert!(AgentProfile::claude().can_disable_built_in_tools);
         assert!(!AgentProfile::codex().can_disable_built_in_tools);
     }
 

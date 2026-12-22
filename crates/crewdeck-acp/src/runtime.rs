@@ -20,12 +20,13 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
 use crate::devin_auth::reports_signed_out;
+use crate::lockdown::{ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, ToolGuard, claude_meta};
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
@@ -46,24 +47,18 @@ const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+fn session_meta(
+    profile: &AgentProfile,
+    guard: Option<&ToolGuard>,
+    start_check: bool,
+) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
-    let Value::Object(meta) = serde_json::json!({
-        "claudeCode": {
-            "options": {
-                "settings": {
-                    "permissions": {
-                        "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                    }
-                }
-            }
-        }
-    }) else {
-        return None;
-    };
-    Some(meta)
+    match claude_meta(guard, start_check) {
+        Value::Object(meta) => Some(meta),
+        _ => None,
+    }
 }
 
 pub trait AgentRuntime: Send + Sync {
@@ -166,7 +161,7 @@ impl AcpRuntime {
                     program,
                 })?;
         let tools_off = req.built_in_tools == BuiltInTools::Disabled;
-        if tools_off && !self.profile.can_disable_built_in_tools {
+        if (tools_off || req.review_only) && !self.profile.can_disable_built_in_tools {
             return Err(Error::BuiltInToolsUnsupported {
                 agent: self.profile.agent,
             });
@@ -487,7 +482,7 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile)))
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None, false)))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -585,6 +580,11 @@ struct Shared {
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
     latest_acu_cost: Mutex<(u64, Option<f64>)>,
+    guard: Option<ToolGuard>,
+    start_check: Mutex<Option<String>>,
+    init: Mutex<Option<ClaudeInit>>,
+    violation: Mutex<Option<String>>,
+    kill: Notify,
 }
 
 fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -611,7 +611,61 @@ impl Shared {
         let _ = self.events.send(event);
     }
 
+    fn in_start_check(&self, session_id: &str) -> bool {
+        mutex_lock(&self.start_check).as_deref() == Some(session_id)
+    }
+
+    fn stop_unlimited(&self, reason: String) -> Error {
+        let reason = mutex_lock(&self.violation).get_or_insert(reason).clone();
+        self.mark_closed();
+        self.kill.notify_one();
+        Error::ToolsNotLimited {
+            agent: self.profile.agent,
+            reason,
+        }
+    }
+
+    fn violation(&self) -> Option<Error> {
+        mutex_lock(&self.violation)
+            .clone()
+            .map(|reason| Error::ToolsNotLimited {
+                agent: self.profile.agent,
+                reason,
+            })
+    }
+
+    fn sdk_message(&self, notification: &ClaudeSdkMessage) {
+        let Some(init) = ClaudeInit::parse(&notification.message) else {
+            return;
+        };
+        if let Some(guard) = &self.guard
+            && let Err(reason) = guard.check(&init)
+        {
+            self.stop_unlimited(reason);
+            return;
+        }
+        if !self.in_start_check(&notification.session_id)
+            && let Some(model) = init.model.clone()
+        {
+            self.emit(SessionEvent::Model { model });
+        }
+        *mutex_lock(&self.init) = Some(init);
+    }
+
+    fn check_tool_use(&self, name: Option<&str>, status: Option<ToolStatus>) {
+        if let Some(guard) = &self.guard
+            && let Some(name) = name
+            && status == Some(ToolStatus::Completed)
+            && !guard.allows(name)
+        {
+            self.stop_unlimited(format!("it ran the tool {name}"));
+        }
+    }
+
     async fn notification(&self, notification: SessionNotification) {
+        if self.in_start_check(&notification.session_id.0) {
+            return;
+        }
         let event = match notification.update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 let message_id = chunk.message_id.map(|id| id.0.to_string());
@@ -627,6 +681,7 @@ impl Shared {
             }
             SessionUpdate::ToolCall(call) => {
                 let info = tool_call_info(&call);
+                self.check_tool_use(info.name.as_deref(), Some(info.status));
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if is_finished(info.status) {
                     tool_calls.remove(&info.tool_call_id);
@@ -637,6 +692,12 @@ impl Shared {
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 let info = tool_update_info(&update);
+                let name = info.name.clone().or_else(|| {
+                    mutex_lock(&self.tool_calls)
+                        .get(&info.tool_call_id)
+                        .and_then(|call| call.name.clone())
+                });
+                self.check_tool_use(name.as_deref(), info.status);
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if info.status.is_some_and(is_finished) {
                     tool_calls.remove(&info.tool_call_id);
@@ -684,6 +745,18 @@ impl Shared {
         let command = meta_string(meta, META_EDITABLE_COMMAND);
         let cached = mutex_lock(&self.tool_calls).get(&tool_call_id).cloned();
         let tool_call = permission_tool_call(&request.tool_call, cached);
+        if let Some(guard) = &self.guard
+            && !tool_call
+                .as_ref()
+                .and_then(|call| call.name.as_deref())
+                .is_some_and(|name| guard.allows(name))
+        {
+            return choose_outcome(
+                &self.profile,
+                &request.options,
+                PermissionDecision::RejectOnce,
+            );
+        }
         let rule = meta_string(meta, META_PERMISSION_RULE)
             .or_else(|| tool_call.as_ref().and_then(|call| call.name.clone()))
             .or_else(|| {
@@ -1073,6 +1146,9 @@ impl AcpSession {
     }
 
     fn check_open(&self) -> Result<()> {
+        if let Some(error) = self.shared.violation() {
+            return Err(error);
+        }
         if self.shared.is_closed()
             || self.cx.is_incoming_closed()
             || self.cx.termination().is_some()
@@ -1092,9 +1168,17 @@ impl AcpSession {
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
         let response = request.block_task().await;
+        if let Some(error) = self.shared.violation() {
+            return Err(error);
+        }
         let response = response.map_err(|error| {
             map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
+        if self.shared.guard.is_some() && mutex_lock(&self.shared.init).is_none() {
+            return Err(self
+                .shared
+                .stop_unlimited("it answered without reporting which tools it has".to_owned()));
+        }
         let acu = response
             .usage
             .as_ref()
@@ -1170,12 +1254,13 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         load,
         startup_timeout,
     } = params;
+    let guard = ToolGuard::for_request(profile.agent, &req);
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
     let (cancel_watch, _) = watch::channel(0);
     let shared = Arc::new(Shared {
         profile: profile.clone(),
-        permissions: req.permissions,
+        permissions: Arc::clone(&req.permissions),
         events,
         tool_calls: Mutex::new(HashMap::new()),
         closed: AtomicBool::new(false),
@@ -1183,7 +1268,14 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         closed_watch,
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),
+        guard,
+        start_check: Mutex::new(None),
+        init: Mutex::new(None),
+        violation: Mutex::new(None),
+        kill: Notify::new(),
     });
+    let sdk_shared = Arc::clone(&shared);
+    let kill_shared = Arc::clone(&shared);
     let notification_shared = Arc::clone(&shared);
     let permission_shared = Arc::clone(&shared);
     let builder = Client
@@ -1191,6 +1283,13 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
                 notification_shared.notification(notification).await;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |notification: ClaudeSdkMessage, _cx| {
+                sdk_shared.sdk_message(&notification);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -1213,7 +1312,10 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         builder
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
                 let _ = ready_tx.send(cx);
-                let _ = close_rx.await;
+                tokio::select! {
+                    _ = close_rx => {}
+                    () = kill_shared.kill.notified() => {}
+                }
                 Ok(())
             })
             .await
@@ -1286,6 +1388,28 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         auth_methods: auth_methods.clone(),
     };
 
+    let limited_model = match &shared.guard {
+        Some(guard) => {
+            check_limits(LimitCheck {
+                cx: &cx,
+                shared: &shared,
+                guard,
+                req: &req,
+                deadline: startup_deadline,
+                connection_task: &connection_task,
+                auth_methods: &auth_methods,
+                delete_supported: initialize
+                    .agent_capabilities
+                    .session_capabilities
+                    .delete
+                    .is_some(),
+                close_supported,
+            })
+            .await?
+        }
+        None => None,
+    };
+
     let loading = load.is_some();
     let (session_id, config_options) = match load {
         None => {
@@ -1295,7 +1419,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1313,7 +1437,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
@@ -1362,8 +1486,99 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         session,
         events: event_rx,
         agent: agent_info,
-        model,
+        model: limited_model.or(model),
     })
+}
+
+struct LimitCheck<'a> {
+    cx: &'a ConnectionTo<Agent>,
+    shared: &'a Shared,
+    guard: &'a ToolGuard,
+    req: &'a StartRequest,
+    deadline: tokio::time::Instant,
+    connection_task: &'a SharedConnectionTask,
+    auth_methods: &'a [AuthMethodInfo],
+    delete_supported: bool,
+    close_supported: bool,
+}
+
+async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
+    let LimitCheck {
+        cx,
+        shared,
+        guard,
+        req,
+        deadline,
+        connection_task,
+        auth_methods,
+        delete_supported,
+        close_supported,
+    } = check;
+    let profile = &shared.profile;
+    let response = session_startup_response(
+        connection_task,
+        deadline,
+        cx.send_request(
+            NewSessionRequest::new(req.cwd.clone())
+                .mcp_servers(wire_mcp_servers(&req.mcp_servers))
+                .meta(session_meta(profile, Some(guard), true)),
+        )
+        .block_task(),
+        |error| startup_error("session/new", error, profile, true, auth_methods),
+    )
+    .await?;
+    let session_id = response.session_id.to_string();
+    *mutex_lock(&shared.start_check) = Some(session_id.clone());
+    if let Some(model) = req.model.clone() {
+        session_startup_response(
+            connection_task,
+            deadline,
+            cx.send_request(SetSessionConfigOptionRequest::new(
+                session_id.clone(),
+                MODEL_CONFIG_ID,
+                SessionConfigOptionValue::value_id(model),
+            ))
+            .block_task(),
+            |error| {
+                startup_error(
+                    "session/set_config_option",
+                    error,
+                    profile,
+                    false,
+                    auth_methods,
+                )
+            },
+        )
+        .await?;
+    }
+    let answered = session_startup_response(
+        connection_task,
+        deadline,
+        cx.send_request(PromptRequest::new(
+            session_id.clone(),
+            vec![ContentBlock::Text(TextContent::new(START_CHECK_COMMAND))],
+        ))
+        .block_task(),
+        |error| startup_error("session/prompt", error, profile, true, auth_methods),
+    )
+    .await;
+    if let Some(error) = shared.violation() {
+        return Err(error);
+    }
+    answered?;
+    let Some(init) = mutex_lock(&shared.init).take() else {
+        return Err(shared.stop_unlimited("it did not report which tools it has".to_owned()));
+    };
+    if delete_supported {
+        let request = cx.send_request(DeleteSessionRequest::new(session_id.clone()));
+        let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
+    }
+    if close_supported {
+        let request = cx.send_request(CloseSessionRequest::new(session_id));
+        let _ = tokio::time::timeout(CLOSE_REQUEST_TIMEOUT, request.block_task()).await;
+    }
+    *mutex_lock(&shared.start_check) = None;
+    Ok(init.model)
 }
 
 async fn configure_session(

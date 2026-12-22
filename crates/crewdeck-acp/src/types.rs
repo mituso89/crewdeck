@@ -186,6 +186,9 @@ pub enum SessionEvent {
     ToolCall(ToolCallInfo),
     ToolCallUpdate(ToolCallUpdateInfo),
     Usage(UsageSnapshot),
+    Model {
+        model: String,
+    },
 }
 
 pub(crate) fn message_chunks_continue(
