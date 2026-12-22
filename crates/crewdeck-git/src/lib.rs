@@ -907,17 +907,22 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let mut saved_head = if dirty_files.is_empty() {
-            head.to_owned()
-        } else {
-            self.snapshot(&worktree.path, head).await?
+        let earlier = match self.commit_of(&Self::kept_ref(worktree.task_id)).await? {
+            Some(kept) => self.saved_on(&kept, head).await?,
+            None => None,
+        };
+        let saved_head = match earlier {
+            Some(saved)
+                if !artifacts.worktree_exists
+                    || (uncommitted == DiscardUncommitted::Yes
+                        && self.only_lacks_files_of(&worktree.path, &saved).await?) =>
+            {
+                saved
+            }
+            _ if dirty_files.is_empty() => head.to_owned(),
+            _ => self.snapshot(&worktree.path, head).await?,
         };
         let kept = self.keep_head(worktree.task_id, &saved_head).await?;
-        if !artifacts.worktree_exists
-            && let Some(saved) = self.saved_on(&kept.head, head).await?
-        {
-            saved_head = saved;
-        }
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
             if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
@@ -1635,6 +1640,45 @@ impl Git {
         let tree =
             stdout_line(process::run_with_env(path, argv!["write-tree"], &environment).await?)?;
         commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
+    }
+
+    async fn only_lacks_files_of(&self, path: &Path, saved: &str) -> Result<bool> {
+        let temporary = tempfile::Builder::new()
+            .prefix("crewdeck-index-")
+            .tempdir()?;
+        let temporary_index = temporary.path().join("index");
+        let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        process::run_with_env(path, argv!["read-tree", saved.to_owned()], &environment).await?;
+        let missing_ignore_files = process::run_with_env(
+            path,
+            argv!["ls-files", "--deleted", "-z", "--", ":(glob)**/.gitignore"],
+            &environment,
+        )
+        .await?;
+        let mut use_saved_ignore_files = argv!["update-index", "--skip-worktree", "--"];
+        use_saved_ignore_files.extend(
+            missing_ignore_files
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|field| !field.is_empty())
+                .map(|field| git_path(field).into_os_string()),
+        );
+        process::run_with_env(path, use_saved_ignore_files, &environment).await?;
+        let status = process::run_with_env(
+            path,
+            argv![
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--no-renames",
+                "-z"
+            ],
+            &environment,
+        )
+        .await?;
+        Ok(parse_dirty_files(&status.stdout)?
+            .iter()
+            .all(|file| matches!(file.worktree_status, ' ' | 'D')))
     }
 
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {

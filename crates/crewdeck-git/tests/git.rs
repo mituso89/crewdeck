@@ -1822,6 +1822,18 @@ fn kept_contains(fixture: &Fixture, task: TaskId, commit: &str) -> bool {
 
 async fn fail_a_dirty_discard(fixture: &Fixture, worktree: &TaskWorktree) -> String {
     write_file(&worktree.path, "notes.txt", "uncommitted\n");
+    let snapshot = fail_a_discard(fixture, worktree).await;
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["show", format!("{snapshot}:notes.txt")]
+        ),
+        "uncommitted"
+    );
+    snapshot
+}
+
+async fn fail_a_discard(fixture: &Fixture, worktree: &TaskWorktree) -> String {
     git(
         &fixture.repo,
         &argv!["worktree", "lock", worktree.path.clone()],
@@ -1836,15 +1848,7 @@ async fn fail_a_dirty_discard(fixture: &Fixture, worktree: &TaskWorktree) -> Str
         &argv!["worktree", "unlock", worktree.path.clone()],
     );
     let task = worktree.task_id;
-    let snapshot = fixture.ref_value(&format!("refs/crewdeck/kept/{task}"));
-    assert_eq!(
-        git(
-            &fixture.repo,
-            &argv!["show", format!("{snapshot}:notes.txt")]
-        ),
-        "uncommitted"
-    );
-    snapshot
+    fixture.ref_value(&format!("refs/crewdeck/kept/{task}"))
 }
 
 #[tokio::test]
@@ -3381,4 +3385,155 @@ async fn work_saved_after_a_partial_discard_is_the_second_snapshot() {
         fixture.git.saved_work(task, &head, None).await.unwrap(),
         report.saved_head
     );
+}
+
+async fn worktree_with_ignored_output(fixture: &Fixture) -> (TaskWorktree, String) {
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    write_file(&worktree.path, ".gitignore", "target/\n");
+    write_file(&worktree.path, "task.txt", "task\n");
+    let head = fixture.commit_all(&worktree.path, "task");
+    write_file(&worktree.path, "target/output.txt", "output\n");
+    (worktree, head)
+}
+
+async fn discard_at(fixture: &Fixture, worktree: &TaskWorktree, head: &str) -> String {
+    let report = fixture
+        .git
+        .discard_task(worktree.task_id, head, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+    assert!(!worktree.path.exists());
+    assert!(!fixture.branch_exists(&worktree.branch));
+    report.saved_head
+}
+
+fn saved_files(fixture: &Fixture, saved: &str) -> Vec<String> {
+    git(
+        &fixture.repo,
+        &argv!["ls-tree", "-r", "--name-only", saved.to_owned()],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+#[tokio::test]
+async fn a_clean_discard_interrupted_while_removing_files_saves_the_whole_head() {
+    let fixture = Fixture::new();
+    let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+    assert_eq!(fail_a_discard(&fixture, &worktree).await, head);
+    fs::remove_file(worktree.path.join(".gitignore")).unwrap();
+    fs::remove_file(worktree.path.join("task.txt")).unwrap();
+
+    let saved = discard_at(&fixture, &worktree, &head).await;
+
+    assert_eq!(saved, head);
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{}", worktree.task_id)),
+        head
+    );
+}
+
+#[tokio::test]
+async fn a_dirty_discard_interrupted_while_removing_files_saves_every_edit() {
+    for removed in [
+        &["notes.txt"][..],
+        &["task.txt", "notes.txt"],
+        &[".gitignore", "initial.txt"],
+    ] {
+        let fixture = Fixture::new();
+        let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+        let first = fail_a_dirty_discard(&fixture, &worktree).await;
+        for name in removed {
+            fs::remove_file(worktree.path.join(name)).unwrap();
+        }
+
+        let saved = discard_at(&fixture, &worktree, &head).await;
+
+        assert_eq!(saved, first, "{removed:?}");
+        let again = fixture
+            .git
+            .create_worktree_from_saved(
+                TaskId::new(),
+                &saved_start(worktree.task_id, &head, &saved),
+            )
+            .await
+            .unwrap();
+        for (name, content) in [
+            ("initial.txt", "initial\n"),
+            ("task.txt", "task\n"),
+            ("notes.txt", "uncommitted\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(again.path.join(name)).unwrap(),
+                content,
+                "{removed:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_discard_interrupted_after_a_joined_snapshot_saves_the_newest_edits() {
+    let fixture = Fixture::new();
+    let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+    fail_a_dirty_discard(&fixture, &worktree).await;
+    write_file(&worktree.path, "second.txt", "second\n");
+    let joined = fail_a_discard(&fixture, &worktree).await;
+    fs::remove_file(worktree.path.join("notes.txt")).unwrap();
+    fs::remove_file(worktree.path.join("second.txt")).unwrap();
+
+    let saved = discard_at(&fixture, &worktree, &head).await;
+
+    assert_eq!(
+        saved_files(&fixture, &saved),
+        [
+            ".gitignore",
+            "initial.txt",
+            "notes.txt",
+            "second.txt",
+            "task.txt"
+        ]
+    );
+    assert_eq!(
+        fixture.ref_value(&format!("refs/crewdeck/kept/{}", worktree.task_id)),
+        joined
+    );
+}
+
+#[tokio::test]
+async fn a_retried_discard_saves_content_added_or_changed_since_the_first_attempt() {
+    for (name, content) in [("new.txt", "new"), ("notes.txt", "changed")] {
+        let fixture = Fixture::new();
+        let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+        let first = fail_a_dirty_discard(&fixture, &worktree).await;
+        fs::remove_file(worktree.path.join("task.txt")).unwrap();
+        write_file(&worktree.path, name, content);
+
+        let saved = discard_at(&fixture, &worktree, &head).await;
+
+        assert_ne!(saved, first);
+        assert_eq!(
+            git(&fixture.repo, &argv!["show", format!("{saved}:{name}")]),
+            content
+        );
+        assert!(kept_contains(&fixture, worktree.task_id, &first));
+        assert!(kept_contains(&fixture, worktree.task_id, &saved));
+    }
+}
+
+#[tokio::test]
+async fn a_first_discard_saves_a_deletion_as_an_edit() {
+    let fixture = Fixture::new();
+    let (worktree, head) = worktree_with_ignored_output(&fixture).await;
+    fs::remove_file(worktree.path.join("task.txt")).unwrap();
+
+    let saved = discard_at(&fixture, &worktree, &head).await;
+
+    assert_ne!(saved, head);
+    assert_eq!(saved_files(&fixture, &saved), [".gitignore", "initial.txt"]);
 }
