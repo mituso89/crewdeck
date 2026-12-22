@@ -1,11 +1,10 @@
 use crate::support::{base_script, immediate_turn, wait_for_turn};
-use crewdeck_crew::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor, ReviewSpawn};
+use crewdeck_crew::ReviewSpawn;
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
     TaskState,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 fn options(values: &[(&str, &str)]) -> Value {
     Value::Array(
@@ -152,49 +151,6 @@ async fn agent_permission_case(
     let lines = fixture.log_lines();
     fixture.stop(supervisor).await;
     assert_eq!(permission_outcome(&lines)["optionId"], expected_wire_allow);
-}
-
-#[derive(Debug)]
-struct FailingCredentials;
-
-impl crewdeck_crew::CredentialSource for FailingCredentials {
-    fn credentials(&self, agent: AgentKind) -> Result<crewdeck_acp::Credentials, String> {
-        Err(format!("credentials unavailable for {agent}"))
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_credentials_error_fails_the_spawn_before_an_agent_starts() {
-    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
-    set_crew_agent(&fixture, AgentKind::Claude).await;
-    let supervisor = CrewSupervisor::new(
-        Arc::clone(&fixture.store),
-        Arc::clone(&fixture.mcp),
-        CrewRuntimes::new([CrewRuntime {
-            runtime: fixture.agent_runtime_for(AgentKind::Claude),
-            builder_model: Some("opus".to_owned()),
-        }]),
-        CrewConfig {
-            worktrees_dir: fixture.dir.path().join("worktrees"),
-            state_dir: fixture.dir.path().join("agent-state"),
-            data_dir: fixture.dir.path().to_path_buf(),
-            credentials: Arc::new(FailingCredentials),
-        },
-    );
-
-    let error = supervisor
-        .spawn(fixture.spawn_request("work"))
-        .await
-        .expect_err("spawn must fail");
-
-    assert!(
-        error
-            .to_string()
-            .contains("could not prepare claude credentials: credentials unavailable for claude"),
-        "{error}"
-    );
-    assert!(!start_marker(&fixture.log_lines(), "--fake-agent-claude"));
-    fixture.stop(supervisor).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

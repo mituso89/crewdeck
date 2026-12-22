@@ -21,7 +21,7 @@ pub struct OsSecretStore;
 
 impl OsSecretStore {
     fn entry() -> Result<keyring::Entry, SecretError> {
-        keyring::Entry::new(crate::APP_IDENTIFIER, USER)
+        keyring::Entry::new(crewdeck_core::APP_IDENTIFIER, USER)
             .map_err(|error| SecretError::Store(error.to_string()))
     }
 }

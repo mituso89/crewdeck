@@ -1,3 +1,4 @@
+mod secrets;
 mod window;
 
 use std::collections::HashMap;
@@ -6,11 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, CheckRequest, Credentials, DevinAuthStatus,
-    Error as AcpError, LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node,
-    resolve_launch,
+    AcpRuntime, AgentProfile, AgentRuntime, CheckRequest, DevinAuthStatus, Error as AcpError,
+    LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
-use crewdeck_core::{AgentLoginCredentials, DataDirLock, command_error, read};
+use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
@@ -22,7 +22,7 @@ use crewdeck_types::{
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-pub use crewdeck_core::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
@@ -139,7 +139,9 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     let anthropic_key = match key_state {
         Some(true) => Some(KeyState::Saved),
         Some(false) => None,
-        None => Some(KeyState::Unavailable),
+        None => stored
+            .claude_api_key_was_chosen
+            .then_some(KeyState::Unavailable),
     };
     Ok(SettingsView {
         anthropic_key,
@@ -421,7 +423,6 @@ async fn check_resolved_agent(
     profile: AgentProfile,
     resolution: &LaunchResolution,
 ) -> AgentStatusView {
-    let credentials = Credentials::AgentLogin;
     let scratch = state.check_root.join("agent-check").join(agent.as_str());
     let cwd = scratch.join("cwd");
     let state_dir = scratch.join("state");
@@ -437,11 +438,7 @@ async fn check_resolved_agent(
         }
     }
     let runtime = AcpRuntime::new(profile.clone());
-    let request = CheckRequest {
-        cwd,
-        state_dir,
-        credentials,
-    };
+    let request = CheckRequest { cwd, state_dir };
     let (checked, devin_cli_signed_in) = if agent == AgentKind::Devin {
         let (auth, checked) = tokio::join!(
             devin_auth_status(&resolution.program, &resolution.path_env),
@@ -774,14 +771,11 @@ async fn check_agents_command(
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
-            let credentials: Arc<dyn crewdeck_core::CredentialSource> =
-                Arc::new(AgentLoginCredentials);
             *slot = Some(
                 seat.retry_if_down(
                     store,
                     AcpRuntime::new(assistant),
                     crewdeck_core::crew_runtimes(crew),
-                    credentials,
                 )
                 .await,
             );
@@ -836,7 +830,6 @@ fn install_ready_state(
     forward_store_changes(app.clone(), Arc::clone(&store));
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
-    let credentials: Arc<dyn crewdeck_core::CredentialSource> = Arc::new(AgentLoginCredentials);
     let handle = app.clone();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
@@ -846,7 +839,6 @@ fn install_ready_state(
             &data_dir,
             AcpRuntime::new(assistant),
             crewdeck_core::crew_runtimes(crew),
-            credentials,
             async {
                 let _ = quit_requested.await;
             },

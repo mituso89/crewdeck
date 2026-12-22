@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    AcpRuntime, AgentRuntime, AgentSession, Credentials, PermissionDecision, PermissionRequest,
-    SessionEvent, StartRequest, StopReason,
+    AcpRuntime, AgentRuntime, AgentSession, PermissionDecision, PermissionRequest, SessionEvent,
+    StartRequest, StopReason,
 };
 
 fn git_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -57,7 +57,6 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -97,7 +96,6 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
@@ -135,7 +133,6 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             model: None,
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,

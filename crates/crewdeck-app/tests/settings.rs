@@ -697,7 +697,7 @@ async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
 }
 
 #[tokio::test]
-async fn an_unavailable_credential_store_does_not_affect_claude_sign_in_checks() {
+async fn an_unavailable_credential_store_hides_the_key_and_does_not_affect_sign_in_checks() {
     let dir = tempfile::tempdir().unwrap();
     let signed_in = script(Some("authenticated"), model_select());
     let state = AppState::open_with_parts(
@@ -708,10 +708,7 @@ async fn an_unavailable_credential_store_does_not_affect_claude_sign_in_checks()
     )
     .unwrap();
 
-    assert_eq!(
-        settings(&state).await.unwrap().anthropic_key,
-        Some(KeyState::Unavailable)
-    );
+    assert_eq!(settings(&state).await.unwrap().anthropic_key, None);
     let statuses = check_agents(&state).await;
     let claude = statuses
         .iter()
@@ -724,6 +721,33 @@ async fn an_unavailable_credential_store_does_not_affect_claude_sign_in_checks()
         .unwrap();
     assert_eq!(devin.status, AgentStatus::SignedIn);
     state.store.close().await;
+}
+
+#[tokio::test]
+async fn an_unavailable_credential_store_is_reported_after_api_key_sign_in_was_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let (memory, state) = memory_and_state(&dir, HashMap::new());
+    state.store.close().await;
+    drop(state);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE app_settings SET claude_sign_in = 'api_key'", [])
+        .unwrap();
+    let open = |secrets: Arc<dyn SecretStore>| {
+        AppState::open_with_parts(&path, secrets, HashMap::new(), dir.path().join("cache")).unwrap()
+    };
+
+    let unavailable = open(Arc::new(UnavailableSecretStore));
+    assert_eq!(
+        settings(&unavailable).await.unwrap().anthropic_key,
+        Some(KeyState::Unavailable)
+    );
+    unavailable.store.close().await;
+
+    let available = open(memory);
+    assert_eq!(settings(&available).await.unwrap().anthropic_key, None);
+    available.store.close().await;
 }
 
 #[tokio::test]

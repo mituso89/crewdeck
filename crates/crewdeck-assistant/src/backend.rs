@@ -835,7 +835,6 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::SessionClosed(_)
         | crewdeck_crew::Error::WrongAgent { .. }
         | crewdeck_crew::Error::NoRuntime { .. }
-        | crewdeck_crew::Error::Credentials { .. }
         | crewdeck_crew::Error::WorktreeMismatch { .. }
         | crewdeck_crew::Error::ReviewerNotResumable(_)
         | crewdeck_crew::Error::AgentModelUnknown { .. }

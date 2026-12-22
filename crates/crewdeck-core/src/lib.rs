@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
-pub use crewdeck_crew::{AgentLoginCredentials, CredentialSource, CrewRuntime, CrewRuntimes};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
+pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
@@ -18,10 +18,6 @@ use crewdeck_types::{
     Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
-
-mod secrets;
-
-pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
@@ -171,7 +167,6 @@ impl AssistantSeat {
         store: Arc<Store>,
         assistant_runtime: AcpRuntime,
         crew_runtimes: CrewRuntimes<AcpRuntime>,
-        credentials: Arc<dyn CredentialSource>,
     ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
@@ -184,8 +179,7 @@ impl AssistantSeat {
         } = self
         else {
             self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtimes, credentials)
-                .await;
+            return start_assistant(store, &dir, assistant_runtime, crew_runtimes).await;
         };
         stop_assistant(assistant).await;
         let (assistant, down_reason) = launch_assistant(
@@ -227,21 +221,12 @@ pub async fn start_assistant<M>(
     dir: &Path,
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
-    credentials: Arc<dyn CredentialSource>,
 ) -> AssistantSeat
 where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
-    start_seat(
-        store,
-        dir,
-        assistant_runtime,
-        crew_runtimes,
-        credentials,
-        &mut None,
-    )
-    .await
+    start_seat(store, dir, assistant_runtime, crew_runtimes, &mut None).await
 }
 
 pub async fn start_assistant_unless_quit<M>(
@@ -249,7 +234,6 @@ pub async fn start_assistant_unless_quit<M>(
     dir: &Path,
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
-    credentials: Arc<dyn CredentialSource>,
     quit: impl Future<Output = ()>,
 ) -> Option<AssistantSeat>
 where
@@ -260,7 +244,7 @@ where
     tokio::select! {
         biased;
         () = quit => {}
-        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, credentials, &mut running_crew) => {
+        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, &mut running_crew) => {
             return Some(seat);
         }
     }
@@ -275,7 +259,6 @@ async fn start_seat<M>(
     dir: &Path,
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
-    credentials: Arc<dyn CredentialSource>,
     running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
 ) -> AssistantSeat
 where
@@ -304,7 +287,6 @@ where
             worktrees_dir: dir.join("worktrees"),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
-            credentials,
         },
     );
     if let Err(error) = crew.reconcile_reviewers_at_startup().await {

@@ -670,30 +670,6 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
     );
 }
 
-#[tokio::test]
-async fn claude_agent_login_session_overrides_a_project_scrub_setting() {
-    let fixture = FakeFixture::new(&base_script(&one_turn()));
-    let settings_dir = fixture.cwd.join(".claude");
-    std::fs::create_dir_all(&settings_dir).unwrap();
-    std::fs::write(
-        settings_dir.join("settings.json"),
-        serde_json::to_string(&json!({"env":{"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":"0"}})).unwrap(),
-    )
-    .unwrap();
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-    let request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
-
-    let started = runtime.new_session(request).await.unwrap();
-    close_session(started.session.clone()).await;
-
-    let sessions = method_messages(&fixture.log_lines(), "session/new");
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(
-        sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["env"],
-        json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
-    );
-}
-
 struct ToolStartup {
     lines: Vec<Value>,
     devin_config: Option<Value>,

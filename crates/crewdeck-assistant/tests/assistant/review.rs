@@ -1428,6 +1428,9 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
     let task = fixture.tasks().remove(0);
     wait_for_review_request(&fixture, task.id).await;
     fixture
+        .wait_for_crew_log(|lines| lines.iter().any(|line| line["type"] == "once"))
+        .await;
+    fixture
         .clock
         .advance_to(crate::support::TEST_START_MS + 30 * 60 * 1_000 + 1);
 

@@ -679,6 +679,11 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {
+    let claude_api_key_was_chosen = conn.query_row(
+        "SELECT claude_sign_in = 'api_key' FROM app_settings WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
     let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
     let rows = statement
         .query_map([], |row| {
@@ -695,7 +700,10 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
             AgentModel { agent, model }
         })
         .collect();
-    Ok(StoredSettings { agent_models })
+    Ok(StoredSettings {
+        claude_api_key_was_chosen,
+        agent_models,
+    })
 }
 
 pub fn keyboard(conn: &Connection) -> Result<KeyboardView> {

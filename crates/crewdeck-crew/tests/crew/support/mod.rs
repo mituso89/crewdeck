@@ -4,8 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch, SteerMode};
 use crewdeck_crew::{
-    AgentLoginCredentials, CrewConfig, CrewEvent, CrewRuntime, CrewRuntimes, CrewSupervisor,
-    ResumeOutcome, SpawnRequest,
+    CrewConfig, CrewEvent, CrewRuntime, CrewRuntimes, CrewSupervisor, ResumeOutcome, SpawnRequest,
 };
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
@@ -162,7 +161,6 @@ impl Fixture {
                 worktrees_dir,
                 state_dir: self.dir.path().join("agent-state"),
                 data_dir: self.dir.path().to_path_buf(),
-                credentials: Arc::new(AgentLoginCredentials),
             },
         )
     }

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, Credentials,
-    McpServerSpec, ModelOption, StartRequest, SteerMode,
+    AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, McpServerSpec,
+    ModelOption, StartRequest, SteerMode,
 };
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
@@ -49,19 +49,6 @@ const REVIEW_TIMEOUT_REASON: &str =
     "the review crewmate did not finish within 30 minutes; it was stopped without a verdict";
 const REVIEW_TIMEOUT_REPORT: &str =
     "The review crewmate did not finish within 30 minutes. crewdeck stopped it without a verdict.";
-
-pub trait CredentialSource: Send + Sync + std::fmt::Debug {
-    fn credentials(&self, agent: AgentKind) -> std::result::Result<Credentials, String>;
-}
-
-#[derive(Debug)]
-pub struct AgentLoginCredentials;
-
-impl CredentialSource for AgentLoginCredentials {
-    fn credentials(&self, _agent: AgentKind) -> std::result::Result<Credentials, String> {
-        Ok(Credentials::AgentLogin)
-    }
-}
 
 #[derive(Debug)]
 pub struct CrewRuntime<R> {
@@ -109,7 +96,6 @@ pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
     pub data_dir: PathBuf,
-    pub credentials: Arc<dyn CredentialSource>,
 }
 
 #[derive(Debug, Clone)]
@@ -239,14 +225,6 @@ where
             .ok_or(Error::NoRuntime { agent })
     }
 
-    async fn credentials(&self, agent: AgentKind) -> Result<Credentials> {
-        let source = Arc::clone(&self.inner.config.credentials);
-        tokio::task::spawn_blocking(move || source.credentials(agent))
-            .await
-            .map_err(Error::Join)?
-            .map_err(|message| Error::Credentials { agent, message })
-    }
-
     async fn record_agent_config_warning(&self, task_id: TaskId, worktree: &Path) -> Result<()> {
         if project_configures_agent_approval(worktree).await {
             self.inner
@@ -365,23 +343,14 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
-        let start = match self
-            .start_request(
-                session_id,
-                worktree_path.clone(),
-                crew_runtime.builder_model.clone(),
-                request.mode,
-                &grant,
-                crew_runtime,
-            )
-            .await
-        {
-            Ok(start) => start,
-            Err(error) => {
-                self.inner.mcp.revoke(grant.id);
-                return Err(error);
-            }
-        };
+        let start = self.start_request(
+            session_id,
+            worktree_path.clone(),
+            crew_runtime.builder_model.clone(),
+            request.mode,
+            &grant,
+            crew_runtime,
+        );
         let started = match crew_runtime.runtime.new_session(start).await {
             Ok(started) => started,
             Err(source) => {
@@ -456,12 +425,10 @@ where
 
     pub async fn models(&self, agent: AgentKind) -> Result<Vec<ModelOption>> {
         let crew_runtime = self.runtime_entry(agent)?;
-        let credentials = self.credentials(agent).await?;
         let dir = create_controlled_state_dir("model-check", AgentSessionId::new()).await?;
         let request = CheckRequest {
             cwd: dir.clone(),
             state_dir: dir.clone(),
-            credentials,
         };
         let runtime = Arc::clone(&crew_runtime.runtime);
         let check = tokio::spawn(async move {
@@ -659,24 +626,13 @@ where
             "{prompt}\n\nThe checkout path is `{}`. Read files with absolute paths inside that folder.",
             checkout.display()
         );
-        let start = match self
-            .reviewer_start_request(
-                &checkout,
-                &diff_path,
-                &state_dir,
-                request.reviewer_model.clone(),
-                &grant,
-                agent,
-            )
-            .await
-        {
-            Ok(start) => start,
-            Err(error) => {
-                self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
-                    .await;
-                return Err(error);
-            }
-        };
+        let start = self.reviewer_start_request(
+            &checkout,
+            &diff_path,
+            &state_dir,
+            request.reviewer_model.clone(),
+            &grant,
+        );
         enum StartWait<T> {
             Finished(T),
             Cancelled,
@@ -1156,29 +1112,14 @@ where
                 return Err(error);
             }
         };
-        let start = match self
-            .start_request(
-                session_id,
-                worktree_path.clone(),
-                Some(row.model.clone()),
-                row.mode.clone(),
-                &grant,
-                crew_runtime,
-            )
-            .await
-        {
-            Ok(start) => start,
-            Err(error) => {
-                self.inner.mcp.revoke(grant.id);
-                self.mark_dead(
-                    session_id,
-                    death_reason(restart, error.to_string()),
-                    permission_reason,
-                )
-                .await;
-                return Err(error);
-            }
-        };
+        let start = self.start_request(
+            session_id,
+            worktree_path.clone(),
+            Some(row.model.clone()),
+            row.mode.clone(),
+            &grant,
+            crew_runtime,
+        );
         let loaded = self
             .load_session_with_retries(start, row.acp_session_id.clone(), &crew_runtime.runtime)
             .await;
@@ -1523,16 +1464,14 @@ where
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self
-            .start_request(
-                session_id,
-                cwd,
-                Some(row.model.clone()),
-                row.mode.clone(),
-                grant,
-                crew_runtime,
-            )
-            .await?;
+        let start = self.start_request(
+            session_id,
+            cwd,
+            Some(row.model.clone()),
+            row.mode.clone(),
+            grant,
+            crew_runtime,
+        );
         let started = crew_runtime
             .runtime
             .new_session(start)
@@ -1698,7 +1637,7 @@ where
         }
     }
 
-    async fn start_request(
+    fn start_request(
         &self,
         session_id: AgentSessionId,
         cwd: PathBuf,
@@ -1706,9 +1645,7 @@ where
         mode: Option<String>,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
-    ) -> Result<StartRequest> {
-        let agent = crew_runtime.runtime.profile().agent;
-        let credentials = self.credentials(agent).await?;
+    ) -> StartRequest {
         let permissions = Arc::new(BuilderPermissions::new(
             ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
             CardPermissions::new(
@@ -1730,13 +1667,12 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
         ));
-        Ok(StartRequest {
+        StartRequest {
             cwd,
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
             model,
             mode,
             permissions,
-            credentials,
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
                 url: grant.url.clone(),
@@ -1744,20 +1680,18 @@ where
             }],
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
-        })
+        }
     }
 
-    async fn reviewer_start_request(
+    fn reviewer_start_request(
         &self,
         checkout: &Path,
         diff_path: &Path,
         state_dir: &Path,
         model: String,
         grant: &SessionGrant,
-        agent: AgentKind,
-    ) -> Result<StartRequest> {
-        let credentials = self.credentials(agent).await?;
-        Ok(StartRequest {
+    ) -> StartRequest {
+        StartRequest {
             cwd: state_dir.to_path_buf(),
             state_dir: state_dir.to_path_buf(),
             model: Some(model),
@@ -1768,7 +1702,6 @@ where
                 state_dir,
                 diff_path,
             )),
-            credentials,
             mcp_servers: vec![McpServerSpec {
                 name: MCP_SERVER_NAME.to_owned(),
                 url: grant.url.clone(),
@@ -1776,7 +1709,7 @@ where
             }],
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
-        })
+        }
     }
 
     async fn remove_review_diff(&self, session_id: AgentSessionId) {
@@ -1899,7 +1832,6 @@ where
         let Some(crew_runtime) = self.inner.runtimes.get(agent) else {
             return Err(Error::WrongAgent { session_id, agent });
         };
-        let credentials = self.credentials(agent).await?;
         let state_dir = controlled_state_path("review-close", session_id)?;
         if let Err(error) = tokio::fs::remove_dir_all(&state_dir).await
             && error.kind() != std::io::ErrorKind::NotFound
@@ -1925,7 +1857,6 @@ where
                 &state_dir,
                 &diff,
             )),
-            credentials,
             mcp_servers: Vec::new(),
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,

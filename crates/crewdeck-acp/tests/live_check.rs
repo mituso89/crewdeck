@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_acp::{AcpRuntime, CheckRequest, Credentials};
+use crewdeck_acp::{AcpRuntime, CheckRequest};
 
 fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
@@ -15,11 +15,7 @@ fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 async fn live_check(runtime: AcpRuntime, name: &str) {
     let (_temp, cwd, state_dir) = dirs();
     let report = runtime
-        .check(CheckRequest {
-            cwd,
-            state_dir,
-            credentials: Credentials::AgentLogin,
-        })
+        .check(CheckRequest { cwd, state_dir })
         .await
         .unwrap();
     println!(

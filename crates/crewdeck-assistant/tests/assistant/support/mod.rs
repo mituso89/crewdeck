@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
-use crewdeck_crew::{AgentLoginCredentials, CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor};
+use crewdeck_crew::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
 use crewdeck_types::{AgentKind, InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
@@ -142,7 +142,6 @@ impl Fixture {
                 worktrees_dir: self.dir.path().join("worktrees"),
                 state_dir,
                 data_dir: self.dir.path().to_path_buf(),
-                credentials: Arc::new(AgentLoginCredentials),
             },
         )
     }

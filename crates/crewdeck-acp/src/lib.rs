@@ -1,4 +1,3 @@
-mod credentials;
 mod devin_auth;
 mod error;
 mod node;
@@ -8,7 +7,6 @@ mod programs;
 mod runtime;
 mod types;
 
-pub use credentials::Credentials;
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
 pub use node::{OldNode, find_old_node};

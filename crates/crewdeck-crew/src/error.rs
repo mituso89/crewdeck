@@ -54,8 +54,6 @@ pub enum Error {
     },
     #[error("no crew runtime is configured for {agent}")]
     NoRuntime { agent: AgentKind },
-    #[error("could not prepare {agent} credentials: {message}")]
-    Credentials { agent: AgentKind, message: String },
     #[error("session {session_id} worktree mismatch: stored {stored}, found {found}")]
     WorktreeMismatch {
         session_id: AgentSessionId,

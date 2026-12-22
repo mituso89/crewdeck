@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_crew::{
-    AgentLoginCredentials, CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor, SpawnRequest,
-};
+use crewdeck_crew::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor, SpawnRequest};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
 use crewdeck_types::{AgentKind, CardShape};
@@ -71,7 +69,6 @@ async fn a_live_claude_builder_creates_and_commits_a_file() {
             worktrees_dir: data.join("worktrees"),
             state_dir: data.join("agent-state"),
             data_dir: data.clone(),
-            credentials: Arc::new(AgentLoginCredentials),
         },
     );
 

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, Credentials, Launch, PermissionDecision, PermissionHandler,
-    PermissionRequest, StartRequest,
+    AcpRuntime, AgentProfile, Launch, PermissionDecision, PermissionHandler, PermissionRequest,
+    StartRequest,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -68,7 +68,6 @@ impl FakeFixture {
             model: Some("swe-2-1-medium".to_owned()),
             mode: None,
             permissions,
-            credentials: Credentials::AgentLogin,
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,

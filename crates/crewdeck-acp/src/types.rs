@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Credentials, PermissionHandler};
+use crate::PermissionHandler;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct McpServerSpec {
@@ -99,7 +99,6 @@ pub struct StartRequest {
     pub model: Option<String>,
     pub mode: Option<String>,
     pub permissions: Arc<dyn PermissionHandler>,
-    pub credentials: Credentials,
     pub mcp_servers: Vec<McpServerSpec>,
     pub built_in_tools: BuiltInTools,
     pub review_only: bool,
@@ -110,7 +109,6 @@ pub struct StartRequest {
 pub struct CheckRequest {
     pub cwd: PathBuf,
     pub state_dir: PathBuf,
-    pub credentials: Credentials,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

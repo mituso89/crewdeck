@@ -24,6 +24,7 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSettings {
+    pub claude_api_key_was_chosen: bool,
     pub agent_models: Vec<AgentModel>,
 }
 
