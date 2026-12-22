@@ -19,7 +19,7 @@ pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, Tas
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskRecord,
+    StoreChanged, SubmitText, TaskKey, TaskRecord,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project};

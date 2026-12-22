@@ -64,6 +64,7 @@ const snap: Snapshot = {
   lastSeq: 1,
   projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", createdAtMs: 0 }],
   tasks: [task],
+  taskKeys: [{ taskId: "task-1", key: "CR-4" }],
   openCards: [first, second],
   activity: [],
   exchange: null,

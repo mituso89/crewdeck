@@ -284,8 +284,7 @@ impl Fixture {
         let mcp = unwrap_arc(mcp, "old MCP server still shared").await;
         mcp.shutdown().await.expect("clean MCP shutdown");
         store.close().await;
-        assert_eq!(Arc::strong_count(&store), 1, "old store still shared");
-        drop(store);
+        drop(unwrap_arc(store, "old store still shared").await);
         Self::reopen(dir, script, log, clock, steer, task).await
     }
 

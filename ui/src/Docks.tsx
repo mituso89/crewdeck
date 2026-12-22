@@ -3,7 +3,6 @@ import type { Task, TaskEvent } from "@contract";
 import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { InlineText } from "./InlineText";
-import { taskKey } from "./keys";
 import { KeyHint } from "./Shortcuts";
 import type { GlanceProps } from "./TaskGlance";
 
@@ -152,4 +151,3 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
   );
 }
 
-export { taskKey };

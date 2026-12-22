@@ -36,7 +36,6 @@ import {
   submitText,
   taskRecord,
 } from "./ipc";
-import { projectKey, taskKey } from "./keys";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
@@ -274,21 +273,13 @@ export function App() {
     () => new Map((snap?.projects ?? []).map((project) => [project.id, project])),
     [snap],
   );
+  const keysByTaskId = useMemo(
+    () => new Map((snap?.taskKeys ?? []).map((entry) => [entry.taskId, entry.key])),
+    [snap],
+  );
 
-  const keyOfTask = useCallback(
-    (task: Task): string => {
-      const project = projectsById.get(task.projectId);
-      return taskKey(projectKey(project?.name ?? "??"), task.number);
-    },
-    [projectsById],
-  );
-  const keyOfTaskId = useCallback(
-    (taskId: string): string => {
-      const task = tasksById.get(taskId);
-      return task ? keyOfTask(task) : "??";
-    },
-    [tasksById, keyOfTask],
-  );
+  const keyOfTaskId = useCallback((taskId: string): string => keysByTaskId.get(taskId) ?? "??", [keysByTaskId]);
+  const keyOfTask = useCallback((task: Task): string => keyOfTaskId(task.id), [keyOfTaskId]);
 
   const answer = useCallback(
     (card: Card, optionId: string | null) => {
@@ -337,9 +328,10 @@ export function App() {
 
   const requestTask = useCallback(
     (request: TaskRequest, task: Task) => {
-      submitText({ projectId: task.projectId, text: taskRequest(request, task) })
+      const key = keyOfTask(task);
+      submitText({ projectId: task.projectId, text: taskRequest(request, task, key) })
         .then(() => {
-          setReceipt({ text: taskRequestReceipt(request, keyOfTask(task)), error: false, atMs: Date.now() });
+          setReceipt({ text: taskRequestReceipt(request, key), error: false, atMs: Date.now() });
         })
         .catch((cause: unknown) => {
           setReceipt({

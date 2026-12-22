@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
+use crate::keyed_task::task_json;
 use crate::prompt::{crewmate_brief, overtaken_guidance};
 use crate::review::{GateOutcome, ReviewGate};
 
@@ -325,7 +326,9 @@ where
             },
             confirmed: true,
         });
-        Ok(json!({"task": task, "created": created}))
+        let project =
+            read_store(&self.store, move |reader| reader.project(task.project_id)).await?;
+        Ok(json!({"task": task_json(&task, project.as_ref()), "created": created}))
     }
 
     async fn spawn_crewmate(
@@ -448,12 +451,13 @@ where
             Some(task_id) => {
                 read_store(&self.store, move |reader| {
                     let task = require_task(reader, task_id)?;
+                    let project = reader.project(task.project_id)?;
                     let cards = reader.cards(task_id)?;
                     let events = reader.events(task_id)?;
                     let sessions = reader.sessions(task_id)?;
                     let first_event = events.len().saturating_sub(50);
                     Ok(json!({
-                        "task": task,
+                        "task": task_json(&task, project.as_ref()),
                         "cards": cards,
                         "events": events.into_iter().skip(first_event).collect::<Vec<_>>(),
                         "sessions": sessions,
@@ -471,7 +475,7 @@ where
                                 matches!(session.state, SessionState::Active | SessionState::Dead)
                             });
                             tasks.push(json!({
-                                "task": task,
+                                "task": task_json(&task, Some(project)),
                                 "session": session,
                             }));
                         }
@@ -514,12 +518,7 @@ where
         let (task, project, sessions, model_identities, events) =
             read_store(&self.store, move |reader| {
                 let task = require_task(reader, task_id)?;
-                let project = reader.project(task.project_id)?.ok_or_else(|| {
-                    crewdeck_store::Error::NotFound {
-                        kind: "project",
-                        id: task.project_id.to_string(),
-                    }
-                })?;
+                let project = require_project(reader, task.project_id)?;
                 let sessions = reader.sessions(task_id)?;
                 let model_identities = reader.session_model_identities(task_id)?;
                 let events = reader.events(task_id)?;
@@ -568,7 +567,7 @@ where
                             .await?;
                     }
                     let mut result = json!({
-                        "task": task,
+                        "task": task_json(&task, Some(&project)),
                         "localMergeCard": card,
                         "waitingFor": "localMerge",
                         "posted": posted,
@@ -581,7 +580,10 @@ where
                     return Ok(result);
                 }
                 PrepareLocalMerge::Finished { task, overtaken } => {
-                    let mut result = json!({"task": task, "finishedByLocalMerge": true});
+                    let mut result = json!({
+                        "task": task_json(&task, Some(&project)),
+                        "finishedByLocalMerge": true,
+                    });
                     if !overtaken.is_empty() {
                         result["overtakenTasks"] = json!(overtaken_guidance(&overtaken));
                     }
@@ -636,7 +638,8 @@ where
                 )
                 .await
                 .map_err(map_store_error)?;
-            let mut result = json!({"task": settled, "receipt": receipt});
+            let mut result =
+                json!({"task": task_json(&settled, Some(&project)), "receipt": receipt});
             if cleanup.is_some_and(|cleanup| cleanup.worktree_kept_for_ignored_files) {
                 result["localMergeNotice"] = json!(
                     "the task is landed; its folder was kept because it holds ignored files the user may want"
@@ -644,7 +647,7 @@ where
             }
             Ok(result)
         } else {
-            Ok(json!({"task": task, "alreadySettled": true}))
+            Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
     }
 
@@ -672,12 +675,7 @@ where
     ) -> Result<(Task, Project, Vec<AgentSession>), AssistantToolError> {
         read_store(&self.store, move |reader| {
             let task = require_task(reader, task_id)?;
-            let project = reader.project(task.project_id)?.ok_or_else(|| {
-                crewdeck_store::Error::NotFound {
-                    kind: "project",
-                    id: task.project_id.to_string(),
-                }
-            })?;
+            let project = require_project(reader, task.project_id)?;
             let sessions = reader.sessions(task_id)?;
             Ok((task, project, sessions))
         })
@@ -805,6 +803,15 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ModelCheckTimeout
         | crewdeck_crew::Error::Join(_) => AssistantToolError::Internal(error_chain(&error)),
     }
+}
+
+fn require_project(reader: &Reader, project_id: ProjectId) -> crewdeck_store::Result<Project> {
+    reader
+        .project(project_id)?
+        .ok_or_else(|| crewdeck_store::Error::NotFound {
+            kind: "project",
+            id: project_id.to_string(),
+        })
 }
 
 fn require_task(reader: &Reader, task_id: TaskId) -> crewdeck_store::Result<Task> {

@@ -280,8 +280,8 @@ export function dateTime(ms: number): string {
 
 export type TaskRequest = "done" | "cancel";
 
-export function taskRequest(request: TaskRequest, task: Task): string {
-  const named = `task #${task.number} "${task.title}" (${task.id})`;
+export function taskRequest(request: TaskRequest, task: Task, key: string): string {
+  const named = `task ${key} "${task.title}" (${task.id})`;
   return request === "done"
     ? `Please settle ${named} as done.`
     : `Please cancel ${named}; I no longer need it.`;
