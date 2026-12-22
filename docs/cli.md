@@ -27,11 +27,8 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
 The assistant is Devin, the same as in the desktop app.
-Each project chooses the crew agent for builder crewmates: local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-Review crewmates use the builder's agent for Devin work.
-Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
-Review crewmates use the project's pinned or automatic reviewer model.
-A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
+Each project chooses the agent for its builder crewmates; see [`crew-agent`](#crew-agent-devinclaudecodex).
+Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
 ## Commands
@@ -164,9 +161,9 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
 The assistant still uses Devin.
-A task keeps the agent of its first builder for every later builder.
+A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 Codex builder shell commands are not confined by crewdeck.
-Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
+The user guide lists [the model each agent uses](guide.md#claude-and-codex) and [which agent reviews the work](guide.md#review).
 With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.
 The project is `--project` or the current directory, and an unregistered project is an error.
@@ -298,7 +295,7 @@ When the desktop app holds the data folder, there is no live control API, and th
 `tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list and `task` reports that the task was not found; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, and `crew-agent` without an agent value reports that no project is registered; none of them creates the data folder or the database.
 
 ## Exit codes
 

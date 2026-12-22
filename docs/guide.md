@@ -68,8 +68,7 @@ When a program is found, the Agents section shows its resolved path, so you can 
 
 The assistant always uses Devin.
 Each project chooses the agent for its builder crewmates in Settings > Projects.
-Review crewmates use the builder's agent for Devin work.
-Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
+[Review](#review) explains which agent reviews the work.
 New projects use Devin.
 A project can use Claude or Codex when that agent is installed and signed in.
 
@@ -117,7 +116,6 @@ This choice applies to new builder crewmates for that project.
 The assistant still uses Devin.
 The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
 When Codex is chosen, its builder shell commands are not confined by crewdeck.
-Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -649,7 +647,6 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
-- Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 - Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.

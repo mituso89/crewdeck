@@ -22,9 +22,9 @@ The assistant runs through the Devin CLI, and each project chooses Devin, Claude
 7. Close Settings, type a task in the input pill, and press Enter.
 8. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
-   Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-   Codex builder shell commands are not confined by crewdeck.
-   Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
+
+Codex builder shell commands are not confined by crewdeck.
+[The user guide](docs/guide.md#claude-and-codex) lists the model each crew agent uses and what to know before choosing Claude or Codex.
 
 For Devin, Settings > Agents can show the program crewdeck will launch and the install or sign-in command needed.
 [The user guide](docs/guide.md#first-start-and-signing-in-devin) explains how crewdeck finds the Devin CLI and checks sign-in.
