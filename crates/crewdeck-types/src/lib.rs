@@ -14,7 +14,7 @@ mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
+pub use event::{LocalMergeAction, TaskEvent, TaskEventKind, unsettled_pull_request_merge};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -22,7 +22,7 @@ pub use ipc::{
     StoreChanged, SubmitText, TaskKey, TaskRecord,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
-pub use project::{CareLevel, Project, WorkerLocation};
+pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
     builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,
@@ -35,8 +35,8 @@ pub use schedule::{
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, KeyState,
-    RemoveProject, SetAgentModel, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetWorkerLocation, SettingsView,
+    RemoveProject, SetAgentModel, SetFinishMode, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

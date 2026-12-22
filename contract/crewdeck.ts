@@ -103,6 +103,8 @@ export interface Exchange {
   reply?: string | null;
 }
 
+export type FinishMode = "land" | "pullRequest";
+
 export interface InboxMessage {
   id: InboxMessageId;
   seq: number;
@@ -154,6 +156,7 @@ export interface Project {
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
   crewAgent: AgentKind;
+  finishMode: FinishMode;
   createdAtMs: number;
 }
 
@@ -215,6 +218,11 @@ export type SessionState = "active" | "dead" | "closed";
 export interface SetAgentModel {
   agent: AgentKind;
   model?: string | null;
+}
+
+export interface SetFinishMode {
+  projectId: ProjectId;
+  finishMode: FinishMode;
 }
 
 export interface SetKeyBindings {
@@ -308,7 +316,8 @@ export type TaskEventKind =
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
-  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null }
+  | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMerged"; url: string; head: string }
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }

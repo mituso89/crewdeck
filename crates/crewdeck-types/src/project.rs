@@ -16,6 +16,7 @@ pub struct Project {
     pub worker_location: WorkerLocation,
     pub reviewer_model: Option<String>,
     pub crew_agent: AgentKind,
+    pub finish_mode: FinishMode,
     pub created_at_ms: i64,
 }
 
@@ -89,6 +90,42 @@ impl FromStr for WorkerLocation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub enum FinishMode {
+    Land,
+    PullRequest,
+}
+
+impl FinishMode {
+    pub const ALL: [Self; 2] = [Self::Land, Self::PullRequest];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::PullRequest => "pullRequest",
+        }
+    }
+}
+
+impl fmt::Display for FinishMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for FinishMode {
+    type Err = UnknownVariant;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == s)
+            .ok_or_else(|| UnknownVariant(s.to_owned()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub enum CareLevel {
     Quick,
     Default,
@@ -125,7 +162,7 @@ impl FromStr for CareLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CareLevel, Project, WorkerLocation};
+    use super::{CareLevel, FinishMode, Project, WorkerLocation};
     use crate::{AgentKind, ProjectId};
 
     fn project(name: &str) -> Project {
@@ -137,6 +174,7 @@ mod tests {
             reviewer_model: None,
             crew_agent: AgentKind::Devin,
             worker_location: WorkerLocation::Local,
+            finish_mode: FinishMode::Land,
             created_at_ms: 0,
         }
     }
@@ -163,6 +201,15 @@ mod tests {
             assert_eq!(care.as_str().parse::<CareLevel>(), Ok(care));
         }
         assert!("careful".parse::<CareLevel>().is_err());
+    }
+
+    #[test]
+    fn finish_mode_string_form_matches_serde() {
+        for mode in FinishMode::ALL {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{mode}\""));
+            assert_eq!(mode.as_str().parse::<FinishMode>(), Ok(mode));
+        }
+        assert!("force".parse::<FinishMode>().is_err());
     }
 
     #[test]

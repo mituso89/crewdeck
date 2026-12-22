@@ -60,6 +60,15 @@ pub enum TaskEventKind {
         card_id: CardId,
         url: String,
         head: String,
+        #[serde(default)]
+        base: Option<String>,
+        #[serde(default)]
+        checks: Option<Vec<String>>,
+    },
+    PullRequestMergeSent {
+        card_id: CardId,
+        url: String,
+        head: String,
     },
     PullRequestMerged {
         url: String,
@@ -146,9 +155,59 @@ pub enum TaskEventKind {
     },
 }
 
+#[must_use]
+pub fn unsettled_pull_request_merge(events: &[TaskEvent], url: &str, head: &str) -> Option<CardId> {
+    let (index, card_id) =
+        events
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, event)| match &event.kind {
+                TaskEventKind::PullRequestMergeSent {
+                    card_id,
+                    url: sent_url,
+                    head: sent_head,
+                } if sent_url == url && sent_head == head => Some((index, *card_id)),
+                _ => None,
+            })?;
+    let settled = events[index..].iter().any(|event| match &event.kind {
+        TaskEventKind::PullRequestMergeRefused {
+            card_id: refused, ..
+        } => *refused == card_id,
+        TaskEventKind::PullRequestMerged {
+            url: merged_url,
+            head: merged_head,
+        } => merged_url == url && merged_head == head,
+        _ => false,
+    });
+    (!settled).then_some(card_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::TaskEventKind;
+
+    #[test]
+    fn pull_request_merge_cards_posted_before_target_pinning_still_deserialize() {
+        let kind: TaskEventKind = serde_json::from_str(
+            r#"{
+                "type":"pullRequestMergeCardPosted",
+                "cardId":"018f3f3c-7f42-7000-8000-000000000001",
+                "url":"https://github.com/acme/demo/pull/1",
+                "head":"0123456789abcdef"
+            }"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            kind,
+            TaskEventKind::PullRequestMergeCardPosted {
+                base: None,
+                checks: None,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn local_merge_cards_posted_before_base_pinning_still_deserialize() {
