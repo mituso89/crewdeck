@@ -265,7 +265,7 @@ Click a card there to bring it back into the deck, at its usual place.
 Put-aside cards return to the deck when crewdeck restarts.
 
 On Linux and Windows, card shortcuts use Ctrl.
-On macOS they use Cmd, and the buttons show `Cmd`.
+On macOS they use Cmd.
 
 ### Note cards
 
