@@ -12,7 +12,9 @@ use crewdeck_types::{
     verified_review_at,
 };
 
-use crate::backend::{escape_html, is_finished, map_crew_error, map_store_error, read_store};
+use crate::backend::{
+    escape_html, is_finished, map_crew_error, map_store_error, read_store, works_in_cloud,
+};
 use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
 
@@ -43,6 +45,7 @@ pub(crate) enum PrepareLocalMerge {
 pub(crate) struct OvertakenTask {
     pub(crate) task: KeyedTask,
     pub(crate) rebase_needed: bool,
+    pub(crate) in_cloud: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -735,7 +738,8 @@ where
                         .card(record.card_id)?
                         .is_some_and(|card| is_open_decision(&card) && !offers_land(&card));
                 if discard_only || withdrawn_after(&events, record.card_id, merged_seq) {
-                    overtaken.push((task, record));
+                    let in_cloud = works_in_cloud(&project, &reader.sessions(task.id)?);
+                    overtaken.push((task, record, in_cloud));
                 }
             }
             Ok(Some((project, overtaken)))
@@ -746,7 +750,7 @@ where
         };
         let git = self.git(&project);
         let mut overtaken = Vec::new();
-        for (task, record) in found {
+        for (task, record, in_cloud) in found {
             let contains_target = match branch_contains_target(&git, &record).await {
                 Ok(contains_target) => contains_target,
                 Err(error) => {
@@ -757,6 +761,7 @@ where
             overtaken.push(OvertakenTask {
                 task: KeyedTask::new(task, Some(&project)),
                 rebase_needed: !contains_target,
+                in_cloud,
             });
         }
         Ok(overtaken)

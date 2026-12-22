@@ -19,6 +19,7 @@ pub(crate) struct RenderContext {
     pub(crate) project: Option<Project>,
     pub(crate) task: Option<KeyedTask>,
     pub(crate) session: Option<crewdeck_types::AgentSession>,
+    pub(crate) in_cloud: bool,
     pub(crate) review_recorded: bool,
     pub(crate) card: Option<Card>,
     pub(crate) local_merge_refusal: Option<String>,
@@ -54,14 +55,20 @@ pub(crate) fn system_preamble() -> &'static str {
      When a turn handles a user message, end it with one short plain sentence to the user saying what happens next; crewdeck shows the last line of your reply above the input."
 }
 
-pub(crate) fn crewmate_brief(task: &Task, instructions: &str) -> String {
+pub(crate) fn crewmate_brief(task: &Task, location: WorkerLocation, instructions: &str) -> String {
+    let (workplace, tools) = match location {
+        WorkerLocation::Local => (
+            " in your own git worktree on your own branch",
+            "While you work, you may call the crewdeck report_status tool with a state of running or waiting and a short reason to give the assistant an update. Use waiting when you need the user.\n\
+             You may use the crewdeck post_card tool to show the user a short note or ask for a decision.\n",
+        ),
+        WorkerLocation::Cloud => ("", ""),
+    };
     format!(
-        "You are a crewmate in crewdeck working on task \"{}\" ({}) in your own git worktree on your own branch.\n\
+        "You are a crewmate in crewdeck working on task \"{}\" ({}){workplace}.\n\
          The assistant hands you work and reads what you report.\n\
          Your final reply text is forwarded to the assistant, so end each turn with a brief summary of what you did and what is left. The assistant decides when the task is finished.\n\
-         While you work, you may call the crewdeck report_status tool with a state of running or waiting and a short reason to give the assistant an update. Use waiting when you need the user.\n\
-         You may use the crewdeck post_card tool to show the user a short note or ask for a decision.\n\
-         \n\
+         {tools}\n\
          ## Assistant instructions\n\
          \n\
          {instructions}",
@@ -160,7 +167,9 @@ fn render_review_files(material: &ReviewMaterial) -> String {
 pub(crate) fn overtaken_guidance(tasks: &[OvertakenTask]) -> String {
     let mut text = "That Land moved the target branch, so crewdeck withdrew Land from the open merge cards of these tasks:\n".to_owned();
     for overtaken in tasks {
-        let next_step = if overtaken.rebase_needed {
+        let next_step = if overtaken.rebase_needed && overtaken.in_cloud {
+            "its branch needs a rebase, and its crewmate works in Devin's cloud, where it can only rebase onto commits that are on origin; call settle_task with outcome done for it now and follow the rebaseNeeded text in the result"
+        } else if overtaken.rebase_needed {
             "its branch needs a rebase; use steer_crewmate (or recover_crewmate if the crewmate stopped, or spawn_crewmate if the task has no open crewmate session) to have the crewmate rebase its task branch onto the current target branch in its own worktree, and call settle_task with outcome done for it when the crewmate reports back"
         } else {
             "its branch already contains the current target branch; call settle_task with outcome done for it now"
@@ -326,11 +335,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                         "The user answered the local merge card on this task, but crewdeck could not do it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nReason: {reason}\nThe reason states what already happened to the worktree and branch; do not assume either is unchanged. If it says the worktree was already removed and the branch was left untouched, tell the user with post_card that the commits now on the task branch remain there. Otherwise, use read_state to confirm what remains before following the rest of this guidance.\nIf the target branch moved or the task branch is not a fast-forward of it, use steer_crewmate (or recover_crewmate if the crewmate stopped) to have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again to post a fresh merge card.\nIf the task branch moved after the card was posted, call settle_task with outcome done again to post a fresh merge card for the new head.\nIf the reason says the task uses git submodules, tell the user with post_card that local land does not support submodules yet and that nothing was merged or deleted; do not retry.\nIf something outside the task blocks it, such as uncommitted changes in the target checkout, tell the user with post_card.",
                         task_context(context)
                     );
-                    if context
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.worker_location == WorkerLocation::Cloud)
-                    {
+                    if context.in_cloud {
                         text.push_str("\nThis task's crewmate runs in Devin's cloud and can only rebase onto commits that are on origin. If a rebase is needed, call settle_task with outcome done first and follow the rebaseNeeded text in the result.");
                     }
                     text
@@ -596,6 +601,7 @@ mod tests {
             project: None,
             task: None,
             session: None,
+            in_cloud: false,
             review_recorded: false,
             card: None,
             local_merge_refusal: None,
@@ -616,7 +622,7 @@ mod tests {
     fn the_crewmate_brief_names_the_task_tools_and_carries_the_instructions() {
         let project = project();
         let task = task(project.id);
-        let brief = crewmate_brief(&task, "implement the feature exactly");
+        let brief = crewmate_brief(&task, WorkerLocation::Local, "implement the feature exactly");
         assert!(brief.contains("Fix the build"));
         assert!(brief.contains(&task.id.to_string()));
         assert!(brief.contains("report_status"));
@@ -1115,6 +1121,7 @@ mod tests {
             overtaken_guidance(&[OvertakenTask {
                 task: first.clone(),
                 rebase_needed: true,
+                in_cloud: false,
             }])
         );
 

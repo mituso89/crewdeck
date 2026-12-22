@@ -671,6 +671,74 @@ async fn a_cloud_task_lands_after_another_task_landed_first() {
 }
 
 #[tokio::test]
+async fn a_cloud_task_without_an_open_worker_still_gets_the_cloud_rebase_steps() {
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            settle_turn(),
+            settle_turn(),
+            immediate_turn()
+        ]),
+        &json!([]),
+    )
+    .await;
+    make_cloud_project(&fixture).await;
+    let mut crew_script = base_script("crew-session", &json!([cloud_work_turn(&fixture)]));
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (cloud_task, card) = wait_for_merge_card(&fixture).await;
+    crew.close(fixture.sessions(cloud_task.id)[0].id)
+        .await
+        .expect("close the cloud worker");
+
+    let repo = fixture.dir.path().join("repo");
+    std::fs::write(repo.join("first.txt"), "first\n").expect("first task work");
+    run_git(&repo, &["add", "first.txt"]);
+    run_git(&repo, &["commit", "-q", "-m", "first task"]);
+    let moved = git_output(&repo, &["rev-parse", "refs/heads/main"]);
+    answer(&fixture, &card, "land").await;
+
+    let refusal = wait_for_refusal_prompt(&fixture, cloud_task.id).await;
+    assert!(refusal.contains("rebaseNeeded"), "{refusal}");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settles = mcp_results(&lines, "settle_task");
+    let steps = settles[1]["result"]["structuredContent"]["rebaseNeeded"]
+        .as_str()
+        .expect("rebase steps");
+    assert!(steps.contains(&moved), "{steps}");
+    assert!(steps.contains("push main to origin"), "{steps}");
+    assert!(steps.contains("spawn_crewmate"), "{steps}");
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_cloud_worker_is_not_offered_the_tools_and_worktree_it_does_not_have() {
+    let fixture = quick_fixture(&json!([create_spawn_turn(), immediate_turn()]), &json!([])).await;
+    make_cloud_project(&fixture).await;
+    let mut crew_script = base_script("crew-session", &json!([immediate_turn()]));
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let lines = fixture
+        .wait_for_crew_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+    let prompt = received_prompts(&lines).remove(0);
+    assert!(
+        prompt.contains("create hello.txt and commit it"),
+        "{prompt}"
+    );
+    for missing in ["report_status", "post_card", "worktree"] {
+        assert!(!prompt.contains(missing), "{missing}: {prompt}");
+    }
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
 async fn a_cloud_builder_with_an_unknown_model_is_reviewed_and_the_card_says_so() {
     let fixture = Fixture::new(
         &json!([
@@ -2798,6 +2866,43 @@ async fn landing_withdraws_the_other_merge_card_while_its_worktree_head_is_detac
         ..
     } = started;
     fixture.stop(assistant, crew).await;
+}
+
+async fn overtaken_line_in_a_cloud_project(close_local_worker: bool) -> String {
+    let started = start_two_merge_cards(immediate_turn()).await;
+    make_cloud_project(&started.fixture).await;
+    if close_local_worker {
+        started
+            .crew
+            .close(started.fixture.sessions(started.second.id)[0].id)
+            .await
+            .expect("close the second worker");
+    }
+    answer(&started.fixture, &started.first_card, "land").await;
+    let line = overtaken_line(&started.fixture, &started.second).await;
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+    line
+}
+
+#[tokio::test]
+async fn an_overtaken_task_for_a_cloud_worker_is_settled_before_the_rebase() {
+    let line = overtaken_line_in_a_cloud_project(true).await;
+    assert!(line.contains("settle_task"), "{line}");
+    assert!(line.contains("rebaseNeeded"), "{line}");
+    assert!(!line.contains("in its own worktree"), "{line}");
+}
+
+#[tokio::test]
+async fn an_overtaken_task_with_an_open_local_worker_keeps_the_local_steps() {
+    let line = overtaken_line_in_a_cloud_project(false).await;
+    assert!(line.contains("in its own worktree"), "{line}");
+    assert!(!line.contains("rebaseNeeded"), "{line}");
 }
 
 #[tokio::test]

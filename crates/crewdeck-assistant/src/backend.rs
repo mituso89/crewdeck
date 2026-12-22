@@ -367,7 +367,7 @@ where
                     base,
                     model: self.crew_model.clone(),
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, &prompt),
+                    prompt: crewmate_brief(&task, project.worker_location, &prompt),
                 },
                 assistant_action,
             )
@@ -574,10 +574,7 @@ where
                         "posted": posted,
                     });
                     if rebase_needed {
-                        let in_cloud = open_session(&sessions).is_some_and(|session| {
-                            session.worker_location == WorkerLocation::Cloud
-                        });
-                        let how = if in_cloud {
+                        let how = if works_in_cloud(&project, &sessions) {
                             self.cloud_rebase_steps(&project, task_id).await?
                         } else {
                             "have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again".to_owned()
@@ -685,7 +682,7 @@ where
         let base = git.open_worktree(task_id).await.map_err(refused)?.base;
         let commit = git.require_base_head(&base).await.map_err(refused)?;
         let steer = format!(
-            "steer the cloud crewmate to fetch origin, rebase its task branch onto commit {commit} (the current {base}), and push it with --force-with-lease; when its report says crewdeck fetched the rebased branch, call settle_task with outcome done again"
+            "steer the cloud crewmate (use recover_crewmate first if it stopped, or spawn_crewmate if the task has no open crewmate session) to fetch origin, rebase its task branch onto commit {commit} (the current {base}), and push it with --force-with-lease; when its report says crewdeck fetched the rebased branch, call settle_task with outcome done again"
         );
         Ok(match git.commit_on_remote(&commit).await {
             Ok(true) => steer,
@@ -772,6 +769,11 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
         session.role == crewdeck_types::SessionRole::Builder
             && matches!(session.state, SessionState::Active | SessionState::Dead)
     })
+}
+
+pub(crate) fn works_in_cloud(project: &Project, sessions: &[AgentSession]) -> bool {
+    open_session(sessions).map_or(project.worker_location, |session| session.worker_location)
+        == WorkerLocation::Cloud
 }
 
 pub(crate) fn is_finished(state: TaskState) -> bool {

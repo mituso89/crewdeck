@@ -29,7 +29,18 @@ pub async fn devin_auth_status(program: &Path, path: &str) -> DevinAuthStatus {
 
 fn parse_devin_auth_status(success: bool, stdout: &str, stderr: &str) -> DevinAuthStatus {
     let text = format!("{stdout}\n{stderr}").to_lowercase();
-    let signed_out = [
+    if reports_signed_out(&text) {
+        return DevinAuthStatus::SignedOut;
+    }
+    if success && text.contains("logged in") && reports_logged_in_user(&text) {
+        return DevinAuthStatus::SignedIn;
+    }
+    DevinAuthStatus::CheckFailed
+}
+
+pub(crate) fn reports_signed_out(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
         "not logged in",
         "authentication required",
         "invalid token",
@@ -37,14 +48,7 @@ fn parse_devin_auth_status(success: bool, stdout: &str, stderr: &str) -> DevinAu
         "devin auth login",
     ]
     .iter()
-    .any(|marker| text.contains(marker));
-    if signed_out {
-        return DevinAuthStatus::SignedOut;
-    }
-    if success && text.contains("logged in") && reports_logged_in_user(&text) {
-        return DevinAuthStatus::SignedIn;
-    }
-    DevinAuthStatus::CheckFailed
+    .any(|marker| text.contains(marker))
 }
 
 fn reports_logged_in_user(text: &str) -> bool {

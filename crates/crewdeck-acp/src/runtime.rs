@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crewdeck_types::AgentKind;
 
 use crate::credentials::{StreamRedactor, redact};
+use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
@@ -1290,13 +1291,26 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
     let connection_task: SharedConnectionTask = Arc::new(Mutex::new(Some(connection_task)));
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
-    let initialize = session_startup_response(
+    let initialize = match session_startup_response(
         &connection_task,
         startup_deadline,
         cx.send_request(initialize_request()).block_task(),
         |error| startup_error("initialize", error, &profile, false, &[]),
     )
-    .await?;
+    .await
+    {
+        Ok(initialize) => initialize,
+        Err(Error::Spawn(_))
+            if profile.agent == AgentKind::Devin && exited_signed_out(&cx).await =>
+        {
+            return Err(Error::SignInRequired {
+                agent: profile.agent,
+                message: "run `devin auth login` in a terminal, then try again".to_owned(),
+                auth_methods: Vec::new(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let auth_methods = initialize
         .auth_methods
         .iter()
@@ -1520,6 +1534,18 @@ fn startup_error(
     } else {
         map_rpc_error(error, profile, sign_in_position, auth_methods)
     }
+}
+
+async fn exited_signed_out(cx: &ConnectionTo<Agent>) -> bool {
+    let Ok(termination) = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, cx.terminated()).await
+    else {
+        return false;
+    };
+    termination
+        .error()
+        .and_then(|error| error.data.as_ref())
+        .and_then(Value::as_str)
+        .is_some_and(reports_signed_out)
 }
 
 fn acp_error(error: agent_client_protocol::Error) -> Error {

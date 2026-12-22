@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::backend::{
     ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
-    open_session as open_crew_session,
+    open_session as open_crew_session, works_in_cloud,
 };
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
@@ -1001,6 +1001,7 @@ async fn gather_context(
         let mut project = None;
         let mut task = None;
         let mut session = None;
+        let mut in_cloud = false;
         let mut review_recorded = false;
         let mut card = None;
         let mut local_merge_refusal = None;
@@ -1034,7 +1035,13 @@ async fn gather_context(
                 task_id, card_id, ..
             } => {
                 task = reader.task(*task_id)?;
-                session = open_crew_session(&reader.sessions(*task_id)?).cloned();
+                let sessions = reader.sessions(*task_id)?;
+                session = open_crew_session(&sessions).cloned();
+                if let Some(found) = &task
+                    && let Some(project) = reader.project(found.project_id)?
+                {
+                    in_cloud = works_in_cloud(&project, &sessions);
+                }
                 local_merge_refusal =
                     reader
                         .events(*task_id)?
@@ -1093,6 +1100,7 @@ async fn gather_context(
             project,
             task,
             session,
+            in_cloud,
             review_recorded,
             card,
             local_merge_refusal,

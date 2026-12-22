@@ -124,6 +124,7 @@ Choose `Devin local` to run builders on this computer again.
 Cloud workers need the project's `origin` remote to be a GitHub repository that is connected to your own Devin organization.
 They also need the base branch pushed to `origin`, because the cloud machine starts from what is on the remote.
 crewdeck checks both before starting a cloud worker and refuses with a clear message when either is missing.
+If Devin is not signed in, crewdeck also refuses and tells you to run `devin auth login`.
 
 A cloud worker gets no crewdeck tools and no crewdeck permission cards; it acts inside its cloud machine on its own.
 crewdeck tells it to commit its work on the task branch `crewdeck/task/<id>` and push that branch to `origin`, and not to open a pull request.
@@ -610,8 +611,6 @@ A second `crewdeck-cli run` exits with an already-running error.
 
 - Devin cloud workers have only been tested against a scripted agent, not run end to end against Devin's cloud.
 - For cloud workers, the repository must appear in the Devin organization's connected repositories, otherwise crewdeck refuses with "not connected".
-- When a cloud task's target branch moved after another task landed locally, or the cloud task has no open worker, the rebase guidance can be the local one.
-  Push the target branch to `origin` before steering or starting a cloud worker to rebase.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.

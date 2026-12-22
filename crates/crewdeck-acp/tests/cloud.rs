@@ -176,6 +176,43 @@ async fn a_refused_repo_names_the_repo_and_closes_the_cloud_session() {
     assert_eq!(closed_sessions(&fixture), 1);
 }
 
+fn exits_at_initialize(stderr: &str) -> FakeFixture {
+    let mut script = cloud_script(&cloud_options("owner/repo"), &json!({}));
+    script["initialize"]["stderr"] = json!(stderr);
+    script["initialize"]["exit"] = json!(true);
+    FakeFixture::new(&script)
+}
+
+#[tokio::test]
+async fn a_signed_out_devin_that_exits_at_startup_asks_for_sign_in() {
+    let fixture = exits_at_initialize(
+        "2026-12-22T03:42:14.127159Z  INFO chisel: CLI init complete; dispatching command\n\
+         Error: Not logged in. Please run `auth login` first.\n\
+         2026-12-22T03:42:14.127444Z  INFO chisel_otel::traces: close time.busy=14.8ms",
+    );
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.placement = cloud_placement("owner/repo");
+    let error = fixture.runtime().new_session(request).await.unwrap_err();
+    assert!(
+        matches!(error, Error::SignInRequired { .. }),
+        "expected SignInRequired, got {error}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("devin auth login"), "{message}");
+}
+
+#[tokio::test]
+async fn another_startup_exit_is_not_reported_as_a_sign_in_problem() {
+    let fixture = exits_at_initialize("Error: the cloud service is unavailable");
+    let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+    request.placement = cloud_placement("owner/repo");
+    let error = fixture.runtime().new_session(request).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Spawn(_)),
+        "expected Spawn, got {error}"
+    );
+}
+
 #[tokio::test]
 async fn a_refused_mode_closes_the_cloud_session() {
     let fixture = FakeFixture::new(&cloud_script(
