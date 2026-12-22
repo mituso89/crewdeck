@@ -4,6 +4,7 @@
   --bg: #05070d;
   --raised: #0a0e18;
   --card: #0f1424;
+  --tall-card-height: clamp(256px, calc(100vh - 330px), 520px);
   --high: #161c30;
   --text: #e9eef8;
   --muted: #98a4bd;
@@ -329,6 +330,9 @@ button:focus-visible, input:focus-visible {
   font-size: 12.5px;
 }
 .stack ~ .dock-list { max-height: min(280px, calc(100vh - 488px)); }
+@media (max-width: 1224px) {
+  .stack.tall ~ .dock-list { max-height: min(280px, calc(100vh - 232px - var(--tall-card-height))); }
+}
 .dock-list.left { left: 22px; }
 .dock-list.right { right: 22px; }
 .dock-list .group-label {
@@ -403,6 +407,7 @@ button:focus-visible, input:focus-visible {
 .mark.done { background: var(--line2); }
 
 .stack {
+  --card-height: 256px;
   position: absolute;
   left: 50%;
   top: 92px;
@@ -410,12 +415,13 @@ button:focus-visible, input:focus-visible {
   width: min(700px, 88%);
   z-index: 5;
 }
+.stack.tall { --card-height: var(--tall-card-height); }
 .stack-layer {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
-  height: 256px;
+  height: var(--card-height);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -425,7 +431,7 @@ button:focus-visible, input:focus-visible {
 
 .card {
   position: relative;
-  height: 256px;
+  height: var(--card-height);
   display: flex;
   flex-direction: column;
   background: var(--card);

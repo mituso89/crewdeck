@@ -615,6 +615,12 @@ export function App() {
     });
   const taskTitleOf = (taskId: string) => tasksById.get(taskId)?.title ?? "";
   const maximized = overlay === "maximized" && view === "stack" && shownCard !== null;
+  const stackClasses = ["stack"];
+  if (maximized) {
+    stackClasses.push("maximized");
+  } else if (view === "stack" && shownCard?.purpose === "merge") {
+    stackClasses.push("tall");
+  }
 
   return provide(
     <main className="win">
@@ -728,7 +734,7 @@ export function App() {
         />
       )}
       {deckVisible && (
-        <div className={maximized ? "stack maximized" : "stack"}>
+        <div className={stackClasses.join(" ")}>
           {view === "stack" && shownCard && (
             <CardDeck
               key={shownCard.id}
