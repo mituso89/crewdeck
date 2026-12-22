@@ -1236,7 +1236,7 @@ where
                     .map_err(|source| Error::Agent { session_id, source })
             };
             self.inner.mcp.revoke(live.grant);
-            let join_result = live.driver.await.map_err(Error::from);
+            let join_result = live.driver.await.map(|_| ()).map_err(Error::from);
             (close_result, join_result)
         } else {
             let close_result = if reviewer {
@@ -1297,6 +1297,13 @@ where
         Ok(())
     }
 
+    pub fn stop_deliveries(&self) {
+        self.inner
+            .live
+            .deliveries_stopped
+            .store(true, Ordering::SeqCst);
+    }
+
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         let deadline = tokio::time::Instant::now() + SHUTDOWN_START_WAIT;
@@ -1318,6 +1325,7 @@ where
     }
 
     async fn finish_live(&self, session_id: AgentSessionId, live: LiveSession<R::Session>) {
+        let agent_exited = live.session.is_closed();
         if live.control.send(()).is_err() {
             tracing::warn!(session_id = %session_id, "session driver was already stopped");
         }
@@ -1344,14 +1352,38 @@ where
             tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
         }
         self.inner.mcp.revoke(live.grant);
-        if let Err(error) = live.driver.await {
-            tracing::warn!(%error, session_id = %session_id, "session driver join failed");
+        match live.driver.await {
+            Ok(interrupted) if !reviewer && !agent_exited => {
+                self.return_deliveries(session_id, interrupted).await;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, session_id = %session_id, "session driver join failed");
+            }
         }
         if let Err(error) = self
             .expire_permission_cards(session_id, PERMISSION_ENDED_AT_STOP)
             .await
         {
             tracing::warn!(%error, session_id = %session_id, "permission card expiry at shutdown failed");
+        }
+    }
+
+    async fn return_deliveries(
+        &self,
+        session_id: AgentSessionId,
+        interrupted: Vec<InboxMessageId>,
+    ) {
+        for message_id in interrupted {
+            if let Err(error) = self
+                .inner
+                .store
+                .writer()
+                .return_inbox_delivery(message_id)
+                .await
+            {
+                tracing::warn!(%error, session_id = %session_id, message_id = %message_id, "interrupted delivery could not be returned");
+            }
         }
     }
 

@@ -1535,6 +1535,18 @@ impl Writer {
         .await
     }
 
+    pub async fn return_inbox_delivery(&self, message_id: InboxMessageId) -> Result<InboxMessage> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE inbox_messages SET delivery_attempts = delivery_attempts - 1
+                 WHERE id = ?1 AND acknowledged_at_ms IS NULL AND delivery_attempts > 1",
+                [message_id.to_string()],
+            )?;
+            queries::require_inbox_message(tx, message_id)
+        })
+        .await
+    }
+
     pub async fn report_unhandled_assistant_message(
         &self,
         message_id: InboxMessageId,

@@ -4290,6 +4290,25 @@ async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
 }
 
 #[tokio::test]
+async fn return_inbox_delivery_keeps_one_attempt_and_leaves_acknowledged_messages() {
+    let fixture = Fixture::new();
+    let project = fixture.project().await;
+    let writer = fixture.store.writer();
+    let message = writer.post_user_message(project, "hello").await.unwrap();
+    for _ in 0..3 {
+        writer.start_inbox_delivery(message.id).await.unwrap();
+    }
+    for expected in [2, 1, 1] {
+        let returned = writer.return_inbox_delivery(message.id).await.unwrap();
+        assert_eq!(returned.delivery_attempts, expected);
+    }
+    writer.start_inbox_delivery(message.id).await.unwrap();
+    writer.acknowledge_inbox_message(message.id).await.unwrap();
+    let after_ack = writer.return_inbox_delivery(message.id).await.unwrap();
+    assert_eq!(after_ack.delivery_attempts, 2);
+}
+
+#[tokio::test]
 async fn start_inbox_delivery_counts_attempts_until_acknowledged() {
     let fixture = Fixture::new();
     let project = fixture.project().await;

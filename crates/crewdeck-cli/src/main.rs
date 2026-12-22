@@ -215,7 +215,10 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(error) = execute(cli).await {
+    let result = tokio::spawn(execute(cli))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    if let Err(error) = result {
         eprintln!("crewdeck-cli: {}", one_line(&error));
         std::process::exit(1);
     }

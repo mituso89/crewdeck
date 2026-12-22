@@ -316,7 +316,10 @@ If a stop interrupts worktree creation before any crewmate starts, crewdeck recr
 An assistant interrupt or recovery request is recorded before it runs.
 When the stop came before its confirmation, the redelivered prompt says that it may have happened and tells the assistant to inspect the current session state and complete the request if it did not happen.
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
-For a crewmate, the session is marked stopped and the assistant is told instead of looping.
+For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
+Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
+A quit during `crewdeck-cli run` startup, or while the desktop app is starting the assistant again after an agent check in Settings, can wait for that start to finish first; until then a crewmate can still get its next message.
+Ending crewdeck by force during that wait counts as a crash, so the unfinished attempt is not given back.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.
