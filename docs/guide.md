@@ -583,8 +583,33 @@ For Discard, tracked changes and new non-ignored files are saved there as a snap
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
 
-### Recovering a discarded task with git
+### Starting a discarded task again
 
+Open the discarded task's record and press `Start again`.
+crewdeck opens a new task with its own key, the same title and brief, and a new worktree that starts from the saved work.
+The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
+The old task and its saved work stay as they are, and each record links to the other task.
+
+If the old task had edits that were never committed, they are part of the saved work.
+The records of both tasks say so, and the new crewmate is told that nobody reviewed them.
+If the target branch moved since then, the crewmate is asked to rebase before it reports that it is done.
+
+Pressing `Start again` twice does not open two tasks: while the new task is open, the old record links to it instead.
+Once that task is finished, landed or not, you can start the old one again from the same saved work.
+If crewdeck stops in the middle, the new task carries on when it is back.
+If the assistant cannot start the new task at all, the task is cancelled with a card, and you can press `Start again` once more.
+
+A task that starts from saved work always runs on this computer, also when the project uses Devin's cloud, because the saved work exists only here.
+
+`Start again` explains why and changes nothing when:
+
+- the project was removed from crewdeck or its folder is gone
+- the target branch no longer exists
+- the saved work at `refs/crewdeck/kept/<task-id>` is missing or is no longer what Discard kept
+
+### Reaching saved work with git
+
+You need git only when `Start again` cannot help: the target branch is gone, the project was removed, someone changed the kept ref, or you want the work outside crewdeck.
 Open a terminal in the project repository.
 First inspect the kept ref:
 
