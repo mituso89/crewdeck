@@ -30,7 +30,7 @@ The assistant is Devin, the same as in the desktop app.
 Each project chooses the crew agent for builder crewmates: Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 Review crewmates use the builder's agent for Devin work.
 Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
-They use the project's pinned or automatic reviewer model.
+Review crewmates use the project's pinned or automatic reviewer model.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 The global flags may be placed before or after the subcommand.
 

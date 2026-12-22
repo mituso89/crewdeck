@@ -12,7 +12,7 @@ It also explains the unsigned-package warnings on each platform.
 crewdeck needs the system `git` command for project work.
 Install Git and make sure `git --version` works in a terminal, as described in [the install guide](install.md#other-software-needed).
 
-crewdeck needs the Devin CLI for the assistant and for projects whose crew agent is Devin.
+crewdeck needs the Devin CLI for the assistant, for Devin builder crewmates, and for reviews of Claude and Codex work.
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
 A project can instead use Claude or Codex for its builder crewmates; before choosing it, sign in to that agent and install the software listed in [the install guide](install.md#other-software-needed).
 
@@ -681,7 +681,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, pin the reviewer model, choose the crew agent, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
