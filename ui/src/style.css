@@ -1,15 +1,17 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 :root {
+  color-scheme: dark;
   --bg: #05070d;
   --raised: #0a0e18;
   --card: #0f1424;
   --high: #161c30;
   --text: #e9eef8;
   --muted: #98a4bd;
-  --faint: #6f7b94;
+  --faint: #7b87a1;
   --line: rgba(150,180,255,.18);
   --line2: rgba(150,180,255,.26);
+  --edge: rgba(150,180,255,.52);
   --accent: #7fdcff;
   --accent-tint: rgba(127,220,255,.12);
   --hot: #ffa257;
@@ -47,7 +49,7 @@ button {
   font-family: inherit;
   cursor: pointer;
 }
-button:focus-visible, input:focus-visible {
+button:focus-visible, input:focus-visible, summary:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
@@ -226,7 +228,7 @@ button:focus-visible, input:focus-visible {
   width: min(560px, 80%);
   height: 52px;
   border-radius: 26px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   background: var(--raised);
   display: flex;
   align-items: center;
@@ -238,8 +240,8 @@ button:focus-visible, input:focus-visible {
   transition: box-shadow .3s var(--ease), border-color .3s var(--ease);
 }
 .input:focus-within {
-  box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent-tint);
-  border-color: var(--accent-tint);
+  box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent);
+  border-color: var(--accent);
 }
 .input.add-project { text-align: left; }
 .input.add-project:hover { color: var(--text); }
@@ -567,7 +569,7 @@ button:focus-visible, input:focus-visible {
   margin-top: 14px;
   height: 38px;
   border-radius: 19px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   background: var(--raised);
   display: flex;
   align-items: center;
@@ -598,7 +600,7 @@ button:focus-visible, input:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   color: var(--text);
   background: transparent;
 }
@@ -796,15 +798,15 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: 10px;
   max-width: 100%;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 10px;
   background: transparent;
   padding: 6px 10px;
   color: var(--text);
   font: 400 13px "IBM Plex Sans", sans-serif;
 }
-.thread-card:hover:not(:disabled) { border-color: var(--line2); background: var(--high); }
-.thread-card:disabled { cursor: default; color: var(--muted); }
+.thread-card:hover:not(:disabled) { background: var(--high); }
+.thread-card:disabled { border-color: var(--line); cursor: default; color: var(--muted); }
 .thread-card .kind,
 .thread-card .key {
   flex: none;
@@ -880,7 +882,7 @@ button:focus-visible, input:focus-visible {
 .settings-input {
   height: 34px;
   border-radius: 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   background: rgba(10, 14, 24, .72);
   color: var(--text);
   padding: 0 11px;
@@ -888,10 +890,6 @@ button:focus-visible, input:focus-visible {
   outline: none;
 }
 .settings-input::placeholder { color: var(--faint); }
-.settings-input:focus {
-  border-color: var(--line2);
-  box-shadow: 0 0 0 1px var(--accent-tint);
-}
 
 .settings-find {
   width: 100%;
@@ -1031,7 +1029,7 @@ button:focus-visible, input:focus-visible {
   min-height: 34px;
   max-width: 340px;
   border-radius: 10px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   background: var(--high);
   color: var(--text);
   padding: 0 30px 0 11px;
@@ -1067,7 +1065,7 @@ button:focus-visible, input:focus-visible {
 }
 .btn.danger {
   color: var(--danger);
-  border-color: rgba(255,107,82,.46);
+  border-color: rgba(255,107,82,.65);
   background: transparent;
 }
 .btn.small {
@@ -1207,11 +1205,13 @@ button:focus-visible, input:focus-visible {
   gap: 9px;
 }
 
-.settings-input:focus-visible {
+.settings-input:focus,
+.settings-select:focus-visible,
+.reply:focus-within,
+.steer-field:focus-within {
   outline: none;
-}
-.settings-input:focus {
-  border-color: rgba(127,220,255,.34);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .project-review {
@@ -1467,7 +1467,7 @@ button:focus-visible, input:focus-visible {
   height: 30px;
   min-width: 40px;
   border-radius: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   background: transparent;
   color: var(--faint);
   font: 500 12px "IBM Plex Sans", sans-serif;
@@ -1718,7 +1718,7 @@ button:focus-visible, input:focus-visible {
 .steer-field {
   height: 38px;
   border-radius: 10px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   background: var(--raised);
   display: flex;
   align-items: center;
@@ -1855,7 +1855,7 @@ button:focus-visible, input:focus-visible {
   flex: none;
   height: 44px;
   border-radius: 22px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   background: var(--raised);
   padding: 0 18px;
   color: var(--text);
@@ -1866,8 +1866,8 @@ button:focus-visible, input:focus-visible {
 .search-input:focus,
 .search-input:focus-visible {
   outline: none;
-  border-color: var(--accent-tint);
-  box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent-tint);
+  border-color: var(--accent);
+  box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent);
 }
 .search-input::placeholder { color: var(--faint); }
 .search-results {
@@ -2101,13 +2101,13 @@ button:focus-visible > .tip,
   min-width: 96px;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--edge);
   border-radius: 8px;
   background: var(--raised);
   color: var(--text);
   font-size: 12px;
 }
-.key-record:hover { border-color: var(--accent-tint); }
+.key-record:hover { border-color: var(--accent); }
 .key-record.recording {
   color: var(--accent);
   border-color: var(--accent);
