@@ -515,8 +515,15 @@ async fn concurrent_spawns_for_one_task_leave_one_live_session() {
             .count(),
         1
     );
+    let lines = fixture
+        .wait_for_log(|lines| {
+            methods(lines)
+                .iter()
+                .any(|method| method.as_str() == "session/close")
+        })
+        .await;
     assert_eq!(
-        methods(&fixture.log_lines())
+        methods(&lines)
             .iter()
             .filter(|method| method.as_str() == "session/close")
             .count(),
