@@ -328,9 +328,10 @@ export function App() {
 
   const requestTask = useCallback(
     (request: TaskRequest, task: Task) => {
-      submitText({ projectId: task.projectId, text: taskRequest(request, task) })
+      const key = keyOfTask(task);
+      submitText({ projectId: task.projectId, text: taskRequest(request, task, key) })
         .then(() => {
-          setReceipt({ text: taskRequestReceipt(request, keyOfTask(task)), error: false, atMs: Date.now() });
+          setReceipt({ text: taskRequestReceipt(request, key), error: false, atMs: Date.now() });
         })
         .catch((cause: unknown) => {
           setReceipt({

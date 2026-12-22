@@ -193,7 +193,7 @@ describe("App task record", () => {
     await click(byText(container, ".record-acts button", "Mark done"));
     expect(submitText).toHaveBeenCalledWith({
       projectId: "project-1",
-      text: 'Please settle task #4 "Fix sync after sleep" (task-1) as done.',
+      text: 'Please settle task CR-4 "Fix sync after sleep" (task-1) as done.',
     });
     expect(container.querySelector(".receipt")?.textContent).toBe("Asked the assistant to settle CR-4 as done.");
 
