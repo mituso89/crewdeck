@@ -7,6 +7,7 @@ mod ipc;
 mod keyboard;
 mod project;
 mod review;
+mod schedule;
 mod session;
 mod settings;
 mod task;
@@ -14,7 +15,7 @@ mod task;
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use event::{LocalMergeAction, TaskEvent, TaskEventKind};
-pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, TaskId, TimerId};
+pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, Snapshot, StartupView, SteerTask,
@@ -25,6 +26,10 @@ pub use project::{CareLevel, Project};
 pub use review::{
     Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity, latest_review,
     latest_review_request, verified_review_at,
+};
+pub use schedule::{
+    CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
+    parse_time,
 };
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState};
 pub use settings::{

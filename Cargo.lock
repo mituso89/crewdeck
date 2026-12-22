@@ -933,6 +933,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "getrandom 0.4.4",
+ "jiff 1.1.0",
  "reqwest",
  "rusqlite",
  "serde",
@@ -949,6 +950,7 @@ dependencies = [
  "crewdeck-assistant",
  "crewdeck-crew",
  "crewdeck-git",
+ "crewdeck-inbox",
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
@@ -1015,6 +1017,7 @@ version = "0.1.0"
 dependencies = [
  "crewdeck-store",
  "crewdeck-types",
+ "jiff 1.1.0",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.21",
@@ -1049,6 +1052,7 @@ name = "crewdeck-store"
 version = "0.1.0"
 dependencies = [
  "crewdeck-types",
+ "jiff 1.1.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1062,6 +1066,7 @@ dependencies = [
 name = "crewdeck-types"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.0",
  "schemars 1.2.3",
  "serde",
  "serde_json",

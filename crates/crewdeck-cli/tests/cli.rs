@@ -632,3 +632,156 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     assert_eq!(invalid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("care must be quick or default"));
 }
+
+#[test]
+fn schedules_are_created_listed_paused_resumed_and_deleted_through_the_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let repo_arg = repo.to_str().unwrap();
+
+    let created = run_cli(
+        &data,
+        &[
+            "schedule",
+            "create",
+            "--project",
+            repo_arg,
+            "--name",
+            "Dependencies",
+            "--days",
+            "weekdays",
+            "--at",
+            "09:00",
+            "--timezone",
+            "Asia/Tokyo",
+            "update dependencies and open a PR",
+        ],
+    );
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&created.stdout);
+    assert!(stdout.starts_with("created schedule "), "{stdout}");
+    assert!(
+        stdout.contains("for project repo: Every weekday at 09:00 (Asia/Tokyo); next run "),
+        "{stdout}"
+    );
+    assert!(stdout.trim_end().ends_with("09:00 JST"), "{stdout}");
+
+    let listed = run_cli(&data, &["schedule", "list", "--json"]);
+    assert!(listed.status.success());
+    let schedules: Vec<crewdeck_types::Schedule> =
+        serde_json::from_slice(&listed.stdout).expect("schedule json");
+    assert_eq!(schedules.len(), 1);
+    let schedule = &schedules[0];
+    assert_eq!(schedule.name, "Dependencies");
+    assert_eq!(schedule.text, "update dependencies and open a PR");
+    assert!(!schedule.paused);
+    assert!(schedule.next_run_at_ms.is_some());
+    let id = schedule.id.to_string();
+
+    let plain = run_cli(&data, &["schedule", "list", "--project", repo_arg]);
+    let plain = String::from_utf8_lossy(&plain.stdout).into_owned();
+    assert!(
+        plain.starts_with(&format!(
+            "{id}  active  repo  Dependencies  Every weekday at 09:00 (Asia/Tokyo)  next run "
+        )),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("\n  text: update dependencies and open a PR\n"),
+        "{plain}"
+    );
+
+    let paused = run_cli(&data, &["schedule", "pause", &id]);
+    assert_eq!(
+        String::from_utf8_lossy(&paused.stdout),
+        format!("paused schedule {id} (Dependencies)\n")
+    );
+    let plain = run_cli(&data, &["schedule", "list"]);
+    assert!(
+        String::from_utf8_lossy(&plain.stdout)
+            .starts_with(&format!("{id}  paused  repo  Dependencies  ")),
+        "{}",
+        String::from_utf8_lossy(&plain.stdout)
+    );
+    assert!(String::from_utf8_lossy(&plain.stdout).contains("next run none"));
+
+    let resumed = run_cli(&data, &["schedule", "resume", &id]);
+    let resumed = String::from_utf8_lossy(&resumed.stdout).into_owned();
+    assert!(
+        resumed.starts_with(&format!("resumed schedule {id} (Dependencies); next run ")),
+        "{resumed}"
+    );
+
+    let deleted = run_cli(&data, &["schedule", "delete", &id]);
+    assert_eq!(
+        String::from_utf8_lossy(&deleted.stdout),
+        format!("deleted schedule {id}\n")
+    );
+    let empty = run_cli(&data, &["schedule", "list"]);
+    assert_eq!(String::from_utf8_lossy(&empty.stdout), "No schedules.\n");
+
+    let again = run_cli(&data, &["schedule", "delete", &id]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains(&format!("schedule {id} not found")));
+}
+
+#[test]
+fn a_bad_schedule_rule_is_a_one_line_error_before_any_core_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+
+    let output = run_cli(
+        &data,
+        &[
+            "schedule",
+            "create",
+            "--name",
+            "x",
+            "--days",
+            "someday",
+            "--at",
+            "09:00",
+            "--timezone",
+            "UTC",
+            "text",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("`someday` is not a day of the week"),
+        "{stderr}"
+    );
+
+    let zone = run_cli(
+        &data,
+        &[
+            "schedule",
+            "create",
+            "--name",
+            "x",
+            "--days",
+            "daily",
+            "--at",
+            "09:00",
+            "--timezone",
+            "Nowhere/Here",
+            "text",
+        ],
+    );
+    assert_eq!(zone.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&zone.stderr).contains("is not a known IANA time zone"));
+
+    let listed = run_cli(&data, &["schedule", "list"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "No schedules.\n");
+    assert!(!data.exists());
+}

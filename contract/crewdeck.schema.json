@@ -344,6 +344,29 @@
         "cards"
       ]
     },
+    "CreateSchedule": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/ScheduleRule"
+        }
+      },
+      "required": [
+        "projectId",
+        "name",
+        "text",
+        "rule"
+      ]
+    },
     "DecisionOption": {
       "type": "object",
       "properties": {
@@ -888,6 +911,92 @@
         "needsChanges"
       ]
     },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScheduleId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/ScheduleRule"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "lastRunAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "nextRunAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "name",
+        "text",
+        "rule",
+        "paused",
+        "createdAtMs"
+      ]
+    },
+    "ScheduleId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "ScheduleRule": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Weekday"
+          }
+        },
+        "hour": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "minute": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "timezone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "days",
+        "hour",
+        "minute",
+        "timezone"
+      ]
+    },
     "SessionRole": {
       "type": "string",
       "enum": [
@@ -939,6 +1048,21 @@
       "required": [
         "bindings",
         "reset"
+      ]
+    },
+    "SetSchedulePaused": {
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "$ref": "#/$defs/ScheduleId"
+        },
+        "paused": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scheduleId",
+        "paused"
       ]
     },
     "SettingsView": {
@@ -1868,6 +1992,18 @@
     "TimerId": {
       "type": "string",
       "format": "uuid"
+    },
+    "Weekday": {
+      "type": "string",
+      "enum": [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday"
+      ]
     }
   }
 }

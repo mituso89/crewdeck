@@ -131,6 +131,31 @@ You can send more direction as another message while work is running.
 Write plainly and include the project name when it matters.
 Cards are still the place for decisions.
 
+## Schedules
+
+A schedule gives the assistant the same message again and again, for example every weekday at 09:00: `update dependencies and open a PR`.
+Each run is an ordinary message to the assistant, so it becomes an ordinary task with the usual cards, review, merge question, and task record.
+
+Open the Schedules panel with the clock button at the top right, or run `Open schedules` from command search.
+The panel lists every schedule with its name, its rule in plain words, its next run, and whether it is active or paused.
+
+To create a schedule, give it a name and the text for the assistant, choose the days, the time, and the time zone, and press `Create`.
+With more than one project, also choose the project.
+A rule is a set of days of the week, a time of day in 24-hour form, and an IANA time zone such as `Europe/Berlin` or `America/New_York`.
+The time zone starts as your computer's own, and the next run is shown in the schedule's time zone.
+The time is local time in that zone, so a 09:00 run stays at 09:00 across daylight saving changes.
+On a day when the clocks skip that time, the run comes just after the gap; on a day when the time happens twice, it runs once.
+
+`Pause` stops the runs and `Resume` starts them again from the next time in the rule; runs that fell while the schedule was paused are not made up.
+`Delete` asks once more, then removes the schedule and its future runs.
+Tasks that earlier runs started stay as they are.
+To change a schedule, delete it and create a new one.
+
+Schedules are kept in crewdeck's data folder and last across restarts.
+They run only while the app or a `crewdeck-cli run` core is open.
+When crewdeck opens after one or more runs were missed while it was closed, each such schedule runs once right away, not once per missed time, and then continues on its usual timetable.
+A schedule whose project was removed from crewdeck is hidden and does not run; adding the project again brings it back.
+
 ## Cards and how to answer them
 
 Cards are how crewdeck asks for attention.
@@ -542,7 +567,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, and pin the reviewer model.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, pin the reviewer model, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
@@ -551,5 +576,5 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
-`tasks`, `task`, and `cards` are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, and `reviewer-model` need the running CLI control API, so they do not work while the desktop app owns the folder.
+`tasks`, `task`, `cards`, and `schedule list` are read-only and also work while the desktop app owns the folder.
+`say`, `answer`, `care`, `reviewer-model`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.

@@ -1,7 +1,7 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
-    InboxRecipient, KeyboardView, Project, ProjectId, Snapshot, Task, TaskEvent, TaskId,
-    TaskRecord,
+    InboxRecipient, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Snapshot, Task,
+    TaskEvent, TaskId, TaskRecord,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -129,6 +129,14 @@ impl Reader {
 
     pub fn has_acknowledged_inbox_message(&self, recipient: &InboxRecipient) -> Result<bool> {
         queries::has_acknowledged_inbox_message(&self.conn, recipient)
+    }
+
+    pub fn schedules(&self) -> Result<Vec<Schedule>> {
+        queries::schedules(&self.conn)
+    }
+
+    pub fn schedule(&self, id: ScheduleId) -> Result<Option<Schedule>> {
+        queries::schedule(&self.conn, id)
     }
 
     pub fn next_timer_wake_at_ms(&self) -> Result<Option<i64>> {

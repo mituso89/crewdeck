@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, Snapshot, Task, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, Schedule, Snapshot, Task, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -10,6 +10,7 @@ import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
+import { Schedules } from "./Schedules";
 import { KeyHint, KeyTeaching, ShortcutsContext, useShortcutState } from "./Shortcuts";
 import { SettingsPage } from "./SettingsPage";
 import { TaskBoard } from "./TaskBoard";
@@ -21,7 +22,19 @@ import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
 import type { GlanceSource } from "./glance";
-import { answerCard, conversation, onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
+import {
+  answerCard,
+  conversation,
+  createSchedule,
+  deleteSchedule,
+  onStoreChanged,
+  schedules as loadSchedules,
+  setSchedulePaused,
+  snapshot,
+  steerTask,
+  submitText,
+  taskRecord,
+} from "./ipc";
 import { projectKey, taskKey } from "./keys";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
@@ -51,6 +64,7 @@ export function App() {
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
+  const [scheduleList, setScheduleList] = useState<Schedule[] | null>(null);
   const { shown: glanceTarget, bind: bindGlance, hide: hideGlance } = useGlance();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchReturn = useRef<Element | null>(null);
@@ -197,6 +211,49 @@ export function App() {
       live = false;
     };
   }, [overlay, recordTaskId, snap]);
+
+  useEffect(() => {
+    if (overlay !== "schedules") {
+      return;
+    }
+    let live = true;
+    loadSchedules()
+      .then((next) => {
+        if (live) {
+          setScheduleList(next);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (live) {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [overlay, snap]);
+
+  const reloadSchedules = useCallback(() => loadSchedules().then(setScheduleList), []);
+
+  const addSchedule = useCallback(
+    (input: CreateSchedule) => createSchedule(input).then(reloadSchedules),
+    [reloadSchedules],
+  );
+
+  const pauseSchedule = useCallback(
+    (schedule: Schedule, paused: boolean) =>
+      setSchedulePaused({ scheduleId: schedule.id, paused }).then(reloadSchedules),
+    [reloadSchedules],
+  );
+
+  const removeSchedule = useCallback(
+    (schedule: Schedule) => deleteSchedule(schedule.id).then(reloadSchedules),
+    [reloadSchedules],
+  );
 
   const openRecord = useCallback(
     (taskId: string) => {
@@ -589,6 +646,24 @@ export function App() {
         <button
           type="button"
           className="icon-btn"
+          aria-label="Schedules"
+          onClick={(event) => {
+            if (event.detail > 0) {
+              event.currentTarget.blur();
+            }
+            shortcuts.value.clicked("schedules.toggle", event);
+            setOverlay((value) => toggleOverlay(value, "schedules"));
+          }}
+        >
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="7.5" cy="7.5" r="6" />
+            <path d="M7.5 4v3.5l2.5 1.5" />
+          </svg>
+          <KeyHint id="schedules.toggle" />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
           aria-label="Settings"
           onClick={(event) => {
             shortcuts.value.clicked("settings.open", event);
@@ -623,6 +698,19 @@ export function App() {
             setOverlay("none");
           }}
           onOpen={(task) => openRecord(task.id)}
+        />
+      )}
+      {overlay === "schedules" && (
+        <Schedules
+          schedules={scheduleList}
+          projects={snap.projects}
+          onClose={(event) => {
+            shortcuts.value.clicked("schedules.toggle", event);
+            setOverlay("none");
+          }}
+          onCreate={addSchedule}
+          onSetPaused={pauseSchedule}
+          onDelete={removeSchedule}
         />
       )}
       {overlay === "record" && record && record.task.id === recordTaskId && (

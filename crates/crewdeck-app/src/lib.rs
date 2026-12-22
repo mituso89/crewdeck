@@ -13,9 +13,9 @@ use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    ClaudeSignIn, CommandError, Conversation, InboxMessage, KeyState, KeyboardView, RemoveProject,
-    SetAgentModel, SetKeyBindings, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged,
-    SubmitText, TaskId, TaskRecord,
+    ClaudeSignIn, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
+    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetSchedulePaused,
+    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -68,7 +68,7 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
-pub use crewdeck_core::{AssistantSeat, start_assistant};
+pub use crewdeck_core::{AssistantSeat, TimerDriver, start_assistant, start_timers};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
@@ -98,6 +98,31 @@ pub async fn steer_task(
     input: SteerTask,
 ) -> Result<(InboxMessage, i64), CommandError> {
     crewdeck_core::steer_task(&state.store, input).await
+}
+
+pub async fn schedules(state: &AppState) -> Result<Vec<Schedule>, CommandError> {
+    crewdeck_core::schedules(&state.store).await
+}
+
+pub async fn create_schedule(
+    state: &AppState,
+    input: CreateSchedule,
+) -> Result<Schedule, CommandError> {
+    crewdeck_core::create_schedule(&state.store, input).await
+}
+
+pub async fn set_schedule_paused(
+    state: &AppState,
+    input: SetSchedulePaused,
+) -> Result<Schedule, CommandError> {
+    crewdeck_core::set_schedule_paused(&state.store, input).await
+}
+
+pub async fn delete_schedule(
+    state: &AppState,
+    schedule_id: ScheduleId,
+) -> Result<(), CommandError> {
+    crewdeck_core::delete_schedule(&state.store, schedule_id).await
 }
 
 async fn anthropic_key(state: &AppState) -> Result<Option<ApiKey>, String> {
@@ -592,6 +617,9 @@ fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
 #[derive(Default)]
 struct SeatSlot(tokio::sync::Mutex<Option<AssistantSeat>>);
 
+#[derive(Default)]
+struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
+
 struct AssistantProfiles {
     assistant: AgentProfile,
     crew: AgentProfile,
@@ -648,6 +676,37 @@ async fn steer_task_command(
     let (message, last_seq) = steer_task(&state, input).await?;
     emit_changed(&app, last_seq);
     Ok(message)
+}
+
+#[tauri::command(rename = "schedules")]
+async fn schedules_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Schedule>, CommandError> {
+    schedules(&state).await
+}
+
+#[tauri::command(rename = "create_schedule")]
+async fn create_schedule_command(
+    state: tauri::State<'_, AppState>,
+    input: CreateSchedule,
+) -> Result<Schedule, CommandError> {
+    create_schedule(&state, input).await
+}
+
+#[tauri::command(rename = "set_schedule_paused")]
+async fn set_schedule_paused_command(
+    state: tauri::State<'_, AppState>,
+    input: SetSchedulePaused,
+) -> Result<Schedule, CommandError> {
+    set_schedule_paused(&state, input).await
+}
+
+#[tauri::command(rename = "delete_schedule")]
+async fn delete_schedule_command(
+    state: tauri::State<'_, AppState>,
+    schedule_id: ScheduleId,
+) -> Result<(), CommandError> {
+    delete_schedule(&state, schedule_id).await
 }
 
 #[tauri::command(rename = "settings")]
@@ -806,6 +865,7 @@ fn install_ready_state(
     let crew = app.state::<AssistantProfiles>().crew.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
         let seat = start_assistant(
             store,
             &data_dir,
@@ -935,6 +995,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(StartupLockSlot::default());
             app.manage(StartupRetrySlot::default());
             app.manage(SeatSlot::default());
+            app.manage(TimerSlot::default());
             app.manage(profiles);
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -958,6 +1019,10 @@ pub fn run() -> Result<(), StartupError> {
             answer_card_command,
             task_record_command,
             steer_task_command,
+            schedules_command,
+            create_schedule_command,
+            set_schedule_paused_command,
+            delete_schedule_command,
             settings_command,
             set_claude_sign_in_command,
             set_agent_model_command,
@@ -977,6 +1042,12 @@ pub fn run() -> Result<(), StartupError> {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 tauri::async_runtime::block_on(async {
+                    if let Some(timers) = app.try_state::<TimerSlot>()
+                        && let Some(driver) = timers.0.lock().await.take()
+                        && let Err(error) = driver.shutdown().await
+                    {
+                        eprintln!("crewdeck: the timer driver stopped with an error: {error}");
+                    }
                     if let Some(seats) = app.try_state::<SeatSlot>()
                         && let Some(seat) = seats.0.lock().await.take()
                     {

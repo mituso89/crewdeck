@@ -10,6 +10,7 @@ export const commandIds = [
   "input.focus",
   "card.reply",
   "board.toggle",
+  "schedules.toggle",
   "tasks.toggle",
   "activity.toggle",
   "settings.open",
@@ -65,6 +66,13 @@ export const commandSpecs: CommandSpec[] = [
   { id: "search.open", title: "Search commands", group: "window", defaultKeys: "Mod+K", whileTyping: true },
   { id: "input.focus", title: "Write to the assistant", group: "window", defaultKeys: "Mod+L", whileTyping: true },
   { id: "board.toggle", title: "Open or close the task board", group: "window", defaultKeys: "Mod+B", whileTyping: false },
+  {
+    id: "schedules.toggle",
+    title: "Open or close schedules",
+    group: "window",
+    defaultKeys: null,
+    whileTyping: false,
+  },
   { id: "tasks.toggle", title: "Unfold or fold the Tasks dock", group: "window", defaultKeys: null, whileTyping: false },
   {
     id: "activity.toggle",
@@ -211,6 +219,15 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     keywords: ["board", "tasks", "overview"],
     disabledReason: null,
     run: home(() => actions.setOverlay(overlayOpen("board") ? "none" : "board")),
+  });
+  commands.push({
+    id: "schedules.toggle",
+    name: overlayOpen("schedules") ? "Close schedules" : "Open schedules",
+    description: "Recurring tasks for the assistant: create, pause or delete",
+    group: "window",
+    keywords: ["schedules", "recurring", "repeat", "timer", "every", "daily", "weekly", "cron"],
+    disabledReason: null,
+    run: home(() => actions.setOverlay(overlayOpen("schedules") ? "none" : "schedules")),
   });
   commands.push({
     id: "tasks.toggle",

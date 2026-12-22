@@ -7,11 +7,14 @@ use crewdeck_acp::AcpRuntime;
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
+use crewdeck_inbox::Inbox;
+pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AnswerCard, Card, CardShape, CommandError, Conversation, InboxMessage, SessionRole,
-    SessionState, Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
+    AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule, InboxMessage,
+    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
+    SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
 
@@ -473,4 +476,46 @@ pub async fn steer_task(
         .map_err(|error| command_error(&error))?;
     let last_seq = read(store, Reader::last_seq).await?;
     Ok((message, last_seq))
+}
+
+#[must_use]
+pub fn start_timers(store: Arc<Store>) -> TimerDriver {
+    Inbox::new(store).start_timer_driver()
+}
+
+pub async fn schedules(store: &Arc<Store>) -> Result<Vec<Schedule>, CommandError> {
+    read(store, Reader::schedules).await
+}
+
+pub async fn create_schedule(
+    store: &Arc<Store>,
+    input: CreateSchedule,
+) -> Result<Schedule, CommandError> {
+    store
+        .writer()
+        .create_schedule(input.project_id, input.name, input.text, input.rule)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_schedule_paused(
+    store: &Arc<Store>,
+    input: SetSchedulePaused,
+) -> Result<Schedule, CommandError> {
+    store
+        .writer()
+        .set_schedule_paused(input.schedule_id, input.paused)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn delete_schedule(
+    store: &Arc<Store>,
+    schedule_id: ScheduleId,
+) -> Result<(), CommandError> {
+    store
+        .writer()
+        .delete_schedule(schedule_id)
+        .await
+        .map_err(|error| command_error(&error))
 }

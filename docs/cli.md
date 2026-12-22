@@ -187,6 +187,50 @@ The success output is:
 answered card <card-id> with <choice>
 ```
 
+### `schedule`
+
+```sh
+crewdeck-cli --data-dir ./data schedule create --project ~/src/example --name Dependencies --days weekdays --at 09:00 --timezone Europe/Berlin "update dependencies and open a PR"
+crewdeck-cli --data-dir ./data schedule list
+crewdeck-cli --data-dir ./data schedule list --json
+crewdeck-cli --data-dir ./data schedule pause <SCHEDULE_ID>
+crewdeck-cli --data-dir ./data schedule resume <SCHEDULE_ID>
+crewdeck-cli --data-dir ./data schedule delete <SCHEDULE_ID>
+```
+
+A schedule sends its text to the assistant at the times in its rule, through the same core path as `say`, so each run becomes an ordinary task.
+A rule is a set of days, a local time of day, and an IANA time zone.
+`--days` takes `daily`, `weekdays`, `weekends`, or a comma-separated list of day names and ranges such as `mon,wed,fri` or `mon-thu`; a day name can be shortened to its first three letters.
+`--at` takes a 24-hour time such as `09:00` or `7:30`.
+`--timezone` takes an IANA time zone name such as `Europe/Berlin`; without it, the computer's time zone is used, and `create` fails asking for `--timezone` when that zone has no IANA name.
+The CLI checks the rule before it contacts the core, so a bad rule fails even without a running core.
+The project is `--project` or the current directory, and the core registers it when needed.
+The success output of `create` is:
+
+```text
+created schedule <schedule-id> for project <name>: <rule in words>; next run <time>
+```
+
+The rule in words looks like `Every weekday at 09:00 (Europe/Berlin)`, and times print in the schedule's time zone, for example `Mon 2026-12-21 09:00 CET`.
+`list` prints one line per schedule and an indented line with its text:
+
+```text
+<schedule-id>  <active|paused>  <project-name>  <name>  <rule in words>  next run <time|none>
+  text: <text>
+```
+
+With `--project`, `list` keeps only that project's schedules.
+An empty list prints `No schedules.`.
+`--json` prints a JSON array of `Schedule` values.
+`pause` prints `paused schedule <schedule-id> (<name>)`, `resume` prints `resumed schedule <schedule-id> (<name>); next run <time>`, and `delete` prints `deleted schedule <schedule-id>`.
+`resume` plans the next run from now and does not make up runs that fell while the schedule was paused.
+`delete` removes the schedule and its future runs and leaves tasks from earlier runs alone.
+`list` never takes the lock and never writes, like `tasks`.
+`create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` process.
+
+Schedules fire only while a core, either the desktop app or `crewdeck-cli run`, owns the data folder.
+When a core starts after a schedule missed one or more runs, that schedule runs once right away and then continues on its rule.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.
@@ -201,15 +245,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, and `reviewer-model` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `reviewer-model`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 They never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, and `cards` never take the lock and never write.
+`tasks`, `task`, `cards`, and `schedule list` never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks` and `cards` print an empty board and `task` reports that the task was not found; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list and `task` reports that the task was not found; none of them creates the data folder or the database.
 
 ## Exit codes
 

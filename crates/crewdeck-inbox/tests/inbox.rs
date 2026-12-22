@@ -529,3 +529,88 @@ async fn system_clock_sleep_until_waits_for_wall_time_not_the_runtime_timer() {
     Clock::sleep_until(&clock, target).await;
     assert!(Clock::now_ms(&clock) >= target);
 }
+
+fn utc_ms(text: &str) -> i64 {
+    text.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+}
+
+async fn daily_schedule(store: &Store) -> crewdeck_types::ProjectId {
+    let writer = store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    writer
+        .create_schedule(
+            project.id,
+            "Dependencies",
+            "update dependencies and open a PR",
+            crewdeck_types::ScheduleRule::parse("daily", "09:00", "UTC").unwrap(),
+        )
+        .await
+        .unwrap();
+    project.id
+}
+
+fn scheduled_text(message: &InboxMessage) -> &str {
+    match &message.body {
+        InboxMessageBody::UserMessage { text, .. } => text,
+        other => panic!("expected a scheduled user message, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_driver_runs_a_due_schedule_as_a_user_message() {
+    let dir = TempDir::new().unwrap();
+    let clock = Arc::new(ManualClock::new(utc_ms("2026-12-21T08:59:00Z")));
+    let store = open_store(&dir.path().join("crewdeck.db"), &clock);
+    daily_schedule(&store).await;
+    let inbox = Inbox::new(Arc::clone(&store));
+    let driver = inbox.start_timer_driver();
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert!(
+        inbox
+            .oldest_unacknowledged(&assistant())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    clock.advance_to(utc_ms("2026-12-21T09:00:00Z"));
+    let message = wait_for_message(&inbox, &assistant()).await;
+    assert_eq!(
+        scheduled_text(&message),
+        "update dependencies and open a PR"
+    );
+    assert_eq!(message.created_at_ms, utc_ms("2026-12-21T09:00:00Z"));
+    driver.shutdown().await.unwrap();
+    store.close().await;
+}
+
+#[tokio::test]
+async fn the_driver_catches_up_a_missed_schedule_once_at_startup() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let clock = Arc::new(ManualClock::new(utc_ms("2026-12-21T08:00:00Z")));
+    {
+        let store = open_store(&path, &clock);
+        daily_schedule(&store).await;
+        store.close().await;
+    }
+    clock.advance_to(utc_ms("2026-12-25T12:00:00Z"));
+
+    let store = open_store(&path, &clock);
+    let inbox = Inbox::new(Arc::clone(&store));
+    let driver = inbox.start_timer_driver();
+    let message = wait_for_message(&inbox, &assistant()).await;
+    assert_eq!(
+        scheduled_text(&message),
+        "update dependencies and open a PR"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(inbox.unacknowledged(&assistant()).await.unwrap().len(), 1);
+    let schedules = store.reader().unwrap().schedules().unwrap();
+    assert_eq!(
+        schedules[0].next_run_at_ms,
+        Some(utc_ms("2026-12-26T09:00:00Z"))
+    );
+    driver.shutdown().await.unwrap();
+    store.close().await;
+}

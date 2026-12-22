@@ -12,7 +12,13 @@ describe("effectiveBindings", () => {
     const keys = [...bindings.values()];
     expect(new Set(keys).size).toBe(keys.length);
     const unbound = commandSpecs.filter((spec) => spec.defaultKeys === null).map((spec) => spec.id);
-    expect(unbound).toEqual(["tasks.toggle", "activity.toggle", "settings.close", "card.maximize"]);
+    expect(unbound).toEqual([
+      "schedules.toggle",
+      "tasks.toggle",
+      "activity.toggle",
+      "settings.close",
+      "card.maximize",
+    ]);
   });
 
   it("applies saved keys and cleared keys over the defaults", () => {
