@@ -79,4 +79,14 @@ pub enum Error {
     ModelCheckTimeout,
     #[error("a blocking task failed to join")]
     Join(#[from] tokio::task::JoinError),
+    #[error("cloud worker setup for task {task_id} failed")]
+    Cloud {
+        task_id: TaskId,
+        #[source]
+        source: crewdeck_git::Error,
+    },
+    #[error(
+        "the base {base} is not on origin; push {base} to origin first so the cloud worker can start from it"
+    )]
+    CloudBaseNotPushed { base: String },
 }

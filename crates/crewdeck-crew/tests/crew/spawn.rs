@@ -690,6 +690,7 @@ async fn record_builder(fixture: &crate::support::Fixture) {
                 acp_session_id: format!("builder-{}", AgentSessionId::new()),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )

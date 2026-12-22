@@ -793,7 +793,10 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Store(source) => map_store_error(source),
-        crewdeck_crew::Error::Agent { .. } | crewdeck_crew::Error::DeliveryExhausted(_) => {
+        crewdeck_crew::Error::Agent { .. }
+        | crewdeck_crew::Error::DeliveryExhausted(_)
+        | crewdeck_crew::Error::Cloud { .. }
+        | crewdeck_crew::Error::CloudBaseNotPushed { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)

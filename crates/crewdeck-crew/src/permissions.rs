@@ -1129,6 +1129,7 @@ mod builder_credential_tests {
                         acp_session_id: format!("acp-{session_id}"),
                         worktree_path: Some(worktree.to_string_lossy().into_owned()),
                         role: SessionRole::Builder,
+                        worker_location: crewdeck_types::WorkerLocation::Local,
                     },
                     "work".to_owned(),
                 )

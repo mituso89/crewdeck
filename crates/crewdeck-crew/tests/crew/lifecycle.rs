@@ -52,6 +52,7 @@ async fn record_unprompted_builder(
                 acp_session_id: "missing-session".to_owned(),
                 worktree_path: Some(worktree.path.to_string_lossy().into_owned()),
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -942,6 +943,7 @@ async fn recover_after_restart_marks_sessions_of_other_agents_dead() {
                 acp_session_id: "claude-acp".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening".to_owned(),
         )

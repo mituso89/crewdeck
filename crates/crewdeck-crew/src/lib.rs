@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, Credentials,
-    McpServerSpec, ModelOption, StartRequest,
+    McpServerSpec, ModelOption, Placement, StartRequest,
 };
 use crewdeck_git::{Git, ReviewDiffGuard};
 use crewdeck_inbox::Inbox;
@@ -20,13 +20,15 @@ use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, NewAgentSession, Store};
 use crewdeck_types::{
     AgentSessionId, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
-    SessionRole, SessionState, Task, TaskId, TaskState,
+    SessionRole, SessionState, Task, TaskId, TaskState, WorkerLocation,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use agent_config::project_configures_agent_approval;
-use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
+use driver::{
+    Claim, CloudSync, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot,
+};
 pub use error::{Error, Result};
 use permissions::{
     BuilderPermissions, CardPermissions, PERMISSION_ENDED_AT_STOP, PERMISSION_ENDED_WITH_CREWMATE,
@@ -210,6 +212,15 @@ where
             PathBuf::from(&project.repo_path),
             self.inner.config.worktrees_dir.clone(),
         );
+        let cloud = project.worker_location == WorkerLocation::Cloud;
+        let cloud_repo = if cloud {
+            match git.remote_repo_id().await {
+                Ok(repo) => Some(repo),
+                Err(source) => return Err(Error::Cloud { task_id, source }),
+            }
+        } else {
+            None
+        };
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
             Err(source) => {
@@ -231,6 +242,26 @@ where
                 }
             }
         };
+        let mut prompt = request.prompt.clone();
+        if let Some(repo) = &cloud_repo {
+            let base_commit = git
+                .require_base_head(&worktree.base)
+                .await
+                .map_err(|source| Error::Cloud { task_id, source })?;
+            let on_remote = git
+                .base_on_remote(&base_commit)
+                .await
+                .map_err(|source| Error::Cloud { task_id, source })?;
+            if !on_remote {
+                return Err(Error::CloudBaseNotPushed {
+                    base: worktree.base.clone(),
+                });
+            }
+            prompt = format!(
+                "{}\n\n{prompt}",
+                cloud_preamble(repo, &worktree.base, &base_commit, &worktree.branch)
+            );
+        }
         let worktree_path = canonical_worktree_path(&worktree.path);
         self.record_agent_config_warning(task_id, &worktree_path)
             .await?;
@@ -246,12 +277,17 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
+        let placement = match &cloud_repo {
+            Some(repo) => Placement::Cloud { repo: repo.clone() },
+            None => Placement::Local,
+        };
         let start = self.start_request(
             session_id,
             worktree_path.clone(),
             request.model,
             request.mode,
             &grant,
+            placement,
         );
         let started = match self.inner.runtime.new_session(start).await {
             Ok(started) => started,
@@ -282,8 +318,9 @@ where
                     acp_session_id: started.session.acp_session_id().to_owned(),
                     worktree_path: Some(worktree_path.to_string_lossy().into_owned()),
                     role: SessionRole::Builder,
+                    worker_location: project.worker_location,
                 },
-                request.prompt,
+                prompt,
                 assistant_action,
             )
             .await;
@@ -308,6 +345,10 @@ where
             }
         };
         crewdeck_types::crash_point("crew.spawn.after-record");
+        let cloud_sync = cloud_repo.is_some().then(|| CloudSync {
+            git: git.clone(),
+            worktree: worktree.clone(),
+        });
         self.start_driver(
             reservation,
             started,
@@ -316,6 +357,7 @@ where
             Refusal::MarkDead(
                 "the crew supervisor shut down before the session started".to_owned(),
             ),
+            cloud_sync,
         )
         .await?;
         Ok(row)
@@ -611,6 +653,7 @@ where
                     acp_session_id: started.session.acp_session_id().to_owned(),
                     worktree_path: Some(checkout.to_string_lossy().into_owned()),
                     role: SessionRole::Reviewer,
+                    worker_location: WorkerLocation::Local,
                 },
                 request,
             )
@@ -678,6 +721,7 @@ where
                 Refusal::MarkDead(
                     "the crew supervisor shut down before the review session started".to_owned(),
                 ),
+                None,
             )
             .await
         {
@@ -1001,12 +1045,38 @@ where
                 return Err(error);
             }
         };
+        let (placement, cloud_sync) = match row.worker_location {
+            WorkerLocation::Cloud => match git.remote_repo_id().await {
+                Ok(repo) => (
+                    Placement::Cloud { repo },
+                    Some(CloudSync {
+                        git: git.clone(),
+                        worktree: worktree.clone(),
+                    }),
+                ),
+                Err(source) => {
+                    let error = Error::Cloud {
+                        task_id: row.task_id,
+                        source,
+                    };
+                    self.mark_dead(
+                        session_id,
+                        death_reason(restart, error.to_string()),
+                        permission_reason,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            },
+            WorkerLocation::Local => (Placement::Local, None),
+        };
         let start = self.start_request(
             session_id,
             worktree_path.clone(),
             row.model.clone(),
             row.mode.clone(),
             &grant,
+            placement.clone(),
         );
         let loaded = self
             .load_session_with_retries(start, row.acp_session_id.clone())
@@ -1017,7 +1087,7 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant)
+                        self.start_fresh(session_id, &row, worktree_path, &grant, placement.clone())
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1105,6 +1175,7 @@ where
             &grant,
             SessionRole::Builder,
             Refusal::Detach,
+            cloud_sync,
         )
         .await?;
         driver::emit(&self.inner.events, CrewEvent::SessionResumed { session_id });
@@ -1301,8 +1372,16 @@ where
         row: &crewdeck_types::AgentSession,
         cwd: PathBuf,
         grant: &SessionGrant,
+        placement: Placement,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(session_id, cwd, row.model.clone(), row.mode.clone(), grant);
+        let start = self.start_request(
+            session_id,
+            cwd,
+            row.model.clone(),
+            row.mode.clone(),
+            grant,
+            placement,
+        );
         let started = self
             .inner
             .runtime
@@ -1386,6 +1465,7 @@ where
         model: String,
         mode: Option<String>,
         grant: &SessionGrant,
+        placement: Placement,
     ) -> StartRequest {
         let permissions = Arc::new(BuilderPermissions::new(
             ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
@@ -1408,20 +1488,26 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
         ));
+        let cloud = matches!(&placement, Placement::Cloud { .. });
         StartRequest {
             cwd,
             state_dir: self.inner.config.state_dir.join(session_id.to_string()),
-            model: Some(model),
+            model: (!cloud).then_some(model),
             mode,
             permissions,
             credentials: Credentials::default(),
-            mcp_servers: vec![McpServerSpec {
-                name: MCP_SERVER_NAME.to_owned(),
-                url: grant.url.clone(),
-                headers: grant.headers(),
-            }],
+            mcp_servers: if cloud {
+                Vec::new()
+            } else {
+                vec![McpServerSpec {
+                    name: MCP_SERVER_NAME.to_owned(),
+                    url: grant.url.clone(),
+                    headers: grant.headers(),
+                }]
+            },
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
+            placement,
         }
     }
 
@@ -1452,6 +1538,7 @@ where
             }],
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
+            placement: Placement::Local,
         }
     }
 
@@ -1593,6 +1680,7 @@ where
             mcp_servers: Vec::new(),
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
+            placement: Placement::Local,
         };
         let close = async {
             let started = match self.inner.runtime.load_session(start, acp_session_id).await {
@@ -1694,6 +1782,7 @@ where
         grant: &SessionGrant,
         role: SessionRole,
         refusal: Refusal,
+        cloud_sync: Option<CloudSync>,
     ) -> Result<()> {
         let session_id = reservation.session_id();
         let (control_tx, control_rx) = mpsc::unbounded_channel();
@@ -1715,6 +1804,7 @@ where
             live: Arc::clone(&self.inner.live),
             crew_events: self.inner.events.clone(),
             steer: self.inner.runtime.profile().steer,
+            cloud_sync,
         };
         let driver = tokio::spawn(driver::run_driver(parts));
         let live = LiveSession {
@@ -1848,6 +1938,19 @@ fn is_finished(state: TaskState) -> bool {
     matches!(
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
+    )
+}
+
+fn cloud_preamble(repo: &str, base: &str, base_commit: &str, branch: &str) -> String {
+    let is_commit =
+        (4..=64).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let start = if is_commit {
+        format!("start from commit {base_commit}")
+    } else {
+        format!("start from commit {base_commit} (branch {base})")
+    };
+    format!(
+        "You work in Devin's cloud on repo {repo}; {start}; create branch `{branch}`; commit your work there and push it to origin; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
 }
 

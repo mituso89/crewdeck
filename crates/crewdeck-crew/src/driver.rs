@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
 use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
+use crewdeck_git::{Git, SyncOutcome, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
@@ -225,6 +226,11 @@ pub(crate) fn remove_if_owned<S>(
     }
 }
 
+pub(crate) struct CloudSync {
+    pub(crate) git: Git,
+    pub(crate) worktree: TaskWorktree,
+}
+
 pub(crate) struct DriverParts<S> {
     pub(crate) session_id: AgentSessionId,
     pub(crate) session: S,
@@ -240,6 +246,7 @@ pub(crate) struct DriverParts<S> {
     pub(crate) live: LiveMap<S>,
     pub(crate) crew_events: broadcast::Sender<CrewEvent>,
     pub(crate) steer: SteerMode,
+    pub(crate) cloud_sync: Option<CloudSync>,
 }
 
 struct DriverContext<S> {
@@ -254,6 +261,7 @@ struct DriverContext<S> {
     crew_events: broadcast::Sender<CrewEvent>,
     steer: SteerMode,
     stop: Arc<AtomicBool>,
+    cloud_sync: Option<CloudSync>,
 }
 
 struct Completion {
@@ -294,6 +302,7 @@ where
         crew_events: parts.crew_events,
         steer: parts.steer,
         stop: parts.stop,
+        cloud_sync: parts.cloud_sync,
     };
     let mut control_rx = parts.control;
     if parts.start.await.is_err() {
@@ -428,7 +437,11 @@ where
         Ok(outcome) => {
             crewdeck_types::crash_point("crew.turn.before-ack");
             let acknowledged = if in_flight.is_empty() {
-                let report = report_text(reply.as_str(), outcome.stop_reason);
+                let mut report = report_text(reply.as_str(), outcome.stop_reason);
+                if let Some(sync) = &context.cloud_sync {
+                    let line = cloud_sync_line(sync).await;
+                    report = format!("{report}\n\n{line}");
+                }
                 context
                     .inbox
                     .acknowledge_with_crew_report(completion.message_id, context.session_id, report)
@@ -520,6 +533,24 @@ fn report_text(reply: &str, stop_reason: StopReason) -> String {
         )
     };
     cap_report(&report)
+}
+
+async fn cloud_sync_line(sync: &CloudSync) -> String {
+    let branch = &sync.worktree.branch;
+    match sync.git.sync_from_remote(&sync.worktree).await {
+        Ok(SyncOutcome::Updated { head }) => {
+            let short: String = head.chars().take(12).collect();
+            format!("crewdeck fetched {branch} at {short} into the task worktree.")
+        }
+        Ok(SyncOutcome::Unchanged) => format!("{branch} on origin has no new commits."),
+        Ok(SyncOutcome::NotPushed) => {
+            format!("The cloud worker did not push {branch}; nothing came back.")
+        }
+        Ok(SyncOutcome::Diverged) => format!(
+            "{branch} on origin does not fast-forward the local task branch; crewdeck left the worktree unchanged."
+        ),
+        Err(error) => format!("crewdeck could not fetch {branch}: {error}"),
+    }
 }
 
 fn stop_reason_text(reason: StopReason) -> &'static str {
