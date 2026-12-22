@@ -15,6 +15,7 @@ use crewdeck_types::{
 use crate::backend::{
     error_chain, escape_html, is_finished, map_crew_error, map_store_error, read_store,
 };
+use crate::prompt::overtaken_guidance;
 
 pub(crate) const LAND_OPTION: &str = "land";
 pub(crate) const DISCARD_OPTION: &str = "discard";
@@ -36,7 +37,13 @@ pub(crate) enum PrepareLocalMerge {
     },
     Finished {
         task: Task,
+        overtaken: Vec<OvertakenTask>,
     },
+}
+
+pub(crate) struct OvertakenTask {
+    pub(crate) task: Task,
+    pub(crate) rebase_needed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,13 +327,26 @@ where
         task_id: TaskId,
         card_id: CardId,
     ) -> Result<PrepareLocalMerge, AssistantToolError> {
-        let answer = self.answer_card(card_id).await?;
+        let answered = self.answer_card(card_id).await;
+        let overtaken = self.tasks_overtaken_by(card_id).await;
+        let answer = match answered {
+            Err(AssistantToolError::Internal(reason)) if !overtaken.is_empty() => {
+                return Err(AssistantToolError::Internal(format!(
+                    "{reason}\n\n{}",
+                    overtaken_guidance(&overtaken)
+                )));
+            }
+            answered => answered?,
+        };
         let state = self.state(task_id).await?;
         if matches!(
             answer,
             LocalMergeAnswer::Landed | LocalMergeAnswer::Discarded
         ) {
-            return Ok(PrepareLocalMerge::Finished { task: state.task });
+            return Ok(PrepareLocalMerge::Finished {
+                task: state.task,
+                overtaken,
+            });
         }
         let reason = local_refusal_reason(&state.events, card_id)
             .unwrap_or_else(|| "it was not carried out".to_owned());
@@ -576,8 +596,44 @@ where
         state: &LocalState,
         record: &LocalMergeCard,
     ) -> Result<(), AssistantToolError> {
-        let task_id = state.task.id;
         let git = self.git(&state.project);
+        let base_head = git
+            .base_head(&record.base)
+            .await
+            .map_err(|error| map_git_error(&error))?;
+        if record.base_head == base_head
+            || git
+                .base_contains(&record.base, &record.head)
+                .await
+                .map_err(|error| map_git_error(&error))?
+        {
+            return Ok(());
+        }
+        match self.replace_overtaken_card(&git, state, record).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(?error, task_id = %state.task.id, "replacing an overtaken merge card failed; withdrawing it");
+            }
+        }
+        self.store
+            .writer()
+            .expire_decision(record.card_id, TARGET_MOVED_REASON.to_owned())
+            .await
+            .map_err(map_store_error)?;
+        Ok(())
+    }
+
+    async fn replace_overtaken_card(
+        &self,
+        git: &Git,
+        state: &LocalState,
+        record: &LocalMergeCard,
+    ) -> Result<bool, AssistantToolError> {
+        let task_id = state.task.id;
+        git.keep(task_id, &record.head)
+            .await
+            .map_err(|error| map_git_error(&error))?;
         let worktree = git
             .open_worktree(task_id)
             .await
@@ -586,19 +642,16 @@ where
             .inspect(&worktree)
             .await
             .map_err(|error| map_git_error(&error))?;
-        if inspection.landed || record.base_head.as_deref() == Some(inspection.base_head.as_str()) {
-            return Ok(());
+        if inspection.landed || inspection.base != record.base {
+            return Ok(false);
         }
         let rebase_needed = !inspection.can_fast_forward;
         let review_html = review_html_at(state, &inspection.head);
         if !rebase_needed && state.project.care == CareLevel::Default && review_html.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let summary = git
             .change_summary(&worktree, &inspection.base_head, &inspection.head)
-            .await
-            .map_err(|error| map_git_error(&error))?;
-        git.keep(task_id, &record.head)
             .await
             .map_err(|error| map_git_error(&error))?;
         self.store
@@ -624,19 +677,32 @@ where
             )
             .await
             .map_err(map_store_error)?;
-        Ok(())
+        Ok(true)
     }
 
-    pub(crate) async fn tasks_overtaken_by(
+    pub(crate) async fn tasks_overtaken_by(&self, card_id: CardId) -> Vec<OvertakenTask> {
+        match self.find_overtaken_tasks(card_id).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                tracing::warn!(?error, %card_id, "finding tasks overtaken by a Land failed");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn find_overtaken_tasks(
         &self,
         card_id: CardId,
-    ) -> Result<Vec<Task>, AssistantToolError> {
-        read_store(&self.store, move |reader| {
+    ) -> Result<Vec<OvertakenTask>, AssistantToolError> {
+        let found = read_store(&self.store, move |reader| {
             let Some(card) = reader.card(card_id)? else {
-                return Ok(Vec::new());
+                return Ok(None);
             };
             let Some(landed) = reader.task(card.task_id)? else {
-                return Ok(Vec::new());
+                return Ok(None);
+            };
+            let Some(project) = reader.project(landed.project_id)? else {
+                return Ok(None);
             };
             let landed_events = reader.events(landed.id)?;
             let Some((merged_seq, landed_base)) =
@@ -649,24 +715,47 @@ where
                     _ => None,
                 })
             else {
-                return Ok(Vec::new());
+                return Ok(None);
             };
             let mut overtaken = Vec::new();
             for task in unfinished_tasks(reader, landed.project_id)? {
                 let events = reader.events(task.id)?;
-                let needs_rebase = open_local_merge_card(&reader.cards(task.id)?, &events)
-                    .is_some_and(|(card, record)| {
-                        record.base == landed_base
-                            && record.posted_seq > merged_seq
-                            && !offers_land(&card)
-                    });
-                if needs_rebase {
-                    overtaken.push(task);
+                let Some(record) = local_merge_cards(&events)
+                    .pop()
+                    .filter(|record| record.base == landed_base)
+                else {
+                    continue;
+                };
+                let discard_only = record.posted_seq > merged_seq
+                    && reader
+                        .card(record.card_id)?
+                        .is_some_and(|card| is_open_decision(&card) && !offers_land(&card));
+                if discard_only || withdrawn_after(&events, record.card_id, merged_seq) {
+                    overtaken.push((task, record));
                 }
             }
-            Ok(overtaken)
+            Ok(Some((project, overtaken)))
         })
-        .await
+        .await?;
+        let Some((project, found)) = found else {
+            return Ok(Vec::new());
+        };
+        let git = self.git(&project);
+        let mut overtaken = Vec::new();
+        for (task, record) in found {
+            let contains_target = match branch_contains_target(&git, &record).await {
+                Ok(contains_target) => contains_target,
+                Err(error) => {
+                    tracing::warn!(%error, task_id = %task.id, "comparing an overtaken task branch with its target failed");
+                    false
+                }
+            };
+            overtaken.push(OvertakenTask {
+                task,
+                rebase_needed: !contains_target,
+            });
+        }
+        Ok(overtaken)
     }
 
     async fn discard_answered(
@@ -1185,6 +1274,24 @@ fn offers_land(card: &Card) -> bool {
         &card.shape,
         CardShape::Decision { options, .. } if options.iter().any(|option| option.id == LAND_OPTION)
     )
+}
+
+fn withdrawn_after(events: &[TaskEvent], card_id: CardId, merged_seq: i64) -> bool {
+    events.iter().any(|event| {
+        event.seq > merged_seq
+            && matches!(
+                &event.kind,
+                TaskEventKind::DecisionExpired { card_id: expired, reason }
+                    if *expired == card_id && reason == TARGET_MOVED_REASON
+            )
+    })
+}
+
+async fn branch_contains_target(git: &Git, record: &LocalMergeCard) -> crewdeck_git::Result<bool> {
+    match git.base_head(&record.base).await? {
+        Some(base_head) => git.base_contains(&record.branch, &base_head).await,
+        None => Ok(false),
+    }
 }
 
 fn unfinished_tasks(reader: &Reader, project_id: ProjectId) -> crewdeck_store::Result<Vec<Task>> {

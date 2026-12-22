@@ -579,13 +579,7 @@ where
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             crewdeck_types::crash_point("assistant.answer.before-act");
             let answered = backend.answer_local_merge(*card_id).await;
-            overtaken_tasks = match backend.tasks_overtaken_by(*card_id).await {
-                Ok(tasks) => tasks,
-                Err(error) => {
-                    tracing::warn!(?error, %card_id, "finding tasks that need a rebase after a Land failed");
-                    Vec::new()
-                }
-            };
+            overtaken_tasks = backend.tasks_overtaken_by(*card_id).await;
             match answered {
                 Ok(answer) => {
                     let outcome = match answer {
