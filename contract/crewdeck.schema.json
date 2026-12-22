@@ -1050,6 +1050,38 @@
         "reset"
       ]
     },
+    "SetProjectCare": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "care": {
+          "$ref": "#/$defs/CareLevel"
+        }
+      },
+      "required": [
+        "projectId",
+        "care"
+      ]
+    },
+    "SetProjectReviewerModel": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    },
     "SetSchedulePaused": {
       "type": "object",
       "properties": {
@@ -1092,12 +1124,16 @@
           "items": {
             "$ref": "#/$defs/Project"
           }
+        },
+        "crewModel": {
+          "type": "string"
         }
       },
       "required": [
         "claudeSignIn",
         "agentModels",
-        "projects"
+        "projects",
+        "crewModel"
       ]
     },
     "Snapshot": {

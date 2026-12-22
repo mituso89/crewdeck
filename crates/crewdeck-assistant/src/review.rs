@@ -132,7 +132,7 @@ where
         };
         let automatic = configured.is_none();
         let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
-            .map_err(AssistantToolError::Refused)?;
+            .map_err(|error| with_settings_fix(error, &builder_model))?;
         for reviewer_model in candidates {
             let request = ReviewRequest {
                 head: head.clone(),
@@ -163,8 +163,11 @@ where
             {
                 Ok(session) => session,
                 Err(error) => {
-                    if automatic && matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
-                        continue;
+                    if matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
+                        if automatic {
+                            continue;
+                        }
+                        return Err(with_settings_fix(error, &builder_model));
                     }
                     return Err(map_crew_error(error));
                 }
@@ -181,9 +184,7 @@ where
                 "started": true,
             })));
         }
-        Err(AssistantToolError::Refused(
-            NO_DIFFERENT_MODEL_ERROR.to_owned(),
-        ))
+        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, &builder_model))
     }
 }
 
@@ -199,7 +200,13 @@ async fn owned_review_material(
     Ok((material, guard))
 }
 
-const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available; configure a different reviewer model or switch the project to Quick care";
+const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available";
+
+fn with_settings_fix(error: impl std::fmt::Display, builder_model: &str) -> AssistantToolError {
+    AssistantToolError::Refused(format!(
+        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a Reviewer model other than the builder model {builder_model}, or set Care to Quick if no other model is offered there, and then tell you to continue"
+    ))
+}
 
 pub(crate) fn reviewer_model_candidates(
     builder: &str,
@@ -209,7 +216,7 @@ pub(crate) fn reviewer_model_candidates(
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
         if configured == builder {
             return Err(format!(
-                "review could not run: no different model available because the pinned reviewer model {configured} is the builder model; choose a different reviewer model or automatic selection"
+                "review could not run: no different model available because the pinned reviewer model {configured} is the builder model"
             ));
         }
         return Ok(vec![configured.to_owned()]);

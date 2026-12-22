@@ -1196,6 +1196,20 @@ button:focus-visible, input:focus-visible {
   border-color: rgba(127,220,255,.34);
 }
 
+.project-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.project-review-help {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+
 .select-wrap.model-select {
   width: 220px;
   flex: none;

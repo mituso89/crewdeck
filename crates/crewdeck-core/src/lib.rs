@@ -13,15 +13,15 @@ use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule, InboxMessage,
-    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
-    SubmitText, TaskId, TaskRecord,
+    ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot,
+    SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
-const CREW_MODEL: &str = "swe-2";
+pub const CREW_MODEL: &str = "swe-2";
 const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -319,9 +319,17 @@ pub async fn set_project_care(
     care: crewdeck_types::CareLevel,
 ) -> Result<crewdeck_types::Project, CommandError> {
     let project = ensure_project(store, path).await?;
+    set_care(store, project.id, care).await
+}
+
+pub async fn set_care(
+    store: &Arc<Store>,
+    project_id: ProjectId,
+    care: crewdeck_types::CareLevel,
+) -> Result<crewdeck_types::Project, CommandError> {
     store
         .writer()
-        .set_project_care(project.id, care)
+        .set_project_care(project_id, care)
         .await
         .map_err(|error| command_error(&error))
 }
@@ -332,9 +340,17 @@ pub async fn set_project_reviewer_model(
     model: Option<String>,
 ) -> Result<crewdeck_types::Project, CommandError> {
     let project = ensure_project(store, path).await?;
+    set_reviewer_model(store, project.id, model).await
+}
+
+pub async fn set_reviewer_model(
+    store: &Arc<Store>,
+    project_id: ProjectId,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
     store
         .writer()
-        .set_project_reviewer_model(project.id, model, CREW_MODEL)
+        .set_project_reviewer_model(project_id, model, CREW_MODEL)
         .await
         .map_err(|error| command_error(&error))
 }

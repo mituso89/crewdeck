@@ -822,6 +822,11 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
         message.contains("review could not run: no different model available"),
         "{message}"
     );
+    assert!(message.contains("Settings > Projects"), "{message}");
+    assert!(message.contains("Reviewer model"), "{message}");
+    assert!(message.contains("swe-2-1-medium"), "{message}");
+    assert!(message.contains("Care to Quick"), "{message}");
+    assert!(message.contains("tell you to continue"), "{message}");
     let task = fixture.tasks().remove(0);
     assert_eq!(task.state, TaskState::Running);
     assert!(
@@ -834,6 +839,116 @@ async fn when_only_the_builder_model_is_advertised_settle_reports_that_no_differ
         event.kind,
         TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
     )));
+    fixture.stop(assistant, crew).await;
+}
+
+async fn start_blocked_review(
+    assistant_turns: &Value,
+    pinned: Option<&str>,
+    advertised: &[&str],
+) -> (
+    Fixture,
+    crewdeck_assistant::Assistant,
+    crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>,
+    TaskId,
+) {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(assistant_turns, &builder_turns).await;
+    install_crew_script(
+        &fixture,
+        &builder_turns,
+        "opus",
+        &json!([reviewer_turn(
+            "looksGood",
+            "the change is sound",
+            &json!([])
+        )]),
+        advertised,
+    );
+    fixture
+        .store
+        .writer()
+        .set_project_reviewer_model(fixture.project.id, pinned.map(str::to_owned), "swe-2")
+        .await
+        .expect("initial reviewer model");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    assert_eq!(
+        mcp_results(&lines, "settle_task")[0]["result"]["isError"],
+        true
+    );
+    fixture.wait_for_assistant_empty().await;
+    let task_id = fixture.tasks().remove(0).id;
+    (fixture, assistant, crew, task_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_switching_to_quick_care_a_user_message_settles_a_task_whose_review_could_not_run() {
+    let (fixture, assistant, crew, task_id) = start_blocked_review(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            immediate_turn()
+        ]),
+        None,
+        &["swe-2-1-medium"],
+    )
+    .await;
+
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Quick)
+        .await
+        .expect("quick care");
+    assert!(fixture.assistant_messages().is_empty());
+    fixture.post_user("I changed the setting, continue").await;
+
+    fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    land_local_merge(&fixture, task_id).await;
+    fixture.wait_for_assistant_empty().await;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_picking_an_offered_reviewer_model_a_user_message_settles_a_task_whose_review_could_not_run()
+ {
+    let (fixture, assistant, crew, task_id) = start_blocked_review(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            settle_done_turn(),
+            settle_done_turn(),
+            settle_done_turn(),
+            immediate_turn()
+        ]),
+        Some("swe-2-1-medium"),
+        &["swe-2-1-medium", "opus"],
+    )
+    .await;
+
+    fixture
+        .store
+        .writer()
+        .set_project_reviewer_model(fixture.project.id, Some("opus".to_owned()), "swe-2")
+        .await
+        .expect("reviewer model");
+    assert!(fixture.assistant_messages().is_empty());
+    fixture.post_user("I changed the setting, continue").await;
+
+    fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .await;
+    land_local_merge(&fixture, task_id).await;
+    fixture.wait_for_assistant_empty().await;
+    let reviews = review_events(&fixture, task_id);
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].reviewer_model, "opus");
     fixture.stop(assistant, crew).await;
 }
 

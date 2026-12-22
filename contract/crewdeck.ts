@@ -220,6 +220,16 @@ export interface SetKeyBindings {
   reset: string[];
 }
 
+export interface SetProjectCare {
+  projectId: ProjectId;
+  care: CareLevel;
+}
+
+export interface SetProjectReviewerModel {
+  projectId: ProjectId;
+  model?: string | null;
+}
+
 export interface SetSchedulePaused {
   scheduleId: ScheduleId;
   paused: boolean;
@@ -230,6 +240,7 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];
+  crewModel: string;
 }
 
 export interface Snapshot {

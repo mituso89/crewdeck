@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AgentStatusView, Project, SettingsView } from "@contract";
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+import { SettingsPage } from "./SettingsPage";
+
+const refusal = "the reviewer model cannot be the crew model swe-2; choose a different model or automatic selection";
+
+const project: Project = {
+  id: "p1",
+  name: "harbor",
+  repoPath: "/repos/harbor",
+  care: "default",
+  reviewerModel: null,
+  createdAtMs: 1,
+};
+
+const devin: AgentStatusView = {
+  agent: "devin",
+  status: "signedIn",
+  detail: null,
+  models: [
+    { id: "swe-2", name: "SWE 2" },
+    { id: "opus", name: "Opus" },
+  ],
+};
+
+let offered: AgentStatusView["models"];
+let view: SettingsView;
+let refuse: boolean;
+let container: HTMLElement;
+let root: Root;
+
+function withProject(change: Partial<Project>): SettingsView {
+  view = { ...view, projects: [{ ...view.projects[0], ...change }] };
+  return view;
+}
+
+async function backend(command: string, args?: { input: { care?: Project["care"]; model?: string | null } }) {
+  switch (command) {
+    case "settings":
+      return view;
+    case "check_agents":
+      return [{ ...devin, models: offered }];
+    case "set_project_care":
+      return withProject({ care: args?.input.care });
+    case "set_project_reviewer_model":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      return withProject({ reviewerModel: args?.input.model });
+    default:
+      throw new Error(`unexpected command ${command}`);
+  }
+}
+
+function select(label: string): HTMLSelectElement {
+  const found = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+  if (!found) {
+    throw new Error(`no select ${label}`);
+  }
+  return found;
+}
+
+async function choose(label: string, value: string) {
+  await act(async () => {
+    const control = select(label);
+    control.value = value;
+    control.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  view = { claudeSignIn: "subscription", anthropicKey: null, agentModels: [], projects: [project], crewModel: "swe-2" };
+  refuse = false;
+  offered = devin.models;
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(backend);
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await openProjects();
+});
+
+async function openProjects() {
+  await act(async () => root.render(<SettingsPage onClose={() => {}} />));
+  const projects = [...container.querySelectorAll("button")].find((button) => button.textContent === "Projects");
+  await act(async () => projects?.click());
+}
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("project review settings", () => {
+  it("offers both care levels and every reviewer model except the crew model", () => {
+    expect([...select("harbor care").options].map((option) => option.value)).toEqual(["default", "quick"]);
+    expect([...select("harbor reviewer model").options].map((option) => option.textContent)).toEqual([
+      "Automatic",
+      "Opus",
+    ]);
+  });
+
+  it.each([
+    ["only the crew model", [{ id: "swe-2", name: "SWE 2" }]],
+    ["no models", []],
+  ])("points to Quick care when Devin offers %s", async (_, models) => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    offered = models;
+    await openProjects();
+
+    const help = () => container.querySelector(".project-review-help")?.textContent;
+    expect(select("harbor reviewer model").disabled).toBe(true);
+    expect(help()).toContain("No other reviewer model is available. Set Care to Quick");
+
+    await choose("harbor care", "quick");
+    expect(help()).toBe("Finished work is offered without an independent review.");
+  });
+
+  it("saves the care level and the reviewer model for the project", async () => {
+    await choose("harbor care", "quick");
+    expect(invokeMock).toHaveBeenCalledWith("set_project_care", { input: { projectId: "p1", care: "quick" } });
+    expect(select("harbor care").value).toBe("quick");
+
+    await choose("harbor reviewer model", "opus");
+    expect(invokeMock).toHaveBeenCalledWith("set_project_reviewer_model", {
+      input: { projectId: "p1", model: "opus" },
+    });
+    expect(select("harbor reviewer model").value).toBe("opus");
+
+    await choose("harbor reviewer model", "");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_reviewer_model", {
+      input: { projectId: "p1", model: null },
+    });
+  });
+
+  it("shows a refused change on the project and keeps the saved value", async () => {
+    refuse = true;
+    await choose("harbor reviewer model", "opus");
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(select("harbor reviewer model").value).toBe("");
+
+    refuse = false;
+    await choose("harbor reviewer model", "opus");
+    expect(container.querySelector(".settings-error")).toBeNull();
+  });
+});

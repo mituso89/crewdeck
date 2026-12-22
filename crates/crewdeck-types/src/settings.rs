@@ -4,7 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, Project, ProjectId, UnknownVariant};
+use crate::{AgentKind, CareLevel, Project, ProjectId, UnknownVariant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +64,7 @@ pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
+    pub crew_model: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -112,6 +113,20 @@ pub struct RemoveProject {
 #[serde(rename_all = "camelCase")]
 pub struct SetAgentModel {
     pub agent: AgentKind,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectCare {
+    pub project_id: ProjectId,
+    pub care: CareLevel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectReviewerModel {
+    pub project_id: ProjectId,
     pub model: Option<String>,
 }
 
