@@ -126,6 +126,14 @@ To see the window yourself:
 ./target/release/crewdeck
 ```
 
+## Publish a release
+
+Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers and publishes them with a `SHA256SUMS` file as a GitHub Release.
+The tag must be `v` followed by the workspace version in `Cargo.toml`.
+The release text comes from `docs/releases/<tag>.md`, which must be in the tagged commit.
+Use absolute links pinned to the tag in that file, because it is also the body of the release page.
+Running the workflow by hand only builds the installers and does not publish a release.
+
 ## Contract
 
 The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
