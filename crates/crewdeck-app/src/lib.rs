@@ -66,7 +66,7 @@ impl AppState {
             secrets,
             agent_profiles,
             check_root,
-            notices: Arc::new(Notices::new(Arc::new(SystemNotices::default()))),
+            notices: Arc::new(Notices::new(Arc::<SystemNotices>::default())),
         })
     }
 }
