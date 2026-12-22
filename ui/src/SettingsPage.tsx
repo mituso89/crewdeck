@@ -50,6 +50,33 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   const checkSeq = useRef(0);
   const { clicked } = useShortcuts();
 
+  const {
+    view,
+    actionError,
+    newProjectPath,
+    addProjectError,
+    removeState,
+    projectSettingError,
+    keyError,
+    savedModels,
+    reload,
+    changeModel,
+    changeProjectAgent,
+    changeWorkerLocation,
+    addProjectPath,
+    pickProjectFolder,
+    confirmRemoveProject,
+    changeAssistantAgent,
+    changeReviewerAgent,
+    changeCare,
+    changeReviewerModel,
+    startRemoveProject,
+    cancelRemoveProject,
+    removeKey,
+    copySignInCommand,
+    setNewProjectPath,
+  } = useSettingsActions();
+
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
     const seq = checkSeq.current;
@@ -79,35 +106,10 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
       .finally(() => {
         if (latest()) {
           setChecking(false);
+          void reload();
         }
       });
-  }, []);
-
-  const {
-    view,
-    actionError,
-    newProjectPath,
-    addProjectError,
-    removeState,
-    projectSettingError,
-    keyError,
-    savedModels,
-    changeModel,
-    changeProjectAgent,
-    changeWorkerLocation,
-    addProjectPath,
-    pickProjectFolder,
-    confirmRemoveProject,
-    changeAssistantAgent,
-    changeReviewerAgent,
-    changeCare,
-    changeReviewerModel,
-    startRemoveProject,
-    cancelRemoveProject,
-    removeKey,
-    copySignInCommand,
-    setNewProjectPath,
-  } = useSettingsActions();
+  }, [reload]);
 
   const section = ui.section;
   const query = ui.query;

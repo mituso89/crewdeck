@@ -637,9 +637,6 @@ async fn follow_in_slot(
     let Some(seat) = slot.as_mut() else {
         return Ok(());
     };
-    if retry {
-        crewdeck_core::settle_assistant_agent(store, profiles).await?;
-    }
     let changed = seat.follow_setting(store, profiles, quit).await?;
     if retry
         && !changed
@@ -867,10 +864,11 @@ async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>,
 async fn check_agents_command(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
+    profiles: tauri::State<'_, AgentProfiles>,
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
-    let store = Arc::clone(&state.store);
-    follow_assistant_setting(app, store, true);
+    crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    follow_assistant_setting(app, Arc::clone(&state.store), true);
     Ok(views)
 }
 

@@ -49,6 +49,8 @@ const claude: AgentStatusView = {
 let offered: AgentStatusView["models"];
 let view: SettingsView;
 let refuse: boolean;
+let settleOnCheck: AgentKind | null;
+let settingsReply: Promise<void> | null;
 let container: HTMLElement;
 let root: Root;
 
@@ -66,9 +68,16 @@ interface ProjectInput {
 
 async function backend(command: string, args?: { input: ProjectInput }) {
   switch (command) {
-    case "settings":
-      return view;
+    case "settings": {
+      const read = view;
+      await settingsReply;
+      return read;
+    }
+    case "add_project":
+      view = { ...view, assistantAgent: settleOnCheck ?? view.assistantAgent };
+      throw { message: "not a git repository" };
     case "check_agents":
+      view = { ...view, assistantAgent: settleOnCheck ?? view.assistantAgent };
       return [{ ...devin, models: offered }, claude];
     case "set_assistant_agent":
       if (refuse) {
@@ -132,6 +141,8 @@ beforeEach(async () => {
     ],
   };
   refuse = false;
+  settleOnCheck = null;
+  settingsReply = null;
   offered = devin.models;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
@@ -310,5 +321,59 @@ describe("assistant and reviewer agents", () => {
     await openProjects();
     await openSection("Agents");
     expect(values("Assistant agent")).toEqual(["Not chosen yet", "Devin", "Claude"]);
+  });
+
+  async function openWithoutAnAssistant(section: string) {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    view = { ...view, assistantAgent: null };
+    await openProjects();
+    await openSection(section);
+  }
+
+  async function press(name: string) {
+    const button = [...container.querySelectorAll("button")].find((found) => found.textContent === name);
+    await act(async () => button?.click());
+  }
+
+  it("shows the assistant that an agent check settled on", async () => {
+    await openWithoutAnAssistant("Agents");
+    settleOnCheck = "claude";
+    await press("Check again");
+    expect(values("Assistant agent")).toEqual(["Devin", "Claude"]);
+    expect(select("Assistant agent").value).toBe("claude");
+    expect(container.textContent).toContain("Automatic follows the assistant, now Claude.");
+  });
+
+  it("shows the assistant that a refused project settled on", async () => {
+    await openWithoutAnAssistant("Projects");
+    settleOnCheck = "claude";
+    const path = container.querySelector<HTMLInputElement>('input[placeholder="/path/to/repo"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(path, "/tmp/plain");
+      path?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Add");
+    expect(container.textContent).toContain("not a git repository");
+    await openSection("Agents");
+    expect(select("Assistant agent").value).toBe("claude");
+  });
+
+  it("keeps a newer choice when an older settings read arrives late", async () => {
+    await openSection("Agents");
+    let arrive = () => {};
+    settingsReply = new Promise((resolve) => {
+      arrive = resolve;
+    });
+    await press("Check again");
+    await choose("Assistant agent", "claude");
+    expect(select("Assistant agent").value).toBe("claude");
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => shown.push(select("Assistant agent").value));
+    observer.observe(container, { subtree: true, childList: true, characterData: true, attributes: true });
+    await act(async () => arrive());
+    observer.disconnect();
+    expect(shown).not.toContain("devin");
+    expect(select("Assistant agent").value).toBe("claude");
   });
 });

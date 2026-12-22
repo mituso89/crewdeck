@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
 
@@ -28,13 +28,28 @@ export function useSettingsActions() {
   const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
 
-  useEffect(() => {
-    settings()
-      .then(setView)
-      .catch((cause: unknown) => setActionError(errorText(cause)));
+  const applied = useRef(0);
+
+  const reload = useCallback(async () => {
+    try {
+      let before: number;
+      let next: SettingsView;
+      do {
+        before = applied.current;
+        next = await settings();
+      } while (before !== applied.current);
+      setView(next);
+    } catch (cause: unknown) {
+      setActionError(errorText(cause));
+    }
   }, []);
 
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
   const applyView = useCallback((next: SettingsView) => {
+    applied.current += 1;
     setView(next);
     setActionError(null);
   }, []);
@@ -76,9 +91,12 @@ export function useSettingsActions() {
           setNewProjectPath("");
           setAddProjectError(null);
         })
-        .catch((cause: unknown) => setAddProjectError(errorText(cause)));
+        .catch((cause: unknown) => {
+          setAddProjectError(errorText(cause));
+          void reload();
+        });
     },
-    [applyView],
+    [applyView, reload],
   );
 
   const pickProjectFolder = useCallback(() => {
@@ -189,6 +207,7 @@ export function useSettingsActions() {
     projectSettingError,
     keyError,
     savedModels,
+    reload,
     changeModel,
     changeAssistantAgent,
     changeReviewerAgent,
