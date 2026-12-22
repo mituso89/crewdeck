@@ -409,7 +409,7 @@ It then removes the task worktree and task branch.
 
 Landing only works as a fast-forward.
 If the target branch moved after the task started, the merge card offers only `Discard` until the crewmate rebases the task branch and the assistant posts a fresh card.
-The same happens to a merge card that is already open when another task's Land moves its target branch: crewdeck replaces it with a card that offers only `Discard`, and asks the assistant to have the crewmate rebase.
+The same happens to a merge card that is already open when another task's Land moves its target branch and the task branch can no longer fast-forward: crewdeck replaces it with a card that offers only `Discard`, and asks the assistant to have the crewmate rebase.
 If crewdeck cannot replace the card, for example while a rebase is in progress or because a branch that can still fast-forward needs a new review, it withdraws the card and tells the assistant what the task needs before a fresh one.
 Landing also refuses when the target checkout has uncommitted changes to tracked files, or when landing would overwrite or remove an untracked or ignored file there.
 
