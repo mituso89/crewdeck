@@ -71,6 +71,7 @@ fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
         .collect()
 }
 
+use crewdeck_core::start_assistant_unless_quit;
 pub use crewdeck_core::{AssistantSeat, TimerDriver, start_assistant, start_timers};
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
@@ -670,6 +671,13 @@ fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
 #[derive(Default)]
 struct SeatSlot(tokio::sync::Mutex<Option<AssistantSeat>>);
 
+struct StartupTask {
+    quit: tokio::sync::oneshot::Sender<()>,
+    task: tauri::async_runtime::JoinHandle<()>,
+}
+
+struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
+
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
@@ -941,17 +949,24 @@ fn install_ready_state(
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let (quit, quit_requested) = tokio::sync::oneshot::channel();
+    let task = tauri::async_runtime::spawn(async move {
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
-        let seat = start_assistant(
+        let seat = start_assistant_unless_quit(
             store,
             &data_dir,
             AcpRuntime::new(assistant),
             AcpRuntime::new(crew),
+            async {
+                let _ = quit_requested.await;
+            },
         )
         .await;
-        *handle.state::<SeatSlot>().0.lock().await = Some(seat);
+        *handle.state::<SeatSlot>().0.lock().await = seat;
     });
+    app.manage(StartupTaskSlot(tokio::sync::Mutex::new(Some(
+        StartupTask { quit, task },
+    ))));
     Ok(())
 }
 
@@ -1147,6 +1162,14 @@ pub fn run() -> Result<(), StartupError> {
             tauri::RunEvent::Exit => {
                 save_window(app);
                 tauri::async_runtime::block_on(async {
+                    if let Some(startups) = app.try_state::<StartupTaskSlot>()
+                        && let Some(startup) = startups.0.lock().await.take()
+                    {
+                        let _ = startup.quit.send(());
+                        if let Err(error) = startup.task.await {
+                            eprintln!("crewdeck: startup stopped with an error: {error}");
+                        }
+                    }
                     if let Some(timers) = app.try_state::<TimerSlot>()
                         && let Some(driver) = timers.0.lock().await.take()
                         && let Err(error) = driver.shutdown().await
