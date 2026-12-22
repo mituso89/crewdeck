@@ -1572,6 +1572,65 @@ impl Git {
         self.commit_of(&Self::base_ref(base)).await
     }
 
+    pub async fn remote_repo_id(&self) -> Result<String> {
+        let output =
+            process::execute(&self.repo, argv!["config", "--get", "remote.origin.url"]).await?;
+        if !output.status.success() {
+            return Err(Error::NoOriginRemote);
+        }
+        let url = stdout_line(output)?;
+        parse_devin_repo_id(&url).ok_or(Error::UnsupportedOrigin { url })
+    }
+
+    pub async fn require_base_head(&self, base: &str) -> Result<String> {
+        self.validate_base(base).await?;
+        self.rev_parse(&self.repo, &Self::base_ref(base)).await
+    }
+
+    pub async fn base_on_remote(&self, base_commit: &str) -> Result<bool> {
+        let _writing = self.lock_writes().await?;
+        process::run(&self.repo, argv!["fetch", "origin"]).await?;
+        let output = process::run(
+            &self.repo,
+            argv![
+                "for-each-ref",
+                format!("--contains={base_commit}"),
+                "refs/remotes/origin/",
+                "--format=%(refname)",
+            ],
+        )
+        .await?;
+        Ok(!output.stdout.is_empty())
+    }
+
+    pub async fn sync_from_remote(&self, worktree: &TaskWorktree) -> Result<SyncOutcome> {
+        let _writing = self.lock_writes().await?;
+        let branch = worktree.branch.clone();
+        let remote = process::run(
+            &self.repo,
+            argv!["ls-remote", "origin", format!("refs/heads/{branch}")],
+        )
+        .await?;
+        if remote.stdout.is_empty() {
+            return Ok(SyncOutcome::NotPushed);
+        }
+        process::run(
+            &self.repo,
+            argv!["fetch", "origin", format!("refs/heads/{branch}")],
+        )
+        .await?;
+        let fetched = self.rev_parse(&self.repo, "FETCH_HEAD").await?;
+        let head = self.rev_parse(&worktree.path, "HEAD").await?;
+        if fetched == head {
+            return Ok(SyncOutcome::Unchanged);
+        }
+        if !self.is_ancestor(&worktree.path, &head, &fetched).await? {
+            return Ok(SyncOutcome::Diverged);
+        }
+        process::run(&worktree.path, argv!["merge", "--ff-only", fetched.clone()]).await?;
+        Ok(SyncOutcome::Updated { head: fetched })
+    }
+
     pub async fn base_contains(&self, base: &str, head: &str) -> Result<bool> {
         self.validate_base_name(base).await?;
         if !(4..=64).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1892,6 +1951,14 @@ pub struct LandReport {
     pub already_landed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Updated { head: String },
+    Unchanged,
+    NotPushed,
+    Diverged,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscardUncommitted {
     No,
@@ -2119,6 +2186,72 @@ fn parse_review_numstat_count(bytes: &[u8]) -> Result<Option<u64>> {
     text.parse::<u64>()
         .map(Some)
         .map_err(|error| Error::MalformedOutput(format!("unexpected git numstat count: {error}")))
+}
+
+fn parse_devin_repo_id(url: &str) -> Option<String> {
+    let url = url.trim();
+    if let Some(rest) = url.strip_prefix("git@github.com:") {
+        return github_repo_path(rest);
+    }
+    if let Some(rest) = url.strip_prefix("git@ssh.dev.azure.com:") {
+        return azure_ssh_path(rest);
+    }
+    for scheme in ["https://", "http://", "ssh://"] {
+        let Some(rest) = url.strip_prefix(scheme) else {
+            continue;
+        };
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority
+            .rsplit('@')
+            .next()
+            .unwrap_or(authority)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if host == "github.com" {
+            return github_repo_path(path);
+        }
+        if host == "dev.azure.com" {
+            return azure_https_path(path);
+        }
+        return None;
+    }
+    None
+}
+
+fn github_repo_path(path: &str) -> Option<String> {
+    let path = path
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or_else(|| path.trim_end_matches('/'));
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn azure_https_path(path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 4 || parts[2] != "_git" || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    Some(format!("dev.azure.com/{path}"))
+}
+
+fn azure_ssh_path(path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 4 || parts[0] != "v3" || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    Some(format!(
+        "dev.azure.com/{}/{}/_git/{}",
+        parts[1], parts[2], parts[3]
+    ))
 }
 
 fn stdout_line(output: process::Executed) -> Result<String> {

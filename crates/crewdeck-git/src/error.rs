@@ -114,6 +114,14 @@ pub enum Error {
     BareRepository(PathBuf),
     #[error("git output was malformed: {0}")]
     MalformedOutput(String),
+    #[error(
+        "the repository has no origin remote; cloud workers need an origin whose repository is connected to your Devin organization"
+    )]
+    NoOriginRemote,
+    #[error(
+        "the origin remote `{url}` is not a GitHub or Azure DevOps repository; cloud workers need a repository connected to your Devin organization"
+    )]
+    UnsupportedOrigin { url: String },
     #[error("HEAD is detached")]
     DetachedHead,
 }
