@@ -4,6 +4,7 @@ import { SettingsRow, SettingsSelect } from "./SettingsControls";
 import {
   addProjectCopy,
   careChoices,
+  cloudWorkerNote,
   projectCopy,
   reviewerModelChoices,
   reviewHelp,
@@ -72,6 +73,7 @@ export function ProjectRow({
   onCancel,
   onRemove,
   review,
+  onWorkerLocationChange,
 }: {
   project: Project;
   removeState: ProjectRemoveState;
@@ -79,6 +81,7 @@ export function ProjectRow({
   onCancel: () => void;
   onRemove: (project: Project) => void;
   review: ProjectReviewProps;
+  onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
     return (
@@ -110,11 +113,22 @@ export function ProjectRow({
       monoSentence
       error={settingError?.projectId === project.id ? settingError.message : null}
       control={
-        <button type="button" className="btn ghost" onClick={() => onConfirm(project)}>
-          Remove
-        </button>
+        <>
+          <SettingsSelect
+            ariaLabel={`${project.name} worker location`}
+            value={project.workerLocation}
+            onChange={(value) => onWorkerLocationChange(project, value)}
+          >
+            <option value="local">Devin local</option>
+            <option value="cloud">Devin cloud</option>
+          </SettingsSelect>
+          <button type="button" className="btn ghost" onClick={() => onConfirm(project)}>
+            Remove
+          </button>
+        </>
       }
     >
+      {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <ProjectReview project={project} {...reviewProps} />
     </SettingsRow>
   );
@@ -177,6 +191,7 @@ export interface ProjectsSectionProps {
   onProjectPathChange: (path: string) => void;
   onAddProject: (path: string) => void;
   onChooseFolder: () => void;
+  onWorkerLocationChange: (project: Project, location: string) => void;
 }
 
 export function ProjectsSection({
@@ -191,6 +206,7 @@ export function ProjectsSection({
   onProjectPathChange,
   onAddProject,
   onChooseFolder,
+  onWorkerLocationChange,
 }: ProjectsSectionProps) {
   const rowProps = {
     removeState,
@@ -198,6 +214,7 @@ export function ProjectsSection({
     onCancel: onCancelRemove,
     onRemove: onRemoveProject,
     review,
+    onWorkerLocationChange,
   };
   return (
     <>

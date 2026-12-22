@@ -68,6 +68,7 @@ function sample(state: TaskRecord["task"]["state"] = "running"): TaskRecord {
         worktreePath: "/tmp/worktrees/task-1",
         state: "active",
         role: "builder",
+      workerLocation: "local",
         createdAtMs: 5 * MIN,
       },
     ],

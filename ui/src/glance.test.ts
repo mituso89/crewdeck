@@ -23,6 +23,7 @@ const session: AgentSession = {
   acpSessionId: "acp",
   state: "active",
   role: "builder",
+      workerLocation: "local",
   createdAtMs: 0,
 };
 

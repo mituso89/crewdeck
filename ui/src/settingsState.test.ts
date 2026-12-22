@@ -44,7 +44,7 @@ const rows: SettingRowSpec[] = [
 
 describe("setting row specs", () => {
   it("includes project rows and the key row only in API-key mode", () => {
-    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, createdAtMs: 1 };
+    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, workerLocation: "local" as const, reviewerModel: null, createdAtMs: 1 };
     const input = { projects: [project], statuses: null, checking: false };
     const ids = settingRowSpecs({ ...input, claudeSignIn: "apiKey" }).map((row) => row.id);
     expect(ids).toContain("project-p1");

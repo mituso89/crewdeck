@@ -40,6 +40,7 @@ function session(id: string, extra: Partial<AgentSession> = {}): AgentSession {
     acpSessionId: `acp-${id}`,
     state: "active",
     role: "builder",
+    workerLocation: "local",
     createdAtMs: 0,
     ...extra,
   };

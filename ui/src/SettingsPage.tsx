@@ -97,6 +97,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     closeKeyEditor,
     changeClaudeSignIn,
     changeModel,
+    changeWorkerLocation,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
@@ -168,6 +169,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     onConfirm: startRemoveProject,
     onCancel: cancelRemoveProject,
     onRemove: confirmRemoveProject,
+    onWorkerLocationChange: changeWorkerLocation,
   };
 
   const agentsProps = {
@@ -330,6 +332,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
                   onProjectPathChange={setNewProjectPath}
                   onAddProject={addProjectPath}
                   onChooseFolder={pickProjectFolder}
+                  onWorkerLocationChange={changeWorkerLocation}
                 />
               )}
               {section === "agents" && <AgentsSection {...agentsProps} />}

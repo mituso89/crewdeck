@@ -61,6 +61,9 @@ export const anthropicKeyCopy: RowCopy = {
   sentence: "Kept only in this computer's credential store, never shown again.",
 };
 
+export const cloudWorkerNote =
+  "Cloud workers run in Devin's cloud. The origin remote must be connected to your own Devin organization and the base branch must be pushed. Cloud workers act without crewdeck permission cards.";
+
 export function projectCopy(project: Project): RowCopy {
   return { title: project.name, sentence: project.repoPath };
 }
@@ -132,11 +135,13 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
     },
   ];
   for (const project of projects) {
+    const copy = projectCopy(project);
     specs.push({
       id: `project-${project.id}`,
       section: "projects",
-      ...projectCopy(project),
-      keywords: ["project", "folder", "git", "remove", "care", "quick", "default", "review", "reviewer model"],
+      ...copy,
+      sentence: project.workerLocation === "cloud" ? `${copy.sentence} ${cloudWorkerNote}` : copy.sentence,
+      keywords: ["project", "folder", "git", "remove", "care", "quick", "default", "review", "reviewer model", "worker", "cloud", "local", "devin cloud"],
     });
   }
   for (const agent of agentKinds) {
