@@ -1,11 +1,35 @@
 # Install
 
 crewdeck is packaged for Linux, macOS, and Windows.
-The packages are not signed with a developer certificate for now, because signing keys and release publishing are not set up yet.
-Only install a package you downloaded from a workflow run or release source you trust.
+The packages are not signed with a developer certificate for now, because signing keys are not set up yet.
+Only install a package you downloaded from a release or workflow run you trust.
 
-There are no numbered releases yet.
-Download the artifact for your platform from the latest successful [Bundles workflow run](https://github.com/mituso89/crewdeck/actions/workflows/bundles.yml).
+## Download a release
+
+Download the installer for your platform from the [latest release](https://github.com/mituso89/crewdeck/releases/latest):
+
+| Platform | File |
+| --- | --- |
+| Linux, Debian or Ubuntu | `crewdeck_<version>_amd64.deb` |
+| Linux, other distributions | `crewdeck_<version>_amd64.AppImage` |
+| macOS, Apple silicon and Intel | `crewdeck_<version>_universal.dmg` |
+| Windows | `crewdeck_<version>_x64-setup.exe` |
+
+Each release also has a `SHA256SUMS` file.
+To check a download, put it in the same folder as `SHA256SUMS` and run the command for your platform:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+On Windows PowerShell, run `Get-FileHash .\crewdeck_<version>_x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS`.
+
+The [v0.2.0 release notes](releases/v0.2.0.md) describe what is in the first release.
+
+## Download a development build
+
+Builds between releases come from the [Bundles workflow](https://github.com/mituso89/crewdeck/actions/workflows/bundles.yml).
 Open the newest run with a green check mark and scroll to its Artifacts section:
 
 - Linux: `crewdeck-linux-x86_64`
@@ -30,7 +54,7 @@ On macOS, running `git --version` offers to install Apple's command line develop
 On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
 Open a new terminal after installing Git before checking the command.
 
-crewdeck v0.1 also needs the [Devin CLI](https://docs.devin.ai/cli) for the assistant and crewmates.
+crewdeck v0.2 also needs the [Devin CLI](https://docs.devin.ai/cli) for the assistant and crewmates.
 You can install it before or after installing crewdeck.
 The sign-in steps are in [the user guide](guide.md#first-start-and-signing-in-devin).
 
