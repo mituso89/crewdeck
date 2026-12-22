@@ -159,7 +159,7 @@ struct FailingCredentials;
 
 impl crewdeck_crew::CredentialSource for FailingCredentials {
     fn credentials(&self, agent: AgentKind) -> Result<crewdeck_acp::Credentials, String> {
-        Err(format!("no saved key for {agent}"))
+        Err(format!("credentials unavailable for {agent}"))
     }
 }
 
@@ -190,7 +190,7 @@ async fn a_credentials_error_fails_the_spawn_before_an_agent_starts() {
     assert!(
         error
             .to_string()
-            .contains("could not prepare claude credentials: no saved key for claude"),
+            .contains("could not prepare claude credentials: credentials unavailable for claude"),
         "{error}"
     );
     assert!(!start_marker(&fixture.log_lines(), "--fake-agent-claude"));

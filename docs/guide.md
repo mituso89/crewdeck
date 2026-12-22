@@ -86,17 +86,11 @@ claude auth login
 codex login
 ```
 
-Claude has two sign-in choices in Settings.
-`Claude subscription` uses your Claude Code login.
-`Anthropic API key` uses a key you paste into crewdeck.
-The key is kept only in the computer's credential store and is not shown again.
+Claude workers always use your Claude Code account sign-in.
+crewdeck does not use a saved Anthropic API key for Claude workers.
+If you saved a key in an earlier version, Settings > Agents says that it is no longer used and offers Remove.
 Whenever crewdeck starts Claude, it enables Claude Code subprocess environment scrubbing so project commands do not inherit Claude credentials in their own environment.
-When crewdeck uses a saved Anthropic key, it also pins Claude's API endpoint to Anthropic and overrides provider-routing settings for that key.
 Claude workers still load the project Claude settings for everything else; use Claude crews only on projects you trust.
-If a project sets its own Claude environment, key helper, hooks, status line or file suggestion commands, MCP servers, or plugins, crewdeck will not hand it the saved key: the task start fails, and you can use Claude sign-in instead or remove that setting.
-With API-key sign-in, a command you allow can read the key; use Claude sign-in for projects you do not fully trust.
-The sign-in check cannot prove that a saved API key is valid.
-A bad key is found only on first real use.
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
@@ -680,7 +674,6 @@ A second `crewdeck-cli run` exits with an already-running error.
   The assistant is still told.
 - A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 - Project agent configuration, hooks, or skills can approve or run some builder tools without a crewdeck permission card.
-- In Claude API-key mode, the sign-in check cannot prove that the key is valid; a bad key is found only on first real use.
 - Only one app or CLI core can own a data folder at a time.
 
 ## CLI

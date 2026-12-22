@@ -6,7 +6,6 @@ import type {
   AgentStatusView,
   AnswerCard,
   Card,
-  ClaudeSignIn,
   Conversation,
   CreateSchedule,
   InboxMessage,
@@ -104,10 +103,6 @@ export function settings(): Promise<SettingsView> {
   return invoke<SettingsView>("settings");
 }
 
-export function setClaudeSignIn(signIn: ClaudeSignIn): Promise<SettingsView> {
-  return invoke<SettingsView>("set_claude_sign_in", { signIn });
-}
-
 export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
 }
@@ -126,10 +121,6 @@ export function markKeyLearned(command: string): Promise<KeyboardView> {
 
 export function markKeyShown(command: string): Promise<KeyboardView> {
   return invoke<KeyboardView>("mark_key_shown", { command });
-}
-
-export function saveAnthropicKey(key: string): Promise<SettingsView> {
-  return invoke<SettingsView>("save_anthropic_key", { key });
 }
 
 export function removeAnthropicKey(): Promise<SettingsView> {

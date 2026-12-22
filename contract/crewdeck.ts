@@ -72,8 +72,6 @@ export type CardShape =
 
 export type CareLevel = "quick" | "default";
 
-export type ClaudeSignIn = "subscription" | "apiKey";
-
 export interface CommandError {
   message: string;
 }
@@ -138,7 +136,7 @@ export interface KeyBinding {
   keys?: string | null;
 }
 
-export type KeyState = "saved" | "missing" | "unavailable";
+export type KeyState = "saved" | "unavailable";
 
 export interface KeyboardView {
   bindings: KeyBinding[];
@@ -250,7 +248,6 @@ export interface SetWorkerLocation {
 }
 
 export interface SettingsView {
-  claudeSignIn: ClaudeSignIn;
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];

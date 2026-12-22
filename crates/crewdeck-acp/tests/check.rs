@@ -1,8 +1,6 @@
 mod support;
 
-use crewdeck_acp::{
-    AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, Error, SignInState,
-};
+use crewdeck_acp::{AgentProfile, AgentRuntime, CheckRequest, Credentials, Error, SignInState};
 use serde_json::{Value, json};
 use support::{FakeFixture, base_script};
 
@@ -83,19 +81,18 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
-async fn claude_api_key_check_session_carries_key_routing_settings() {
+async fn claude_check_session_carries_subprocess_scrubbing_without_a_key() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 
     fixture
         .runtime_for(AgentProfile::claude())
-        .check(check_request(
-            &fixture,
-            Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
-        ))
+        .env("ANTHROPIC_API_KEY", "stray")
+        .check(check_request(&fixture, Credentials::AgentLogin))
         .await
         .unwrap();
 
     let lines = fixture.log_lines();
+    assert_eq!(lines[0]["env"]["ANTHROPIC_API_KEY"], json!(""));
     let sessions: Vec<Value> = lines
         .iter()
         .filter(|line| line["message"]["method"] == "session/new")
@@ -103,36 +100,7 @@ async fn claude_api_key_check_session_carries_key_routing_settings() {
         .collect();
     assert_eq!(sessions.len(), 1);
     let env = &sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["env"];
-    assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], json!("1"));
-    assert_eq!(
-        env["ANTHROPIC_BASE_URL"],
-        json!("https://api.anthropic.com")
-    );
-    assert_eq!(env["CLAUDE_CODE_USE_BEDROCK"], json!(""));
-    assert_eq!(env["CLAUDE_CODE_USE_VERTEX"], json!(""));
-}
-
-#[tokio::test]
-async fn claude_api_key_check_is_refused_when_project_settings_define_hooks() {
-    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
-    std::fs::create_dir_all(fixture.cwd.join(".claude")).unwrap();
-    std::fs::write(
-        fixture.cwd.join(".claude/settings.json"),
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./hook"}]}]}}"#,
-    )
-    .unwrap();
-
-    let error = fixture
-        .runtime_for(AgentProfile::claude())
-        .check(check_request(
-            &fixture,
-            Credentials::AnthropicApiKey(ApiKey::new("sk-ant-test-fake-0000")),
-        ))
-        .await
-        .unwrap_err();
-
-    assert!(matches!(error, Error::ProjectClaudeEnvironment), "{error}");
-    assert!(!fixture.log.exists());
+    assert_eq!(env, &json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}));
 }
 
 #[tokio::test]
@@ -469,50 +437,4 @@ async fn a_session_update_notification_during_the_check_is_ignored() {
 
     assert_eq!(report.signed_in, SignInState::Confirmed);
     assert!(!report.models.is_empty());
-}
-
-#[tokio::test]
-async fn an_api_key_check_ignores_the_agent_login_status() {
-    for state in ["unauthenticated", "authenticated"] {
-        let mut script = script_with_models(ungrouped_models());
-        script["authStatus"] = json!({"state":state});
-        let fixture = FakeFixture::new(&script);
-        let runtime = fixture.runtime_for(AgentProfile::claude());
-
-        let report = runtime
-            .check(check_request(
-                &fixture,
-                Credentials::AnthropicApiKey(ApiKey::new("sk-ant-login-status")),
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(report.signed_in, SignInState::Unconfirmed, "{state}");
-        assert_eq!(report.models.len(), 2);
-        assert!(!methods(&fixture).contains(&"auth/status".to_owned()));
-    }
-}
-
-#[tokio::test]
-async fn an_api_key_reaches_the_agent_but_is_redacted_from_the_report() {
-    let key = "sk-ant-test-7f4c9d2b-very-distinctive";
-    let mut script = script_with_models(ungrouped_models());
-    script["initialize"]["agentInfo"]["title"] = json!("$ANTHROPIC_API_KEY");
-    let fixture = FakeFixture::new(&script);
-    let runtime = fixture.runtime_for(AgentProfile::claude());
-
-    let report = runtime
-        .check(check_request(
-            &fixture,
-            Credentials::AnthropicApiKey(ApiKey::new(key)),
-        ))
-        .await
-        .unwrap();
-
-    let lines = fixture.log_lines();
-    assert_eq!(lines[0]["env"]["ANTHROPIC_API_KEY"], json!(key));
-    assert_eq!(report.agent.title.as_deref(), Some("[redacted]"));
-    let serialized = serde_json::to_string(&report).unwrap();
-    assert!(!serialized.contains(key), "{serialized}");
-    assert!(serialized.contains("[redacted]"), "{serialized}");
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
-import { AgentRow, AgentsSection, AnthropicKeyRow, ClaudeSignInRow } from "./SettingsAgents";
+import { AgentRow, AgentsSection, AnthropicKeyRow } from "./SettingsAgents";
 import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
@@ -11,7 +11,6 @@ import { KeyHint, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
-  escapeAction,
   filterSettings,
   initialSettingsUiState,
   selectSection,
@@ -90,12 +89,8 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     addProjectError,
     removeState,
     projectSettingError,
-    keyEditorOpen,
     keyError,
-    keyInputRef,
     savedModels,
-    closeKeyEditor,
-    changeClaudeSignIn,
     changeModel,
     changeProjectAgent,
     addProjectPath,
@@ -105,12 +100,10 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     changeReviewerModel,
     startRemoveProject,
     cancelRemoveProject,
-    saveKey,
     removeKey,
     copySignInCommand,
-    openKeyEditor,
     setNewProjectPath,
-  } = useSettingsActions(runChecks);
+  } = useSettingsActions();
 
   const section = ui.section;
   const query = ui.query;
@@ -121,21 +114,17 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
         return;
       }
       event.preventDefault();
-      if (escapeAction(keyEditorOpen) === "close-editor") {
-        closeKeyEditor();
-      } else {
-        onClose();
-      }
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [closeKeyEditor, keyEditorOpen, onClose]);
+  }, [onClose]);
 
   const rowSpecs = useMemo(
     () =>
       settingRowSpecs({
         projects: view?.projects ?? [],
-        claudeSignIn: view?.claudeSignIn ?? "subscription",
+        anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
       }),
@@ -176,18 +165,11 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   const agentsProps = {
     statuses,
     checking,
-    claudeSignIn: view?.claudeSignIn ?? "subscription",
     savedModels,
-    keyState: view?.anthropicKey ?? "missing",
-    keyEditorOpen,
+    keyState: view?.anthropicKey ?? null,
     keyError,
-    keyInputRef,
     onModelChange: changeModel,
     onCopyCommand: copySignInCommand,
-    onClaudeSignInChange: changeClaudeSignIn,
-    onOpenKeyEditor: openKeyEditor,
-    onCancelKeyEditor: closeKeyEditor,
-    onSaveKey: saveKey,
     onRemoveKey: removeKey,
   };
 
@@ -210,23 +192,11 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
         />
       );
     }
-    if (id === "claude-sign-in") {
-      return <ClaudeSignInRow key={id} value={view.claudeSignIn} onChange={changeClaudeSignIn} />;
-    }
     if (id === "anthropic-key") {
-      return (
-        <AnthropicKeyRow
-          key={id}
-          keyState={view.anthropicKey ?? "missing"}
-          editorOpen={keyEditorOpen}
-          error={keyError}
-          inputRef={keyInputRef}
-          onOpen={openKeyEditor}
-          onCancel={closeKeyEditor}
-          onSave={saveKey}
-          onRemove={removeKey}
-        />
-      );
+      if (!view.anthropicKey) {
+        return null;
+      }
+      return <AnthropicKeyRow key={id} keyState={view.anthropicKey} error={keyError} onRemove={removeKey} />;
     }
     if (id.startsWith("project-")) {
       const project = view.projects.find((candidate: Project) => `project-${candidate.id}` === id);

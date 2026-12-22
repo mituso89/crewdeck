@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
 use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_core::{AssistantEvent, DataDirLock, OsSecretStore, StoreCredentials};
+use crewdeck_core::{AgentLoginCredentials, AssistantEvent, DataDirLock};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
     AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
@@ -315,10 +315,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
-    let credentials: Arc<dyn crewdeck_core::CredentialSource> = Arc::new(StoreCredentials::new(
-        Arc::clone(&store),
-        Arc::new(OsSecretStore),
-    ));
+    let credentials: Arc<dyn crewdeck_core::CredentialSource> = Arc::new(AgentLoginCredentials);
     let seat = crewdeck_core::start_assistant(
         Arc::clone(&store),
         data_dir,

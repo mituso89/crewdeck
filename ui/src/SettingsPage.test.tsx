@@ -94,7 +94,6 @@ async function choose(label: string, value: string) {
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   view = {
-    claudeSignIn: "subscription",
     anthropicKey: null,
     agentModels: [],
     projects: [project],

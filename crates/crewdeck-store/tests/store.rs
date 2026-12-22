@@ -10,9 +10,9 @@ use crewdeck_store::{
     Writer,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, ClaudeSignIn, DecisionOption,
-    InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, DecisionOption, InboxMessageBody,
+    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -2491,12 +2491,11 @@ async fn card_watch_wakes_for_new_cards_and_decision_answers() {
 }
 
 #[tokio::test]
-async fn settings_defaults_are_subscription_and_no_models() {
+async fn settings_defaults_have_no_models() {
     let fixture = Fixture::new();
 
     let settings = fixture.store.reader().unwrap().settings().unwrap();
 
-    assert_eq!(settings.claude_sign_in, ClaudeSignIn::Subscription);
     assert_eq!(settings.agent_models.len(), AgentKind::ALL.len());
     assert!(
         settings
@@ -2514,10 +2513,6 @@ async fn settings_writes_persist_across_reopen() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     writer
-        .set_claude_sign_in(ClaudeSignIn::ApiKey)
-        .await
-        .unwrap();
-    writer
         .set_agent_model(AgentKind::Claude, Some("claude-best".to_owned()))
         .await
         .unwrap();
@@ -2531,7 +2526,6 @@ async fn settings_writes_persist_across_reopen() {
     let reopened = Store::open(path).unwrap();
     let settings = reopened.reader().unwrap().settings().unwrap();
 
-    assert_eq!(settings.claude_sign_in, ClaudeSignIn::ApiKey);
     assert_eq!(
         settings
             .agent_models

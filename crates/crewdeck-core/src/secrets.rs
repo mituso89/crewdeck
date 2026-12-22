@@ -1,8 +1,6 @@
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crewdeck_acp::ApiKey;
-
 pub type Result<T, E = SecretError> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -12,9 +10,7 @@ pub enum SecretError {
 }
 
 pub trait SecretStore: Send + Sync {
-    fn get(&self) -> Result<Option<ApiKey>, SecretError>;
-
-    fn set(&self, key: &str) -> Result<(), SecretError>;
+    fn has_key(&self) -> Result<bool, SecretError>;
 
     fn delete(&self) -> Result<(), SecretError>;
 }
@@ -31,18 +27,12 @@ impl OsSecretStore {
 }
 
 impl SecretStore for OsSecretStore {
-    fn get(&self) -> Result<Option<ApiKey>, SecretError> {
+    fn has_key(&self) -> Result<bool, SecretError> {
         match Self::entry()?.get_password() {
-            Ok(key) => Ok(Some(ApiKey::new(key))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Ok(_) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
             Err(error) => Err(SecretError::Store(error.to_string())),
         }
-    }
-
-    fn set(&self, key: &str) -> Result<(), SecretError> {
-        Self::entry()?
-            .set_password(key)
-            .map_err(|error| SecretError::Store(error.to_string()))
     }
 
     fn delete(&self) -> Result<(), SecretError> {
@@ -56,14 +46,20 @@ impl SecretStore for OsSecretStore {
 
 #[derive(Default)]
 pub struct MemorySecretStore {
-    key: Mutex<Option<ApiKey>>,
+    saved: Mutex<bool>,
+}
+
+impl MemorySecretStore {
+    pub fn set_saved(&self, saved: bool) {
+        *lock(&self.saved) = saved;
+    }
 }
 
 impl fmt::Debug for MemorySecretStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("MemorySecretStore")
-            .field("saved", &lock(&self.key).is_some())
+            .field("saved", &lock(&self.saved))
             .finish()
     }
 }
@@ -73,17 +69,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SecretStore for MemorySecretStore {
-    fn get(&self) -> Result<Option<ApiKey>, SecretError> {
-        Ok(lock(&self.key).clone())
-    }
-
-    fn set(&self, key: &str) -> Result<(), SecretError> {
-        *lock(&self.key) = Some(ApiKey::new(key));
-        Ok(())
+    fn has_key(&self) -> Result<bool, SecretError> {
+        Ok(*lock(&self.saved))
     }
 
     fn delete(&self) -> Result<(), SecretError> {
-        *lock(&self.key) = None;
+        *lock(&self.saved) = false;
         Ok(())
     }
 }

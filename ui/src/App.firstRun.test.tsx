@@ -38,8 +38,7 @@ const withProject: Snapshot = {
 };
 
 const settingsView: SettingsView = {
-  claudeSignIn: "subscription",
-  anthropicKey: "missing",
+  anthropicKey: null,
   agentModels: [],
   projects: [],
   crewModels: [{ agent: "devin", model: "swe-2" }],

@@ -114,8 +114,8 @@ impl FromStr for CareLevel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CareLevel, Project, WorkerLocation};
-    use crate::ProjectId;
+    use super::{CareLevel, Project};
+    use crate::{AgentKind, ProjectId};
 
     fn project(name: &str) -> Project {
         Project {
@@ -124,7 +124,7 @@ mod tests {
             repo_path: "/repo".to_owned(),
             care: CareLevel::Default,
             reviewer_model: None,
-            worker_location: WorkerLocation::Local,
+            crew_agent: AgentKind::Devin,
             created_at_ms: 0,
         }
     }

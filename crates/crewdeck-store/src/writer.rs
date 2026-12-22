@@ -4,10 +4,10 @@ use std::thread;
 
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
-    ClaudeSignIn, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
-    InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review,
-    ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole,
-    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
+    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
+    ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState,
+    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -331,17 +331,6 @@ impl Writer {
                 kind: "project",
                 id: project_id.to_string(),
             })
-        })
-        .await
-    }
-
-    pub async fn set_claude_sign_in(&self, sign_in: ClaudeSignIn) -> Result<()> {
-        self.write(move |tx, _now| {
-            tx.execute(
-                "UPDATE app_settings SET claude_sign_in = ?1 WHERE id = 1",
-                [sign_in.as_str()],
-            )?;
-            Ok(())
         })
         .await
     }

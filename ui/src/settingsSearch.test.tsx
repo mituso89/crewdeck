@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { AgentStatusView, ClaudeSignIn, Project } from "@contract";
+import type { AgentStatusView, KeyState, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
 import { GeneralSection } from "./SettingsGeneral";
@@ -34,7 +34,7 @@ const statuses: AgentStatusView[] = [
   {
     agent: "claude",
     status: "checkFailed",
-    detail: "the operating system credential store is unavailable: no secret service",
+    detail: "the agent check did not finish",
     models: [],
     signInCommand: null,
   },
@@ -55,7 +55,7 @@ function rowTexts(markup: string, className: string): string[] {
   return [...markup.matchAll(pattern)].map((match) => decode(match[1].replace(/<[^>]*>/g, "")));
 }
 
-function renderAll(claudeSignIn: ClaudeSignIn): string {
+function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection />
@@ -78,26 +78,19 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
       <AgentsSection
         statuses={statuses}
         checking={false}
-        claudeSignIn={claudeSignIn}
         savedModels={{}}
-        keyState="unavailable"
-        keyEditorOpen={false}
+        keyState={keyState}
         keyError={null}
-        keyInputRef={{ current: null }}
         onModelChange={noop}
         onCopyCommand={noop}
-        onClaudeSignInChange={noop}
-        onOpenKeyEditor={noop}
-        onCancelKeyEditor={noop}
-        onSaveKey={noop}
         onRemoveKey={noop}
       />
     </>,
   );
 }
 
-function specsFor(claudeSignIn: ClaudeSignIn): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], claudeSignIn, statuses, checking: false });
+function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
+  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {
@@ -106,9 +99,9 @@ function matchingIds(specs: SettingRowSpec[], query: string): string[] {
 
 describe("find a setting", () => {
   it("indexes exactly the titles and sentences the rows show", () => {
-    for (const claudeSignIn of ["subscription", "apiKey"] as const) {
-      const markup = renderAll(claudeSignIn);
-      const specs = specsFor(claudeSignIn);
+    for (const keyState of [null, "saved"] as const) {
+      const markup = renderAll(keyState);
+      const specs = specsFor(keyState);
       const sentences = rowTexts(markup, "settings-row-sentence");
       const titles = rowTexts(markup, "settings-row-title");
       expect(sentences.sort()).toEqual(specs.map((spec) => spec.sentence).sort());
@@ -119,8 +112,8 @@ describe("find a setting", () => {
   });
 
   it("finds a row by any word visible in its sentence", () => {
-    const specs = specsFor("apiKey");
-    const sentences = rowTexts(renderAll("apiKey"), "settings-row-sentence");
+    const specs = specsFor("saved");
+    const sentences = rowTexts(renderAll("saved"), "settings-row-sentence");
     for (const spec of specs) {
       const sentence = sentences.find((text) => text === spec.sentence);
       expect(sentence).toBeDefined();
@@ -131,7 +124,7 @@ describe("find a setting", () => {
   });
 
   it("matches visible words and not hidden wording", () => {
-    const specs = specsFor("apiKey");
+    const specs = specsFor("saved");
     expect(matchingIds(specs, "approve")).toEqual(["crew-actions"]);
     expect(matchingIds(specs, "Node")).toContain("agent-codex");
     expect(matchingIds(specs, ".local/bin")).toContain("agent-devin");
@@ -149,7 +142,7 @@ describe("find a setting", () => {
     };
     const devinSpecs = settingRowSpecs({
       projects: [project],
-      claudeSignIn: "apiKey",
+      anthropicKey: "saved",
       statuses: [missingDevin],
       checking: false,
     });
@@ -293,12 +286,11 @@ describe("project crew agent control", () => {
         project={claudeProject}
         removeState={clearProjectRemove()}
         agentStatus={statuses.find((status) => status.agent === "claude") ?? null}
-        checking={false}
-        agentError={null}
         onAgentChange={noop}
         onConfirm={noop}
         onCancel={noop}
         onRemove={noop}
+        review={review}
       />,
     );
     expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");

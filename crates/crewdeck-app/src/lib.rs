@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, DevinAuthStatus,
+    AcpRuntime, AgentProfile, AgentRuntime, CheckRequest, Credentials, DevinAuthStatus,
     Error as AcpError, LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node,
     resolve_launch,
 };
-use crewdeck_core::{DataDirLock, StoreCredentials, command_error, read};
+use crewdeck_core::{AgentLoginCredentials, DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    ClaudeSignIn, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
+    CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
     RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectAgent,
     SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot,
     StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
@@ -25,8 +25,6 @@ use tauri_plugin_dialog::DialogExt;
 pub use crewdeck_core::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
-const ANTHROPIC_KEY_DETAIL: &str = "Add an Anthropic API key below.";
-const ANTHROPIC_KEY_REJECTED_DETAIL: &str = "The saved Anthropic API key was not accepted.";
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
 const DEVIN_NOT_SIGNED_IN_DETAIL: &str = "Devin is not signed in.";
 
@@ -128,47 +126,27 @@ pub async fn delete_schedule(
     crewdeck_core::delete_schedule(&state.store, schedule_id).await
 }
 
-async fn anthropic_key(state: &AppState) -> Result<Option<ApiKey>, String> {
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || secrets.get())
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
-}
-
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     let (stored, projects) = read(&state.store, |reader| {
         Ok((reader.settings()?, reader.projects()?))
     })
     .await?;
-    let anthropic_key = match stored.claude_sign_in {
-        ClaudeSignIn::Subscription => None,
-        ClaudeSignIn::ApiKey => Some(match anthropic_key(state).await {
-            Ok(Some(_)) => KeyState::Saved,
-            Ok(None) => KeyState::Missing,
-            Err(_) => KeyState::Unavailable,
-        }),
+    let secrets = Arc::clone(&state.secrets);
+    let key_state = tokio::task::spawn_blocking(move || secrets.has_key())
+        .await
+        .ok()
+        .and_then(|result| result.ok());
+    let anthropic_key = match key_state {
+        Some(true) => Some(KeyState::Saved),
+        Some(false) => None,
+        None => Some(KeyState::Unavailable),
     };
     Ok(SettingsView {
-        claude_sign_in: stored.claude_sign_in,
         anthropic_key,
         agent_models: stored.agent_models,
         projects,
         crew_models: crewdeck_core::crew_models(),
     })
-}
-
-pub async fn set_claude_sign_in(
-    state: &AppState,
-    sign_in: ClaudeSignIn,
-) -> Result<SettingsView, CommandError> {
-    state
-        .store
-        .writer()
-        .set_claude_sign_in(sign_in)
-        .await
-        .map_err(|error| command_error(&error))?;
-    settings(state).await
 }
 
 pub async fn set_agent_model(
@@ -225,29 +203,6 @@ pub async fn mark_key_shown(
         .await
         .map_err(|error| command_error(&error))?;
     keyboard(state).await
-}
-
-pub async fn save_anthropic_key(
-    state: &AppState,
-    key: String,
-) -> Result<SettingsView, CommandError> {
-    let key = key.trim().to_owned();
-    if key.is_empty() || key.chars().any(char::is_whitespace) {
-        return Err(CommandError {
-            message: "the Anthropic API key must not be empty or contain whitespace".to_owned(),
-        });
-    }
-    let secrets = Arc::clone(&state.secrets);
-    let scrub = key.clone();
-    tokio::task::spawn_blocking(move || secrets.set(&key))
-        .await
-        .map_err(|error| CommandError {
-            message: error.to_string(),
-        })?
-        .map_err(|error| CommandError {
-            message: error.to_string().replace(&scrub, "[redacted]"),
-        })?;
-    settings(state).await
 }
 
 pub async fn remove_anthropic_key(state: &AppState) -> Result<SettingsView, CommandError> {
@@ -377,21 +332,6 @@ fn status_view(
     }
 }
 
-fn failed_views(detail: &str) -> Vec<AgentStatusView> {
-    AgentKind::ALL
-        .into_iter()
-        .map(|agent| {
-            status_view(
-                agent,
-                AgentStatus::CheckFailed,
-                Some(detail.to_owned()),
-                Vec::new(),
-                None,
-            )
-        })
-        .collect()
-}
-
 fn not_installed_detail(agent: AgentKind, program: &Path) -> String {
     if agent == AgentKind::Devin {
         return "devin was not found".to_owned();
@@ -453,11 +393,7 @@ fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
     )
 }
 
-async fn check_one_agent(
-    state: &AppState,
-    claude_sign_in: ClaudeSignIn,
-    agent: AgentKind,
-) -> AgentStatusView {
+async fn check_one_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
     let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
         return status_view(
             agent,
@@ -472,7 +408,7 @@ async fn check_one_agent(
         Err(program) => return not_installed_view(agent, &program),
     };
     let program_path = resolution.program.to_string_lossy().into_owned();
-    let mut view = check_resolved_agent(state, claude_sign_in, agent, profile, &resolution).await;
+    let mut view = check_resolved_agent(state, agent, profile, &resolution).await;
     if view.status != AgentStatus::NotInstalled {
         view.program_path = Some(program_path);
     }
@@ -481,37 +417,11 @@ async fn check_one_agent(
 
 async fn check_resolved_agent(
     state: &AppState,
-    claude_sign_in: ClaudeSignIn,
     agent: AgentKind,
     profile: AgentProfile,
     resolution: &LaunchResolution,
 ) -> AgentStatusView {
-    let api_key_mode = agent == AgentKind::Claude && claude_sign_in == ClaudeSignIn::ApiKey;
-    let credentials = if api_key_mode {
-        match anthropic_key(state).await {
-            Ok(Some(key)) => Credentials::AnthropicApiKey(key),
-            Ok(None) => {
-                return status_view(
-                    agent,
-                    AgentStatus::NeedsSignIn,
-                    Some(ANTHROPIC_KEY_DETAIL.to_owned()),
-                    Vec::new(),
-                    None,
-                );
-            }
-            Err(error) => {
-                return status_view(
-                    agent,
-                    AgentStatus::CheckFailed,
-                    Some(one_line(&error)),
-                    Vec::new(),
-                    None,
-                );
-            }
-        }
-    } else {
-        Credentials::AgentLogin
-    };
+    let credentials = Credentials::AgentLogin;
     let scratch = state.check_root.join("agent-check").join(agent.as_str());
     let cwd = scratch.join("cwd");
     let state_dir = scratch.join("state");
@@ -583,15 +493,7 @@ async fn check_resolved_agent(
             }
         }
         Ok(Err(AcpError::SignInRequired { message, .. })) => {
-            if api_key_mode {
-                status_view(
-                    agent,
-                    AgentStatus::NeedsSignIn,
-                    Some(ANTHROPIC_KEY_REJECTED_DETAIL.to_owned()),
-                    Vec::new(),
-                    None,
-                )
-            } else if agent == AgentKind::Devin && devin_cli_signed_in {
+            if agent == AgentKind::Devin && devin_cli_signed_in {
                 status_view(
                     agent,
                     AgentStatus::CheckFailed,
@@ -632,14 +534,10 @@ async fn check_resolved_agent(
 }
 
 pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
-    let claude_sign_in = match read(&state.store, |reader| reader.settings()).await {
-        Ok(stored) => stored.claude_sign_in,
-        Err(error) => return failed_views(&one_line(&error.message)),
-    };
     let (devin, claude, codex) = tokio::join!(
-        check_one_agent(state, claude_sign_in, AgentKind::Devin),
-        check_one_agent(state, claude_sign_in, AgentKind::Claude),
-        check_one_agent(state, claude_sign_in, AgentKind::Codex),
+        check_one_agent(state, AgentKind::Devin),
+        check_one_agent(state, AgentKind::Claude),
+        check_one_agent(state, AgentKind::Codex),
     );
     vec![devin, claude, codex]
 }
@@ -774,14 +672,6 @@ async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsV
     settings(&state).await
 }
 
-#[tauri::command(rename = "set_claude_sign_in")]
-async fn set_claude_sign_in_command(
-    state: tauri::State<'_, AppState>,
-    sign_in: ClaudeSignIn,
-) -> Result<SettingsView, CommandError> {
-    set_claude_sign_in(&state, sign_in).await
-}
-
 #[tauri::command(rename = "set_agent_model")]
 async fn set_agent_model_command(
     state: tauri::State<'_, AppState>,
@@ -817,14 +707,6 @@ async fn mark_key_shown_command(
     command: String,
 ) -> Result<KeyboardView, CommandError> {
     mark_key_shown(&state, command).await
-}
-
-#[tauri::command(rename = "save_anthropic_key")]
-async fn save_anthropic_key_command(
-    state: tauri::State<'_, AppState>,
-    key: String,
-) -> Result<SettingsView, CommandError> {
-    save_anthropic_key(&state, key).await
 }
 
 #[tauri::command(rename = "remove_anthropic_key")]
@@ -886,7 +768,6 @@ async fn check_agents_command(
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
     let store = Arc::clone(&state.store);
-    let secrets = Arc::clone(&state.secrets);
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     tauri::async_runtime::spawn(async move {
@@ -894,7 +775,7 @@ async fn check_agents_command(
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
             let credentials: Arc<dyn crewdeck_core::CredentialSource> =
-                Arc::new(StoreCredentials::new(Arc::clone(&store), secrets));
+                Arc::new(AgentLoginCredentials);
             *slot = Some(
                 seat.retry_if_down(
                     store,
@@ -955,9 +836,7 @@ fn install_ready_state(
     forward_store_changes(app.clone(), Arc::clone(&store));
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
-    let secrets = Arc::clone(&app.state::<AppState>().secrets);
-    let credentials: Arc<dyn crewdeck_core::CredentialSource> =
-        Arc::new(StoreCredentials::new(Arc::clone(&store), secrets));
+    let credentials: Arc<dyn crewdeck_core::CredentialSource> = Arc::new(AgentLoginCredentials);
     let handle = app.clone();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
@@ -1137,13 +1016,11 @@ pub fn run() -> Result<(), StartupError> {
             set_schedule_paused_command,
             delete_schedule_command,
             settings_command,
-            set_claude_sign_in_command,
             set_agent_model_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,
             mark_key_shown_command,
-            save_anthropic_key_command,
             remove_anthropic_key_command,
             add_project_command,
             remove_project_command,

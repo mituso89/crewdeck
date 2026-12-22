@@ -309,13 +309,6 @@
         "default"
       ]
     },
-    "ClaudeSignIn": {
-      "type": "string",
-      "enum": [
-        "subscription",
-        "apiKey"
-      ]
-    },
     "CommandError": {
       "type": "object",
       "properties": {
@@ -744,7 +737,6 @@
       "type": "string",
       "enum": [
         "saved",
-        "missing",
         "unavailable"
       ]
     },
@@ -1147,9 +1139,6 @@
     "SettingsView": {
       "type": "object",
       "properties": {
-        "claudeSignIn": {
-          "$ref": "#/$defs/ClaudeSignIn"
-        },
         "anthropicKey": {
           "anyOf": [
             {
@@ -1180,7 +1169,6 @@
         }
       },
       "required": [
-        "claudeSignIn",
         "agentModels",
         "projects",
         "crewModels"

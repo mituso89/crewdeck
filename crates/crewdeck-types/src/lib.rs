@@ -33,7 +33,7 @@ pub use schedule::{
 };
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
-    AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, KeyState,
+    AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, KeyState,
     RemoveProject, SetAgentModel, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
     SettingsView,
 };

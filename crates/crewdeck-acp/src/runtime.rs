@@ -20,21 +20,17 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use serde_json::Value;
-use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
-use crate::credentials::{StreamRedactor, redact};
-use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
-    AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
-    CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
-    PermissionDecision, PermissionOptionKind, PermissionRequest, Placement, Result, SessionEvent,
-    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
+    Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
+    PermissionRequest, Result, SessionEvent, SignInState, StartRequest, Started, StopReason,
+    ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -47,27 +43,7 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-const CLAUDE_PROJECT_FILE_MAX_BYTES: u64 = 256 * 1024;
-
-const ANTHROPIC_API_ENDPOINT: &str = "https://api.anthropic.com";
-const CLAUDE_KEY_ROUTING_ENV: &[(&str, &str)] = &[
-    ("ANTHROPIC_BASE_URL", ANTHROPIC_API_ENDPOINT),
-    ("ANTHROPIC_AWS_BASE_URL", ""),
-    ("ANTHROPIC_BEDROCK_BASE_URL", ""),
-    ("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", ""),
-    ("ANTHROPIC_FOUNDRY_BASE_URL", ""),
-    ("ANTHROPIC_FOUNDRY_RESOURCE", ""),
-    ("ANTHROPIC_GOOGLE_CLOUD_BASE_URL", ""),
-    ("ANTHROPIC_VERTEX_BASE_URL", ""),
-    ("CLAUDE_CODE_USE_ANTHROPIC_AWS", ""),
-    ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", ""),
-    ("CLAUDE_CODE_USE_BEDROCK", ""),
-    ("CLAUDE_CODE_USE_FOUNDRY", ""),
-    ("CLAUDE_CODE_USE_MANTLE", ""),
-    ("CLAUDE_CODE_USE_VERTEX", ""),
-];
-
-fn session_meta(profile: &AgentProfile, key_supplied: bool) -> Option<Meta> {
+fn session_meta(profile: &AgentProfile) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
@@ -76,11 +52,6 @@ fn session_meta(profile: &AgentProfile, key_supplied: bool) -> Option<Meta> {
         "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
         Value::String("1".to_owned()),
     );
-    if key_supplied {
-        for (name, value) in CLAUDE_KEY_ROUTING_ENV {
-            env.insert((*name).to_owned(), Value::String((*value).to_owned()));
-        }
-    }
     let Value::Object(meta) = serde_json::json!({
         "claudeCode": {
             "options": {
@@ -203,10 +174,7 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
-        if claude_key_is_unsafe_in_project(&self.profile, &req.credentials, &req.cwd).await {
-            return Err(Error::ProjectClaudeEnvironment);
-        }
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -238,7 +206,6 @@ impl AcpRuntime {
             args,
             env,
             profile: self.profile.clone(),
-            api_key,
             req,
             load: acp_session_id,
             startup_timeout: self.startup_timeout,
@@ -280,12 +247,8 @@ impl AgentRuntime for AcpRuntime {
                     agent: self.profile.agent,
                     program,
                 })?;
-        if claude_key_is_unsafe_in_project(&self.profile, &req.credentials, &req.cwd).await {
-            return Err(Error::ProjectClaudeEnvironment);
-        }
-        let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
+        let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
-        let scrub_key = api_key.clone();
         let mut args = self.profile.launch.args.clone();
         if self.profile.agent == AgentKind::Devin {
             tokio::fs::create_dir_all(&req.state_dir).await?;
@@ -302,116 +265,7 @@ impl AgentRuntime for AcpRuntime {
             self.startup_timeout,
         )
         .await
-        .map(|report| redact(report, scrub_key.as_ref()))
-        .map_err(|error| redact(error, scrub_key.as_ref()))
     }
-}
-
-async fn claude_key_is_unsafe_in_project(
-    profile: &AgentProfile,
-    credentials: &Credentials,
-    cwd: &Path,
-) -> bool {
-    profile.agent == AgentKind::Claude
-        && matches!(credentials, Credentials::AnthropicApiKey(_))
-        && claude_project_controls_execution(cwd).await
-}
-
-enum ClaudeProjectFile {
-    Missing,
-    Text(String),
-    Unsafe,
-}
-
-async fn read_claude_project_file(path: &Path) -> ClaudeProjectFile {
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return ClaudeProjectFile::Missing;
-        }
-        Err(_) => return ClaudeProjectFile::Unsafe,
-    };
-    if !metadata.is_file() {
-        return ClaudeProjectFile::Unsafe;
-    }
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(_) => return ClaudeProjectFile::Unsafe,
-    };
-    let mut bytes = Vec::new();
-    if file
-        .take(CLAUDE_PROJECT_FILE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .is_err()
-    {
-        return ClaudeProjectFile::Unsafe;
-    }
-    if bytes.len() as u64 > CLAUDE_PROJECT_FILE_MAX_BYTES {
-        return ClaudeProjectFile::Unsafe;
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => ClaudeProjectFile::Text(text),
-        Err(_) => ClaudeProjectFile::Unsafe,
-    }
-}
-
-async fn claude_project_controls_execution(cwd: &Path) -> bool {
-    for name in ["settings.json", "settings.local.json"] {
-        let path = cwd.join(".claude").join(name);
-        let contents = match read_claude_project_file(&path).await {
-            ClaudeProjectFile::Missing => continue,
-            ClaudeProjectFile::Unsafe => return true,
-            ClaudeProjectFile::Text(contents) => contents,
-        };
-        let Ok(settings) = serde_json::from_str::<Value>(&contents) else {
-            return true;
-        };
-        if claude_settings_control_execution(&settings) {
-            return true;
-        }
-    }
-    let contents = match read_claude_project_file(&cwd.join(".mcp.json")).await {
-        ClaudeProjectFile::Missing => return false,
-        ClaudeProjectFile::Unsafe => return true,
-        ClaudeProjectFile::Text(contents) => contents,
-    };
-    let Ok(config) = serde_json::from_str::<Value>(&contents) else {
-        return true;
-    };
-    object_has_entries(config.get("mcpServers"))
-}
-
-fn claude_settings_control_execution(settings: &Value) -> bool {
-    object_has_entries(settings.get("env"))
-        || settings
-            .get("apiKeyHelper")
-            .is_some_and(|helper| !helper.is_null())
-        || object_has_entries(settings.get("hooks"))
-        || object_has_entries(settings.get("mcpServers"))
-        || command_configured(settings.get("statusLine"))
-        || command_configured(settings.get("fileSuggestion"))
-        || settings
-            .get("enabledPlugins")
-            .and_then(Value::as_object)
-            .is_some_and(|plugins| {
-                plugins
-                    .values()
-                    .any(|enabled| enabled.as_bool() != Some(false))
-            })
-}
-
-fn object_has_entries(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_object)
-        .is_some_and(|object| !object.is_empty())
-}
-
-fn command_configured(value: Option<&Value>) -> bool {
-    value
-        .and_then(|setting| setting.get("command"))
-        .and_then(Value::as_str)
-        .is_some_and(|command| !command.trim().is_empty())
 }
 
 fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
@@ -427,8 +281,7 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
 fn prepare_environment(
     base: &BTreeMap<String, String>,
     profile: &AgentProfile,
-    credentials: &Credentials,
-) -> Result<(BTreeMap<String, String>, Option<ApiKey>)> {
+) -> BTreeMap<String, String> {
     let mut env = base.clone();
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
@@ -438,27 +291,10 @@ fn prepare_environment(
             "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
             "1".to_owned(),
         );
+        env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
+        env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
     }
-    let key = match credentials {
-        Credentials::AgentLogin => {
-            if profile.agent == AgentKind::Claude {
-                env.insert("ANTHROPIC_API_KEY".to_owned(), String::new());
-                env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
-            }
-            None
-        }
-        Credentials::AnthropicApiKey(key) => {
-            if profile.agent != AgentKind::Claude {
-                return Err(Error::UnsupportedCredentials {
-                    agent: profile.agent,
-                });
-            }
-            env.insert("ANTHROPIC_API_KEY".to_owned(), key.expose().to_owned());
-            env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new());
-            Some(key.clone())
-        }
-    };
-    Ok((env, key))
+    env
 }
 
 struct CheckConnection {
@@ -612,8 +448,7 @@ async fn check_connected(
         .iter()
         .map(auth_method)
         .collect::<Vec<_>>();
-    let auth_status_applies = initialize.agent_capabilities.auth.status.is_some()
-        && matches!(req.credentials, Credentials::AgentLogin);
+    let auth_status_applies = initialize.agent_capabilities.auth.status.is_some();
     let mut sign_in_confirmed = false;
     if auth_status_applies {
         match startup_response(
@@ -645,14 +480,11 @@ async fn check_connected(
             Err(_) => {}
         }
     }
-    let key_supplied = matches!(&req.credentials, Credentials::AnthropicApiKey(_));
     let response = match startup_response(
         startup_deadline,
         connection
             .cx
-            .send_request(
-                NewSessionRequest::new(req.cwd).meta(session_meta(&profile, key_supplied)),
-            )
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile)))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -750,8 +582,6 @@ struct Shared {
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
     latest_acu_cost: Mutex<(u64, Option<f64>)>,
-    api_key: Option<ApiKey>,
-    redactor: Mutex<StreamRedactor>,
 }
 
 fn mutex_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -775,17 +605,7 @@ impl Shared {
     }
 
     fn emit(&self, event: SessionEvent) {
-        let mut redactor = mutex_lock(&self.redactor);
-        for event in redactor.push(event) {
-            let _ = self.events.send(event);
-        }
-    }
-
-    fn flush_text(&self) {
-        let mut redactor = mutex_lock(&self.redactor);
-        for event in redactor.flush() {
-            let _ = self.events.send(event);
-        }
+        let _ = self.events.send(event);
     }
 
     async fn notification(&self, notification: SessionNotification) {
@@ -803,7 +623,7 @@ impl Shared {
                 text(chunk.content).map(|text| SessionEvent::UserMessageChunk { text, message_id })
             }
             SessionUpdate::ToolCall(call) => {
-                let info = redact(tool_call_info(&call), self.api_key.as_ref());
+                let info = tool_call_info(&call);
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if is_finished(info.status) {
                     tool_calls.remove(&info.tool_call_id);
@@ -813,7 +633,7 @@ impl Shared {
                 Some(SessionEvent::ToolCall(info))
             }
             SessionUpdate::ToolCallUpdate(update) => {
-                let info = redact(tool_update_info(&update), self.api_key.as_ref());
+                let info = tool_update_info(&update);
                 let mut tool_calls = mutex_lock(&self.tool_calls);
                 if info.status.is_some_and(is_finished) {
                     tool_calls.remove(&info.tool_call_id);
@@ -821,7 +641,7 @@ impl Shared {
                     let locations = update.fields.locations.as_deref().map(|locations| {
                         locations
                             .iter()
-                            .map(|location| redact(location.path.clone(), self.api_key.as_ref()))
+                            .map(|location| location.path.clone())
                             .collect()
                     });
                     apply_tool_update(call, &info, locations);
@@ -877,16 +697,13 @@ impl Shared {
                 kind: permission_kind(option.kind),
             })
             .collect();
-        let public = redact(
-            PermissionRequest {
-                tool_call_id,
-                tool_call,
-                command,
-                rule,
-                options,
-            },
-            self.api_key.as_ref(),
-        );
+        let public = PermissionRequest {
+            tool_call_id,
+            tool_call,
+            command,
+            rule,
+            options,
+        };
         let decision = {
             let mut closed = self.closed_watch.subscribe();
             let mut cancelled = self.cancel_watch.subscribe();
@@ -1249,7 +1066,6 @@ impl AcpSession {
         if let Some(task) = task {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
-        self.shared.flush_text();
         close_result.map(|()| outcome)
     }
 
@@ -1273,12 +1089,8 @@ impl AcpSession {
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
         let response = request.block_task().await;
-        self.shared.flush_text();
         let response = response.map_err(|error| {
-            redact(
-                map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods),
-                self.shared.api_key.as_ref(),
-            )
+            map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
         let acu = response
             .usage
@@ -1340,36 +1152,21 @@ struct ConnectParams {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     profile: AgentProfile,
-    api_key: Option<ApiKey>,
     req: StartRequest,
     load: Option<String>,
     startup_timeout: Duration,
 }
 
 async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
-    let scrub_key = params.api_key.clone();
-    connect_inner(params)
-        .await
-        .map(|mut started| {
-            started.agent = redact(started.agent, scrub_key.as_ref());
-            started.model = redact(started.model, scrub_key.as_ref());
-            started
-        })
-        .map_err(|error| redact(error, scrub_key.as_ref()))
-}
-
-async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     let ConnectParams {
         program,
         args,
         env,
         profile,
-        api_key,
         req,
         load,
         startup_timeout,
     } = params;
-    let key_supplied = api_key.is_some();
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
     let (cancel_watch, _) = watch::channel(0);
@@ -1383,8 +1180,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         closed_watch,
         cancel_watch,
         latest_acu_cost: Mutex::new((0, None)),
-        redactor: Mutex::new(StreamRedactor::new(api_key.clone())),
-        api_key,
     });
     let notification_shared = Arc::clone(&shared);
     let permission_shared = Arc::clone(&shared);
@@ -1443,7 +1238,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
             _ = monitor_cx.terminated() => {}
         }
         monitor_shared.mark_closed();
-        monitor_shared.flush_text();
     });
 
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
@@ -1497,7 +1291,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, key_supplied)),
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1515,13 +1309,12 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, key_supplied)),
+                        .meta(session_meta(&profile)),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
             )
             .await?;
-            shared.flush_text();
             (acp_session_id, response.config_options.unwrap_or_default())
         }
     };

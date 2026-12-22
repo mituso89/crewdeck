@@ -16,14 +16,8 @@ pub enum Error {
     },
     #[error("{agent} is not installed: `{}` is not on PATH", program.display())]
     NotInstalled { agent: AgentKind, program: PathBuf },
-    #[error("{agent} does not support API-key credentials")]
-    UnsupportedCredentials { agent: AgentKind },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
-    #[error(
-        "this project sets its own Claude environment or commands, so crewdeck will not hand it your API key; use Claude sign-in instead, or remove that setting"
-    )]
-    ProjectClaudeEnvironment,
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

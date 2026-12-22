@@ -8,7 +8,7 @@ mod programs;
 mod runtime;
 mod types;
 
-pub use credentials::{ApiKey, Credentials};
+pub use credentials::Credentials;
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
 pub use node::{OldNode, find_old_node};

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, Credentials};
+use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 pub use crewdeck_crew::{AgentLoginCredentials, CredentialSource, CrewRuntime, CrewRuntimes};
@@ -13,9 +13,9 @@ pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AgentKind, AgentModel, AnswerCard, Card, CardShape, ClaudeSignIn, CommandError, Conversation,
-    CreateSchedule, InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState,
-    SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
+    AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
+    InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused,
+    Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
 };
 use tokio::sync::broadcast;
 
@@ -115,51 +115,6 @@ pub fn crew_profiles_from_env() -> Result<Vec<AgentProfile>, String> {
         .into_iter()
         .map(|agent| profile_from_env(AgentProfile::for_agent(agent), CREW_COMMAND_VAR))
         .collect()
-}
-
-pub struct StoreCredentials {
-    store: Arc<Store>,
-    secrets: Arc<dyn SecretStore>,
-}
-
-impl StoreCredentials {
-    #[must_use]
-    pub fn new(store: Arc<Store>, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { store, secrets }
-    }
-}
-
-impl std::fmt::Debug for StoreCredentials {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StoreCredentials")
-            .finish_non_exhaustive()
-    }
-}
-
-impl CredentialSource for StoreCredentials {
-    fn credentials(&self, agent: AgentKind) -> Result<Credentials, String> {
-        if agent != AgentKind::Claude {
-            return Ok(Credentials::AgentLogin);
-        }
-        let sign_in = self
-            .store
-            .reader()
-            .and_then(|reader| reader.settings())
-            .map_err(|error| error.to_string())?
-            .claude_sign_in;
-        if sign_in != ClaudeSignIn::ApiKey {
-            return Ok(Credentials::AgentLogin);
-        }
-        match self.secrets.get() {
-            Ok(Some(key)) => Ok(Credentials::AnthropicApiKey(key)),
-            Ok(None) => Err(
-                "Claude is set to sign in with an Anthropic API key, but no key is saved; save one in Settings, Agents"
-                    .to_owned(),
-            ),
-            Err(error) => Err(error.to_string()),
-        }
-    }
 }
 
 pub fn profile_from_env(mut profile: AgentProfile, variable: &str) -> Result<AgentProfile, String> {
