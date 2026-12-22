@@ -558,9 +558,14 @@ After that, `Merge` is offered and the card says that this repository reported n
 - `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, GitHub being out of reach, or work on this computer that is not in the pull request.
 - `Discard` removes the task worktree and branch on this computer, keeps the work at `refs/crewdeck/kept/<task-id>`, and leaves the pull request and its branch on GitHub. Close or delete them there if you do not want them.
 
+`Merge`, `Discard` and `Finish` remove the task worktree, and any ignored files in it, such as local settings or build output, are deleted with it.
+They are never copied to the kept ref.
+
 crewdeck reads the pull request about once a minute while its card is open.
 If the commit, the target branch, or a check changes, the card is replaced.
 If someone merges the task's current reviewed commit on GitHub, crewdeck finishes the task.
+Nobody pressed anything in that case, so if the worktree holds ignored files, crewdeck keeps the worktree and its branch, and the receipt says why and how to remove them.
+The same holds when you press `Merge` or `Discard` but the pull request had already been merged on GitHub, and when the answer to a merge was lost and crewdeck sees the merge later.
 
 **What the card offers in each case.**
 The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
@@ -594,7 +599,7 @@ If the result stays unknown, the card says so and shows the address to copy into
 If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
 
 **After the merge.**
-The task worktree and branch on this computer are removed, and the commits are kept at `refs/crewdeck/kept/<task-id>`.
+After a press on `Merge`, the task worktree and branch on this computer are removed, and the commits are kept at `refs/crewdeck/kept/<task-id>`.
 Your own checkout is not changed, so pull to get the merged work.
 The branch on GitHub is not deleted by crewdeck.
 
@@ -745,7 +750,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
-- Ignored files are never copied to kept refs and are removed with the task worktree.
+- Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.

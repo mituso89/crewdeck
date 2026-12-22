@@ -392,23 +392,9 @@ where
                 Git::kept_ref(task_id)
             )));
         }
-        git.validate_discard(task_id, &inspection.head)
+        clean_up_unasked(&git, task_id, &inspection.head)
             .await
-            .map_err(|error| map_git_error(&error))?;
-        if inspection.dirty_files.is_empty()
-            && git
-                .has_ignored_files(&worktree.path)
-                .await
-                .map_err(|error| map_git_error(&error))?
-        {
-            return Ok(LandedCleanup {
-                worktree_kept_for_ignored_files: true,
-            });
-        }
-        git.discard_task(task_id, &inspection.head, DiscardUncommitted::No)
-            .await
-            .map_err(|error| map_git_error(&error))?;
-        Ok(cleanup)
+            .map_err(|error| map_git_error(&error))
     }
 
     pub(crate) async fn answer_card(
@@ -1168,6 +1154,31 @@ where
             self.crew.worktrees_dir().to_path_buf(),
         )
     }
+}
+
+pub(crate) async fn clean_up_unasked(
+    git: &Git,
+    task_id: TaskId,
+    head: &str,
+) -> crewdeck_git::Result<LandedCleanup> {
+    git.validate_discard(task_id, head).await?;
+    let has_only_ignored_files = match git.open_worktree(task_id).await {
+        Ok(worktree) => {
+            git.inspect(&worktree).await?.dirty_files.is_empty()
+                && git.has_ignored_files(&worktree.path).await?
+        }
+        Err(crewdeck_git::Error::NotFound(_)) => false,
+        Err(error) => return Err(error),
+    };
+    if has_only_ignored_files {
+        git.keep(task_id, head).await?;
+    } else {
+        git.discard_task(task_id, head, DiscardUncommitted::No)
+            .await?;
+    }
+    Ok(LandedCleanup {
+        worktree_kept_for_ignored_files: has_only_ignored_files,
+    })
 }
 
 fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {

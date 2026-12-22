@@ -238,6 +238,7 @@ In a project whose finish mode is `pull-request`, the card is about the GitHub p
 It offers `merge` when the pull request can be merged and `check-again` when it cannot, and always `discard`.
 If the pull request was closed on GitHub, or merged there without all of the task's current work, the card offers `finish`, which keeps the commits on this computer; for a closed pull request it also offers `check-again`.
 See [Pull request](guide.md#pull-request) for what each choice does.
+Ignored files are deleted with the worktree after `merge`, `discard` or `finish`; if the pull request was merged on GitHub without a press that caused it, a worktree with ignored files is kept.
 A local merge answer is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.

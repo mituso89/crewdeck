@@ -1122,6 +1122,7 @@ async fn a_pull_request_merged_by_someone_else_finishes_the_task_without_a_merge
             url: PR_URL.to_owned(),
             head: head.clone(),
             task_head: head,
+            pressed: false,
         }))
     );
     assert_eq!(fixture.merges_sent(), 0);
@@ -1225,6 +1226,7 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
                 url: PR_URL.to_owned(),
                 head: head.clone(),
                 task_head: head,
+                pressed: false,
             }))
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");

@@ -35,6 +35,7 @@ pub struct Ending {
     pub url: String,
     pub head: String,
     pub task_head: String,
+    pub pressed: bool,
 }
 
 impl Standing {
@@ -114,6 +115,8 @@ impl Ending {
             url: record.url.clone(),
             head: ended.head.clone(),
             task_head: work.head.clone(),
+            pressed: card::pressed_finish(state, ended, &work.head)
+                || (kind == EndingKind::Merged && card::pressed_merge(state, &ended.head)),
         }
     }
 

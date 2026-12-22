@@ -78,6 +78,37 @@ impl Started {
         git_output(&worktree, &["rev-parse", "HEAD"])
     }
 
+    fn add_ignored_file(&self) -> PathBuf {
+        std::fs::write(self.repo().join(".git/info/exclude"), ".env\n").expect("exclude");
+        let file = self.worktree().join(".env");
+        std::fs::write(&file, "TOKEN=local\n").expect("ignored file");
+        file
+    }
+
+    async fn check_kept_for(&self, ignored: &Path, commit: &str) {
+        self.wait_done().await;
+        assert_eq!(
+            std::fs::read_to_string(ignored).expect("ignored file"),
+            "TOKEN=local\n"
+        );
+        assert!(ref_exists(&self.repo(), &self.branch()));
+        assert!(self.has_kept(commit));
+        let receipt = note(&self.fixture, self.task.id, "Merged:").expect("receipt");
+        let worktree = self.worktree().display().to_string();
+        for shown in [worktree.as_str(), "ignored files", "git worktree remove"] {
+            assert!(
+                receipt.body_html.contains(shown),
+                "{shown}: {}",
+                receipt.body_html
+            );
+        }
+        assert!(
+            !receipt.body_html.contains("were removed"),
+            "{}",
+            receipt.body_html
+        );
+    }
+
     fn open_card(&self) -> Card {
         let mut open = open_cards(&self.fixture, self.task.id);
         assert_eq!(open.len(), 1, "{open:?}");
@@ -149,6 +180,46 @@ async fn start() -> Started {
         immediate_turn()
     ]))
     .await;
+    started(fixture, gh).await
+}
+
+async fn start_in_cloud(poll: Duration) -> Started {
+    let (mut fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    fixture.pull_request_poll = poll;
+    fixture
+        .store
+        .writer()
+        .set_project_worker_location(fixture.project.id, WorkerLocation::Cloud)
+        .await
+        .expect("cloud location");
+    let repo = fixture.dir.path().join("repo");
+    run_git(
+        &repo,
+        &[
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            "https://github.com/acme/refused.git",
+        ],
+    );
+    let mut crew_script = base_script(
+        "crew-session",
+        &json!([
+            cloud_work_turn(&fixture),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    );
+    crew_script["configOptions"] = cloud_options();
+    crew_script["configOptions"][0]["options"] = json!([{"value":"acme/demo","name":"acme/demo"}]);
+    fixture.replace_crew_script(&crew_script);
+
     started(fixture, gh).await
 }
 
@@ -505,42 +576,7 @@ async fn nothing_reaches_github_before_the_independent_review() {
 
 #[tokio::test]
 async fn a_branch_a_cloud_worker_already_pushed_becomes_the_pull_request() {
-    let (fixture, gh) = pull_request_fixture(&json!([
-        create_spawn_turn(),
-        settle_turn(),
-        immediate_turn(),
-        immediate_turn()
-    ]))
-    .await;
-    fixture
-        .store
-        .writer()
-        .set_project_worker_location(fixture.project.id, WorkerLocation::Cloud)
-        .await
-        .expect("cloud location");
-    let repo = fixture.dir.path().join("repo");
-    run_git(
-        &repo,
-        &[
-            "config",
-            "--add",
-            "remote.origin.pushurl",
-            "https://github.com/acme/refused.git",
-        ],
-    );
-    let mut crew_script = base_script(
-        "crew-session",
-        &json!([
-            cloud_work_turn(&fixture),
-            immediate_turn(),
-            immediate_turn()
-        ]),
-    );
-    crew_script["configOptions"] = cloud_options();
-    crew_script["configOptions"][0]["options"] = json!([{"value":"acme/demo","name":"acme/demo"}]);
-    fixture.replace_crew_script(&crew_script);
-
-    let started = started(fixture, gh).await;
+    let started = start_in_cloud(Duration::from_secs(60)).await;
 
     assert_eq!(started.gh.commands("create"), 1);
     answer(&started.fixture, &started.card, "merge").await;
@@ -784,6 +820,7 @@ enum TaskSide {
     Dirty,
 }
 
+#[derive(Clone, Copy)]
 struct Cell<'a> {
     title: &'a str,
     options: &'a [&'a str],
@@ -793,6 +830,15 @@ struct Cell<'a> {
 const ELSEWHERE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
 async fn check_cell(github: &str, side: TaskSide, cell: Cell<'_>) {
+    let pressed = !cell.options.is_empty();
+    tokio::join!(check_cell_with(github, side, cell, false), async {
+        if pressed {
+            check_cell_with(github, side, cell, true).await;
+        }
+    });
+}
+
+async fn check_cell_with(github: &str, side: TaskSide, cell: Cell<'_>, ignored_file: bool) {
     let started = start_polling().await;
     let mut commit = git_output(&started.repo(), &["rev-parse", &started.branch()]);
     let draft = started.worktree().join("draft.txt");
@@ -804,6 +850,9 @@ async fn check_cell(github: &str, side: TaskSide, cell: Cell<'_>) {
             started.gh.set_pr("headRefOid", Value::from(ELSEWHERE));
         }
         TaskSide::Dirty => std::fs::write(&draft, "draft\n").expect("draft"),
+    }
+    if ignored_file {
+        started.add_ignored_file();
     }
     started.gh.set_pr("state", Value::from(github));
 
@@ -817,6 +866,11 @@ async fn check_cell(github: &str, side: TaskSide, cell: Cell<'_>) {
         let mut card = shown().expect("card");
         assert_eq!(option_ids(&card), cell.options, "{}", card.body_html);
         assert!(card.body_html.contains(&commit), "{}", card.body_html);
+        assert!(
+            card.body_html.contains("Ignored files"),
+            "{}",
+            card.body_html
+        );
         let choice = cell.options[cell.options.len() - 1];
         if side == TaskSide::Dirty {
             assert!(
@@ -843,6 +897,14 @@ async fn check_cell(github: &str, side: TaskSide, cell: Cell<'_>) {
     let receipt = note(&started.fixture, started.task.id, cell.receipt).expect("receipt");
     let kept = kept_ref(started.task.id);
     assert!(receipt.body_html.contains(&kept), "{}", receipt.body_html);
+    if !cell.options.is_empty() {
+        assert!(
+            receipt.body_html.contains("were removed with it")
+                || receipt.body_html.contains("were removed with the worktree"),
+            "{}",
+            receipt.body_html
+        );
+    }
     if github != "OPEN" {
         for wrong in ["without merging them", "close it", "Close the pull request"] {
             assert!(!receipt.body_html.contains(wrong), "{}", receipt.body_html);
@@ -1021,5 +1083,96 @@ async fn settling_new_work_after_the_pull_request_was_closed_keeps_one_card() {
     }
     assert_eq!(started.open_card().id, card.id);
     assert_eq!(started.gh.commands("create"), 1);
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn an_outside_merge_seen_without_a_press_keeps_a_worktree_with_ignored_files() {
+    let started = start_polling().await;
+    let head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    let ignored = started.add_ignored_file();
+
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    started.check_kept_for(&ignored, &head).await;
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn a_press_that_did_not_cause_the_merge_keeps_a_worktree_with_ignored_files() {
+    for press in ["merge", "discard"] {
+        let started = start().await;
+        let head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+        let ignored = started.add_ignored_file();
+        started.gh.set_pr("state", Value::from("MERGED"));
+
+        answer(&started.fixture, &started.card, press).await;
+
+        started.check_kept_for(&ignored, &head).await;
+        assert_eq!(started.gh.commands("merge"), 0, "{press}");
+        started.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn an_unclear_merge_seen_later_without_a_press_keeps_a_worktree_with_ignored_files() {
+    let started = start_polling().await;
+    let head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    let ignored = started.add_ignored_file();
+    started.gh.set("mergeMode", Value::from("answerIsLost"));
+    answer(&started.fixture, &started.card, "merge").await;
+    started
+        .wait_for_card_showing("will not send the merge again")
+        .await;
+
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    started.check_kept_for(&ignored, &head).await;
+    assert_eq!(started.gh.commands("merge"), 1);
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn merge_on_the_card_removes_ignored_files_and_says_so_before_and_after() {
+    let started = start().await;
+    let ignored = started.add_ignored_file();
+    assert!(
+        started.card.body_html.contains("Ignored files"),
+        "{}",
+        started.card.body_html
+    );
+
+    answer(&started.fixture, &started.card, "merge").await;
+    started.wait_done().await;
+
+    assert!(!ignored.exists() && !started.worktree().exists());
+    let receipt = note(&started.fixture, started.task.id, "Merged:").expect("receipt");
+    assert!(
+        receipt.body_html.contains("were removed with it"),
+        "{}",
+        receipt.body_html
+    );
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn cloud_work_pushed_after_the_merged_commit_is_fetched_before_any_cleanup() {
+    let started = start_in_cloud(Duration::from_millis(100)).await;
+    let merged = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    let vm = started.fixture.dir.path().join("vm");
+    run_git(&vm, &["commit", "--allow-empty", "-m", "late cloud work"]);
+    let late = git_output(&vm, &["rev-parse", "HEAD"]);
+    started.gh.set_pr("pinnedHead", Value::from(true));
+    started.gh.set_pr("headRefOid", Value::from(merged));
+    run_git(&vm, &["push", "-q", "origin", "HEAD"]);
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    let card = started.wait_for_card_showing(&late).await;
+
+    assert_eq!(option_ids(&card), ["finish"]);
+    assert!(started.worktree().exists());
+    answer(&started.fixture, &card, "finish").await;
+    started.wait_done().await;
+    assert!(started.has_kept(&late));
     started.stop().await;
 }

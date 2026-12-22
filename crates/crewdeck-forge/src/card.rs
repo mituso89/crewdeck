@@ -13,6 +13,8 @@ use crate::{
 
 const SHORT_HEAD_CHARS: usize = 12;
 const CHECKS_GRACE_MS: i64 = 60_000;
+const IGNORED_FILES_NOTICE: &str =
+    "Ignored files are never copied to the kept ref; any in the task worktree are removed with it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRequestRecord {
@@ -296,13 +298,13 @@ fn body(
     let base = escape_html(&details.base);
     let choice = if problem.is_none() {
         format!(
-            "Merge squashes exactly this commit into <code>{base}</code> on GitHub. Your own checkout is not changed; pull to get the merged work. "
+            "Merge squashes exactly this commit into <code>{base}</code> on GitHub. Your own checkout is not changed; pull to get the merged work. After the merge, the task's worktree and branch on this computer are removed too. "
         )
     } else {
         String::new()
     };
     format!(
-        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p>",
+        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
         escape_html(&details.head),
         address = address_html(&details.url),
     )
@@ -316,7 +318,7 @@ fn ended_body(state: &TaskState, ending: &Ending, reason: &str) -> String {
         ""
     };
     format!(
-        "<p>{}</p>{}<p>crewdeck does not open a second pull request for this task.{reopen}</p><p>The crewmate can go on until you choose. Finishing closes it, keeps the commits of <code>{}</code> at <code>{}</code>, and removes the task worktree and branch on this computer. Uncommitted changes are never removed.</p>",
+        "<p>{}</p>{}<p>crewdeck does not open a second pull request for this task.{reopen}</p><p>The crewmate can go on until you choose. Finishing closes it, keeps the commits of <code>{}</code> at <code>{}</code>, and removes the task worktree and branch on this computer. Uncommitted changes are never removed. {IGNORED_FILES_NOTICE}</p>",
         escape_html(reason),
         address_html(&ending.url),
         escape_html(&Git::branch_name(task_id)),
@@ -390,6 +392,27 @@ pub(crate) fn agreed_finish(events: &[TaskEvent], cards: &[Card]) -> Option<Merg
         .iter()
         .any(|card| card.id == id && decision_answer(card) == Some(FINISH_OPTION_ID))
         .then_some(shown)
+}
+
+pub(crate) fn pressed_finish(state: &TaskState, ended: &Ended, task_head: &str) -> bool {
+    agreed_finish(&state.events, &state.cards).is_some_and(|shown| {
+        shown.ended == Some(ended.end)
+            && shown.head == ended.head
+            && shown.task_head.as_deref() == Some(task_head)
+    })
+}
+
+pub(crate) fn pressed_merge(state: &TaskState, merged: &str) -> bool {
+    let Some((id, shown)) = latest_merge_card(&state.events) else {
+        return false;
+    };
+    let was_sent = state.events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            TaskEventKind::PullRequestMergeSent { card_id, .. } if *card_id == id
+        )
+    });
+    was_sent && shown.head == merged && refusal_reason(&state.events, id).is_none()
 }
 
 pub(crate) fn was_discarded(events: &[TaskEvent], id: CardId) -> bool {

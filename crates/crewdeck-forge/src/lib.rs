@@ -498,13 +498,7 @@ impl Forge {
                     self.record_merged_once(task_id, &ending.url, &ending.head)
                         .await?;
                 }
-                let agreed = ending.kind == EndingKind::Merged
-                    || card::agreed_finish(&state.events, &state.cards).is_some_and(|shown| {
-                        shown.ended == Some(ended.end)
-                            && shown.head == ending.head
-                            && shown.task_head.as_ref() == Some(&ending.task_head)
-                    });
-                if agreed && work.blocked.is_none() {
+                if (ending.kind == EndingKind::Merged || ending.pressed) && work.blocked.is_none() {
                     return Ok(MergeCardOutcome::Finish(ending));
                 }
                 CardDraft::ended(state, &ending, ended, &work)

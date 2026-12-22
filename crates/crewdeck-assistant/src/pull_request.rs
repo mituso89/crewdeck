@@ -15,9 +15,9 @@ use tokio::sync::{Mutex, MutexGuard, watch};
 
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::finish::{
-    LocalFinish, LocalMergeAnswer, LocalState, answered_without_outcome, is_open_decision,
-    latest_local_merged_head, local_refusal_reason, map_git_error, open_local_merge_card,
-    review_html_at,
+    LandedCleanup, LocalFinish, LocalMergeAnswer, LocalState, answered_without_outcome,
+    clean_up_unasked, is_open_decision, latest_local_merged_head, local_refusal_reason,
+    map_git_error, open_local_merge_card, review_html_at,
 };
 use crate::prompt::ENDED_GUIDANCE;
 
@@ -344,18 +344,27 @@ where
             return Ok(EndedFinish::Finished(ending));
         }
         local.close_crew(&state.sessions).await?;
-        ending = match self.ending(forge, task_id, None, &action).await? {
+        let fetch_failure = if ending.pressed {
+            None
+        } else {
+            let fetched = self.crew.fetch_cloud_work(task_id).await;
+            fetched.err().map(|error| error_chain(&error))
+        };
+        ending = match self.ending(forge, task_id, fetch_failure, &action).await? {
             Ok(ending) => ending,
             Err(unfinished) => return Ok(unfinished),
         };
         let git = local.git(&state.project);
-        if let Err(error) = clean_up(&git, task_id, &ending).await {
-            let failure = Some(error_chain(&error));
-            return match self.ending(forge, task_id, failure, &action).await? {
-                Ok(_) => Err(map_git_error(&error)),
-                Err(unfinished) => Ok(unfinished),
-            };
-        }
+        let cleanup = match clean_up(&git, task_id, &ending).await {
+            Ok(cleanup) => cleanup,
+            Err(error) => {
+                let failure = Some(error_chain(&error));
+                return match self.ending(forge, task_id, failure, &action).await? {
+                    Ok(_) => Err(map_git_error(&error)),
+                    Err(unfinished) => Ok(unfinished),
+                };
+            }
+        };
         crewdeck_types::crash_point("assistant.pull-request.after-cleanup");
         local
             .settle_done(
@@ -366,7 +375,7 @@ where
                 } else {
                     "the pull request was merged"
                 },
-                receipt_body(task_id, &ending),
+                receipt_body(&git, task_id, &ending, cleanup),
             )
             .await?;
         Ok(EndedFinish::Finished(ending))
@@ -539,23 +548,44 @@ fn open_merge_card<'a>(events: &[TaskEvent], cards: &'a [Card]) -> Option<&'a Ca
     })
 }
 
-async fn clean_up(git: &Git, task_id: TaskId, ending: &Ending) -> crewdeck_git::Result<()> {
+async fn clean_up(
+    git: &Git,
+    task_id: TaskId,
+    ending: &Ending,
+) -> crewdeck_git::Result<LandedCleanup> {
     if ending.is_own_merge() {
         git.keep(task_id, &ending.head).await?;
     }
+    if !ending.pressed {
+        return clean_up_unasked(git, task_id, &ending.task_head).await;
+    }
     git.discard_task(task_id, &ending.task_head, DiscardUncommitted::No)
         .await?;
-    Ok(())
+    Ok(LandedCleanup {
+        worktree_kept_for_ignored_files: false,
+    })
 }
 
-fn receipt_body(task_id: TaskId, ending: &Ending) -> String {
+fn receipt_body(git: &Git, task_id: TaskId, ending: &Ending, cleanup: LandedCleanup) -> String {
+    let folder = if cleanup.worktree_kept_for_ignored_files {
+        let path = git.worktrees().join(task_id.to_string());
+        let path = escape_html(&path.display().to_string());
+        let branch = escape_html(&Git::branch_name(task_id));
+        format!(
+            "The task worktree <code>{path}</code> and its branch were kept, because nobody was asked and the worktree holds ignored files that the kept ref does not have. When you no longer need those files, open a terminal in the project folder and run <code>git worktree remove \"{path}\"</code> and then <code>git branch -D {branch}</code>."
+        )
+    } else if ending.pressed {
+        "The task worktree and branch on this computer were removed. Kept refs do not include ignored files; any present in the task worktree were removed with it.".to_owned()
+    } else {
+        "The task worktree and branch on this computer were removed. crewdeck found no ignored files in the worktree before removing it.".to_owned()
+    };
     let checkout = if ending.kind == EndingKind::Closed {
         "Your own checkout was not changed."
     } else {
         "Your own checkout was not changed; pull to get the merged work."
     };
     format!(
-        "<p>{}</p>{}<p>The task worktree and branch on this computer were cleaned up. {checkout}</p><p>The task's commits, up to <code>{}</code>, are kept at <code>{}</code>. The branch on GitHub was not deleted by crewdeck.</p>",
+        "<p>{}</p>{}<p>{folder}</p><p>{checkout}</p><p>The task's commits, up to <code>{}</code>, are kept at <code>{}</code>. The branch on GitHub was not deleted by crewdeck.</p>",
         escape_html(&ending.summary()),
         address_html(&ending.url),
         escape_html(&ending.task_head),
