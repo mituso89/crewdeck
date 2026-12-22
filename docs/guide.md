@@ -443,6 +443,9 @@ Reads outside the worktree ask you with a card that shows the exact resolved pat
 Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
 This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
 A content search over a folder that contains one is refused too.
+An environment variable that is set but empty is ignored, as if it were not set.
+A relative path in one of these variables, or in `HOME`, is read as relative to the task worktree, because that is the builder's working folder.
+A secret store is still matched when it, or a folder above it, becomes a symlink to another place after the builder starts.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
 A content search over a folder that contains such an env file is refused too, because the search would show its contents.
 A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
@@ -474,6 +477,8 @@ Known read limits:
 - Worktree files named `_netrc` or `.yarnrc` are not specially protected.
 - npmrc files named through `npm_config_userconfig`, `NPM_CONFIG_GLOBALCONFIG` or `npm_config_globalconfig` are not specially protected.
 - `AWS_WEB_IDENTITY_TOKEN_FILE`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`, `AZURE_CLIENT_CERTIFICATE_PATH` and `AZURE_FEDERATED_TOKEN_FILE` targets inside the worktree are not specially protected.
+- The project warning does not look at agent plugins, hooks declared inside skill files, symlinked skills, or skill folders inside subfolders of the worktree.
+- A Claude `Grep` that only lists file names is still treated as a content search.
 
 ## What happens after a crash
 

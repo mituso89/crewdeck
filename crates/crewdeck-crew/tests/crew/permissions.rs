@@ -587,6 +587,15 @@ async fn another_users_tilde_glob_posts_a_card() {
     assert_eq!(outcome["optionId"], "reject_once");
 }
 
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_glob_with_an_escaped_parent_after_a_wildcard_posts_a_card() {
+    let outcome = rejected_card_outcome(glob_script("*/\\.\\./\\.\\./*")).await;
+
+    assert_eq!(outcome["outcome"], "selected");
+    assert_eq!(outcome["optionId"], "reject_once");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_glob_query_escaping_the_worktree_posts_a_card() {
     let script = glob_script("../**/*.rs");

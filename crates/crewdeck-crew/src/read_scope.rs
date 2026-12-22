@@ -32,12 +32,28 @@ impl ShellDirectories {
     }
 }
 
+struct SecretPath {
+    path: PathBuf,
+    registered: PathBuf,
+}
+
+impl SecretPath {
+    fn new(path: PathBuf) -> Self {
+        let registered = canonicalize_lenient(&path).unwrap_or_else(|| path.clone());
+        Self { path, registered }
+    }
+
+    fn current(&self) -> Option<PathBuf> {
+        canonicalize_lenient(&self.path).filter(|current| *current != self.registered)
+    }
+}
+
 pub(crate) struct ReadScope {
     pub(crate) worktree: PathBuf,
     home: Option<PathBuf>,
     user: Option<String>,
     data_dir: Vec<PathBuf>,
-    secrets: Vec<PathBuf>,
+    secrets: Vec<SecretPath>,
     credential_files: Vec<PathBuf>,
 }
 
@@ -51,9 +67,10 @@ impl ReadScope {
         let worktree = worktree
             .canonicalize()
             .unwrap_or_else(|_| worktree.to_path_buf());
-        let mut data_paths = Vec::new();
+        let home = home
+            .filter(|home| !home.as_os_str().is_empty())
+            .map(|home| absolute_in(&worktree, home));
         let mut secrets = Vec::new();
-        let mut configured_stores = Vec::new();
         let mut credential_files = Vec::new();
         if let Some(home) = &home {
             for relative in [
@@ -79,7 +96,6 @@ impl ReadScope {
                 home.join(".local/share/devin/credentials.toml"),
             );
         }
-        push_secret(&mut data_paths, data_dir.to_path_buf());
         let env_path = |key: &str| env_configured_path(&env, key, &worktree);
         for key in [
             "GH_CONFIG_DIR",
@@ -90,35 +106,32 @@ impl ReadScope {
             "NETRC",
         ] {
             if let Some(path) = env_path(key) {
-                push_secret(&mut configured_stores, path);
+                push_secret(&mut secrets, path);
             }
         }
         if let Some(path) = env_path("NPM_CONFIG_USERCONFIG") {
-            credential_files.push(path);
+            credential_files.push(canonicalize_lenient(&path).unwrap_or(path));
         }
         if let Some(path) = env_path("DOCKER_CONFIG") {
-            push_secret(&mut configured_stores, path.join("config.json"));
+            push_secret(&mut secrets, path.join("config.json"));
         }
         if let Some(path) = env_path("XDG_CONFIG_HOME") {
-            push_secret(&mut configured_stores, path.join("gh"));
-            push_secret(&mut configured_stores, path.join("gcloud"));
+            push_secret(&mut secrets, path.join("gh"));
+            push_secret(&mut secrets, path.join("gcloud"));
         }
         if let Some(path) = env_path("CODEX_HOME") {
-            push_secret(&mut configured_stores, path.join("auth.json"));
+            push_secret(&mut secrets, path.join("auth.json"));
         }
         if let Some(path) = env_path("CLAUDE_CONFIG_DIR") {
-            push_secret(&mut configured_stores, path.join(".credentials.json"));
+            push_secret(&mut secrets, path.join(".credentials.json"));
         }
         #[cfg(unix)]
         if let Some(path) = env_path("XDG_DATA_HOME") {
-            push_secret(&mut configured_stores, path.join("devin/credentials.toml"));
+            push_secret(&mut secrets, path.join("devin/credentials.toml"));
         }
         #[cfg(windows)]
         if let Some(path) = env_path("APPDATA") {
-            push_secret(&mut configured_stores, path.join("devin/credentials.toml"));
-        }
-        for store in configured_stores {
-            push_secret(&mut secrets, store);
+            push_secret(&mut secrets, path.join("devin/credentials.toml"));
         }
         add_keychain_secrets(&mut secrets, home.as_deref(), &env, &worktree);
         let user = ["USER", "LOGNAME", "USERNAME"].iter().find_map(|key| {
@@ -131,7 +144,9 @@ impl ReadScope {
             worktree,
             home,
             user,
-            data_dir: data_paths,
+            data_dir: vec![
+                canonicalize_lenient(data_dir).unwrap_or_else(|| data_dir.to_path_buf()),
+            ],
             secrets,
             credential_files,
         }
@@ -185,9 +200,8 @@ impl ReadScope {
             return (Access::Outside, shown);
         };
         let configured_secret = self
-            .secrets
-            .iter()
-            .any(|secret| within_secret(&resolved, secret));
+            .secret_root(|secret| within_secret(&resolved, secret))
+            .is_some();
         let data_secret = self
             .data_dir
             .iter()
@@ -229,12 +243,8 @@ impl ReadScope {
     }
 
     pub(crate) fn secret_store_within(&self, dir: &Path) -> Option<PathBuf> {
-        if let Some(secret) = self
-            .secrets
-            .iter()
-            .find(|secret| configured_file_within(secret, dir))
-        {
-            return Some(secret.clone());
+        if let Some(secret) = self.secret_root(|secret| configured_file_within(secret, dir)) {
+            return Some(secret);
         }
         self.data_dir
             .iter()
@@ -244,6 +254,20 @@ impl ReadScope {
                         && within_secret(&self.worktree, secret))
             })
             .cloned()
+    }
+
+    fn secret_root(&self, matches: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        if let Some(secret) = self
+            .secrets
+            .iter()
+            .find(|secret| matches(&secret.registered))
+        {
+            return Some(secret.registered.clone());
+        }
+        self.secrets
+            .iter()
+            .filter_map(SecretPath::current)
+            .find(|current| matches(current))
     }
 
     pub(crate) fn secret_path_in_command(
@@ -405,23 +429,26 @@ fn env_configured_path(
     key: &str,
     worktree: &Path,
 ) -> Option<PathBuf> {
-    env(key).map(PathBuf::from).map(|path| {
-        let path = if path.is_absolute() {
-            path
-        } else {
-            worktree.join(path)
-        };
-        canonicalize_lenient(&path).unwrap_or(path)
-    })
+    env(key)
+        .filter(|value| !value.is_empty())
+        .map(|value| absolute_in(worktree, PathBuf::from(value)))
 }
 
-fn push_secret(secrets: &mut Vec<PathBuf>, path: PathBuf) {
-    secrets.push(canonicalize_lenient(&path).unwrap_or(path));
+fn absolute_in(base: &Path, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+fn push_secret(secrets: &mut Vec<SecretPath>, path: PathBuf) {
+    secrets.push(SecretPath::new(path));
 }
 
 #[cfg(target_os = "linux")]
 fn add_keychain_secrets(
-    secrets: &mut Vec<PathBuf>,
+    secrets: &mut Vec<SecretPath>,
     home: Option<&Path>,
     env: &impl Fn(&str) -> Option<OsString>,
     worktree: &Path,
@@ -432,12 +459,13 @@ fn add_keychain_secrets(
     }
     if let Some(path) = env_configured_path(env, "XDG_DATA_HOME", worktree) {
         push_secret(secrets, path.join("keyrings"));
+        push_secret(secrets, path.join("kwalletd"));
     }
 }
 
 #[cfg(target_os = "macos")]
 fn add_keychain_secrets(
-    secrets: &mut Vec<PathBuf>,
+    secrets: &mut Vec<SecretPath>,
     home: Option<&Path>,
     _env: &impl Fn(&str) -> Option<OsString>,
     _worktree: &Path,
@@ -450,7 +478,7 @@ fn add_keychain_secrets(
 
 #[cfg(target_os = "windows")]
 fn add_keychain_secrets(
-    secrets: &mut Vec<PathBuf>,
+    secrets: &mut Vec<SecretPath>,
     _home: Option<&Path>,
     env: &impl Fn(&str) -> Option<OsString>,
     worktree: &Path,
@@ -469,7 +497,7 @@ fn add_keychain_secrets(
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn add_keychain_secrets(
-    _secrets: &mut Vec<PathBuf>,
+    _secrets: &mut Vec<SecretPath>,
     _home: Option<&Path>,
     _env: &impl Fn(&str) -> Option<OsString>,
     _worktree: &Path,
@@ -1471,6 +1499,208 @@ mod tests {
 
         assert!(matches!(
             scope.classify(Path::new("xdg/keyrings/login.keyring")),
+            (Access::Secret, _)
+        ));
+    }
+
+    #[test]
+    fn an_empty_environment_override_is_ignored() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.worktree.join("src")).expect("src");
+        std::fs::write(fixture.worktree.join("src/main.rs"), "fn main() {}\n").expect("main");
+        for key in [
+            "GH_CONFIG_DIR",
+            "CLOUDSDK_CONFIG",
+            "AWS_CONFIG_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AZURE_CONFIG_DIR",
+            "NETRC",
+            "NPM_CONFIG_USERCONFIG",
+            "DOCKER_CONFIG",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_DATA_HOME",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ] {
+            let scope = fixture.scope_with_env(key, Path::new(""));
+
+            assert_eq!(
+                scope.classify(Path::new("src/main.rs")),
+                (
+                    Access::Inside,
+                    canonical(&fixture.worktree.join("src/main.rs"))
+                ),
+                "{key}"
+            );
+            assert_eq!(
+                scope.secret_store_within(&canonical(&fixture.worktree)),
+                None,
+                "{key}"
+            );
+            assert_eq!(
+                scope.configured_credential_within(&canonical(&fixture.worktree)),
+                None,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_home_is_treated_as_unset() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.worktree.join("file.txt"), "text\n").expect("file");
+        let scope = ReadScope::new(
+            &fixture.worktree,
+            &fixture.data,
+            Some(PathBuf::new()),
+            |_| None,
+        );
+
+        assert_eq!(
+            scope.classify(Path::new("file.txt")),
+            (
+                Access::Inside,
+                canonical(&fixture.worktree.join("file.txt"))
+            )
+        );
+        assert!(scope.has_unresolvable_tilde(Path::new("~/.ssh/id_rsa")));
+    }
+
+    #[test]
+    fn a_relative_home_resolves_home_secret_stores_against_the_worktree() {
+        let fixture = Fixture::new();
+        let home = fixture.worktree.join("relhome");
+        std::fs::create_dir_all(home.join(".ssh")).expect("ssh");
+        std::fs::write(home.join(".ssh/id_rsa"), "key\n").expect("key");
+        let scope = ReadScope::new(
+            &fixture.worktree,
+            &fixture.data,
+            Some(PathBuf::from("relhome")),
+            |_| None,
+        );
+        let key = canonical(&home.join(".ssh/id_rsa"));
+
+        assert_eq!(
+            scope.classify(Path::new("relhome/.ssh/id_rsa")),
+            (Access::Secret, key.clone())
+        );
+        assert_eq!(
+            scope.classify(Path::new("~/.ssh/id_rsa")),
+            (Access::Secret, key.clone())
+        );
+        assert_eq!(scope.classify(&key), (Access::Secret, key));
+        assert!(
+            scope
+                .secret_path_in_command("cat ~/.ssh/id_rsa", None)
+                .is_some()
+        );
+        assert_eq!(
+            scope.secret_store_within(&canonical(&fixture.worktree)),
+            Some(canonical(&home.join(".ssh")))
+        );
+    }
+
+    #[test]
+    fn a_relative_home_does_not_resolve_against_the_process_directory() {
+        let fixture = Fixture::new();
+        let scope = ReadScope::new(
+            &fixture.worktree,
+            &fixture.data,
+            Some(PathBuf::from("relhome")),
+            |_| None,
+        );
+        let process_relative = std::env::current_dir()
+            .expect("current dir")
+            .join("relhome/.ssh/id_rsa");
+
+        assert!(matches!(
+            scope.classify(&process_relative),
+            (Access::Outside, _)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_under_a_parent_symlinked_after_start_is_secret() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+        let elsewhere = fixture.root.join("elsewhere/codex");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, fixture.home.join(".codex")).expect("symlink");
+        std::fs::write(elsewhere.join("auth.json"), "{}\n").expect("auth");
+        let auth = canonical(&elsewhere.join("auth.json"));
+
+        assert_eq!(
+            scope.classify(&elsewhere.join("auth.json")),
+            (Access::Secret, auth.clone())
+        );
+        assert_eq!(
+            scope.classify(Path::new("~/.codex/auth.json")),
+            (Access::Secret, auth)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_under_a_dangling_symlinked_parent_is_secret_once_the_target_exists() {
+        let fixture = Fixture::new();
+        let elsewhere = fixture.root.join("elsewhere/codex");
+        std::os::unix::fs::symlink(&elsewhere, fixture.home.join(".codex")).expect("symlink");
+        let scope = fixture.scope();
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::fs::write(elsewhere.join("auth.json"), "{}\n").expect("auth");
+
+        assert_eq!(
+            scope.classify(&elsewhere.join("auth.json")),
+            (Access::Secret, canonical(&elsewhere.join("auth.json")))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_store_symlinked_into_the_worktree_after_start_is_reported_within_it() {
+        let fixture = Fixture::new();
+        let scope = fixture.scope();
+        let store = fixture.worktree.join("codex");
+        std::fs::create_dir_all(&store).expect("store");
+        std::os::unix::fs::symlink(&store, fixture.home.join(".codex")).expect("symlink");
+
+        assert!(
+            scope
+                .secret_store_within(&canonical(&fixture.worktree))
+                .is_some()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_xdg_kwallet_store_is_secret() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        std::fs::create_dir_all(xdg.join("kwalletd")).expect("kwalletd");
+        std::fs::write(xdg.join("kwalletd/kdewallet.kwl"), "wallet\n").expect("wallet");
+        let scope = fixture.scope_with_env("XDG_DATA_HOME", &xdg);
+
+        assert_eq!(
+            scope.classify(&xdg.join("kwalletd/kdewallet.kwl")),
+            (
+                Access::Secret,
+                canonical(&xdg.join("kwalletd/kdewallet.kwl"))
+            )
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relative_xdg_kwallet_store_resolves_against_the_worktree() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.worktree.join("xdg/kwalletd")).expect("kwalletd");
+        let scope = fixture.scope_with_env("XDG_DATA_HOME", Path::new("xdg"));
+
+        assert!(matches!(
+            scope.classify(Path::new("xdg/kwalletd/kdewallet.kwl")),
             (Access::Secret, _)
         ));
     }
