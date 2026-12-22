@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentKind, AgentStatusView, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, AppSwitch, Project, SettingsView } from "@contract";
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { SettingsPage } from "./SettingsPage";
+import { notificationsUnavailableNote } from "./settingsState";
 
 const refusal = "project p1 not found";
 
@@ -52,6 +53,8 @@ interface ProjectInput {
   care?: Project["care"];
   model?: string | null;
   workerLocation?: Project["workerLocation"];
+  switch?: AppSwitch;
+  on?: boolean;
 }
 
 async function backend(command: string, args?: { input: ProjectInput }) {
@@ -60,6 +63,12 @@ async function backend(command: string, args?: { input: ProjectInput }) {
       return view;
     case "check_agents":
       return [{ ...devin, models: offered }];
+    case "set_app_switch":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = { ...view, [args?.input.switch ?? ""]: args?.input.on };
+      return view;
     case "set_project_agent":
       if (refuse) {
         throw { message: refusal };
@@ -109,6 +118,9 @@ beforeEach(async () => {
       { agent: "claude", model: "opus" },
       { agent: "codex", model: null },
     ],
+    notifyCards: true,
+    stayAwake: true,
+    notificationsUnavailable: false,
   };
   refuse = false;
   offered = devin.models;
@@ -130,6 +142,58 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe("general switches", () => {
+  const toggle = (label: string) => {
+    const found = container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${label}"]`);
+    if (!found) {
+      throw new Error(`no switch ${label}`);
+    }
+    return found;
+  };
+
+  async function openGeneral(change: Partial<SettingsView> = {}) {
+    view = { ...view, ...change };
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
+  }
+
+  it.each([
+    ["Card notifications", "notifyCards"],
+    ["Stay awake while the crew works", "stayAwake"],
+  ])("saves %s", async (label, name) => {
+    await openGeneral();
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => toggle(label).click());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_app_switch", { input: { switch: name, on: false } });
+    expect(toggle(label).getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => toggle(label).click());
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the saved value when a change is refused", async () => {
+    await openGeneral();
+    refuse = true;
+    await act(async () => toggle("Card notifications").click());
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(toggle("Card notifications").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("says once that no notification service was reached, only while notifications are on", async () => {
+    const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+    await openGeneral();
+    expect(notes()).toEqual([]);
+
+    await openGeneral({ notificationsUnavailable: true });
+    expect(notes()).toEqual([notificationsUnavailableNote]);
+
+    await act(async () => toggle("Card notifications").click());
+    expect(notes()).toEqual([]);
+  });
 });
 
 describe("project review settings", () => {

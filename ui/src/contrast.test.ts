@@ -92,6 +92,7 @@ describe("contrast", () => {
     ["input", "search-input"],
     ["button", "key-record"],
     ["button", "day-toggle"],
+    ["span", "settings-switch-track"],
     ["button", "thread-card"],
   ])("draws a visible edge around %s.%s", (tag, className) => {
     expect(contrast(edge(render(tag, className)), token("card"))).toBeGreaterThanOrEqual(3);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AgentKind, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -9,6 +9,7 @@ import {
   removeAnthropicKey,
   removeProject,
   setAgentModel,
+  setAppSwitch,
   setProjectAgent,
   setProjectCare,
   setProjectReviewerModel,
@@ -44,6 +45,13 @@ export function useSettingsActions() {
   const changeModel = useCallback(
     (agent: AgentKind, value: string) => {
       setAgentModel({ agent, model: value || null }).then(applyView).catch(reportActionError);
+    },
+    [applyView, reportActionError],
+  );
+
+  const changeSwitch = useCallback(
+    (name: AppSwitch, on: boolean) => {
+      setAppSwitch({ switch: name, on }).then(applyView).catch(reportActionError);
     },
     [applyView, reportActionError],
   );
@@ -174,6 +182,7 @@ export function useSettingsActions() {
     keyError,
     savedModels,
     changeModel,
+    changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
     addProjectPath,
