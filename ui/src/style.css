@@ -1245,6 +1245,7 @@ button:focus-visible, input:focus-visible {
 }
 
 .card.board {
+  bottom: auto;
   height: auto;
   max-height: calc(100vh - 260px);
 }
