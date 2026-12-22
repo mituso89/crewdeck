@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, ClaudeSignIn, Project, SettingsView } from "@contract";
+import type { AgentKind, CareLevel, ClaudeSignIn, Project, SettingsView } from "@contract";
 
 import {
   addProject,
@@ -11,9 +11,11 @@ import {
   saveAnthropicKey,
   setAgentModel,
   setClaudeSignIn,
+  setProjectCare,
+  setProjectReviewerModel,
   settings,
 } from "./ipc";
-import { clearProjectRemove, confirmProjectRemove, failProjectRemove } from "./settingsState";
+import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
 
 export function useSettingsActions(runChecks: () => void) {
   const [view, setView] = useState<SettingsView | null>(null);
@@ -21,6 +23,7 @@ export function useSettingsActions(runChecks: () => void) {
   const [newProjectPath, setNewProjectPath] = useState("");
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const [removeState, setRemoveState] = useState(clearProjectRemove());
+  const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
   const [keyEditorOpen, setKeyEditorOpen] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -111,6 +114,34 @@ export function useSettingsActions(runChecks: () => void) {
     [applyView],
   );
 
+  const applyProjectSetting = useCallback(
+    (project: Project, pending: Promise<SettingsView>) => {
+      pending
+        .then((next) => {
+          applyView(next);
+          setProjectSettingError(null);
+        })
+        .catch((cause: unknown) => {
+          setProjectSettingError({ projectId: project.id, message: errorText(cause) });
+        });
+    },
+    [applyView],
+  );
+
+  const changeCare = useCallback(
+    (project: Project, care: CareLevel) => {
+      applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
+    },
+    [applyProjectSetting],
+  );
+
+  const changeReviewerModel = useCallback(
+    (project: Project, model: string | null) => {
+      applyProjectSetting(project, setProjectReviewerModel({ projectId: project.id, model }));
+    },
+    [applyProjectSetting],
+  );
+
   const startRemoveProject = useCallback((project: Project) => {
     setRemoveState(confirmProjectRemove(project.id));
   }, []);
@@ -166,6 +197,7 @@ export function useSettingsActions(runChecks: () => void) {
     newProjectPath,
     addProjectError,
     removeState,
+    projectSettingError,
     keyEditorOpen,
     keyError,
     keyInputRef,
@@ -176,6 +208,8 @@ export function useSettingsActions(runChecks: () => void) {
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
+    changeCare,
+    changeReviewerModel,
     startRemoveProject,
     cancelRemoveProject,
     saveKey,

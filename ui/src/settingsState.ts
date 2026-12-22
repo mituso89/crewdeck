@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, ClaudeSignIn, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, ClaudeSignIn, Project } from "@contract";
 
 export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
 
@@ -136,7 +136,7 @@ export function settingRowSpecs({ projects, claudeSignIn, statuses, checking }: 
       id: `project-${project.id}`,
       section: "projects",
       ...projectCopy(project),
-      keywords: ["project", "folder", "git", "remove"],
+      keywords: ["project", "folder", "git", "remove", "care", "quick", "default", "review", "reviewer model"],
     });
   }
   for (const agent of agentKinds) {
@@ -241,6 +241,37 @@ export function modelChoices(
   return choices;
 }
 
+export function reviewerModelChoices(
+  saved: string | null | undefined,
+  offered: AgentModelOption[],
+  crewModel: string,
+  checked: boolean,
+): ModelChoice[] {
+  const accepted = offered.filter((model) => model.id !== crewModel);
+  const [, ...models] = modelChoices(saved, accepted, checked);
+  return [{ value: null, label: "Automatic" }, ...models];
+}
+
+export const careChoices: { value: CareLevel; label: string }[] = [
+  { value: "default", label: "Default" },
+  { value: "quick", label: "Quick" },
+];
+
+export function reviewHelp(care: CareLevel, devin: AgentStatusView | null, checking: boolean): string {
+  if (care === "quick") {
+    return "Finished work is offered without an independent review.";
+  }
+  if (!checking && devin && devin.models.length === 0) {
+    return "No reviewer models to pick from. Check Devin in Settings > Agents, or set Care to Quick to skip the review.";
+  }
+  return "Finished work is reviewed before it is offered, by a model different from the builder's.";
+}
+
+export interface ProjectSettingError {
+  projectId: string;
+  message: string;
+}
+
 export function modelPickerDisabled(
   status: AgentStatusView | null,
   checking: boolean,
@@ -267,11 +298,11 @@ export function failProjectRemove(state: ProjectRemoveState, projectId: string, 
 }
 
 export function shouldRunAgentChecks(input: {
-  agentsVisible: boolean;
+  modelsVisible: boolean;
   started: boolean;
   running: boolean;
 }): boolean {
-  return input.agentsVisible && !input.started && !input.running;
+  return input.modelsVisible && !input.started && !input.running;
 }
 
 export function agentTitle(agent: AgentKind): string {

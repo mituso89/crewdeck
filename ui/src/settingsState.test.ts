@@ -168,9 +168,9 @@ describe("project removal and one-check rule", () => {
   });
 
   it("runs checks once per settings visit only when agents are visible", () => {
-    expect(shouldRunAgentChecks({ agentsVisible: true, started: false, running: false })).toBe(true);
-    expect(shouldRunAgentChecks({ agentsVisible: false, started: false, running: false })).toBe(false);
-    expect(shouldRunAgentChecks({ agentsVisible: true, started: true, running: false })).toBe(false);
-    expect(shouldRunAgentChecks({ agentsVisible: true, started: false, running: true })).toBe(false);
+    expect(shouldRunAgentChecks({ modelsVisible: true, started: false, running: false })).toBe(true);
+    expect(shouldRunAgentChecks({ modelsVisible: false, started: false, running: false })).toBe(false);
+    expect(shouldRunAgentChecks({ modelsVisible: true, started: true, running: false })).toBe(false);
+    expect(shouldRunAgentChecks({ modelsVisible: true, started: false, running: true })).toBe(false);
   });
 });

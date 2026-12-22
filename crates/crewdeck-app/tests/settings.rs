@@ -9,11 +9,13 @@ use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
     mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, save_anthropic_key,
-    set_agent_model, set_claude_sign_in, set_key_bindings, settings, snapshot, submit_text,
+    set_agent_model, set_claude_sign_in, set_key_bindings, set_project_care,
+    set_project_reviewer_model, settings, snapshot, submit_text,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentStatus, ClaudeSignIn, KeyBinding, KeyState, RemoveProject,
-    SetAgentModel, SetKeyBindings, SubmitText,
+    AddProject, AgentKind, AgentStatus, CareLevel, ClaudeSignIn, KeyBinding, KeyState,
+    RemoveProject, SetAgentModel, SetKeyBindings, SetProjectCare, SetProjectReviewerModel,
+    SubmitText,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -912,4 +914,61 @@ async fn keyboard_bindings_and_learned_keys_round_trip_across_reopen() {
     .await
     .unwrap();
     assert!(reset.bindings.is_empty());
+}
+
+#[tokio::test]
+async fn project_care_and_reviewer_model_change_from_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git_repo(dir.path());
+    let (_, state) = memory_and_state(&dir, HashMap::new());
+    let view = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let project_id = view.projects[0].id;
+    assert_eq!(view.projects[0].care, CareLevel::Default);
+
+    let view = set_project_care(
+        &state,
+        SetProjectCare {
+            project_id,
+            care: CareLevel::Quick,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(view.projects[0].care, CareLevel::Quick);
+    let view = set_project_reviewer_model(
+        &state,
+        SetProjectReviewerModel {
+            project_id,
+            model: Some("opus".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
+
+    let error = set_project_reviewer_model(
+        &state,
+        SetProjectReviewerModel {
+            project_id,
+            model: Some(view.crew_model.clone()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("the reviewer model cannot be the crew model"),
+        "{error:?}"
+    );
+    let view = settings(&state).await.unwrap();
+    assert_eq!(view.projects[0].reviewer_model.as_deref(), Some("opus"));
+    state.store.close().await;
 }

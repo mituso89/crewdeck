@@ -124,7 +124,8 @@ export type InboxMessageBody =
   | { type: "reviewReported"; sessionId: AgentSessionId; review: Review }
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
-  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null };
+  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null }
+  | { type: "reviewSettingsChanged"; projectId: ProjectId; care: CareLevel; reviewerModel?: string | null };
 
 export type InboxMessageId = string;
 
@@ -220,6 +221,16 @@ export interface SetKeyBindings {
   reset: string[];
 }
 
+export interface SetProjectCare {
+  projectId: ProjectId;
+  care: CareLevel;
+}
+
+export interface SetProjectReviewerModel {
+  projectId: ProjectId;
+  model?: string | null;
+}
+
 export interface SetSchedulePaused {
   scheduleId: ScheduleId;
   paused: boolean;
@@ -230,6 +241,7 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];
+  crewModel: string;
 }
 
 export interface Snapshot {

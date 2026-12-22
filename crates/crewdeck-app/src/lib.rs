@@ -14,8 +14,9 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
     ClaudeSignIn, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetSchedulePaused,
-    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetKeyBindings, SetProjectCare,
+    SetProjectReviewerModel, SetSchedulePaused, SettingsView, Snapshot, StartupView, SteerTask,
+    StoreChanged, SubmitText, TaskId, TaskRecord,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -151,6 +152,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         agent_models: stored.agent_models,
         projects,
+        crew_model: crewdeck_core::CREW_MODEL.to_owned(),
     })
 }
 
@@ -294,6 +296,22 @@ pub async fn remove_project(
         .remove_project(input.project_id)
         .await
         .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn set_project_care(
+    state: &AppState,
+    input: SetProjectCare,
+) -> Result<SettingsView, CommandError> {
+    crewdeck_core::set_care(&state.store, input.project_id, input.care).await?;
+    settings(state).await
+}
+
+pub async fn set_project_reviewer_model(
+    state: &AppState,
+    input: SetProjectReviewerModel,
+) -> Result<SettingsView, CommandError> {
+    crewdeck_core::set_reviewer_model(&state.store, input.project_id, input.model).await?;
     settings(state).await
 }
 
@@ -790,6 +808,22 @@ async fn remove_project_command(
     remove_project(&state, input).await
 }
 
+#[tauri::command(rename = "set_project_care")]
+async fn set_project_care_command(
+    state: tauri::State<'_, AppState>,
+    input: SetProjectCare,
+) -> Result<SettingsView, CommandError> {
+    set_project_care(&state, input).await
+}
+
+#[tauri::command(rename = "set_project_reviewer_model")]
+async fn set_project_reviewer_model_command(
+    state: tauri::State<'_, AppState>,
+    input: SetProjectReviewerModel,
+) -> Result<SettingsView, CommandError> {
+    set_project_reviewer_model(&state, input).await
+}
+
 #[tauri::command(rename = "choose_project_folder")]
 async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
     choose_project_folder(app).await
@@ -1034,6 +1068,8 @@ pub fn run() -> Result<(), StartupError> {
             remove_anthropic_key_command,
             add_project_command,
             remove_project_command,
+            set_project_care_command,
+            set_project_reviewer_model_command,
             choose_project_folder_command,
             check_agents_command
         ])

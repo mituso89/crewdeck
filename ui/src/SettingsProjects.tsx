@@ -1,7 +1,70 @@
-import type { Project } from "@contract";
+import type { AgentStatusView, CareLevel, Project } from "@contract";
 
-import { SettingsRow } from "./SettingsControls";
-import { addProjectCopy, projectCopy, type ProjectRemoveState } from "./settingsState";
+import { SettingsRow, SettingsSelect } from "./SettingsControls";
+import {
+  addProjectCopy,
+  careChoices,
+  modelPickerDisabled,
+  projectCopy,
+  reviewerModelChoices,
+  reviewHelp,
+  type ProjectRemoveState,
+  type ProjectSettingError,
+} from "./settingsState";
+
+export interface ProjectReviewProps {
+  crewModel: string;
+  devin: AgentStatusView | null;
+  checking: boolean;
+  settingError: ProjectSettingError | null;
+  onCareChange: (project: Project, care: CareLevel) => void;
+  onReviewerModelChange: (project: Project, model: string | null) => void;
+}
+
+function ProjectReview({
+  project,
+  crewModel,
+  devin,
+  checking,
+  onCareChange,
+  onReviewerModelChange,
+}: Omit<ProjectReviewProps, "settingError"> & { project: Project }) {
+  const saved = project.reviewerModel ?? null;
+  const choices = reviewerModelChoices(saved, devin?.models ?? [], crewModel, !checking && devin !== null);
+  return (
+    <>
+      <div className="project-review">
+        <span className="control-label">Care</span>
+        <SettingsSelect
+          value={project.care}
+          ariaLabel={`${project.name} care`}
+          onChange={(value) => onCareChange(project, value as CareLevel)}
+        >
+          {careChoices.map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </SettingsSelect>
+        <span className="control-label">Reviewer model</span>
+        <SettingsSelect
+          value={saved ?? ""}
+          disabled={modelPickerDisabled(devin, checking, saved)}
+          className="model-select"
+          ariaLabel={`${project.name} reviewer model`}
+          onChange={(value) => onReviewerModelChange(project, value || null)}
+        >
+          {choices.map((choice) => (
+            <option key={choice.value ?? "automatic"} value={choice.value ?? ""} title={choice.description ?? undefined}>
+              {choice.label}
+            </option>
+          ))}
+        </SettingsSelect>
+      </div>
+      <div className="project-review-help">{reviewHelp(project.care, devin, checking)}</div>
+    </>
+  );
+}
 
 export function ProjectRow({
   project,
@@ -9,12 +72,14 @@ export function ProjectRow({
   onConfirm,
   onCancel,
   onRemove,
+  review,
 }: {
   project: Project;
   removeState: ProjectRemoveState;
   onConfirm: (project: Project) => void;
   onCancel: () => void;
   onRemove: (project: Project) => void;
+  review: ProjectReviewProps;
 }) {
   if (removeState.confirmingId === project.id) {
     return (
@@ -37,18 +102,22 @@ export function ProjectRow({
     );
   }
   const copy = projectCopy(project);
+  const { settingError, ...reviewProps } = review;
   return (
     <SettingsRow
       key={project.id}
       title={copy.title}
       sentence={copy.sentence}
       monoSentence
+      error={settingError?.projectId === project.id ? settingError.message : null}
       control={
         <button type="button" className="btn ghost" onClick={() => onConfirm(project)}>
           Remove
         </button>
       }
-    />
+    >
+      <ProjectReview project={project} {...reviewProps} />
+    </SettingsRow>
   );
 }
 
@@ -100,6 +169,7 @@ export function AddProjectRow({
 export interface ProjectsSectionProps {
   projects: Project[];
   removeState: ProjectRemoveState;
+  review: ProjectReviewProps;
   newProjectPath: string;
   addProjectError: string | null;
   onConfirmRemove: (project: Project) => void;
@@ -113,6 +183,7 @@ export interface ProjectsSectionProps {
 export function ProjectsSection({
   projects,
   removeState,
+  review,
   newProjectPath,
   addProjectError,
   onConfirmRemove,
@@ -127,6 +198,7 @@ export function ProjectsSection({
     onConfirm: onConfirmRemove,
     onCancel: onCancelRemove,
     onRemove: onRemoveProject,
+    review,
   };
   return (
     <>

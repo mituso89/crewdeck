@@ -996,7 +996,8 @@ async fn gather_context(
         let mut card = None;
         let mut local_merge_refusal = None;
         match &message.body {
-            InboxMessageBody::UserMessage { project_id, .. } => {
+            InboxMessageBody::UserMessage { project_id, .. }
+            | InboxMessageBody::ReviewSettingsChanged { project_id, .. } => {
                 project = reader.project(*project_id)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }

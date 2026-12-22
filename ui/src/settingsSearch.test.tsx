@@ -5,7 +5,7 @@ import type { AgentStatusView, ClaudeSignIn, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
 import { GeneralSection } from "./SettingsGeneral";
-import { ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { ProjectRow, ProjectsSection, type ProjectReviewProps } from "./SettingsProjects";
 import {
   clearProjectRemove,
   confirmProjectRemove,
@@ -19,6 +19,15 @@ import {
 const noop = () => {};
 
 const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, createdAtMs: 1 };
+
+const review: ProjectReviewProps = {
+  crewModel: "swe-2",
+  devin: null,
+  checking: false,
+  settingError: null,
+  onCareChange: noop,
+  onReviewerModelChange: noop,
+};
 
 const statuses: AgentStatusView[] = [
   { agent: "devin", status: "signedIn", detail: null, models: [], signInCommand: null, programPath: "/home/u/.local/bin/devin" },
@@ -53,6 +62,7 @@ function renderAll(claudeSignIn: ClaudeSignIn): string {
       <ProjectsSection
         projects={[project]}
         removeState={clearProjectRemove()}
+        review={review}
         newProjectPath=""
         addProjectError={null}
         onConfirmRemove={noop}
@@ -124,6 +134,7 @@ describe("find a setting", () => {
     expect(matchingIds(specs, ".local/bin")).toContain("agent-devin");
     expect(matchingIds(specs, "nodejs.org")).toContain("agent-codex");
     expect(matchingIds(specs, "proves")).toEqual([]);
+    expect(matchingIds(specs, "reviewer model")).toEqual(["project-p1"]);
 
     const missingDevin: AgentStatusView = {
       agent: "devin",
@@ -254,7 +265,7 @@ describe("refused project remove", () => {
   function renderProject(removeState: ProjectRemoveState): string {
     return decode(
       renderToStaticMarkup(
-        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} />,
+        <ProjectRow project={project} removeState={removeState} onConfirm={noop} onCancel={noop} onRemove={noop} review={review} />,
       ),
     );
   }

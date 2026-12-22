@@ -84,6 +84,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
     newProjectPath,
     addProjectError,
     removeState,
+    projectSettingError,
     keyEditorOpen,
     keyError,
     keyInputRef,
@@ -94,6 +95,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
+    changeCare,
+    changeReviewerModel,
     startRemoveProject,
     cancelRemoveProject,
     saveKey,
@@ -134,17 +137,28 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
-  const agentsVisible = searchActive
-    ? groups.some((group) => group.section === "agents")
-    : section === "agents";
+  const hasProjects = (view?.projects.length ?? 0) > 0;
+  const modelsVisible = searchActive
+    ? groups.some((group) => group.section === "agents" || group.rows.some((row) => row.id.startsWith("project-")))
+    : section === "agents" || (section === "projects" && hasProjects);
 
   useEffect(() => {
-    if (shouldRunAgentChecks({ agentsVisible, started: checksStarted, running: checking })) {
+    if (shouldRunAgentChecks({ modelsVisible, started: checksStarted, running: checking })) {
       runChecks();
     }
-  }, [agentsVisible, checksStarted, checking, runChecks]);
+  }, [modelsVisible, checksStarted, checking, runChecks]);
+
+  const review = {
+    crewModel: view?.crewModel ?? "",
+    devin: statusForAgent(statuses, "devin"),
+    checking,
+    settingError: projectSettingError,
+    onCareChange: changeCare,
+    onReviewerModelChange: changeReviewerModel,
+  };
 
   const projectRowProps = {
+    review,
     removeState,
     onConfirm: startRemoveProject,
     onCancel: cancelRemoveProject,
@@ -302,6 +316,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                 <ProjectsSection
                   projects={view.projects}
                   removeState={removeState}
+                  review={review}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}
                   onConfirmRemove={startRemoveProject}

@@ -358,10 +358,18 @@ A `needs changes` review does not force changes by itself, but the assistant is 
 
 Reviews time out after thirty minutes without a verdict.
 If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
-You can pin a different reviewer model or switch the project to Quick care.
-Replace `opus` in the example with a model from the [Devin model list](https://docs.devin.ai/cli/models) that is not `swe-2`.
+When that happens, the assistant tells you with a card, and you can fix it in the app:
 
-Care and reviewer model settings are command-line only in v0.2.
+1. Open Settings > Projects and find the project.
+2. Pick a different model under **Reviewer model**, or set **Care** to `Quick` to skip the review.
+
+The task then continues without another message from you: crewdeck tells the assistant about the change, and the assistant asks for the review again or, under `Quick` care, offers the work.
+`Automatic` lets crewdeck choose the reviewer model.
+The list shows the models your Devin login offers, without `swe-2`, which builder crewmates use.
+If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
+
+You can also change both settings from the command line.
+Replace `opus` in the example with a model from the [Devin model list](https://docs.devin.ai/cli/models) that is not `swe-2`.
 The examples use `crewdeck-cli` as the command name.
 That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
 Otherwise start the same commands with the program for your package:
@@ -381,16 +389,7 @@ crewdeck-cli reviewer-model --project /path/to/repo auto
 
 Without `--data-dir`, these commands use the normal desktop data folder.
 They need a running `crewdeck-cli run` core on that same data folder.
-They do not work while the desktop app owns that folder.
-
-To change the settings used by the desktop app:
-
-1. Close crewdeck.
-2. Start the CLI core in one terminal.
-   Use `crewdeck-cli run` when the CLI is on `PATH`.
-   Otherwise add `run` after the platform-specific program shown above, for example `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli run` on macOS.
-3. Run the setting command in a second terminal with the same platform-specific program.
-4. Stop the CLI core with Ctrl-C and reopen crewdeck.
+They do not work while the desktop app owns that folder; use Settings > Projects there.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
@@ -554,7 +553,6 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Agent model choices in Settings are saved, but v0.2 still uses Devin's default assistant model and `swe-2` for builder crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
-- Care and reviewer model settings are command-line only.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
@@ -564,7 +562,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
 - Ignored files are never copied to kept refs and are removed with the task worktree.
 - Reviews stop without a verdict after thirty minutes.
-- If no different reviewer model is available, Default care cannot start the review and the task stays open.
+- If no different reviewer model is available, Default care cannot start the review and the task stays open until you change the project's Reviewer model or Care in Settings > Projects.
 - If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
