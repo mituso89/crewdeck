@@ -58,6 +58,8 @@ struct FixtureState {
     create_answer_lost: bool,
     #[serde(default)]
     auth_error: Option<String>,
+    #[serde(default)]
+    views_left: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +72,7 @@ enum MergeMode {
     MergesLate,
     MergesThenHangs,
     AcceptsWithoutMerging,
+    MergedElsewhereFirst,
 }
 
 fn default_next_number() -> u64 {
@@ -235,6 +238,14 @@ fn view(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRes
         eprintln!("no pull requests found for {key}");
         return Ok(1);
     };
+    if let Some(left) = state.views_left {
+        let Some(left) = left.checked_sub(1) else {
+            eprintln!("error connecting to api.github.com");
+            return Ok(1);
+        };
+        state.views_left = Some(left);
+        save(state_path, state)?;
+    }
     println!("{}", serde_json::to_string(&state.prs[index])?);
     if state.prs[index].get("landing").and_then(Value::as_bool) == Some(true) {
         state.prs[index]["state"] = Value::from("MERGED");
@@ -257,6 +268,11 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         eprintln!("no pull requests found for {key}");
         return Ok(1);
     };
+    if state.merge_mode == MergeMode::MergedElsewhereFirst {
+        state.prs[index]["state"] = Value::from("MERGED");
+        state.prs[index]["headRefOid"] = Value::from("e".repeat(40));
+        save(state_path, state)?;
+    }
     let head = state.prs[index]
         .get("headRefOid")
         .and_then(Value::as_str)
@@ -277,7 +293,9 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
             state.prs[index]["state"] = Value::from("MERGED");
         }
         MergeMode::MergesLate => state.prs[index]["landing"] = Value::from(true),
-        MergeMode::AnswerIsLost | MergeMode::AcceptsWithoutMerging => {}
+        MergeMode::AnswerIsLost
+        | MergeMode::AcceptsWithoutMerging
+        | MergeMode::MergedElsewhereFirst => {}
     }
     save(state_path, state)?;
     match mode {
@@ -285,7 +303,7 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
             return Ok(lost_answer());
         }
         MergeMode::MergesThenHangs => std::thread::sleep(std::time::Duration::from_secs(20)),
-        MergeMode::Merges | MergeMode::AcceptsWithoutMerging => {}
+        MergeMode::Merges | MergeMode::AcceptsWithoutMerging | MergeMode::MergedElsewhereFirst => {}
     }
     println!("Merged {key}");
     Ok(0)

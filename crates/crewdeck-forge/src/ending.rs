@@ -29,6 +29,19 @@ pub enum EndingKind {
     Closed,
 }
 
+impl EndingKind {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Merged => "Merged",
+            Self::MergedWithoutNewerCommits => "Merged without the newer commits",
+            Self::MergedAtAnotherCommit => "Merged at another commit",
+            Self::MergedWithoutReview => "Merged without a review",
+            Self::Closed => "Closed without merging",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ending {
     pub kind: EndingKind,
@@ -130,13 +143,7 @@ impl Ending {
 
     #[must_use]
     pub fn label(&self) -> &'static str {
-        match self.kind {
-            EndingKind::Merged => "Merged",
-            EndingKind::MergedWithoutNewerCommits => "Merged without the newer commits",
-            EndingKind::MergedAtAnotherCommit => "Merged at another commit",
-            EndingKind::MergedWithoutReview => "Merged without a review",
-            EndingKind::Closed => "Closed without merging",
-        }
+        self.kind.label()
     }
 
     #[must_use]

@@ -63,6 +63,7 @@ pub enum MergeOutcome {
     Ended,
     CheckedAgain,
     Refused { reason: String },
+    MergedElsewhere { reason: String },
     Unclear { reason: String },
 }
 
@@ -343,6 +344,11 @@ impl Forge {
                 _ => {}
             }
         }
+        if let Some(Ok(status)) = &last
+            && status.state == PullRequestState::Merged
+        {
+            return self.merged_elsewhere(card.task_id, &status.head).await;
+        }
         if let Some(reason) = refused {
             return self
                 .refuse(
@@ -356,9 +362,6 @@ impl Forge {
         if let Some(Ok(status)) = &last
             && status.head != record.head
         {
-            if status.state == PullRequestState::Merged {
-                return self.merged_elsewhere(card.task_id, &status.head).await;
-            }
             let reason = moved_reason(&record.head, &status.head);
             return self
                 .refuse(card, record, Some(status.head.clone()), reason)
@@ -457,7 +460,8 @@ impl Forge {
             "The pull request was merged on GitHub at commit {}, not at the commit the card showed.",
             card::short_head(head)
         );
-        self.repost(task_id, MergeOutcome::Refused { reason }).await
+        self.repost(task_id, MergeOutcome::MergedElsewhere { reason })
+            .await
     }
 
     async fn merged(&self, task_id: TaskId, record: &MergeCardRecord) -> Result<MergeOutcome> {

@@ -429,10 +429,11 @@ async fn an_unclear_merge_is_reported_with_the_address_and_not_sent_again() {
 
     answer(&started.fixture, &started.card, "merge").await;
     wait_until(
-        || note(&started.fixture, started.task.id, "Not merged").is_some(),
+        || note(&started.fixture, started.task.id, "Merge not confirmed").is_some(),
         "the unclear note",
     )
     .await;
+    assert!(note(&started.fixture, started.task.id, "Not merged").is_none());
 
     let open = started
         .fixture
@@ -461,6 +462,50 @@ async fn an_unclear_merge_is_reported_with_the_address_and_not_sent_again() {
     .await;
     assert_eq!(started.gh.commands("merge"), 1);
     started.stop().await;
+}
+
+#[tokio::test]
+async fn a_merge_at_another_commit_is_never_noted_as_not_merged() {
+    for (merged_before_the_press, views) in [(true, 1), (false, 2)] {
+        let started = start().await;
+        if merged_before_the_press {
+            started.gh.set_pr("headRefOid", Value::from("e".repeat(40)));
+            started.gh.set_pr("state", Value::from("MERGED"));
+        } else {
+            started
+                .gh
+                .set("mergeMode", Value::from("mergedElsewhereFirst"));
+        }
+        started.gh.set("viewsLeft", Value::from(views));
+
+        answer(&started.fixture, &started.card, "merge").await;
+        started
+            .fixture
+            .wait_for_assistant_log(|lines| {
+                received_prompts(lines)
+                    .iter()
+                    .any(|prompt| prompt.contains("crewdeck could not finish it"))
+            })
+            .await;
+
+        let shown = note(
+            &started.fixture,
+            started.task.id,
+            "Merged at another commit",
+        )
+        .expect("note card");
+        assert!(
+            shown.body_html.contains("was merged on GitHub at commit"),
+            "{}",
+            shown.body_html
+        );
+        assert!(note(&started.fixture, started.task.id, "Not merged").is_none());
+        assert_eq!(
+            started.gh.commands("merge"),
+            usize::from(!merged_before_the_press)
+        );
+        started.stop().await;
+    }
 }
 
 #[tokio::test]

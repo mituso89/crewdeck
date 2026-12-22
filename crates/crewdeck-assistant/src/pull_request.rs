@@ -289,9 +289,16 @@ where
             }
             MergeOutcome::Discard { url } => self.discard(forge, &card, &url).await,
             MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain),
-            MergeOutcome::Refused { reason } | MergeOutcome::Unclear { reason } => {
-                self.note_not_merged(task_id, &reason).await?;
-                Ok(PullRequestAnswer::Refused { reason })
+            MergeOutcome::Refused { reason } => {
+                self.note_unfinished(task_id, "Not merged", reason).await
+            }
+            MergeOutcome::MergedElsewhere { reason } => {
+                let label = EndingKind::MergedAtAnotherCommit.label();
+                self.note_unfinished(task_id, label, reason).await
+            }
+            MergeOutcome::Unclear { reason } => {
+                self.note_unfinished(task_id, "Merge not confirmed", reason)
+                    .await
             }
         }
     }
@@ -457,14 +464,15 @@ where
         })
     }
 
-    async fn note_not_merged(
+    async fn note_unfinished(
         &self,
         task_id: TaskId,
-        reason: &str,
-    ) -> Result<(), AssistantToolError> {
+        label: &str,
+        reason: String,
+    ) -> Result<PullRequestAnswer, AssistantToolError> {
         let state = self.local().state(task_id).await?;
-        let title = format!("Not merged: {}", state.task.title);
-        let body = format!("<p>{}</p>", escape_html(reason));
+        let title = format!("{label}: {}", state.task.title);
+        let body = format!("<p>{}</p>", escape_html(&reason));
         if !is_finished(state.task.state)
             && !state
                 .cards
@@ -477,7 +485,7 @@ where
                 .await
                 .map_err(map_store_error)?;
         }
-        Ok(())
+        Ok(PullRequestAnswer::Refused { reason })
     }
 
     async fn finished(&self, task_id: TaskId) -> Result<PreparePullRequest, AssistantToolError> {
