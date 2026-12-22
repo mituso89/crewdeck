@@ -18,7 +18,7 @@ use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
     AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule, InboxMessage,
     Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText,
-    TaskEventKind, TaskId, latest_review, latest_review_request,
+    TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,9 @@ enum Command {
     },
     Care {
         level: String,
+    },
+    WorkerLocation {
+        location: String,
     },
     ReviewerModel {
         model: String,
@@ -231,6 +234,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::Tasks { json } => tasks(&data_dir, cli.project, json).await,
         Command::Task { task_id, json } => task(&data_dir, cli.project, &task_id, json).await,
         Command::Care { level } => care(&data_dir, cli.project, &level).await,
+        Command::WorkerLocation { location } => {
+            worker_location(&data_dir, cli.project, &location).await
+        }
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
@@ -280,6 +286,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/say", post(say_handler))
         .route("/answer", post(answer_handler))
         .route("/care", post(care_handler))
+        .route("/worker-location", post(worker_location_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
         .route("/schedules/pause", post(pause_schedule_handler))
@@ -327,7 +334,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             crewdeck_crew::ResumeOutcome::Failed(error) => {
                 println!(
                     "crewmate {session_id} for task {task_id} was stopped: {}",
-                    one_line(&error.to_string())
+                    one_line(&crewdeck_crew::error_chain(error))
                 );
             }
         }
@@ -534,6 +541,30 @@ async fn care_handler(
     Ok(Json(project))
 }
 
+async fn worker_location_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let location = input.value.parse::<WorkerLocation>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    let project = crewdeck_core::set_project_worker_location(
+        &state.store,
+        Path::new(&input.project_path),
+        location,
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn reviewer_model_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -712,6 +743,22 @@ async fn care(data_dir: &Path, project: Option<PathBuf>, level: &str) -> Result<
         .map_err(|error| format!("care must be quick or default: {error}"))?;
     let project = set_project_setting(data_dir, project, "care", level).await?;
     println!("project {} care is now {}", project.name, project.care);
+    Ok(())
+}
+
+async fn worker_location(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    location: &str,
+) -> Result<(), String> {
+    location
+        .parse::<WorkerLocation>()
+        .map_err(|error| format!("worker-location must be local or cloud: {error}"))?;
+    let project = set_project_setting(data_dir, project, "worker-location", location).await?;
+    println!(
+        "project {} worker location is now {}",
+        project.name, project.worker_location
+    );
     Ok(())
 }
 

@@ -2,11 +2,14 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crewdeck_git::{DiscardUncommitted, Error, Git};
+use crewdeck_git::{
+    DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
+};
 use crewdeck_types::TaskId;
 use tempfile::TempDir;
 
@@ -1817,7 +1820,7 @@ fn kept_contains(fixture: &Fixture, task: TaskId, commit: &str) -> bool {
     )
 }
 
-async fn fail_a_dirty_discard(fixture: &Fixture, worktree: &crewdeck_git::TaskWorktree) -> String {
+async fn fail_a_dirty_discard(fixture: &Fixture, worktree: &TaskWorktree) -> String {
     write_file(&worktree.path, "notes.txt", "uncommitted\n");
     git(
         &fixture.repo,
@@ -2597,4 +2600,592 @@ async fn remove_review_checkout_only_removes_owned_review_checkouts() {
         .unwrap_err();
     assert!(matches!(err, Error::ReviewCheckoutNotOwned(_)), "{err}");
     assert!(task.path.exists());
+}
+
+fn drop_origin(repo: &Path) {
+    let _ = git_command(repo, &argv!["remote", "remove", "origin"])
+        .output()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn remote_repo_id_parses_github_forms() {
+    let fixture = Fixture::new();
+    let cases = [
+        ("git@github.com:owner/repo.git", "owner/repo"),
+        ("git@github.com:owner/repo", "owner/repo"),
+        ("https://github.com/owner/repo.git", "owner/repo"),
+        ("https://github.com/owner/repo", "owner/repo"),
+        ("https://user@github.com/owner/repo.git", "owner/repo"),
+        ("http://github.com/owner/repo.git", "owner/repo"),
+        ("ssh://git@github.com/owner/repo.git", "owner/repo"),
+        ("ssh://git@github.com:22/owner/repo.git", "owner/repo"),
+    ];
+    for (url, expected) in cases {
+        drop_origin(&fixture.repo);
+        git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+        let id = fixture.git.remote_repo_id().await.unwrap();
+        assert_eq!(id, expected, "url {url}");
+    }
+}
+
+#[tokio::test]
+async fn remote_repo_id_rejects_missing_or_unsupported_remotes() {
+    let fixture = Fixture::new();
+    let missing = fixture.git.remote_repo_id().await.unwrap_err();
+    assert!(matches!(missing, Error::NoOriginRemote), "{missing}");
+
+    for url in [
+        "https://gitlab.com/owner/repo.git",
+        "git@gitlab.com:owner/repo.git",
+        "https://github.com/owner",
+        "https://github.com/owner/repo/extra",
+        "https://dev.azure.com/org/project/_git/repo",
+        "git@ssh.dev.azure.com:v3/org/project/repo",
+        "not a url",
+    ] {
+        drop_origin(&fixture.repo);
+        git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+        let error = fixture.git.remote_repo_id().await.unwrap_err();
+        assert!(
+            matches!(error, Error::UnsupportedOrigin { .. }),
+            "url {url}: {error}"
+        );
+    }
+}
+
+struct OriginFixture {
+    fixture: Fixture,
+    origin: PathBuf,
+}
+
+impl OriginFixture {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        let origin = fixture.repo.parent().unwrap().join("origin.git");
+        git(
+            fixture.repo.parent().unwrap(),
+            &argv!["init", "-q", "--bare", origin.clone()],
+        );
+        git(
+            &fixture.repo,
+            &argv!["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+        Self { fixture, origin }
+    }
+
+    async fn sync(
+        &self,
+        worktree: &TaskWorktree,
+        requested_bases: &[String],
+    ) -> Option<SyncOutcome> {
+        let fetched = self
+            .fixture
+            .git
+            .fetch_task_branch(worktree)
+            .await
+            .unwrap()?;
+        Some(
+            self.fixture
+                .git
+                .apply_task_branch(worktree, &fetched, requested_bases)
+                .await
+                .unwrap(),
+        )
+    }
+
+    fn cloud_rebase(&self, branch: &str, onto: &str) -> String {
+        let clone = self.fixture.repo.parent().unwrap().join("cloud clone");
+        git(&clone, &argv!["fetch", "-q", "origin"]);
+        git(&clone, &argv!["checkout", "-q", branch]);
+        git(&clone, &argv!["rebase", "-q", onto]);
+        git(
+            &clone,
+            &argv!["push", "-q", "--force-with-lease", "origin", branch],
+        );
+        git(&clone, &argv!["rev-parse", "HEAD"])
+    }
+
+    fn cloud_push(&self, branch: &str, file: &str, content: &str) -> String {
+        let clone = self.fixture.repo.parent().unwrap().join("cloud clone");
+        let _ = fs::remove_dir_all(&clone);
+        git(
+            self.fixture.repo.parent().unwrap(),
+            &argv![
+                "clone",
+                "-q",
+                self.origin.to_str().unwrap(),
+                clone.to_str().unwrap()
+            ],
+        );
+        git(&clone, &argv!["config", "user.name", "cloud"]);
+        git(&clone, &argv!["config", "user.email", "cloud@example.test"]);
+        git(&clone, &argv!["config", "core.autocrlf", "false"]);
+        git(
+            &clone,
+            &argv!["checkout", "-q", "-b", branch, "origin/main"],
+        );
+        write_file(&clone, file, content);
+        git(&clone, &argv!["add", "--", file.to_owned()]);
+        git(&clone, &argv!["commit", "-q", "-m", "cloud work"]);
+        let sha = git(&clone, &argv!["rev-parse", "HEAD"]);
+        git(&clone, &argv!["push", "-q", "origin", branch]);
+        sha
+    }
+}
+
+#[tokio::test]
+async fn commit_on_remote_is_true_when_origin_contains_the_commit() {
+    let origin = OriginFixture::new();
+    let head = origin.fixture.head();
+    assert!(
+        origin.fixture.git.commit_on_remote(&head).await.unwrap(),
+        "pushed base should be on the remote"
+    );
+}
+
+#[tokio::test]
+async fn commit_on_remote_is_false_for_an_unpushed_commit() {
+    let origin = OriginFixture::new();
+    let unpushed =
+        origin
+            .fixture
+            .commit_file(&origin.fixture.repo, "local.txt", "local\n", "local only");
+    assert!(
+        !origin
+            .fixture
+            .git
+            .commit_on_remote(&unpushed)
+            .await
+            .unwrap(),
+        "unpushed commit should not be on the remote"
+    );
+}
+
+#[tokio::test]
+async fn cloud_sync_reports_not_pushed() {
+    let origin = OriginFixture::new();
+    let task = TaskId::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(task, "main")
+        .await
+        .unwrap();
+    let outcome = origin.sync(&worktree, &[]).await;
+    assert_eq!(outcome, None);
+}
+
+#[tokio::test]
+async fn cloud_sync_reports_unchanged_when_head_matches() {
+    let origin = OriginFixture::new();
+    let task = TaskId::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(task, "main")
+        .await
+        .unwrap();
+    let base = origin.fixture.head();
+    git(
+        &origin.fixture.repo,
+        &argv![
+            "push",
+            "-q",
+            "origin",
+            format!("{base}:refs/heads/{}", worktree.branch)
+        ],
+    );
+    let outcome = origin.sync(&worktree, &[]).await;
+    assert_eq!(outcome, Some(SyncOutcome::Unchanged));
+}
+
+#[tokio::test]
+async fn cloud_sync_fast_forwards_updated_work() {
+    let origin = OriginFixture::new();
+    let task = TaskId::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(task, "main")
+        .await
+        .unwrap();
+    let pushed = origin.cloud_push(&worktree.branch, "cloud.txt", "cloud\n");
+    let outcome = origin.sync(&worktree, &[]).await;
+    assert_eq!(
+        outcome,
+        Some(SyncOutcome::Updated {
+            head: pushed.clone()
+        })
+    );
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    assert_eq!(head, pushed);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("cloud.txt")).unwrap(),
+        "cloud\n"
+    );
+    let repeat = origin.sync(&worktree, &[]).await;
+    assert_eq!(repeat, Some(SyncOutcome::Unchanged));
+}
+
+#[tokio::test]
+async fn cloud_sync_reports_diverged_and_leaves_the_worktree() {
+    let origin = OriginFixture::new();
+    let task = TaskId::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(task, "main")
+        .await
+        .unwrap();
+    origin.cloud_push(&worktree.branch, "cloud.txt", "cloud\n");
+    let local =
+        origin
+            .fixture
+            .commit_file(&worktree.path, "local.txt", "local\n", "local divergence");
+    let outcome = origin.sync(&worktree, &[]).await;
+    assert_eq!(
+        outcome,
+        Some(SyncOutcome::Diverged {
+            local: local.clone()
+        })
+    );
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    assert_eq!(head, local, "diverged sync must not move the worktree");
+}
+
+#[tokio::test]
+async fn cloud_sync_has_nothing_to_take_when_the_worktree_is_ahead() {
+    let origin = OriginFixture::new();
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    origin.cloud_push(&worktree.branch, "cloud.txt", "cloud\n");
+    origin.sync(&worktree, &[]).await;
+    let local = origin
+        .fixture
+        .commit_file(&worktree.path, "local.txt", "local\n", "local work");
+    assert_eq!(
+        origin.sync(&worktree, &[]).await,
+        Some(SyncOutcome::Unchanged)
+    );
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), local);
+}
+
+#[tokio::test]
+async fn the_second_of_two_cloud_tasks_lands_after_the_requested_rebase() {
+    let origin = OriginFixture::new();
+    let crewdeck = &origin.fixture.git;
+    let a = crewdeck
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let b = crewdeck
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    origin.cloud_push(&a.branch, "a.txt", "a\n");
+    origin.sync(&a, &[]).await;
+    let before = origin.cloud_push(&b.branch, "b.txt", "b\n");
+    origin.sync(&b, &[]).await;
+    crewdeck.land(&a).await.unwrap();
+    assert!(matches!(
+        crewdeck.land(&b).await,
+        Err(Error::NotFastForward { .. })
+    ));
+
+    let moved_base = origin.fixture.head();
+    let rebased = origin.cloud_rebase(&b.branch, &moved_base);
+    let unasked = origin.sync(&b, &[]).await;
+    assert_eq!(
+        unasked,
+        Some(SyncOutcome::Diverged {
+            local: before.clone()
+        })
+    );
+    assert_eq!(git(&b.path, &argv!["rev-parse", "HEAD"]), before);
+
+    write_file(&b.path, "notes.txt", "local edit\n");
+    let blocked = crewdeck
+        .apply_task_branch(&b, &rebased, std::slice::from_ref(&moved_base))
+        .await;
+    assert!(
+        matches!(blocked, Err(Error::WorktreeDirty { .. })),
+        "{blocked:?}"
+    );
+    assert_eq!(git(&b.path, &argv!["rev-parse", "HEAD"]), before);
+    fs::remove_file(b.path.join("notes.txt")).unwrap();
+
+    let kept_ref = Git::kept_ref(b.task_id);
+    let accepted = origin.sync(&b, &[moved_base]).await;
+    assert_eq!(
+        accepted,
+        Some(SyncOutcome::Rebased {
+            head: rebased.clone(),
+            kept_ref: kept_ref.clone(),
+        })
+    );
+    assert_eq!(
+        git(&origin.fixture.repo, &argv!["rev-parse", kept_ref]),
+        before
+    );
+    crewdeck.land(&b).await.unwrap();
+    assert_eq!(origin.fixture.head(), rebased);
+    assert!(origin.fixture.repo.join("a.txt").exists());
+    assert!(origin.fixture.repo.join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn unsupported_origins_are_reported_without_credentials() {
+    let fixture = Fixture::new();
+    for url in [
+        "https://oauth2:s3cret@gitlab.com/owner/repo.git",
+        "https://user:s3cret/x@gitlab.com/owner/repo.git",
+        "https://gitlab.com/owner/repo.git?private_token=s3cret",
+        "s3cret@gitlab.com:owner/repo.git",
+    ] {
+        drop_origin(&fixture.repo);
+        git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+        let message = fixture.git.remote_repo_id().await.unwrap_err().to_string();
+        assert!(!message.contains("s3cret"), "{message}");
+        assert!(message.contains("gitlab.com"), "{message}");
+    }
+}
+
+fn serve_unauthorized() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = BufReader::new(stream.try_clone().unwrap());
+            for line in request.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn a_refused_origin_is_reported_without_its_token() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let address = serve_unauthorized();
+    let url = format!("http://ghp_s3cret@{address}/owner/repo.git");
+    git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+    git(&fixture.repo, &argv!["config", "credential.helper", ""]);
+    git(&fixture.repo, &argv!["config", "http.proxy", ""]);
+    for error in [
+        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
+        fixture.git.remote_start(&worktree).await.unwrap_err(),
+        fixture
+            .git
+            .commit_on_remote(&fixture.head())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, Error::Git { .. }), "{error}");
+        let message = error.to_string();
+        assert!(!message.contains("s3cret"), "{message}");
+        assert!(message.contains(&format!("http://{address}")), "{message}");
+    }
+}
+
+fn hang_origin(repo: &Path) {
+    git(
+        repo,
+        &argv![
+            "remote",
+            "add",
+            "origin",
+            "ssh://git@example.invalid/owner/repo.git"
+        ],
+    );
+    git(repo, &argv!["config", "core.sshCommand", "sleep 20; :"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_origin_times_out() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    hang_origin(&fixture.repo);
+    for error in [
+        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
+        fixture.git.remote_start(&worktree).await.unwrap_err(),
+        fixture
+            .git
+            .commit_on_remote(&fixture.head())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, Error::NetworkTimeout { .. }), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn local_writes_go_on_while_origin_hangs() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    fixture.commit_file(&worktree.path, "done.txt", "done\n", "done");
+    hang_origin(&fixture.repo);
+    let network = async {
+        tokio::join!(
+            fixture.git.fetch_task_branch(&worktree),
+            fixture.git.remote_start(&worktree),
+        )
+    };
+    tokio::select! {
+        biased;
+        outcome = network => panic!("origin answered: {outcome:?}"),
+        landed = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fixture.git.land(&worktree).await
+        } => {
+            landed.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_start_describes_the_task_branch_on_origin() {
+    let origin = OriginFixture::new();
+    let crewdeck = &origin.fixture.git;
+    let worktree = crewdeck
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let base = origin.fixture.head();
+    assert_eq!(
+        crewdeck.remote_start(&worktree).await.unwrap(),
+        RemoteStart {
+            commit: base.clone(),
+            commit_on_remote: true,
+            branch: RemoteBranch::Missing,
+        }
+    );
+
+    origin.cloud_push(&worktree.branch, "cloud.txt", "cloud\n");
+    assert_eq!(
+        crewdeck.remote_start(&worktree).await.unwrap(),
+        RemoteStart {
+            commit: base,
+            commit_on_remote: true,
+            branch: RemoteBranch::Continues,
+        }
+    );
+
+    let local = origin
+        .fixture
+        .commit_file(&worktree.path, "local.txt", "local\n", "local work");
+    assert_eq!(
+        crewdeck.remote_start(&worktree).await.unwrap(),
+        RemoteStart {
+            commit: local,
+            commit_on_remote: false,
+            branch: RemoteBranch::Diverged,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_commit_only_on_a_deleted_remote_branch_is_not_on_origin() {
+    let origin = OriginFixture::new();
+    let crewdeck = &origin.fixture.git;
+    let pushed = origin.cloud_push("side", "side.txt", "side\n");
+    git(&origin.fixture.repo, &argv!["fetch", "-q", "origin"]);
+    assert!(crewdeck.commit_on_remote(&pushed).await.unwrap());
+    git(
+        &origin.origin,
+        &argv!["update-ref", "-d", "refs/heads/side"],
+    );
+    assert!(!crewdeck.commit_on_remote(&pushed).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_unstarted_worktree_moves_to_a_rewritten_base() {
+    let fixture = Fixture::new();
+    let first = fixture.head();
+    let old = fixture.commit_file(&fixture.repo, "old.txt", "old\n", "old base");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&fixture.repo, &argv!["reset", "-q", "--hard", first]);
+    let new = fixture.commit_file(&fixture.repo, "new.txt", "new\n", "new base");
+
+    fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap();
+
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), new);
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &argv!["rev-parse", Git::kept_ref(worktree.task_id)]
+        ),
+        old
+    );
+}
+
+#[tokio::test]
+async fn an_unstarted_worktree_with_changes_is_not_moved_to_another_base() {
+    let fixture = Fixture::new();
+    let main = fixture.head();
+    git(&fixture.repo, &argv!["checkout", "-q", "-b", "feature-x"]);
+    let feature = fixture.commit_file(&fixture.repo, "feature.txt", "feature\n", "feature");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "feature-x")
+        .await
+        .unwrap();
+    let notes = worktree.path.join("notes.txt");
+    fs::write(&notes, "notes\n").unwrap();
+
+    let error = fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::WorktreeDirty { .. }), "{error}");
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), feature);
+    let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
+    assert_eq!(reopened.base, "feature-x");
+
+    fs::remove_file(notes).unwrap();
+    fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap();
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), main);
+    let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
+    assert_eq!(reopened.base, "main");
 }

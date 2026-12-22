@@ -79,4 +79,41 @@ pub enum Error {
     ModelCheckTimeout,
     #[error("a blocking task failed to join")]
     Join(#[from] tokio::task::JoinError),
+    #[error("cloud worker setup for task {task_id} failed")]
+    Cloud {
+        task_id: TaskId,
+        #[source]
+        source: crewdeck_git::Error,
+    },
+    #[error(
+        "the base {base} is not on origin; push {base} to origin first so the cloud worker can start from it"
+    )]
+    CloudBaseNotPushed { base: String },
+    #[error(
+        "the task branch {branch} has commits that are not on origin; push {branch} to origin first so the cloud worker can continue from them"
+    )]
+    CloudBranchNotPushed { branch: String },
+    #[error(
+        "the task branch {branch} on origin was rewritten in a way crewdeck did not ask for; make it contain commit {commit} from the local task worktree again"
+    )]
+    CloudBranchDiverged { branch: String, commit: String },
+    #[error("crewdeck could not fetch the task branch {branch} from origin")]
+    CloudFetch {
+        branch: String,
+        #[source]
+        source: crewdeck_git::Error,
+    },
+}
+
+pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = Vec::new();
+    let mut current = Some(error);
+    while let Some(error) = current {
+        let text = error.to_string();
+        if parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        current = error.source();
+    }
+    parts.join(": ")
 }

@@ -334,6 +334,19 @@ pub async fn set_care(
         .map_err(|error| command_error(&error))
 }
 
+pub async fn set_project_worker_location(
+    store: &Arc<Store>,
+    path: &Path,
+    worker_location: crewdeck_types::WorkerLocation,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_worker_location(project.id, worker_location)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 pub async fn set_project_reviewer_model(
     store: &Arc<Store>,
     path: &Path,

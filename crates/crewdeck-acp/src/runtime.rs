@@ -26,13 +26,14 @@ use tokio::task::JoinHandle;
 use crewdeck_types::AgentKind;
 
 use crate::credentials::{StreamRedactor, redact};
+use crate::devin_auth::reports_signed_out;
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, ApiKey, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest,
     CostSnapshot, Credentials, Error, McpServerSpec, ModelOption, ModelSelection,
-    PermissionDecision, PermissionOptionKind, PermissionRequest, Result, SessionEvent, SignInState,
-    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
-    TurnOutcome, TurnUsage, UsageSnapshot,
+    PermissionDecision, PermissionOptionKind, PermissionRequest, Placement, Result, SessionEvent,
+    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -171,6 +172,16 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
+        let cloud = matches!(&req.placement, Placement::Cloud { .. });
+        if cloud && self.profile.agent != AgentKind::Devin {
+            return Err(Error::CloudUnsupported {
+                agent: self.profile.agent,
+            });
+        }
+        let mut req = req;
+        if cloud {
+            req.mcp_servers.clear();
+        }
         let (mut env, api_key) = prepare_environment(&self.env, &self.profile, &req.credentials)?;
         env.insert("PATH".to_owned(), launch.path_env.clone());
         let mut args = self.profile.launch.args.clone();
@@ -179,19 +190,23 @@ impl AcpRuntime {
             .clone()
             .or_else(|| self.profile.default_model.clone());
         if self.profile.agent == AgentKind::Devin {
-            tokio::fs::create_dir_all(&req.state_dir).await?;
-            let config = req.state_dir.join(DEVIN_CONFIG_FILE);
-            let contents = if tools_off {
-                DEVIN_NO_TOOLS_CONFIG
-            } else if req.review_only {
-                DEVIN_READ_REVIEW_CONFIG
+            if cloud {
+                args.extend(["acp".to_owned(), "--cloud".to_owned()]);
             } else {
-                DEVIN_CONFIG
-            };
-            tokio::fs::write(&config, contents).await?;
-            extend_devin_launch_args(&mut args, &config);
-            if let Some(model) = effective_model {
-                args.extend(["--model".to_owned(), model]);
+                tokio::fs::create_dir_all(&req.state_dir).await?;
+                let config = req.state_dir.join(DEVIN_CONFIG_FILE);
+                let contents = if tools_off {
+                    DEVIN_NO_TOOLS_CONFIG
+                } else if req.review_only {
+                    DEVIN_READ_REVIEW_CONFIG
+                } else {
+                    DEVIN_CONFIG
+                };
+                tokio::fs::write(&config, contents).await?;
+                extend_devin_launch_args(&mut args, &config);
+                if let Some(model) = effective_model {
+                    args.extend(["--model".to_owned(), model]);
+                }
             }
         }
         connect(ConnectParams {
@@ -1023,6 +1038,30 @@ impl AgentSession for AcpSession {
 }
 
 impl AcpSession {
+    async fn set_config_option(
+        &self,
+        deadline: tokio::time::Instant,
+        id: &'static str,
+        value: &str,
+    ) -> Result<Vec<SessionConfigOption>> {
+        let request = SetSessionConfigOptionRequest::new(
+            self.session_id.clone(),
+            id,
+            SessionConfigOptionValue::value_id(value.to_owned()),
+        );
+        startup_response(
+            deadline,
+            self.cx.send_request(request).block_task(),
+            |error| self.setup_error("session/set_config_option", error),
+        )
+        .await
+        .map(|response| response.config_options)
+    }
+
+    fn setup_error(&self, step: &str, error: agent_client_protocol::Error) -> Error {
+        startup_error(step, error, &self.profile, false, &self.auth_methods)
+    }
+
     async fn finish(self, allow_close_request: bool) -> Result<CloseOutcome> {
         let send_close = allow_close_request
             && self.close_supported
@@ -1252,13 +1291,26 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
     let connection_task: SharedConnectionTask = Arc::new(Mutex::new(Some(connection_task)));
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
-    let initialize = session_startup_response(
+    let initialize = match session_startup_response(
         &connection_task,
         startup_deadline,
         cx.send_request(initialize_request()).block_task(),
         |error| startup_error("initialize", error, &profile, false, &[]),
     )
-    .await?;
+    .await
+    {
+        Ok(initialize) => initialize,
+        Err(Error::Spawn(_))
+            if profile.agent == AgentKind::Devin && exited_signed_out(&cx).await =>
+        {
+            return Err(Error::SignInRequired {
+                agent: profile.agent,
+                message: "run `devin auth login` in a terminal, then try again".to_owned(),
+                auth_methods: Vec::new(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let auth_methods = initialize
         .auth_methods
         .iter()
@@ -1279,6 +1331,7 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         auth_methods: auth_methods.clone(),
     };
 
+    let loading = load.is_some();
     let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
@@ -1316,44 +1369,6 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
     };
 
-    if let Some(mode) = req.mode.clone().or_else(|| profile.ask_mode.clone()) {
-        cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
-            .block_task()
-            .await
-            .map_err(|error| {
-                startup_error("session/set_mode", error, &profile, false, &auth_methods)
-            })?;
-    }
-    let mut model = current_model(&config_options).filter(|model| !model.is_empty());
-    if let ModelSelection::ConfigOption = profile.model_selection {
-        let chosen = req.model.clone().or_else(|| {
-            profile
-                .default_model
-                .clone()
-                .filter(|preferred| offers_model(&config_options, preferred))
-        });
-        if let Some(chosen) = chosen {
-            let response = cx
-                .send_request(SetSessionConfigOptionRequest::new(
-                    session_id.clone(),
-                    MODEL_CONFIG_ID,
-                    SessionConfigOptionValue::value_id(chosen.clone()),
-                ))
-                .block_task()
-                .await
-                .map_err(|error| {
-                    startup_error(
-                        "session/set_config_option",
-                        error,
-                        &profile,
-                        false,
-                        &auth_methods,
-                    )
-                })?;
-            model = current_model(&response.config_options).or(Some(chosen));
-        }
-    }
-
     let session = AcpSession {
         cx,
         session_id,
@@ -1365,6 +1380,30 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
         prompt_calls: Arc::new(AtomicUsize::new(0)),
         auth_methods,
     };
+    let cloud_repo = match &req.placement {
+        Placement::Cloud { repo } if !loading => Some(repo.as_str()),
+        Placement::Cloud { .. } | Placement::Local => None,
+    };
+    let configured = configure_session(
+        &session,
+        startup_deadline,
+        req.mode,
+        req.model,
+        cloud_repo,
+        &config_options,
+    )
+    .await;
+    let model = match configured {
+        Ok(model) => model,
+        Err(error) => {
+            if cloud_repo.is_some() {
+                let _ = session.close().await;
+            } else if matches!(&error, Error::StartupTimeout) {
+                abort_startup_connection(&session.connection_task).await;
+            }
+            return Err(error);
+        }
+    };
     Ok(Started {
         session,
         events: event_rx,
@@ -1373,7 +1412,72 @@ async fn connect_inner(params: ConnectParams) -> Result<Started<AcpSession>> {
     })
 }
 
+async fn configure_session(
+    session: &AcpSession,
+    deadline: tokio::time::Instant,
+    mode: Option<String>,
+    model: Option<String>,
+    cloud_repo: Option<&str>,
+    config_options: &[SessionConfigOption],
+) -> Result<Option<String>> {
+    let profile = &session.profile;
+    if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
+        let request = SetSessionModeRequest::new(session.session_id.clone(), mode);
+        startup_response(
+            deadline,
+            session.cx.send_request(request).block_task(),
+            |error| session.setup_error("session/set_mode", error),
+        )
+        .await?;
+    }
+    let mut current = current_model(config_options).filter(|model| !model.is_empty());
+    if let ModelSelection::ConfigOption = profile.model_selection {
+        let chosen = model.or_else(|| {
+            profile
+                .default_model
+                .clone()
+                .filter(|preferred| offers_model(config_options, preferred))
+        });
+        if let Some(chosen) = chosen {
+            let options = session
+                .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
+                .await?;
+            current = current_model(&options).or(Some(chosen));
+        }
+    }
+    if let Some(repo) = cloud_repo {
+        let options = session
+            .set_config_option(deadline, REPOS_CONFIG_ID, repo)
+            .await
+            .map_err(|error| match error {
+                Error::Rpc { message, .. } => Error::CloudRepoRefused {
+                    repo: repo.to_owned(),
+                    message,
+                },
+                other => other,
+            })?;
+        if config_select_value(&options, REPOS_CONFIG_ID).as_deref() != Some(repo) {
+            return Err(Error::CloudRepoNotConnected {
+                repo: repo.to_owned(),
+            });
+        }
+        current = current_model(&options).filter(|model| !model.is_empty());
+    }
+    Ok(current)
+}
+
 const MODEL_CONFIG_ID: &str = "model";
+const REPOS_CONFIG_ID: &str = "repos";
+
+fn config_select_value(options: &[SessionConfigOption], id: &str) -> Option<String> {
+    options
+        .iter()
+        .filter(|option| &*option.id.0 == id)
+        .find_map(|option| match &option.kind {
+            SessionConfigKind::Select(select) => Some(select.current_value.0.to_string()),
+            _ => None,
+        })
+}
 
 fn model_select(options: &[SessionConfigOption]) -> Option<&SessionConfigSelect> {
     options
@@ -1430,6 +1534,18 @@ fn startup_error(
     } else {
         map_rpc_error(error, profile, sign_in_position, auth_methods)
     }
+}
+
+async fn exited_signed_out(cx: &ConnectionTo<Agent>) -> bool {
+    let Ok(termination) = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, cx.terminated()).await
+    else {
+        return false;
+    };
+    termination
+        .error()
+        .and_then(|error| error.data.as_ref())
+        .and_then(Value::as_str)
+        .is_some_and(reports_signed_out)
 }
 
 fn acp_error(error: agent_client_protocol::Error) -> Error {

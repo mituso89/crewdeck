@@ -110,6 +110,11 @@ async fn main() -> FakeResult<()> {
             source: std::env::VarError::NotPresent,
         })?;
     let mut script: Value = serde_json::from_str(&std::fs::read_to_string(script_path)?)?;
+    if argv.iter().any(|arg| arg == "--cloud")
+        && let Some(options) = script.get("cloudConfigOptions").cloned()
+    {
+        script["configOptions"] = options;
+    }
     if let Some(model) = argument("--model") {
         let key = model.replace('~', "~0").replace('/', "~1");
         if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
@@ -334,12 +339,24 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/set_mode" => {
-                if let Some(id) = message.get("id") {
-                    send(&outgoing, result_message(id, &json!({})));
+                if let Some(id) = message.get("id")
+                    && script.pointer("/setMode/unanswered") != Some(&Value::Bool(true))
+                {
+                    let response = match script.pointer("/setMode/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(id, &json!({})),
+                    };
+                    send(&outgoing, response);
                 }
             }
             "session/set_config_option" => {
-                if let Some(id) = message.get("id") {
+                if let Some(id) = message.get("id")
+                    && let Some(error) = script.pointer("/setConfigOption/error")
+                {
+                    send(&outgoing, error_message(id, error));
+                } else if let Some(id) = message.get("id")
+                    && script.pointer("/setConfigOption/unanswered") != Some(&Value::Bool(true))
+                {
                     send(
                         &outgoing,
                         result_message(
@@ -704,7 +721,12 @@ async fn run_steps(
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             "writeFile" => {
-                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let session_cwd = drive.shared.lock().await.session_cwd.clone();
+                let cwd = step
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or(session_cwd);
                 let relative = step
                     .get("path")
                     .and_then(Value::as_str)
@@ -723,7 +745,12 @@ async fn run_steps(
                 )?;
             }
             "run" => {
-                let cwd = drive.shared.lock().await.session_cwd.clone();
+                let session_cwd = drive.shared.lock().await.session_cwd.clone();
+                let cwd = step
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or(session_cwd);
                 let program = step
                     .get("program")
                     .and_then(Value::as_str)
@@ -1306,6 +1333,10 @@ fn selected_config_options(script: &Value, message: &Value) -> Value {
         .get("configOptions")
         .cloned()
         .unwrap_or_else(|| json!([]));
+    let reject_unlisted = script
+        .get("rejectUnlistedConfigValues")
+        .and_then(Value::as_bool)
+        == Some(true);
     let config_id = message.pointer("/params/configId").cloned();
     let value = message.pointer("/params/value").cloned();
     if let (Some(config_id), Some(value), Some(options)) =
@@ -1313,7 +1344,25 @@ fn selected_config_options(script: &Value, message: &Value) -> Value {
     {
         for option in options {
             if option.get("id") == Some(&config_id) {
-                option["currentValue"] = value.clone();
+                let listed = !reject_unlisted
+                    || option
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .is_none_or(|choices| {
+                            choices.iter().any(|choice| {
+                                choice.get("value") == Some(&value)
+                                    || choice.get("options").and_then(Value::as_array).is_some_and(
+                                        |grouped| {
+                                            grouped
+                                                .iter()
+                                                .any(|entry| entry.get("value") == Some(&value))
+                                        },
+                                    )
+                            })
+                        });
+                if listed {
+                    option["currentValue"] = value.clone();
+                }
             }
         }
     }

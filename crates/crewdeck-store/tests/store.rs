@@ -531,11 +531,12 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -548,11 +549,12 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-2".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -588,11 +590,12 @@ async fn recording_a_second_open_session_is_refused_transactionally() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-3".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -618,11 +621,12 @@ async fn expired_decisions_leave_the_open_list_and_cannot_be_answered() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1113,11 +1117,12 @@ async fn agent_sessions_round_trip_for_every_agent() {
                         id: AgentSessionId::new(),
                         task_id: task.id,
                         agent,
-                        model: format!("{agent}-model"),
+                        model: Some(format!("{agent}-model")),
                         mode: mode.map(str::to_owned),
                         acp_session_id: format!("{agent}-acp-1"),
                         worktree_path: None,
                         role: SessionRole::Builder,
+                        worker_location: crewdeck_types::WorkerLocation::Local,
                     },
                     "opening prompt".to_owned(),
                 )
@@ -1155,11 +1160,12 @@ async fn agent_sessions_round_trip_for_every_agent() {
                 id: AgentSessionId::new(),
                 task_id: duplicate_task.id,
                 agent: AgentKind::Devin,
-                model: "m".to_owned(),
+                model: Some("m".to_owned()),
                 mode: None,
                 acp_session_id: "devin-acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1226,11 +1232,12 @@ async fn update_session_settings_updates_the_row_and_appends_one_event() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "old-model".to_owned(),
+                model: Some("old-model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1430,11 +1437,12 @@ async fn unchanged_session_settings_write_nothing_and_blank_mode_becomes_none() 
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1469,11 +1477,12 @@ async fn invalid_or_unknown_session_settings_updates_are_refused() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -1874,11 +1883,12 @@ async fn recorded_session(fixture: &Fixture, task: &Task) -> crewdeck_types::Age
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: Some("ask".to_owned()),
                 acp_session_id: format!("acp-{}", AgentSessionId::new()),
                 worktree_path: Some("/worktrees/task".to_owned()),
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "opening prompt".to_owned(),
         )
@@ -3888,11 +3898,12 @@ async fn recording_a_session_for_a_finished_task_is_refused() {
                     id: AgentSessionId::new(),
                     task_id: task.id,
                     agent: AgentKind::Devin,
-                    model: "model".to_owned(),
+                    model: Some("model".to_owned()),
                     mode: None,
                     acp_session_id: format!("acp-{state}"),
                     worktree_path: None,
                     role: SessionRole::Builder,
+                    worker_location: crewdeck_types::WorkerLocation::Local,
                 },
                 "opening prompt".to_owned(),
             )
@@ -4115,14 +4126,15 @@ fn test_session(task_id: TaskId, role: SessionRole, acp: &str) -> NewAgentSessio
         id: AgentSessionId::new(),
         task_id,
         agent: AgentKind::Devin,
-        model: match role {
+        model: Some(match role {
             SessionRole::Builder => "swe-2-1-medium".to_owned(),
             SessionRole::Reviewer => "opus".to_owned(),
-        },
+        }),
         mode: None,
         acp_session_id: acp.to_owned(),
         worktree_path: None,
         role,
+        worker_location: crewdeck_types::WorkerLocation::Local,
     }
 }
 
@@ -4130,7 +4142,7 @@ fn test_request(head: &str) -> ReviewRequest {
     ReviewRequest {
         head: head.to_owned(),
         base: "base".to_owned(),
-        builder_model: "swe-2-1-medium".to_owned(),
+        builder_model: Some("swe-2-1-medium".to_owned()),
         reviewer_model: "opus".to_owned(),
     }
 }
@@ -4206,11 +4218,12 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "do the work".to_owned(),
         )
@@ -4249,11 +4262,12 @@ async fn record_session_resumed_appends_the_event_only_for_active_sessions() {
                 id: AgentSessionId::new(),
                 task_id: task.id,
                 agent: AgentKind::Devin,
-                model: "model".to_owned(),
+                model: Some("model".to_owned()),
                 mode: None,
                 acp_session_id: "acp-1".to_owned(),
                 worktree_path: None,
                 role: SessionRole::Builder,
+                worker_location: crewdeck_types::WorkerLocation::Local,
             },
             "do the work".to_owned(),
         )
@@ -4759,6 +4773,131 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
 }
 
 #[tokio::test]
+async fn project_worker_location_round_trips_and_sessions_keep_theirs() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    assert_eq!(
+        project.worker_location,
+        crewdeck_types::WorkerLocation::Local
+    );
+
+    let project = writer
+        .set_project_worker_location(project.id, crewdeck_types::WorkerLocation::Cloud)
+        .await
+        .unwrap();
+    assert_eq!(
+        project.worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+    let reader = fixture.store.reader().unwrap();
+    let stored = reader.project(project.id).unwrap().unwrap();
+    assert_eq!(
+        stored.worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+    drop(reader);
+
+    let error = writer
+        .set_project_worker_location(ProjectId::new(), crewdeck_types::WorkerLocation::Cloud)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not found"), "{error}");
+
+    let task = fixture.task_in(TaskState::Running).await;
+    let mut session = test_session(task.id, SessionRole::Builder, "cloud-worker");
+    session.worker_location = crewdeck_types::WorkerLocation::Cloud;
+    let recorded = writer
+        .record_session(session, "opening prompt".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded.worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+    let reader = fixture.store.reader().unwrap();
+    let stored = reader.session(recorded.id).unwrap().unwrap();
+    assert_eq!(
+        stored.worker_location,
+        crewdeck_types::WorkerLocation::Cloud
+    );
+    drop(reader);
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn migration_0021_defaults_existing_rows_to_local() {
+    const BEFORE: [&str; 19] = [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+        include_str!("../migrations/0006_settings.sql"),
+        include_str!("../migrations/0007_first_mate.sql"),
+        include_str!("../migrations/0008_first_mate_cards.sql"),
+        include_str!("../migrations/0009_first_mate_reply.sql"),
+        include_str!("../migrations/0010_waiting_decisions.sql"),
+        include_str!("../migrations/0011_card_resume.sql"),
+        include_str!("../migrations/0012_card_purpose.sql"),
+        include_str!("../migrations/0013_recovery.sql"),
+        include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+        include_str!("../migrations/0015_review.sql"),
+        include_str!("../migrations/0016_session_model_identity.sql"),
+        include_str!("../migrations/0017_assistant.sql"),
+        include_str!("../migrations/0018_keyboard.sql"),
+        include_str!("../migrations/0019_key_hints_shown.sql"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    {
+        let connection = Connection::open(&path).unwrap();
+        for (index, migration) in BEFORE.iter().enumerate() {
+            connection.execute_batch(migration).unwrap();
+            connection
+                .pragma_update(None, "user_version", index as i64 + 1)
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES ('00000000-0000-0000-0000-000000000001', 'demo', '/repos/demo', 'default', NULL, 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms) VALUES ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'work', 'brief', 'running', 1, 1, 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, created_at_ms) VALUES ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002', 'devin', 'model', NULL, 'acp', NULL, 'active', 'builder', 1)",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+    }
+    let store = Store::open(&path).unwrap();
+    let reader = store.reader().unwrap();
+    let project = reader.projects().unwrap().into_iter().next().unwrap();
+    assert_eq!(
+        project.worker_location,
+        crewdeck_types::WorkerLocation::Local
+    );
+    let session = reader
+        .session("00000000-0000-0000-0000-000000000003".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session.worker_location,
+        crewdeck_types::WorkerLocation::Local
+    );
+    drop(reader);
+    store.close().await;
+}
+
+#[tokio::test]
 async fn builder_and_reviewer_open_sessions_are_scoped_by_role() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
@@ -4887,12 +5026,66 @@ async fn a_dead_reviewer_does_not_block_a_replacement() {
 }
 
 #[tokio::test]
+async fn only_a_cloud_builder_can_be_recorded_without_a_model() {
+    let fixture = Fixture::new();
+    let task = fixture.task_in(TaskState::Running).await;
+    let writer = fixture.store.writer();
+    let mut builder = test_session(task.id, SessionRole::Builder, "builder");
+    builder.model = None;
+    let error = writer
+        .record_session(builder.clone(), "opening prompt".to_owned())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Invalid(_)), "{error}");
+
+    builder.worker_location = crewdeck_types::WorkerLocation::Cloud;
+    let recorded = writer
+        .record_session(builder, "opening prompt".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(recorded.model, crewdeck_types::UNKNOWN_MODEL);
+    let reader = fixture.store.reader().unwrap();
+    assert!(reader.session_model_identities(task.id).unwrap().is_empty());
+
+    let error = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "claims-known"),
+            test_request("head"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("could not be verified"),
+        "{error}"
+    );
+    let mut request = test_request("head");
+    request.builder_model = None;
+    let reviewer = writer
+        .record_review_session(
+            test_session(task.id, SessionRole::Reviewer, "reviewer"),
+            request,
+        )
+        .await
+        .unwrap();
+    let review = writer
+        .record_review(
+            reviewer.id,
+            ReviewVerdict::LooksGood,
+            "sound".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert!(review.builder_model_unknown);
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
     let mut request = test_request("head");
-    request.reviewer_model = request.builder_model.clone();
+    request.builder_model = Some(request.reviewer_model.clone());
 
     let error = writer
         .record_review_session(
@@ -4931,7 +5124,7 @@ async fn a_review_session_whose_model_does_not_match_the_request_is_refused() {
         .await
         .unwrap();
     let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
-    reviewer.model = "gemini".to_owned();
+    reviewer.model = Some("gemini".to_owned());
 
     let error = writer
         .record_review_session(reviewer, test_request("head"))

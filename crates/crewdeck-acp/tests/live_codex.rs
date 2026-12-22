@@ -61,6 +61,7 @@ async fn live_codex_prompt_returns_end_turn_and_token_usage() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();
@@ -102,6 +103,7 @@ async fn live_codex_workspace_write_sandbox_blocks_an_outside_workspace_write() 
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();
@@ -148,6 +150,7 @@ async fn live_codex_default_mode_writes_a_workspace_file_only_after_approval() {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         })
         .await
         .unwrap();

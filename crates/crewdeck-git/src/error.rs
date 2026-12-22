@@ -20,6 +20,10 @@ pub enum Error {
         status: String,
         stderr: String,
     },
+    #[error(
+        "`{command}` did not finish within {seconds} seconds; check the network and the access to origin"
+    )]
+    NetworkTimeout { command: String, seconds: u64 },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]
@@ -114,6 +118,14 @@ pub enum Error {
     BareRepository(PathBuf),
     #[error("git output was malformed: {0}")]
     MalformedOutput(String),
+    #[error(
+        "the repository has no origin remote; cloud workers need an origin whose repository is connected to your Devin organization"
+    )]
+    NoOriginRemote,
+    #[error(
+        "the origin remote `{url}` is not a GitHub repository; cloud workers need a GitHub repository connected to your Devin organization"
+    )]
+    UnsupportedOrigin { url: String },
     #[error("HEAD is detached")]
     DetachedHead,
 }

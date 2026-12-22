@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
-use crewdeck_crew::CrewSupervisor;
+use crewdeck_crew::{CrewSupervisor, error_chain};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
@@ -13,7 +13,7 @@ use crewdeck_types::{
 };
 
 use crate::backend::{
-    error_chain, escape_html, is_finished, map_crew_error, map_store_error, read_store,
+    escape_html, is_finished, map_crew_error, map_store_error, read_store, works_in_cloud,
 };
 use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
@@ -45,6 +45,7 @@ pub(crate) enum PrepareLocalMerge {
 pub(crate) struct OvertakenTask {
     pub(crate) task: KeyedTask,
     pub(crate) rebase_needed: bool,
+    pub(crate) in_cloud: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,7 +388,7 @@ where
             .map_err(|error| map_git_error(&error))?;
         if !inspection.landed {
             return Err(AssistantToolError::Refused(format!(
-                "the target branch moved after the landed task head was verified; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
+                "the target branch moved after the landed task head was verified, or new cloud work arrived; the verified head is kept at `{}` and the task was not settled; call settle_task with outcome done again so crewdeck can offer a fresh local merge card",
                 Git::kept_ref(task_id)
             )));
         }
@@ -737,7 +738,8 @@ where
                         .card(record.card_id)?
                         .is_some_and(|card| is_open_decision(&card) && !offers_land(&card));
                 if discard_only || withdrawn_after(&events, record.card_id, merged_seq) {
-                    overtaken.push((task, record));
+                    let in_cloud = works_in_cloud(&project, &reader.sessions(task.id)?);
+                    overtaken.push((task, record, in_cloud));
                 }
             }
             Ok(Some((project, overtaken)))
@@ -748,7 +750,7 @@ where
         };
         let git = self.git(&project);
         let mut overtaken = Vec::new();
-        for (task, record) in found {
+        for (task, record, in_cloud) in found {
             let contains_target = match branch_contains_target(&git, &record).await {
                 Ok(contains_target) => contains_target,
                 Err(error) => {
@@ -759,6 +761,7 @@ where
             overtaken.push(OvertakenTask {
                 task: KeyedTask::new(task, Some(&project)),
                 rebase_needed: !contains_target,
+                in_cloud,
             });
         }
         Ok(overtaken)

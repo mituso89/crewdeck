@@ -72,6 +72,7 @@ impl FakeFixture {
             mcp_servers: Vec::new(),
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
+            placement: crewdeck_acp::Placement::Local,
         }
     }
 

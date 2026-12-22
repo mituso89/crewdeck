@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, CareLevel, ClaudeSignIn, Project, SettingsView } from "@contract";
+import type { AgentKind, CareLevel, ClaudeSignIn, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -13,6 +13,7 @@ import {
   setClaudeSignIn,
   setProjectCare,
   setProjectReviewerModel,
+  setProjectWorkerLocation,
   settings,
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
@@ -142,6 +143,16 @@ export function useSettingsActions(runChecks: () => void) {
     [applyProjectSetting],
   );
 
+  const changeWorkerLocation = useCallback(
+    (project: Project, location: string) => {
+      applyProjectSetting(
+        project,
+        setProjectWorkerLocation({ projectId: project.id, workerLocation: location as WorkerLocation }),
+      );
+    },
+    [applyProjectSetting],
+  );
+
   const startRemoveProject = useCallback((project: Project) => {
     setRemoveState(confirmProjectRemove(project.id));
   }, []);
@@ -205,6 +216,7 @@ export function useSettingsActions(runChecks: () => void) {
     closeKeyEditor,
     changeClaudeSignIn,
     changeModel,
+    changeWorkerLocation,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

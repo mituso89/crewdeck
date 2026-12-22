@@ -4,7 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, CareLevel, Project, ProjectId, UnknownVariant};
+use crate::{AgentKind, CareLevel, Project, ProjectId, UnknownVariant, WorkerLocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +107,13 @@ pub struct AddProject {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveProject {
     pub project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWorkerLocation {
+    pub project_id: ProjectId,
+    pub worker_location: WorkerLocation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

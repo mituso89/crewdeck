@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crewdeck_acp::{AgentRuntime, ModelOption};
-use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn};
+use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn, error_chain};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
@@ -11,7 +11,7 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
-use crate::backend::{error_chain, map_crew_error};
+use crate::backend::map_crew_error;
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
@@ -108,13 +108,14 @@ where
                 tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
             }
         }
-        let builder_model = builder_model_identity(self.sessions, self.model_identities).cloned();
+        let builder_model = builder_model_identity(self.sessions, self.model_identities);
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
                 "the review could not run because the builder model identity could not be verified"
                     .to_owned(),
             ));
         };
+        let builder_model = builder_model.known();
         let configured = self
             .project
             .reviewer_model
@@ -132,13 +133,13 @@ where
             })?
         };
         let automatic = configured.is_none();
-        let candidates = reviewer_model_candidates(&builder_model, configured, &advertised)
-            .map_err(|error| with_settings_fix(error, &builder_model))?;
+        let candidates = reviewer_model_candidates(builder_model, configured, &advertised)
+            .map_err(|error| with_settings_fix(error, builder_model))?;
         for reviewer_model in candidates {
             let request = ReviewRequest {
                 head: head.clone(),
                 base: inspection.base_head.clone(),
-                builder_model: builder_model.clone(),
+                builder_model: builder_model.map(str::to_owned),
                 reviewer_model,
             };
             let reviewer_session_id = AgentSessionId::new();
@@ -168,7 +169,7 @@ where
                         if automatic {
                             continue;
                         }
-                        return Err(with_settings_fix(error, &builder_model));
+                        return Err(with_settings_fix(error, builder_model));
                     }
                     return Err(map_crew_error(error));
                 }
@@ -185,7 +186,7 @@ where
                 "started": true,
             })));
         }
-        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, &builder_model))
+        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, builder_model))
     }
 }
 
@@ -203,19 +204,25 @@ async fn owned_review_material(
 
 const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available";
 
-fn with_settings_fix(error: impl std::fmt::Display, builder_model: &str) -> AssistantToolError {
+fn with_settings_fix(
+    error: impl std::fmt::Display,
+    builder_model: Option<&str>,
+) -> AssistantToolError {
+    let other_than = builder_model
+        .map(|model| format!(" other than the builder model {model}"))
+        .unwrap_or_default();
     AssistantToolError::Refused(format!(
-        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a Reviewer model other than the builder model {builder_model}, or set Care to Quick if no other model is offered there, and then tell you to continue"
+        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a Reviewer model{other_than}, or set Care to Quick if no other model is offered there, and then tell you to continue"
     ))
 }
 
 pub(crate) fn reviewer_model_candidates(
-    builder: &str,
+    builder: Option<&str>,
     configured: Option<&str>,
     advertised: &[ModelOption],
 ) -> Result<Vec<String>, String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
-        if configured == builder {
+        if Some(configured) == builder {
             return Err(format!(
                 "review could not run: no different model available because the pinned reviewer model {configured} is the builder model"
             ));
@@ -224,7 +231,7 @@ pub(crate) fn reviewer_model_candidates(
     }
     let candidates = advertised
         .iter()
-        .filter(|model| model.id != builder && !routing_entry(model))
+        .filter(|model| Some(model.id.as_str()) != builder && !routing_entry(model))
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -267,7 +274,7 @@ mod tests {
     fn a_configured_reviewer_model_wins() {
         assert_eq!(
             reviewer_model_candidates(
-                "swe-2-1-medium",
+                Some("swe-2-1-medium"),
                 Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
             ),
@@ -277,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_configured_reviewer_model_equal_to_the_builder_is_refused() {
-        let error = reviewer_model_candidates("swe-2-1-medium", Some("swe-2-1-medium"), &[])
+        let error = reviewer_model_candidates(Some("swe-2-1-medium"), Some("swe-2-1-medium"), &[])
             .expect_err("the builder model pin must be refused");
         assert!(error.contains("pinned reviewer model"), "{error}");
         assert!(error.contains("swe-2-1-medium"), "{error}");
@@ -288,7 +295,7 @@ mod tests {
     fn automatic_reviewer_candidates_exclude_the_builder_in_advertised_order() {
         assert_eq!(
             reviewer_model_candidates(
-                "swe-2-1-medium",
+                Some("swe-2-1-medium"),
                 None,
                 &advertised(&["custom", "swe-2-1-medium", "opus"])
             ),
@@ -296,11 +303,23 @@ mod tests {
         );
         assert_eq!(
             reviewer_model_candidates(
-                "opus",
+                Some("opus"),
                 None,
                 &advertised(&["opus", "swe-1", "swe-2-1-medium"])
             ),
             Ok(vec!["swe-1".to_owned(), "swe-2-1-medium".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_unknown_builder_model_excludes_no_reviewer() {
+        assert_eq!(
+            reviewer_model_candidates(None, None, &advertised(&["swe-2-1-medium", "opus"])),
+            Ok(vec!["swe-2-1-medium".to_owned(), "opus".to_owned()])
+        );
+        assert_eq!(
+            reviewer_model_candidates(None, Some("opus"), &[]),
+            Ok(vec!["opus".to_owned()])
         );
     }
 
@@ -313,7 +332,7 @@ mod tests {
             model("opus", "Opus", None),
         ];
         assert_eq!(
-            reviewer_model_candidates("swe-2-1-medium", None, &advertised),
+            reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
     }
@@ -321,7 +340,7 @@ mod tests {
     #[test]
     fn automatic_selection_is_refused_when_no_advertised_model_differs() {
         for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
-            let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
+            let error = reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised)
                 .expect_err("automatic same-model selection must be refused");
             assert!(
                 error.contains("review could not run: no different model available"),
@@ -336,7 +355,7 @@ mod tests {
             model("adaptive", "Adaptive", None),
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
-        let error = reviewer_model_candidates("swe-2-1-medium", None, &advertised)
+        let error = reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised)
             .expect_err("routing entries must not satisfy independent review");
         assert!(
             error.contains("review could not run: no different model available"),

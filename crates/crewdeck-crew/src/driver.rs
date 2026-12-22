@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
 use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
+use crewdeck_git::SyncOutcome;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
@@ -16,7 +17,8 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason};
+use crate::cloud::CloudSync;
+use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason, error_chain};
 
 const MAX_REPORT_CHARS: usize = 8_000;
 const REPORT_CUT_PREFIX: &str = "...(earlier reply cut)\n";
@@ -240,6 +242,7 @@ pub(crate) struct DriverParts<S> {
     pub(crate) live: LiveMap<S>,
     pub(crate) crew_events: broadcast::Sender<CrewEvent>,
     pub(crate) steer: SteerMode,
+    pub(crate) cloud_sync: Option<CloudSync>,
 }
 
 struct DriverContext<S> {
@@ -254,6 +257,7 @@ struct DriverContext<S> {
     crew_events: broadcast::Sender<CrewEvent>,
     steer: SteerMode,
     stop: Arc<AtomicBool>,
+    cloud_sync: Option<CloudSync>,
 }
 
 struct Completion {
@@ -294,6 +298,7 @@ where
         crew_events: parts.crew_events,
         steer: parts.steer,
         stop: parts.stop,
+        cloud_sync: parts.cloud_sync,
     };
     let mut control_rx = parts.control;
     if parts.start.await.is_err() {
@@ -318,7 +323,15 @@ where
         let mut stop = false;
         while let Some(completion) = ready.pop_front() {
             drain_events(&mut events, &context, &mut reply);
-            if handle_completion(completion, &context, &mut in_flight, &reply).await {
+            if handle_completion(
+                completion,
+                &context,
+                &mut in_flight,
+                &reply,
+                &mut control_rx,
+            )
+            .await
+            {
                 stop = true;
                 break;
             }
@@ -355,7 +368,15 @@ where
             }
             completion = poll_in_flight(&mut in_flight) => {
                 drain_events(&mut events, &context, &mut reply);
-                if handle_completion(completion, &context, &mut in_flight, &reply).await {
+                if handle_completion(
+                    completion,
+                    &context,
+                    &mut in_flight,
+                    &reply,
+                    &mut control_rx,
+                )
+                .await
+                {
                     break;
                 }
                 true
@@ -420,6 +441,7 @@ async fn handle_completion<S>(
     context: &DriverContext<S>,
     in_flight: &mut [InFlight],
     reply: &crewdeck_acp::MessageText,
+    control: &mut mpsc::UnboundedReceiver<()>,
 ) -> bool
 where
     S: AgentSession + Clone + 'static,
@@ -427,8 +449,18 @@ where
     match completion.result {
         Ok(outcome) => {
             crewdeck_types::crash_point("crew.turn.before-ack");
+            let mut stopped = false;
             let acknowledged = if in_flight.is_empty() {
-                let report = report_text(reply.as_str(), outcome.stop_reason);
+                let mut report = report_text(reply.as_str(), outcome.stop_reason);
+                if let Some(sync) = &context.cloud_sync {
+                    let fetched = tokio::select! {
+                        fetched = sync.fetch() => Some(fetched),
+                        _ = control.recv() => None,
+                    };
+                    stopped = fetched.is_none();
+                    let line = cloud_sync_line(&context.store, sync, fetched).await;
+                    report = format!("{report}\n\n{line}");
+                }
                 context
                     .inbox
                     .acknowledge_with_crew_report(completion.message_id, context.session_id, report)
@@ -461,6 +493,7 @@ where
                     },
                 );
             }
+            return stopped;
         }
         Err(AcpError::Closed) => {}
         Err(error @ AcpError::SignInRequired { .. }) => {
@@ -520,6 +553,48 @@ fn report_text(reply: &str, stop_reason: StopReason) -> String {
         )
     };
     cap_report(&report)
+}
+
+async fn cloud_sync_line(
+    store: &Arc<Store>,
+    sync: &CloudSync,
+    fetched: Option<crate::Result<Option<String>>>,
+) -> String {
+    let branch = &sync.worktree.branch;
+    let head = match fetched {
+        None => {
+            return format!(
+                "crewdeck stopped this worker before it could fetch {branch}; the pushed work is still on origin, and crewdeck fetches it when the task is settled as done."
+            );
+        }
+        Some(Ok(None)) => {
+            return format!("The cloud worker did not push {branch}; nothing came back.");
+        }
+        Some(Err(error)) => {
+            return format!(
+                "{}; crewdeck tries again when the task is settled as done.",
+                error_chain(&error)
+            );
+        }
+        Some(Ok(Some(head))) => head,
+    };
+    let short: String = head.chars().take(12).collect();
+    match sync.apply(store, &head).await {
+        Ok(SyncOutcome::Updated { .. }) => {
+            format!("crewdeck fetched {branch} at {short} into the task worktree.")
+        }
+        Ok(SyncOutcome::Rebased { kept_ref, .. }) => format!(
+            "crewdeck fetched the rebased {branch} at {short} into the task worktree; the commits from before the rebase are kept at {kept_ref}."
+        ),
+        Ok(SyncOutcome::Unchanged) => format!("{branch} on origin has no new commits."),
+        Ok(SyncOutcome::Diverged { .. }) => format!(
+            "{branch} on origin does not fast-forward the local task branch, and it is not a rebase that crewdeck asked for; crewdeck left the worktree unchanged."
+        ),
+        Err(error) => format!(
+            "crewdeck fetched {branch} at {short} but could not update the task worktree: {}",
+            error_chain(&error)
+        ),
+    }
 }
 
 fn stop_reason_text(reason: StopReason) -> &'static str {
