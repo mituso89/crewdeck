@@ -329,15 +329,20 @@ where
     ) -> Result<PrepareLocalMerge, AssistantToolError> {
         let answered = self.answer_card(card_id).await;
         let overtaken = self.tasks_overtaken_by(card_id).await;
-        let answer = match answered {
-            Err(AssistantToolError::Internal(reason)) if !overtaken.is_empty() => {
-                return Err(AssistantToolError::Internal(format!(
-                    "{reason}\n\n{}",
-                    overtaken_guidance(&overtaken)
-                )));
+        let answer = answered.map_err(|error| {
+            if overtaken.is_empty() {
+                return error;
             }
-            answered => answered?,
-        };
+            let guidance = overtaken_guidance(&overtaken);
+            match error {
+                AssistantToolError::Refused(reason) => {
+                    AssistantToolError::Refused(format!("{reason}\n\n{guidance}"))
+                }
+                AssistantToolError::Internal(reason) => {
+                    AssistantToolError::Internal(format!("{reason}\n\n{guidance}"))
+                }
+            }
+        })?;
         let state = self.state(task_id).await?;
         if matches!(
             answer,

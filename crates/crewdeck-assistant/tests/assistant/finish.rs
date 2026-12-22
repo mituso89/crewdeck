@@ -2180,6 +2180,10 @@ struct TwoMergeCards {
 }
 
 async fn start_two_merge_cards(next_turn: Value) -> TwoMergeCards {
+    start_two_merge_cards_with(next_turn, json!({})).await
+}
+
+async fn start_two_merge_cards_with(next_turn: Value, first_session_close: Value) -> TwoMergeCards {
     let assistant_turns = json!([
         create_spawn_turn(),
         settle_turn(),
@@ -2191,6 +2195,9 @@ async fn start_two_merge_cards(next_turn: Value) -> TwoMergeCards {
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
     let fixture = quick_fixture(&assistant_turns, &crew_turns).await;
+    let mut first_script = base_script("crew-session", &crew_turns);
+    first_script["sessionClose"] = first_session_close;
+    fixture.replace_crew_script(&first_script);
     let (assistant, crew) = fixture.start().await;
     let repo = fixture.dir.path().join("repo");
     fixture.post_user("add hello.txt").await;
@@ -2327,9 +2334,8 @@ async fn landing_withdraws_an_unreviewed_card_that_can_still_fast_forward() {
     fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test]
-async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
-    let started = start_two_merge_cards(json!({
+fn retry_first_settle_turn() -> Value {
+    json!({
         "steps":[
             {"type":"sleepMs","ms":3000},
             {"type":"mcpCall","tool":"settle_task","arguments":{
@@ -2339,11 +2345,13 @@ async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
             }}
         ],
         "response":{"stopReason":"end_turn","usage":null}
-    }))
-    .await;
+    })
+}
+
+async fn settle_first_after_a_blocked_land(started: &TwoMergeCards) -> Value {
     let fixture = &started.fixture;
     let lock = started.repo.join(".git").join("index.lock");
-    std::fs::write(&lock, "").unwrap();
+    std::fs::write(&lock, "").expect("lock the index");
 
     answer(fixture, &started.first_card, "land").await;
     fixture
@@ -2353,11 +2361,48 @@ async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
                 .any(|prompt| prompt.contains("crewdeck could not finish it"))
         })
         .await;
-    std::fs::remove_file(&lock).unwrap();
+    std::fs::remove_file(&lock).expect("unlock the index");
     let lines = fixture
         .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
         .await;
-    let settled = mcp_results(&lines, "settle_task")[2]["result"].clone();
+    mcp_results(&lines, "settle_task")[2]["result"].clone()
+}
+
+#[tokio::test]
+async fn a_settle_that_fails_after_the_merge_still_reports_the_overtaken_task() {
+    let started =
+        start_two_merge_cards_with(retry_first_settle_turn(), json!({"exitFirst": true})).await;
+    let fixture = &started.fixture;
+
+    let settled = settle_first_after_a_blocked_land(&started).await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    assert!(
+        events(fixture, started.first.id)
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::LocalMerged { .. }))
+    );
+    let message = settled["content"][0]["text"].as_str().expect("error text");
+    assert!(
+        message.contains(&started.second.id.to_string()),
+        "{message}"
+    );
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
+    let started = start_two_merge_cards(retry_first_settle_turn()).await;
+    let fixture = &started.fixture;
+
+    let settled = settle_first_after_a_blocked_land(&started).await;
 
     assert_eq!(
         settled["structuredContent"]["finishedByLocalMerge"], true,
