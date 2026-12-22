@@ -41,6 +41,7 @@ const settingsView: SettingsView = {
   anthropicKey: "missing",
   agentModels: [],
   projects: [],
+  crewModel: "swe-2",
 };
 
 let root: Root | null = null;
