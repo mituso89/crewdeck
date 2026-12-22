@@ -237,10 +237,10 @@ describe("formatSpan", () => {
 });
 
 describe("taskRequest", () => {
-  it("names the task by number, title and id for the assistant", () => {
+  it("names the task by key, title and id for the assistant", () => {
     const named = task("running");
-    expect(taskRequest("done", named)).toBe('Please settle task #3 "Fix sync" (task-1) as done.');
-    expect(taskRequest("cancel", named)).toBe('Please cancel task #3 "Fix sync" (task-1); I no longer need it.');
+    expect(taskRequest("done", named, "CR-3")).toBe('Please settle task CR-3 "Fix sync" (task-1) as done.');
+    expect(taskRequest("cancel", named, "CR-3")).toBe('Please cancel task CR-3 "Fix sync" (task-1); I no longer need it.');
     expect(taskRequestReceipt("done", "CR-3")).toBe("Asked the assistant to settle CR-3 as done.");
     expect(taskRequestReceipt("cancel", "CR-3")).toBe("Asked the assistant to cancel CR-3.");
   });

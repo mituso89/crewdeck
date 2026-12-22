@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, ApiKey, CheckRequest, Credentials, DevinAuthStatus,
-    Error as AcpError, LaunchResolution, SignInState, devin_auth_status, resolve_launch,
+    Error as AcpError, LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node,
+    resolve_launch,
 };
 use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
@@ -397,6 +398,15 @@ fn not_installed_detail(agent: AgentKind, program: &Path) -> String {
     }
 }
 
+fn old_node_detail(agent: AgentKind, node: &OldNode) -> String {
+    format!(
+        "Node.js {} is too old: the {agent} adapter needs Node.js {} or newer. crewdeck found the old one at {}. Install a newer Node.js from https://nodejs.org, put it first on your PATH, then restart crewdeck.",
+        node.version,
+        node.minimum_major,
+        node.program.display()
+    )
+}
+
 fn install_command(agent: AgentKind) -> Option<&'static str> {
     match agent {
         AgentKind::Devin if cfg!(windows) => {
@@ -502,7 +512,7 @@ async fn check_resolved_agent(
             );
         }
     }
-    let runtime = AcpRuntime::new(profile);
+    let runtime = AcpRuntime::new(profile.clone());
     let request = CheckRequest {
         cwd,
         state_dir,
@@ -586,13 +596,24 @@ async fn check_resolved_agent(
             }
         }
         Ok(Err(AcpError::NotInstalled { program, .. })) => not_installed_view(agent, &program),
-        Ok(Err(error)) => status_view(
-            agent,
-            AgentStatus::CheckFailed,
-            Some(one_line(&error.to_string())),
-            Vec::new(),
-            None,
-        ),
+        Ok(Err(error)) => {
+            let old_node = if matches!(error, AcpError::Spawn(_)) {
+                find_old_node(&profile, resolution).await
+            } else {
+                None
+            };
+            let detail = old_node.map_or_else(
+                || one_line(&error.to_string()),
+                |node| old_node_detail(agent, &node),
+            );
+            status_view(
+                agent,
+                AgentStatus::CheckFailed,
+                Some(detail),
+                Vec::new(),
+                None,
+            )
+        }
     }
 }
 

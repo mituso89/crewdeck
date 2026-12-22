@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Barrier;
 use std::thread;
@@ -1815,6 +1815,38 @@ async fn snapshot_is_consistent_and_ordered() {
             .all(|pair| pair[0].seq < pair[1].seq)
     );
     assert!(snapshot.activity.len() <= 50);
+}
+
+#[tokio::test]
+async fn snapshot_keys_each_task_by_its_own_project() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let demo = fixture.project().await;
+    let other = writer
+        .create_project("My Project", "/repos/other")
+        .await
+        .unwrap()
+        .id;
+    let first = writer.create_task(demo, "First", "").await.unwrap();
+    let elsewhere = writer.create_task(other, "Elsewhere", "").await.unwrap();
+    let second = writer.create_task(demo, "Second", "").await.unwrap();
+
+    let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
+    let keys = snapshot
+        .task_keys
+        .iter()
+        .map(|entry| (entry.task_id, entry.key.as_str()))
+        .collect::<HashMap<_, _>>();
+
+    assert_eq!(snapshot.task_keys.len(), 3);
+    assert_eq!(
+        keys,
+        HashMap::from([
+            (first.id, "DE-1"),
+            (second.id, "DE-2"),
+            (elsewhere.id, "MP-1"),
+        ])
+    );
 }
 
 #[tokio::test]

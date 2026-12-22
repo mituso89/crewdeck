@@ -25,15 +25,18 @@ pub async fn resolve_launch(profile: &AgentProfile) -> Result<LaunchResolution, 
     resolve_programs(&profile.launch.program, &companions).await
 }
 
-fn companion_programs(program: &Path) -> Vec<PathBuf> {
-    let is_npx = program
+pub(crate) fn is_npx(program: &Path) -> bool {
+    program
         .file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|name| {
             let name = name.to_ascii_lowercase();
             name == "npx" || name == "npx.cmd" || name == "npx.exe"
-        });
-    if is_npx {
+        })
+}
+
+fn companion_programs(program: &Path) -> Vec<PathBuf> {
+    if is_npx(program) {
         vec![PathBuf::from("node")]
     } else {
         Vec::new()
@@ -129,7 +132,7 @@ fn resolve_one(
         .ok_or_else(|| program.to_path_buf())
 }
 
-fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
+pub(crate) fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(paths).find_map(|dir| {
         path_candidates(&dir, program)
             .into_iter()

@@ -17,6 +17,7 @@ use crate::backend::{
     ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
 };
 use crate::finish::LocalMergeAnswer;
+use crate::keyed_task::KeyedTask;
 use crate::prompt::{self, LocalMergeOutcome, RenderContext};
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{AssistantConfig, AssistantEvent, Error, Result};
@@ -620,7 +621,12 @@ where
             project_id,
             actions: Vec::new(),
         });
-        let mut context = match gather_context(&store, &message, !running.used).await {
+        let attempted = pending
+            .as_ref()
+            .filter(|entry| entry.message.id == message.id)
+            .map(|entry| entry.actions.clone())
+            .unwrap_or_default();
+        let mut context = match gather_context(&store, &message, !running.used, attempted).await {
             Ok(context) => context,
             Err(error) => {
                 return Some(fatal_stop(running, &mcp, &events, error).await);
@@ -630,16 +636,6 @@ where
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
         context.overtaken_tasks = overtaken_tasks;
-        if let Some(entry) = pending
-            .as_ref()
-            .filter(|entry| entry.message.id == message.id)
-        {
-            for action in &entry.actions {
-                if !context.earlier_actions.contains(action) {
-                    context.earlier_actions.push(action.clone());
-                }
-            }
-        }
         match &message.body {
             InboxMessageBody::ReviewReported { session_id, .. } => {
                 if let Err(error) = crew.close(*session_id).await {
@@ -953,6 +949,7 @@ async fn gather_context(
     store: &Arc<Store>,
     message: &InboxMessage,
     fresh: bool,
+    attempted: Vec<TurnAction>,
 ) -> Result<RenderContext> {
     let store = Arc::clone(store);
     let message = message.clone();
@@ -978,15 +975,15 @@ async fn gather_context(
                                 | crewdeck_types::SessionState::Dead
                         )
                     });
-                    open_tasks.push((task, session));
+                    open_tasks.push((KeyedTask::new(task, Some(&project)), session));
                 }
             }
             for card in reader.open_cards()? {
-                let title = reader
+                let task = reader
                     .task(card.task_id)?
-                    .map(|task| task.title)
-                    .unwrap_or_default();
-                open_cards.push((card, title));
+                    .map(|task| KeyedTask::load(&reader, task))
+                    .transpose()?;
+                open_cards.push((card, task));
             }
         }
         let mut project = None;
@@ -1048,7 +1045,14 @@ async fn gather_context(
             }
             _ => {}
         }
-        let prior_tasks = reader.tasks_from_message(message.id)?;
+        let task = task
+            .map(|task| KeyedTask::load(&reader, task))
+            .transpose()?;
+        let prior_tasks = reader
+            .tasks_from_message(message.id)?
+            .into_iter()
+            .map(|task| KeyedTask::load(&reader, task))
+            .collect::<crewdeck_store::Result<Vec<_>>>()?;
         let mut earlier_actions = Vec::new();
         for action in reader.assistant_actions(message.id)? {
             let kind: ActionKind = serde_json::from_value(action.action).map_err(|error| {
@@ -1059,6 +1063,17 @@ async fn gather_context(
                 kind,
                 confirmed: action.confirmed,
             });
+        }
+        for action in attempted {
+            if !earlier_actions.contains(&action) {
+                earlier_actions.push(action);
+            }
+        }
+        let mut action_tasks = Vec::new();
+        for task_id in changed_tasks(&earlier_actions) {
+            if let Some(task) = reader.task(task_id)? {
+                action_tasks.push(KeyedTask::load(&reader, task)?);
+            }
         }
         Ok(RenderContext {
             message,
@@ -1073,6 +1088,7 @@ async fn gather_context(
             overtaken_tasks: Vec::new(),
             prior_tasks,
             earlier_actions,
+            action_tasks,
             redelivered: false,
             open_tasks,
             open_cards,

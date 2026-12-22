@@ -247,6 +247,7 @@ export interface Snapshot {
   lastSeq: number;
   projects: Project[];
   tasks: Task[];
+  taskKeys: TaskKey[];
   openCards: Card[];
   activity: TaskEvent[];
   exchange?: Exchange | null;
@@ -316,6 +317,11 @@ export type TaskEventKind =
   | { type: "reviewed"; sessionId: AgentSessionId; review: Review };
 
 export type TaskId = string;
+
+export interface TaskKey {
+  taskId: TaskId;
+  key: string;
+}
 
 export interface TaskRecord {
   task: Task;

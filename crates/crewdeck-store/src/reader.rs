@@ -1,7 +1,7 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
     InboxRecipient, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Snapshot, Task,
-    TaskEvent, TaskId, TaskRecord,
+    TaskEvent, TaskId, TaskKey, TaskRecord,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -165,10 +165,25 @@ impl Reader {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let tx = self.conn.unchecked_transaction()?;
+        let projects = queries::projects(&tx)?;
+        let tasks = queries::all_tasks(&tx)?;
+        let task_keys = tasks
+            .iter()
+            .filter_map(|task| {
+                let project = projects
+                    .iter()
+                    .find(|project| project.id == task.project_id)?;
+                Some(TaskKey {
+                    task_id: task.id,
+                    key: project.task_key(task.number),
+                })
+            })
+            .collect();
         let snapshot = Snapshot {
             last_seq: queries::last_event_seq(&tx)?,
-            projects: queries::projects(&tx)?,
-            tasks: queries::all_tasks(&tx)?,
+            projects,
+            tasks,
+            task_keys,
             open_cards: queries::open_cards(&tx)?,
             activity: queries::recent_events(&tx, 50)?,
             exchange: queries::latest_exchange(&tx)?,

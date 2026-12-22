@@ -12,6 +12,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::backend::{error_chain, map_crew_error};
+use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
 pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
@@ -93,7 +94,7 @@ where
             && session.state == SessionState::Active
         {
             return Ok(GateOutcome::Waiting(json!({
-                "task": task,
+                "task": task_json(task, Some(self.project)),
                 "waitingFor": "review",
                 "review": request,
                 "reviewer": session,
@@ -177,7 +178,7 @@ where
                 ..request
             };
             return Ok(GateOutcome::Waiting(json!({
-                "task": task,
+                "task": task_json(task, Some(self.project)),
                 "waitingFor": "review",
                 "review": request,
                 "reviewer": session,
