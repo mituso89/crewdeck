@@ -1214,7 +1214,7 @@ where
                     .inner
                     .store
                     .writer()
-                    .fill_session_model_identity(session_id, model)
+                    .record_loaded_model_identity(session_id, model)
                     .await
             {
                 self.inner.mcp.revoke(grant.id);

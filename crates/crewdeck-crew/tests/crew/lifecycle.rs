@@ -28,6 +28,7 @@ fn aliased_model_script() -> serde_json::Value {
 
 async fn record_unprompted_builder(
     fixture: &crate::support::Fixture,
+    agent: AgentKind,
     model: &str,
 ) -> AgentSessionId {
     let git = crewdeck_git::Git::new(
@@ -46,7 +47,7 @@ async fn record_unprompted_builder(
             crewdeck_store::NewAgentSession {
                 id: session_id,
                 task_id: fixture.task.id,
-                agent: AgentKind::Devin,
+                agent,
                 model: Some(model.to_owned()),
                 mode: Some("ask".to_owned()),
                 acp_session_id: "missing-session".to_owned(),
@@ -207,7 +208,7 @@ async fn resume_records_the_model_reported_by_a_loaded_session() {
 async fn a_fresh_recovery_session_records_the_reported_model() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     fixture.rewrite_script(&aliased_model_script());
-    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    let session_id = record_unprompted_builder(&fixture, AgentKind::Devin, "swe-2").await;
     fixture
         .store
         .writer()
@@ -230,8 +231,17 @@ async fn a_fresh_recovery_session_records_the_reported_model() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_recovery_keeps_the_exact_model_stored_before_it() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
-    fixture.rewrite_script(&aliased_model_script());
-    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"opus",
+        "options":[{"value":"opus","name":"Opus"}]
+    }]);
+    script["turnInit"] = json!(false);
+    fixture.rewrite_script(&script);
+    let session_id = record_unprompted_builder(&fixture, AgentKind::Claude, "opus").await;
     fixture
         .store
         .writer()
@@ -251,6 +261,33 @@ async fn a_fresh_recovery_keeps_the_exact_model_stored_before_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_devin_reload_that_reports_another_model_updates_the_identity() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture.rewrite_script(&aliased_model_script());
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    assert_eq!(session.agent, AgentKind::Devin);
+    assert_eq!(
+        model_identity(&fixture, session.id).as_deref(),
+        Some("swe-2-high")
+    );
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let mut script = aliased_model_script();
+    script["configOptions"][0]["options"][0]["_meta"] = json!({"behavesAs":"claude-opus-5-5"});
+    fixture.rewrite_script(&script);
+
+    let row = supervisor.recover(session.id).await.expect("recover");
+
+    assert_eq!(row.acp_session_id, session.acp_session_id);
+    assert_eq!(
+        model_identity(&fixture, session.id).as_deref(),
+        Some("claude-opus-5-5")
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_recovery_without_a_reported_model_clears_the_stored_identity() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = base_script(&json!([immediate_turn()]));
@@ -259,7 +296,7 @@ async fn a_fresh_recovery_without_a_reported_model_clears_the_stored_identity() 
         .expect("script object")
         .remove("configOptions");
     fixture.rewrite_script(&script);
-    let session_id = record_unprompted_builder(&fixture, "swe-2").await;
+    let session_id = record_unprompted_builder(&fixture, AgentKind::Devin, "swe-2").await;
     assert_eq!(
         model_identity(&fixture, session_id).as_deref(),
         Some("swe-2")

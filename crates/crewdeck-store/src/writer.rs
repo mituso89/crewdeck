@@ -1854,11 +1854,10 @@ impl Writer {
                 return Err(Error::Invalid(format!("session {session_id} is closed")));
             }
             tx.execute(
-                "UPDATE agent_sessions SET acp_session_id = ?1,
-                 resolved_model = CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(resolved_model, ?2) END
-                 WHERE id = ?3",
-                params![acp_session_id, resolved_model, session_id.to_string()],
+                "UPDATE agent_sessions SET acp_session_id = ?1 WHERE id = ?2",
+                params![acp_session_id, session_id.to_string()],
             )?;
+            record_started_model(tx, &session, resolved_model.as_deref())?;
             session.acp_session_id = acp_session_id;
             queries::append_event(
                 tx,
@@ -1876,41 +1875,33 @@ impl Writer {
         session_id: AgentSessionId,
         model: impl Into<String>,
     ) -> Result<()> {
-        self.write_session_model_identity(
-            session_id,
-            model.into(),
-            "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
-        )
-        .await
-    }
-
-    pub async fn fill_session_model_identity(
-        &self,
-        session_id: AgentSessionId,
-        model: impl Into<String>,
-    ) -> Result<()> {
-        self.write_session_model_identity(
-            session_id,
-            model.into(),
-            "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2 AND resolved_model IS NULL",
-        )
-        .await
-    }
-
-    async fn write_session_model_identity(
-        &self,
-        session_id: AgentSessionId,
-        model: String,
-        sql: &'static str,
-    ) -> Result<()> {
-        let model = required("resolved model", model)?;
+        let model = required("resolved model", model.into())?;
         self.write(move |tx, _now| {
             let session = queries::require_agent_session(tx, session_id)?;
             if session.state == SessionState::Closed {
                 return Err(Error::Invalid(format!("session {session_id} is closed")));
             }
-            tx.execute(sql, params![model, session_id.to_string()])?;
+            tx.execute(
+                "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
+                params![model, session_id.to_string()],
+            )?;
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn record_loaded_model_identity(
+        &self,
+        session_id: AgentSessionId,
+        model: impl Into<String>,
+    ) -> Result<()> {
+        let model = required("resolved model", model.into())?;
+        self.write(move |tx, _now| {
+            let session = queries::require_agent_session(tx, session_id)?;
+            if session.state == SessionState::Closed {
+                return Err(Error::Invalid(format!("session {session_id} is closed")));
+            }
+            record_started_model(tx, &session, Some(&model))
         })
         .await
     }
@@ -3192,6 +3183,24 @@ fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<
         TaskState::Running
     };
     transition_task_in_tx(tx, task_id, resumed, None, now)?;
+    Ok(())
+}
+
+fn record_started_model(
+    tx: &Transaction<'_>,
+    session: &AgentSession,
+    reported: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE agent_sessions
+         SET resolved_model = CASE WHEN ?1 THEN COALESCE(resolved_model, ?2) ELSE ?2 END
+         WHERE id = ?3",
+        params![
+            crewdeck_types::reports_model_each_turn(session.agent),
+            reported,
+            session.id.to_string()
+        ],
+    )?;
     Ok(())
 }
 

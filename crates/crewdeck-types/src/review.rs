@@ -155,6 +155,14 @@ pub fn can_run_limited(agent: AgentKind) -> bool {
 }
 
 #[must_use]
+pub fn reports_model_each_turn(agent: AgentKind) -> bool {
+    match agent {
+        AgentKind::Claude => true,
+        AgentKind::Devin | AgentKind::Codex => false,
+    }
+}
+
+#[must_use]
 pub fn reviewer_agent(chosen: Option<AgentKind>, assistant: Option<AgentKind>) -> AgentKind {
     chosen.or(assistant).unwrap_or(AgentKind::Devin)
 }

@@ -455,7 +455,8 @@ New projects use `Default` care.
 
 Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
 crewdeck starts a review crewmate using a different model from the builder.
-The reviewer runs on Devin or Claude, whichever agent built the work; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
+The reviewer runs on Devin or Claude, as chosen under `Reviewer` in Settings > Agents, no matter which agent built the work.
+`Automatic` uses the assistant's agent; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 

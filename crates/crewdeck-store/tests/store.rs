@@ -5167,6 +5167,67 @@ async fn only_a_cloud_builder_can_be_recorded_without_a_model() {
 }
 
 #[tokio::test]
+async fn a_restarted_session_keeps_the_exact_model_only_when_its_agent_reports_it_each_turn() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let (exact, reported) = ("claude-sonnet-5-5", "opus");
+    for (agent, after_report, after_silence) in [
+        (AgentKind::Claude, Some(exact), Some(exact)),
+        (AgentKind::Devin, Some(reported), None),
+        (AgentKind::Codex, Some(reported), None),
+    ] {
+        let task = fixture.task_in(TaskState::Running).await;
+        let mut builder = test_session(task.id, SessionRole::Builder, "builder");
+        builder.agent = agent;
+        let id = builder.id;
+        writer
+            .record_session(builder, "opening prompt".to_owned())
+            .await
+            .unwrap();
+        let identity = || {
+            fixture
+                .store
+                .reader()
+                .unwrap()
+                .session_model_identities(task.id)
+                .unwrap()
+                .remove(&id)
+        };
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .record_loaded_model_identity(id, reported)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} reload");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresh", Some(reported.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} fresh");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresher", None)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_silence, "{agent} no report");
+    }
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
