@@ -794,8 +794,13 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
             "Merge pull request",
             "body",
             decision_shape(&["merge", "decline"]),
-            "https://example.test/pull/1",
-            "head",
+            crewdeck_store::PullRequestCardDetails {
+                url: "https://example.test/pull/1".to_owned(),
+                head: "head".to_owned(),
+                base: "main".to_owned(),
+                checks: vec!["build: passed".to_owned()],
+            },
+            None,
         )
         .await
         .unwrap();
