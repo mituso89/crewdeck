@@ -4,7 +4,7 @@ import type { Card, Conversation } from "@contract";
 
 import { cardKindLabel } from "./CardDeck";
 import { InlineText } from "./InlineText";
-import { KeyHint, useShortcuts } from "./Shortcuts";
+import { KeyTip, useShortcuts } from "./Shortcuts";
 import { rowTime, threadItems } from "./thread";
 
 export type DeckView = "list" | "stack" | "conversation";
@@ -68,7 +68,7 @@ export function DeckBar({
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={item.icon} />
             </svg>
-            <KeyHint id={item.command} />
+            <KeyTip id={item.command} name={item.label} />
           </button>
         ))}
       </div>
@@ -85,7 +85,7 @@ export function DeckBar({
             aria-label="Previous card"
           >
             &lsaquo;
-            <KeyHint id="card.previous" />
+            <KeyTip id="card.previous" name="Previous card" />
             {newBehind && <span className="unseen-dot" aria-hidden="true" />}
           </button>
           <span>
@@ -101,7 +101,7 @@ export function DeckBar({
             disabled={position >= total}
             aria-label="Next card"
           >
-            <KeyHint id="card.next" />
+            <KeyTip id="card.next" name="Next card" />
             &rsaquo;
             {newAhead && <span className="unseen-dot" aria-hidden="true" />}
           </button>
@@ -119,7 +119,8 @@ export function DeckBar({
             onView("list");
           }}
         >
-          {asideCount} put aside <KeyHint id="deck.list" />
+          {asideCount} put aside
+          <KeyTip id="deck.list" />
         </button>
       )}
     </div>

@@ -333,7 +333,9 @@ See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 
 ### Keyboard shortcuts
 
-Every button that has a key shows it inside the button, in small monospace text.
+Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
+Hold Ctrl to see the keys of everything on the screen at once.
+Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
 

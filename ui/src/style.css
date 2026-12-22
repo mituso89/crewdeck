@@ -293,7 +293,6 @@ button:focus-visible, input:focus-visible {
   max-width: 100%;
   text-align: left;
   white-space: nowrap;
-  overflow: hidden;
 }
 .dock.right .dock-line { margin-left: auto; }
 .dock-line { border-radius: 6px; }
@@ -603,8 +602,8 @@ button:focus-visible, input:focus-visible {
   color: var(--text);
   background: transparent;
 }
-.btn .k {
-  font: 400 11px "IBM Plex Mono", ui-monospace, monospace;
+.btn .choice {
+  font-size: 11px;
   color: var(--faint);
 }
 .btn.primary {
@@ -612,7 +611,7 @@ button:focus-visible, input:focus-visible {
   border-color: var(--accent);
   color: var(--bg);
 }
-.btn.primary .k { color: rgba(5,7,13,.6); }
+.btn.primary .choice { color: rgba(5,7,13,.6); }
 
 .pager {
   position: absolute;
@@ -642,7 +641,7 @@ button:focus-visible, input:focus-visible {
   position: relative;
 }
 .pager-btn:hover:not(:disabled) { color: var(--text); }
-.pager-btn:disabled { opacity: .35; cursor: default; }
+.pager-btn:disabled { color: rgba(152,164,189,.35); cursor: default; }
 .pager-btn .unseen-dot {
   position: absolute;
   top: 0;
@@ -1955,14 +1954,70 @@ button:focus-visible, input:focus-visible {
 .tool-btn .k,
 .view-btn .k,
 .back-btn .k { padding-right: 4px; }
-.view-btn .k { color: inherit; opacity: .7; }
-.pager-btn .k { margin: 0 5px; opacity: .7; }
-.aside-link .k { text-decoration: none; display: inline-block; margin-left: 4px; }
+.pager-btn .k { margin: 0 5px; }
+.aside-link .k { margin-left: 4px; }
 .dock-line .k { flex: none; }
 .input .k,
 .reply .k { flex: none; }
 .input .k { margin-right: 4px; }
 .reply input { min-width: 0; }
+
+.k.hint { display: none; }
+:root[data-keys] .k.hint,
+.input:hover .k.hint,
+.input:focus-within .k.hint,
+.reply:hover .k.hint,
+.reply:focus-within .k.hint { display: inline; }
+:root[data-keys] .btn .k.hint { display: none; }
+
+button:has(> .tip) { position: relative; }
+.tip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  gap: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--line2);
+  border-radius: 7px;
+  background: var(--raised);
+  color: var(--text);
+  font: 400 11.5px/1.55 "IBM Plex Sans", sans-serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  visibility: hidden;
+}
+.tip-keys { color: var(--muted); }
+button:hover > .tip {
+  visibility: visible;
+  transition: visibility 0s 250ms;
+}
+button:focus-visible > .tip,
+:root[data-keys] .acts .tip {
+  visibility: visible;
+  transition: none;
+}
+:root[data-keys] button:not(.btn) > .tip { visibility: hidden; }
+.top-icons .tip,
+.card-tools .tip,
+.dock.right .tip {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.dock.left .tip,
+.back-btn .tip {
+  left: 0;
+  transform: none;
+}
+.dock .tip,
+.key-teach .tip {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
 
 .search-row {
   display: flex;

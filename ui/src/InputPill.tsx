@@ -1,6 +1,6 @@
 import { forwardRef } from "react";
 
-import { KeyHint, useShortcuts } from "./Shortcuts";
+import { KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 interface InputPillProps {
   value: string;
@@ -63,6 +63,7 @@ export const InputPill = forwardRef<HTMLInputElement, InputPillProps>(function I
         >
           <path d="M7 12V2M2.5 6.5 7 2l4.5 4.5" />
         </svg>
+        <KeyTip name="Send" />
       </button>
     </form>
   );

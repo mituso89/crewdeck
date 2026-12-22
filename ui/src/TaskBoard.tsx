@@ -2,7 +2,7 @@ import type { Task } from "@contract";
 
 import { formatAge } from "./events";
 import { groupTasks } from "./groups";
-import { KeyHint } from "./Shortcuts";
+import { KeyTip } from "./Shortcuts";
 
 function markClass(state: Task["state"]): string {
   if (state === "waiting") {
@@ -90,7 +90,7 @@ export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onOpen }:
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                 <path d="m2 2 8 8M10 2l-8 8" />
               </svg>
-              <KeyHint id="board.toggle" />
+              <KeyTip id="board.toggle" name="Close task board" />
             </button>
           </div>
         </div>

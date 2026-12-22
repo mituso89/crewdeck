@@ -7,7 +7,7 @@ import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents, errorText } from "./ipc";
-import { KeyHint, useShortcuts } from "./Shortcuts";
+import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
@@ -252,7 +252,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
           }}
         >
           <ChevronLeft />
-          <KeyHint id="settings.close" />
+          <KeyTip id="settings.close" name="Back" />
         </button>
         <div className="settings-title">Settings</div>
       </header>

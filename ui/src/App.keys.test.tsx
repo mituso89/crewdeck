@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, KeyboardView, Snapshot, Task } from "@contract";
 
 import { App } from "./App";
+import { HOLD_MS } from "./Shortcuts";
 import { answerCard, keyboard, markKeyLearned, markKeyShown, onStoreChanged, snapshot } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
@@ -23,6 +27,8 @@ vi.mock("./ipc", async (importOriginal) => {
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "style.css"), "utf8");
 
 const task: Task = {
   id: "task-1",
@@ -124,6 +130,10 @@ function boardButton(container: HTMLElement): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('button[aria-label="Task board"]');
 }
 
+function tipOf(button: Element | null): string[] {
+  return [...(button?.querySelectorAll(":scope > .tip > span") ?? [])].map((part) => part.textContent ?? "");
+}
+
 beforeEach(() => {
   vi.mocked(snapshot).mockResolvedValue(snap);
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
@@ -138,15 +148,59 @@ afterEach(() => {
 });
 
 describe("keyboard shortcuts", () => {
-  it("shows each bound key inside its button and hides unbound ones", async () => {
+  it("names every icon button and gives its key in the tip", async () => {
     const container = await renderApp();
-    expect(boardButton(container)?.textContent).toBe("Ctrl+B");
-    expect(container.querySelector('button[aria-label="Settings"]')?.textContent).toBe("Ctrl+,");
-    expect(container.querySelector('button[aria-label="Put card aside"]')?.textContent).toBe("Ctrl+D");
-    expect(container.querySelector('button[aria-label="Maximize card"]')?.textContent).toBe("");
+    expect(tipOf(boardButton(container))).toEqual(["Task board", "Ctrl+B"]);
+    expect(tipOf(container.querySelector('button[aria-label="Schedules"]'))).toEqual(["Schedules"]);
+    expect(tipOf(container.querySelector('button[aria-label="Settings"]'))).toEqual(["Settings", "Ctrl+,"]);
+    expect(tipOf(container.querySelector('button[aria-label="Put card aside"]'))).toEqual(["Put card aside", "Ctrl+D"]);
+    expect(tipOf(container.querySelector('button[aria-label="Maximize card"]'))).toEqual(["Maximize card"]);
+    for (const icon of container.querySelectorAll("button > svg")) {
+      const button = icon.parentElement;
+      expect(button?.getAttribute("aria-label")).toBeTruthy();
+      expect(tipOf(button)[0]).toBeTruthy();
+    }
     expect(container.querySelector('button[aria-label="Tasks"] .k')).toBeNull();
-    const choices = [...container.querySelectorAll(".acts .btn")].map((button) => button.textContent);
-    expect(choices).toEqual(["Postgres Ctrl+2", "SQLite Ctrl+1"]);
+    const choices = [...container.querySelectorAll(".acts .btn")];
+    expect(choices.map((button) => button.querySelector(".choice")?.textContent)).toEqual(["2", "1"]);
+    expect(choices.map(tipOf)).toEqual([["Ctrl+2"], ["Ctrl+1"]]);
+    expect(choices.map((button) => button.getAttribute("aria-keyshortcuts"))).toEqual(["Control+2", "Control+1"]);
+  });
+
+  it("hides key names until Ctrl is held, and hides them again on release or when the window loses focus", async () => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const container = await renderApp();
+      const shown = () => getComputedStyle(boardButton(container)?.querySelector(".k") as Element).display;
+      const hold = async (key: string, ms: number) => {
+        await press(key, { ctrlKey: true });
+        act(() => vi.advanceTimersByTime(ms));
+      };
+      const release = () =>
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" }));
+        });
+      expect(shown()).toBe("none");
+      await hold("Control", HOLD_MS);
+      expect(shown()).not.toBe("none");
+      release();
+      expect(shown()).toBe("none");
+      await hold("Control", HOLD_MS);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(shown()).toBe("none");
+      await hold("Control", HOLD_MS - 50);
+      await hold("c", HOLD_MS);
+      expect(shown()).toBe("none");
+      release();
+    } finally {
+      vi.useRealTimers();
+      style.remove();
+    }
   });
 
   it("runs a rebound key, ignores the old one and shows the new key", async () => {
@@ -158,8 +212,10 @@ describe("keyboard shortcuts", () => {
       learned: [],
       shown: [],
     });
-    expect(boardButton(container)?.textContent).toBe("Ctrl+Shift+O");
-    expect(container.querySelector(".acts .btn")?.textContent).toBe("Postgres ");
+    expect(boardButton(container)?.querySelector(".k")?.textContent).toBe("Ctrl+Shift+O");
+    expect(tipOf(boardButton(container))).toEqual(["Task board", "Ctrl+Shift+O"]);
+    expect(tipOf(container.querySelector(".acts .btn"))).toEqual([]);
+    expect(container.querySelector(".acts .btn .choice")?.textContent).toBe("2");
     await press("b", { ctrlKey: true });
     expect(board(container)).toBeNull();
     await press("O", { ctrlKey: true, shiftKey: true });

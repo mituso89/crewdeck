@@ -11,7 +11,7 @@ import { Figure } from "./Figure";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
-import { KeyHint, KeyTeaching, ShortcutsContext, useShortcutState } from "./Shortcuts";
+import { KeyTeaching, KeyTip, ShortcutsContext, useKeysWhileHeld, useShortcutState } from "./Shortcuts";
 import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
@@ -493,6 +493,7 @@ export function App() {
 
   const { bindings, platform } = shortcuts.value;
   const { learn } = shortcuts;
+  useKeysWhileHeld(platform);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const chord = chordFromEvent(event, platform);
@@ -641,7 +642,7 @@ export function App() {
             <rect x="1.5" y="1.5" width="12" height="12" rx="2" />
             <path d="M6 1.5v12M10.5 1.5v12" />
           </svg>
-          <KeyHint id="board.toggle" />
+          <KeyTip id="board.toggle" name="Task board" />
         </button>
         <button
           type="button"
@@ -659,7 +660,7 @@ export function App() {
             <circle cx="7.5" cy="7.5" r="6" />
             <path d="M7.5 4v3.5l2.5 1.5" />
           </svg>
-          <KeyHint id="schedules.toggle" />
+          <KeyTip id="schedules.toggle" name="Schedules" />
         </button>
         <button
           type="button"
@@ -674,7 +675,7 @@ export function App() {
             <circle cx="7.5" cy="7.5" r="2" />
             <path d="M12.4 9.4a1.1 1.1 0 0 0 .22 1.21l.06.06a1.33 1.33 0 1 1-1.88 1.88l-.06-.06a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.17a1.33 1.33 0 1 1-2.66 0v-.09a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.06.06a1.33 1.33 0 1 1-1.88-1.88l.06-.06a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.17a1.33 1.33 0 1 1 0-2.66h.09a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.06-.06a1.33 1.33 0 1 1 1.88-1.88l.06.06a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.17a1.33 1.33 0 1 1 2.66 0v.09a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.06-.06a1.33 1.33 0 1 1 1.88 1.88l-.06.06a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.17a1.33 1.33 0 1 1 0 2.66h-.09a1.1 1.1 0 0 0-1.01.67Z" />
           </svg>
-          <KeyHint id="settings.open" />
+          <KeyTip id="settings.open" name="Settings" />
         </button>
       </div>
       <div className="center">

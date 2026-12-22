@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 
 import type { CreateSchedule, Project, Schedule, Weekday } from "@contract";
 
-import { KeyHint } from "./Shortcuts";
+import { KeyTip } from "./Shortcuts";
 import { dayName, dayShort, localTimeZone, nextRunText, parseTime, ruleText, weekdays } from "./scheduleText";
 
 interface SchedulesProps {
@@ -238,7 +238,7 @@ export function Schedules({ schedules, projects, onClose, onCreate, onSetPaused,
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                 <path d="m2 2 8 8M10 2l-8 8" />
               </svg>
-              <KeyHint id="schedules.toggle" />
+              <KeyTip id="schedules.toggle" name="Close schedules" />
             </button>
           </div>
         </div>

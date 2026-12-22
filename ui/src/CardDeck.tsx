@@ -6,7 +6,7 @@ import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400
 import { cardAcceptsNote } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
 import { decisionOptions } from "./options";
-import { KeyHint, useShortcuts } from "./Shortcuts";
+import { ariaKeys, KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
 
@@ -57,7 +57,7 @@ export function CardDeck({
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const { clicked } = useShortcuts();
+  const { clicked, hint } = useShortcuts();
 
   useEffect(() => {
     const onBlur = () => {
@@ -113,7 +113,7 @@ export function CardDeck({
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 1h4v4M11 1 6.5 5.5M5 11H1V7M1 11l4.5-4.5" />
               </svg>
-              <KeyHint id="card.maximize" />
+              <KeyTip id="card.maximize" name={maximized ? "Restore card size" : "Maximize card"} />
             </button>
             <button
               type="button"
@@ -127,7 +127,7 @@ export function CardDeck({
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M6 2v5M3.5 5 6 7.5 8.5 5M2 10h8" />
               </svg>
-              <KeyHint id="card.putAside" />
+              <KeyTip id="card.putAside" name="Put card aside" />
             </button>
           </div>
         </div>
@@ -164,24 +164,28 @@ export function CardDeck({
                 key={option.id}
                 type="button"
                 className={`btn ${option.style}`}
+                aria-keyshortcuts={ariaKeys(hint(`card.choose.${option.key}`))}
                 onClick={(event) => {
                   clicked(`card.choose.${option.key}`, event);
                   onAnswer(card, option.id);
                 }}
               >
-                {option.label} <KeyHint id={`card.choose.${option.key}`} />
+                {option.label} <span className="choice mono">{option.key}</span>
+                <KeyTip id={`card.choose.${option.key}`} />
               </button>
             ))
           ) : (
             <button
               type="button"
               className="btn primary"
+              aria-keyshortcuts={ariaKeys(hint("card.choose.1"))}
               onClick={(event) => {
                 clicked("card.choose.1", event);
                 onAnswer(card, null);
               }}
             >
-              Got it <KeyHint id="card.choose.1" />
+              Got it <span className="choice mono">1</span>
+              <KeyTip id="card.choose.1" />
             </button>
           )}
         </div>
