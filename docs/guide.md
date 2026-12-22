@@ -357,7 +357,7 @@ The assistant decides what to do with it.
 A `needs changes` review does not force changes by itself, but the assistant is told to weigh the findings.
 
 Reviews time out after thirty minutes without a verdict.
-If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
+If automatic model selection cannot find a reviewer model different from the builder model, or the reviewer model you picked turns out to be the builder's, the review does not run and the task stays open.
 When that happens, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
@@ -564,7 +564,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
 - Ignored files are never copied to kept refs and are removed with the task worktree.
 - Reviews stop without a verdict after thirty minutes.
-- If no different reviewer model is available, Default care cannot start the review and the task stays open until you change the project's Reviewer model or Care in Settings > Projects and tell the assistant to continue.
+- If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the cloud review session is created and both close attempts fail, v0.2 can leave the cloud session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
