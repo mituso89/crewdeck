@@ -129,6 +129,14 @@ fn observe(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+pub fn in_front(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN_WINDOW).is_some_and(|window| {
+        window.is_focused().unwrap_or(false)
+            && window.is_visible().unwrap_or(false)
+            && !window.is_minimized().unwrap_or(true)
+    })
+}
+
 pub fn remember(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW)
         && let Err(error) = observe(app, &window)

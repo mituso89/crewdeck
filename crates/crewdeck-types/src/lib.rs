@@ -34,9 +34,9 @@ pub use schedule::{
 };
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
-    AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, KeyState,
-    RemoveProject, SetAgentModel, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetWorkerLocation, SettingsView,
+    AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
+    RemoveProject, SetAgentModel, SetAppSwitch, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

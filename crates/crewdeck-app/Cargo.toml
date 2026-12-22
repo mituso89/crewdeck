@@ -26,6 +26,7 @@ crewdeck-core.workspace = true
 crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
+keepawake = "0.6.1"
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
 tauri-plugin-dialog = "2.9"
 thiserror.workspace = true
@@ -33,6 +34,18 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13", features = [] }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+zbus = "5.19"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+notify-rust = "4.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-io-kit = { version = "0.3.2", features = ["ps"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["System_Power"] }
 
 [dev-dependencies]
 crewdeck-core.workspace = true
