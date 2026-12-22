@@ -1,7 +1,9 @@
 use crewdeck_types::{CardShape, SessionState, TaskState};
 use serde_json::json;
 
-use crate::support::{Fixture, git_output, immediate_turn, mcp_results, received_prompts};
+use crate::support::{
+    Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+};
 
 fn create_spawn_card_turn(title: &str) -> serde_json::Value {
     json!({
@@ -966,5 +968,163 @@ async fn agent_text_after_a_tool_call_starts_a_new_reply_paragraph() {
         reply.as_deref(),
         Some("I looked at the repo and planned the work.\n\nThe crew has it under way.")
     );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_results_and_messages_name_tasks_by_the_key_the_user_sees() {
+    let fixture = Fixture::new(&json!([]), &json!([crew_reply_turn("The work is ready.")])).await;
+    let other = fixture
+        .store
+        .writer()
+        .create_project(
+            "My Site",
+            fixture
+                .dir
+                .path()
+                .join("site")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .expect("second project");
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            {
+                "steps":[
+                    {"type":"mcpCall","tool":"create_task","arguments":{
+                        "title":"Add a greeting", "brief":"first"
+                    },"saveAs":"first"},
+                    {"type":"mcpCall","tool":"create_task","arguments":{
+                        "title":"Add a guide", "brief":"second"
+                    },"saveAs":"second"},
+                    {"type":"mcpCall","tool":"create_task","arguments":{
+                        "projectId":other.id, "title":"Fix the footer", "brief":"third"
+                    },"saveAs":"third"},
+                    {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                        "taskId":"{{first.task.id}}", "prompt":"add it"
+                    }},
+                    {"type":"mcpCall","tool":"read_state","arguments":{}},
+                    {"type":"mcpCall","tool":"read_state","arguments":{
+                        "taskId":"{{second.task.id}}"
+                    }},
+                    {"type":"mcpCall","tool":"settle_task","arguments":{
+                        "taskId":"{{third.task.id}}", "outcome":"cancelled", "reason":"not needed"
+                    }}
+                ],
+                "response":{"stopReason":"end_turn","usage":null}
+            },
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("two tasks here and one there").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+
+    let content = |tool: &str| {
+        mcp_results(&lines, tool)
+            .into_iter()
+            .map(|line| line["result"]["structuredContent"].clone())
+            .collect::<Vec<_>>()
+    };
+    let created = content("create_task");
+    let read = content("read_state");
+    let settled = content("settle_task");
+    let mut listed = read[0]["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .map(|entry| entry["task"].clone())
+        .collect::<Vec<_>>();
+    listed.sort_by_key(|task| task["key"].to_string());
+    let named = created
+        .iter()
+        .map(|result| &result["task"])
+        .chain(&listed)
+        .chain([&read[1]["task"], &settled[0]["task"]])
+        .map(|task| {
+            assert!(task.get("number").is_none(), "{task}");
+            (
+                task["key"].as_str().expect("key"),
+                task["projectName"].as_str().expect("project name"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            ("DE-1", "demo"),
+            ("DE-2", "demo"),
+            ("MS-1", "My Site"),
+            ("DE-1", "demo"),
+            ("DE-2", "demo"),
+            ("MS-1", "My Site"),
+            ("DE-2", "demo"),
+            ("MS-1", "My Site"),
+        ]
+    );
+
+    let report = &received_prompts(&lines)[1];
+    assert!(
+        report.contains("Task: DE-1 \"Add a greeting\" ("),
+        "{report}"
+    );
+    assert!(!report.contains("#1"), "{report}");
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_in_a_removed_project_can_still_be_read() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn()])).await;
+    let old = fixture
+        .store
+        .writer()
+        .create_project(
+            "old",
+            fixture
+                .dir
+                .path()
+                .join("old")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .expect("old project");
+    let task = fixture
+        .store
+        .writer()
+        .create_task(old.id, "Tidy up", "brief")
+        .await
+        .expect("old task");
+    fixture
+        .store
+        .writer()
+        .transition_task(task.id, TaskState::Cancelled, None)
+        .await
+        .expect("cancel old task");
+    fixture
+        .store
+        .writer()
+        .remove_project(old.id)
+        .await
+        .expect("remove project");
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([{
+            "steps":[{"type":"mcpCall","tool":"read_state","arguments":{"taskId":task.id}}],
+            "response":{"stopReason":"end_turn","usage":null}
+        }]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("what happened to it").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "read_state").is_empty())
+        .await;
+    let read = &mcp_results(&lines, "read_state")[0]["result"]["structuredContent"]["task"];
+    assert_eq!(read["title"], "Tidy up", "{read}");
+    assert!(read.get("number").is_none(), "{read}");
     fixture.stop(assistant, crew).await;
 }

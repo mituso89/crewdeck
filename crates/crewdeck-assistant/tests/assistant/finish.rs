@@ -2259,7 +2259,7 @@ async fn overtaken_line(fixture: &Fixture, task: &Task) -> String {
                 .any(|prompt| prompt.contains(MOVED_TARGET_PROMPT))
         })
         .await;
-    let marker = format!("\"{}\" ({}): ", task.title, task.id);
+    let marker = format!("\"{}\" ({}) in project ", task.title, task.id);
     received_prompts(&lines)
         .iter()
         .filter_map(|prompt| prompt.split_once(MOVED_TARGET_PROMPT))

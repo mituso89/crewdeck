@@ -1794,6 +1794,18 @@ async fn snapshot_is_consistent_and_ordered() {
     let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
     assert_eq!(snapshot.projects.len(), 1);
     assert_eq!(snapshot.projects[0].id, project);
+    assert_eq!(
+        snapshot
+            .task_keys
+            .iter()
+            .map(|entry| (entry.task_id, entry.key.clone()))
+            .collect::<Vec<_>>(),
+        snapshot
+            .tasks
+            .iter()
+            .map(|task| (task.id, snapshot.projects[0].task_key(task.number)))
+            .collect::<Vec<_>>()
+    );
     assert!(snapshot.tasks.len() >= 2);
     assert!(
         snapshot

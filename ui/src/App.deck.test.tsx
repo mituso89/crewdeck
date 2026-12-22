@@ -62,6 +62,7 @@ async function renderDeck(purpose: Card["purpose"]): Promise<HTMLElement> {
     lastSeq: 1,
     projects: [{ id: "project-1", name: "demo", repoPath: "/repo", care: "default", createdAtMs: 0 }],
     tasks: [task],
+    taskKeys: [{ taskId: "task-1", key: "DE-1" }],
     openCards: [card(purpose), { ...card(purpose), id: "card-behind" }],
     activity: [],
     exchange: null,

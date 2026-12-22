@@ -1269,6 +1269,7 @@ fn empty_snapshot() -> Snapshot {
         last_seq: 0,
         projects: Vec::new(),
         tasks: Vec::new(),
+        task_keys: Vec::new(),
         open_cards: Vec::new(),
         activity: Vec::new(),
         exchange: None,
