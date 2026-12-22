@@ -243,16 +243,34 @@ pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Execu
         .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
     match tokio::time::timeout(
         NETWORK_TIMEOUT,
-        run_with_env(dir, args, environment.as_slice()),
+        execute_with_env(dir, args, environment.as_slice()),
     )
     .await
     {
-        Ok(result) => result,
+        Ok(result) => {
+            let mut executed = result?;
+            executed.stderr = without_url_userinfo(&executed.stderr);
+            executed.require_success()
+        }
         Err(_) => Err(Error::NetworkTimeout {
             command: command_text,
             seconds: NETWORK_TIMEOUT.as_secs(),
         }),
     }
+}
+
+fn without_url_userinfo(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut cleaned = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let url_end = part
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"'))
+            .unwrap_or(part.len());
+        let host_start = part[..url_end].rfind('@').map_or(0, |at| at + 1);
+        cleaned.push_str("://");
+        cleaned.push_str(&part[host_start..]);
+    }
+    cleaned
 }
 
 async fn batch_ssh_command(dir: &Path) -> Result<Option<String>> {

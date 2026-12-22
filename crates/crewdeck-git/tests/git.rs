@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -2952,6 +2953,57 @@ async fn unsupported_origins_are_reported_without_credentials() {
         let message = fixture.git.remote_repo_id().await.unwrap_err().to_string();
         assert!(!message.contains("s3cret"), "{message}");
         assert!(message.contains("gitlab.com"), "{message}");
+    }
+}
+
+fn serve_unauthorized() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = BufReader::new(stream.try_clone().unwrap());
+            for line in request.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn a_refused_origin_is_reported_without_its_token() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let address = serve_unauthorized();
+    let url = format!("http://ghp_s3cret@{address}/owner/repo.git");
+    git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+    git(&fixture.repo, &argv!["config", "credential.helper", ""]);
+    git(&fixture.repo, &argv!["config", "http.proxy", ""]);
+    for error in [
+        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
+        fixture.git.remote_start(&worktree).await.unwrap_err(),
+        fixture
+            .git
+            .commit_on_remote(&fixture.head())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, Error::Git { .. }), "{error}");
+        let message = error.to_string();
+        assert!(!message.contains("s3cret"), "{message}");
+        assert!(message.contains(&format!("http://{address}")), "{message}");
     }
 }
 
