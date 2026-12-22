@@ -462,23 +462,14 @@ async fn done_spawns_a_reviewer_on_the_builder_head_then_a_good_review_lets_done
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_builders_review_runs_on_devin_with_a_different_model() {
-    let mut claude_turn = builder_turn("change\n", "build change", "built");
-    claude_turn["steps"]
-        .as_array_mut()
-        .expect("builder steps")
-        .extend(
-            [".env", "package.json"]
-                .map(|path| json!({"type":"writeFile","path":path,"contents":""})),
-        );
-    let builder_turns = json!([claude_turn]);
     let fixture = Fixture::new(
         &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
-        &builder_turns,
+        &json!([builder_turn("change\n", "build change", "built")]),
     )
     .await;
     install_crew_script(
         &fixture,
-        &builder_turns,
+        &json!([builder_turn("change\n", "build change", "built")]),
         "swe-2",
         &json!([reviewer_turn(
             "looksGood",

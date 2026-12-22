@@ -74,8 +74,7 @@ where
         let git = Git::new(
             self.project.repo_path.clone(),
             self.crew.worktrees_dir().to_path_buf(),
-        )
-        .for_builder(builder_session(self.sessions).map(|session| session.agent));
+        );
         let worktree = match git.open_worktree(task.id).await {
             Ok(worktree) => worktree,
             Err(crewdeck_git::Error::NotFound(_)) => return Ok(GateOutcome::Pass),

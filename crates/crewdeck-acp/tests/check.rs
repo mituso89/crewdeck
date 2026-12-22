@@ -80,7 +80,7 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
-async fn claude_check_session_carries_subprocess_scrubbing_without_a_key() {
+async fn claude_check_blanks_a_stray_anthropic_key() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 
     fixture
@@ -92,14 +92,6 @@ async fn claude_check_session_carries_subprocess_scrubbing_without_a_key() {
 
     let lines = fixture.log_lines();
     assert_eq!(lines[0]["env"]["ANTHROPIC_API_KEY"], json!(""));
-    let sessions: Vec<Value> = lines
-        .iter()
-        .filter(|line| line["message"]["method"] == "session/new")
-        .map(|line| line["message"].clone())
-        .collect();
-    assert_eq!(sessions.len(), 1);
-    let env = &sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["env"];
-    assert_eq!(env, &json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}));
 }
 
 #[tokio::test]

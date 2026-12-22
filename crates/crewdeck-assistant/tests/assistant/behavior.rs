@@ -218,10 +218,10 @@ fn crew_reply_turn(text: &str) -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_crewmate_that_cannot_start_tells_the_assistant_what_to_install() {
+async fn a_claude_crewmate_that_cannot_start_tells_the_assistant_why() {
     let turns = json!([create_spawn_turn("Build the feature")]);
     let fixture = Fixture::new(&turns, &json!([])).await;
-    let reason = "Claude Code could not start: bubblewrap is required for subprocess env scrubbing and isolation. Install with: sudo apt-get install -y bubblewrap";
+    let reason = "Claude Code could not start: the settings file is not valid JSON";
     let mut script = base_script("crew-session", &json!([]));
     script["sessionNew"] = json!({"error":{
         "code":-32603,

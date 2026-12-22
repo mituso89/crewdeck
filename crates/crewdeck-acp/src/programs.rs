@@ -132,10 +132,6 @@ fn resolve_one(
         .ok_or_else(|| program.to_path_buf())
 }
 
-pub fn is_on_path(program: &str, path_env: &str) -> bool {
-    search_path(Path::new(program), OsStr::new(path_env)).is_some()
-}
-
 pub(crate) fn search_path(program: &Path, paths: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(paths).find_map(|dir| {
         path_candidates(&dir, program)

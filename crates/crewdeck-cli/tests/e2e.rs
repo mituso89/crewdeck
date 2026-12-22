@@ -24,26 +24,6 @@ use support::{
 };
 use tokio::sync::Notify;
 
-const CLAUDE_CODE_PLACEHOLDERS: [&str; 17] = [
-    ".env",
-    ".env.development",
-    ".env.development.local",
-    ".env.local",
-    ".env.production",
-    ".env.production.local",
-    ".env.test",
-    ".env.test.local",
-    ".gitmodules",
-    ".npmrc",
-    ".yarnrc",
-    ".yarnrc.yml",
-    "bunfig.toml",
-    "package-lock.json",
-    "package.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-];
-
 fn create_spawn_turn() -> Value {
     json!({
         "steps":[
@@ -301,7 +281,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
 }
 
 #[test]
-fn a_claude_project_builds_with_opus_and_lands_past_empty_placeholder_files() {
+fn a_claude_project_builds_with_opus_and_lands() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let repo = dir.path().join("repo");
@@ -313,15 +293,7 @@ fn a_claude_project_builds_with_opus_and_lands_past_empty_placeholder_files() {
         immediate_turn(),
         immediate_turn()
     ]);
-    let mut claude_turn = crew_commit_turn();
-    claude_turn["steps"]
-        .as_array_mut()
-        .expect("crew steps")
-        .extend(
-            CLAUDE_CODE_PLACEHOLDERS
-                .map(|path| json!({"type":"writeFile","path":path,"contents":""})),
-        );
-    let crew_turns = json!([claude_turn, immediate_turn(), immediate_turn()]);
+    let crew_turns = json!([crew_commit_turn(), immediate_turn(), immediate_turn()]);
     let mut core = start_core_with_crew_models(
         dir.path(),
         &data,
@@ -348,9 +320,6 @@ fn a_claude_project_builds_with_opus_and_lands_past_empty_placeholder_files() {
         .expect("task id")
         .to_owned();
     let worktree = data.join("worktrees").join(&task_id);
-    for name in CLAUDE_CODE_PLACEHOLDERS {
-        assert!(worktree.join(name).is_file(), "{name}");
-    }
     answer(&data, cards[0]["id"].as_str().expect("card id"), "land");
     wait_for(
         || {

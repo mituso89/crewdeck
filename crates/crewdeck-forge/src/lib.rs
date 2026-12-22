@@ -12,7 +12,7 @@ use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, DecisionOption, Project, Task, TaskEvent, TaskEventKind,
-    TaskId, builder_session,
+    TaskId,
 };
 
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
@@ -115,16 +115,10 @@ impl Forge {
 
     pub async fn open_pr(&self, task_id: TaskId) -> Result<PullRequest> {
         let (task, project) = self.task_and_project(task_id).await?;
-        let builder = self
-            .read_store(move |reader| {
-                Ok(builder_session(&reader.sessions(task_id)?).map(|session| session.agent))
-            })
-            .await?;
         let git = Git::new(
             PathBuf::from(&project.repo_path),
             self.worktrees_dir.clone(),
-        )
-        .for_builder(builder);
+        );
         let worktree = git.open_worktree(task_id).await?;
         let inspection = git.inspect(&worktree).await?;
         if !inspection.dirty_files.is_empty() {

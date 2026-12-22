@@ -89,14 +89,10 @@ codex login
 Claude workers always use your Claude Code account sign-in.
 crewdeck does not use a saved Anthropic API key for Claude workers.
 If you saved a key in an earlier version, Settings > Agents says that it is no longer used and offers Remove.
-Whenever crewdeck starts Claude, it enables Claude Code subprocess environment scrubbing so project commands do not inherit Claude credentials in their own environment.
-On Linux this needs `bubblewrap`; Claude does not start without it.
-Install `socat` as well (`sudo apt-get install bubblewrap socat`).
-Without `socat`, Claude workers can still edit files and commit, but their shell commands have no network access.
-With scrubbing on, Claude Code can leave empty files such as `.env` or `package.json` in the task worktree.
-crewdeck ignores those files when they are empty and untracked, and removes them with the worktree.
-A file with content, or one that git tracks, still has to be committed or removed before the task can finish.
-Claude workers still load the project Claude settings for everything else; use Claude crews only on projects you trust.
+A Claude builder's commands run with the same access as Devin and Codex builder commands.
+crewdeck guards them with permission cards and the secret-file guard described in [What workers can read](#what-workers-can-read).
+One risk remains: a command could read the Claude login token from the running Claude process.
+Claude workers load your own and the project's Claude settings; use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
@@ -576,7 +572,6 @@ A relative path in one of these variables, or in `HOME`, is read as relative to 
 A secret store is still matched when it, or a folder above it, becomes a symlink to another place after the builder starts.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
 A content search over a folder that contains such an env file is refused too, because the search would show its contents.
-For Claude builders, this check and the package-manager credential check below skip the empty, untracked placeholder files that Claude Code leaves at the top of the task worktree.
 A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
 The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
 A content search over a folder that contains one of these package-manager credential files asks you with a card instead.
@@ -594,7 +589,7 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
+When the Claude or Codex profile is used for a builder, shell commands are not confined by crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -651,7 +646,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
-- Codex builder shell commands are not confined by crewdeck.
+- Claude and Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.

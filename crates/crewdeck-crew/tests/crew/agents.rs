@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::process::Command;
 
 use crate::support::{base_script, immediate_turn, prepare_worktree, wait_for_turn};
@@ -178,20 +177,6 @@ async fn a_codex_project_builds_with_its_default_model_and_codex_permission_ids(
     .await;
 }
 
-const EMPTY_PLACEHOLDERS: [&str; 11] = [
-    ".env",
-    ".env.development",
-    ".env.development.local",
-    ".env.local",
-    ".env.production",
-    ".env.production.local",
-    ".env.test",
-    ".env.test.local",
-    ".npmrc",
-    ".yarnrc.yml",
-    "package.json",
-];
-
 fn file_tool_script(name: &str, kind: &str, raw_input: &Value) -> Value {
     let call = json!({
         "toolCallId":"call-1",
@@ -225,15 +210,18 @@ fn root_grep_script() -> Value {
     )
 }
 
-async fn claude_fixture_with_placeholders(turns: &Value) -> (crate::support::Fixture, PathBuf) {
+async fn claude_fixture_with_file(
+    turns: &Value,
+    path: &str,
+    contents: &str,
+) -> crate::support::Fixture {
     let fixture = crate::support::Fixture::new(turns).await;
     fixture.rewrite_script(&script_with_model(turns, "opus"));
     set_crew_agent(&fixture, AgentKind::Claude).await;
-    let worktree = prepare_worktree(&fixture).await;
-    for name in EMPTY_PLACEHOLDERS {
-        std::fs::write(worktree.join(name), "").expect("placeholder");
-    }
-    (fixture, worktree)
+    let file = prepare_worktree(&fixture).await.join(path);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    std::fs::write(file, contents).expect("file");
+    fixture
 }
 
 async fn decision_without_card(fixture: crate::support::Fixture) -> Value {
@@ -256,43 +244,27 @@ async fn decision_without_card(fixture: crate::support::Fixture) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_root_grep_over_empty_placeholders_is_allowed_without_a_card() {
-    let (fixture, _) = claude_fixture_with_placeholders(&root_grep_script()).await;
-
-    assert_eq!(decision_without_card(fixture).await, "allow-once");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_root_grep_over_a_real_env_file_is_refused_without_a_card() {
-    for (path, contents, tracked) in [
-        (".env", "TOKEN=secret\n", false),
-        (".env", "", true),
-        ("nested/.env", "", false),
+async fn a_claude_root_grep_over_an_env_file_is_refused_without_a_card() {
+    for (path, contents) in [
+        (".env", "TOKEN=secret\n"),
+        (".env", ""),
+        (".env.local", ""),
+        ("nested/.env", ""),
     ] {
-        let (fixture, worktree) = claude_fixture_with_placeholders(&root_grep_script()).await;
-        std::fs::create_dir_all(worktree.join("nested")).expect("nested");
-        std::fs::write(worktree.join(path), contents).expect("env file");
-        if tracked {
-            let status = Command::new("git")
-                .current_dir(&worktree)
-                .args(["add", path])
-                .status()
-                .expect("git add");
-            assert!(status.success());
-        }
+        let fixture = claude_fixture_with_file(&root_grep_script(), path, contents).await;
 
         assert_eq!(
             decision_without_card(fixture).await,
             "reject",
-            "{path} {contents:?} tracked={tracked}"
+            "{path} {contents:?}"
         );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_root_grep_over_a_filled_npmrc_still_posts_a_card() {
-    let (fixture, worktree) = claude_fixture_with_placeholders(&root_grep_script()).await;
-    std::fs::write(worktree.join(".npmrc"), "_authToken=secret\n").expect("npmrc");
+async fn a_claude_root_grep_over_an_npmrc_posts_a_card() {
+    let fixture =
+        claude_fixture_with_file(&root_grep_script(), ".npmrc", "_authToken=secret\n").await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
@@ -312,19 +284,9 @@ async fn a_claude_root_grep_over_a_filled_npmrc_still_posts_a_card() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claude_read_of_an_empty_env_placeholder_is_refused_without_a_card() {
+async fn a_claude_read_of_an_env_file_is_refused_without_a_card() {
     let script = file_tool_script("Read", "read", &json!({"file_path":".env"}));
-    let (fixture, _) = claude_fixture_with_placeholders(&script).await;
-
-    assert_eq!(decision_without_card(fixture).await, "reject");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_devin_root_grep_over_an_empty_env_file_is_still_refused() {
-    let script = root_grep_script();
-    let fixture = crate::support::Fixture::new(&script).await;
-    let worktree = prepare_worktree(&fixture).await;
-    std::fs::write(worktree.join(".env"), "").expect("env file");
+    let fixture = claude_fixture_with_file(&script, ".env", "TOKEN=secret\n").await;
 
     assert_eq!(decision_without_card(fixture).await, "reject");
 }

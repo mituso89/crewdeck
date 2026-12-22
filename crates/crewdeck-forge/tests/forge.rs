@@ -130,14 +130,14 @@ impl Fixture {
         (task, head, pr)
     }
 
-    async fn record_builder(&self, task: &Task, agent: AgentKind) {
-        self.store
-            .writer()
+    async fn record_review(&self, task: &Task, head: &str) {
+        let writer = self.store.writer();
+        writer
             .record_session(
                 NewAgentSession {
                     id: AgentSessionId::new(),
                     task_id: task.id,
-                    agent,
+                    agent: AgentKind::Devin,
                     model: "swe".to_owned(),
                     mode: None,
                     acp_session_id: format!("builder-{}", AgentSessionId::new()),
@@ -149,11 +149,6 @@ impl Fixture {
             )
             .await
             .unwrap();
-    }
-
-    async fn record_review(&self, task: &Task, head: &str) {
-        let writer = self.store.writer();
-        self.record_builder(task, AgentKind::Devin).await;
         let session_id = AgentSessionId::new();
         let reviewer = writer
             .record_review_session(
@@ -413,27 +408,6 @@ async fn open_refuses_a_worktree_with_uncommitted_changes() {
         "{message}"
     );
     assert_nothing_pushed_or_opened(&fixture, &task, &worktree.branch);
-}
-
-#[tokio::test]
-async fn open_ignores_an_empty_placeholder_only_for_a_claude_builder() {
-    for agent in [AgentKind::Claude, AgentKind::Devin] {
-        let fixture = Fixture::new();
-        let (task, worktree, _) = fixture.task_with_worktree().await;
-        fixture.record_builder(&task, agent).await;
-        write_file(&worktree.path, "package.json", "");
-
-        let opened = fixture.forge.open_pr(task.id).await;
-
-        if agent == AgentKind::Claude {
-            assert_eq!(opened.unwrap().branch, worktree.branch);
-        } else {
-            assert!(
-                matches!(opened, Err(Error::WorktreeDirty { .. })),
-                "{opened:?}"
-            );
-        }
-    }
 }
 
 #[tokio::test]

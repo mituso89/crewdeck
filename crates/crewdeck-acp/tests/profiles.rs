@@ -113,14 +113,19 @@ async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
     let lines = startup_log(AgentProfile::claude(), None, None, None).await;
     let sessions = method_messages(&lines, "session/new");
     assert_eq!(sessions.len(), 1);
-    let settings = &sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"];
     assert_eq!(
-        settings["env"],
-        json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
-    );
-    assert_eq!(
-        settings["permissions"],
-        json!({"ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]})
+        sessions[0]["params"]["_meta"],
+        json!({
+            "claudeCode": {
+                "options": {
+                    "settings": {
+                        "permissions": {
+                            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+                        }
+                    }
+                }
+            }
+        })
     );
 }
 
@@ -132,10 +137,6 @@ async fn claude_loaded_session_asks_before_reads_searches_and_shell_commands() {
     assert_eq!(
         sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["permissions"]["ask"],
         json!(["Bash", "PowerShell", "Read", "Grep", "Glob"])
-    );
-    assert_eq!(
-        sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"]["env"],
-        json!({"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
     );
 }
 
@@ -655,10 +656,6 @@ async fn claude_agent_login_blanks_stray_anthropic_environment_variables() {
     assert_eq!(
         start_env(&lines, "ANTHROPIC_AUTH_TOKEN").as_deref(),
         Some("")
-    );
-    assert_eq!(
-        start_env(&lines, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").as_deref(),
-        Some("1")
     );
 }
 

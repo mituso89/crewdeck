@@ -692,7 +692,6 @@ async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
     let env = claude_launch_env(dir.path());
     assert_eq!(env["ANTHROPIC_API_KEY"], json!(""));
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], json!(""));
-    assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], json!("1"));
     state.store.close().await;
 }
 

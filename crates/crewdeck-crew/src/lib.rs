@@ -1647,7 +1647,6 @@ where
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
         let permissions = Arc::new(BuilderPermissions::new(
-            crew_runtime.runtime.profile().agent,
             ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
