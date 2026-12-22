@@ -162,6 +162,8 @@ export interface Project {
 
 export type ProjectId = string;
 
+export type PullRequestEnd = "closed" | "merged";
+
 export interface RemoveProject {
   projectId: ProjectId;
 }
@@ -316,7 +318,7 @@ export type TaskEventKind =
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
-  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null }
   | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMerged"; url: string; head: string }
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }

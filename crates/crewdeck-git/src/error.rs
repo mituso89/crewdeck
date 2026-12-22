@@ -139,3 +139,15 @@ pub enum Error {
     #[error("HEAD is detached")]
     DetachedHead,
 }
+
+impl Error {
+    #[must_use]
+    pub fn moved_head(&self) -> Option<&str> {
+        match self {
+            Self::HeadMoved { actual, .. } | Self::PartialCleanupHeadMoved { actual, .. } => {
+                Some(actual)
+            }
+            _ => None,
+        }
+    }
+}

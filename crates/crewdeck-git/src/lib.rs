@@ -2051,7 +2051,8 @@ impl Git {
         self.worktrees.join("reviews")
     }
 
-    fn branch_name(task_id: TaskId) -> String {
+    #[must_use]
+    pub fn branch_name(task_id: TaskId) -> String {
         format!("{TASK_BRANCH_PREFIX}{task_id}")
     }
 

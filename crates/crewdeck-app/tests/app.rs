@@ -799,6 +799,8 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
                 head: "head".to_owned(),
                 base: "main".to_owned(),
                 checks: vec!["build: passed".to_owned()],
+                task_head: "head".to_owned(),
+                ended: None,
             },
             None,
         )

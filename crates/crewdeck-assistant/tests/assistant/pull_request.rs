@@ -59,7 +59,9 @@ impl Started {
 
     fn commit(&self, file: &str) -> String {
         let worktree = self.worktree();
-        std::fs::write(worktree.join(file), "more\n").expect("write file");
+        if !worktree.join(file).exists() {
+            std::fs::write(worktree.join(file), "more\n").expect("write file");
+        }
         run_git(&worktree, &["add", file]);
         run_git(
             &worktree,
@@ -657,7 +659,7 @@ async fn settling_newer_commits_after_an_outside_merge_offers_only_to_finish() {
 
     for result in &settle_results(&lines)[1..] {
         let result = result.to_string();
-        assert!(result.contains("alreadyMerged"), "{result}");
+        assert!(result.contains("pullRequestEnded"), "{result}");
         assert!(result.contains(&newer), "{result}");
     }
     assert_eq!(started.open_card().id, card.id);
@@ -771,5 +773,253 @@ async fn a_pull_request_task_history_never_names_a_local_merge() {
         !reasons.iter().any(|reason| reason.contains("local merge")),
         "{reasons:?}"
     );
+    started.stop().await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TaskSide {
+    Same,
+    Newer,
+    DifferentOnGitHub,
+    Dirty,
+}
+
+struct Cell<'a> {
+    title: &'a str,
+    options: &'a [&'a str],
+    receipt: &'a str,
+}
+
+const ELSEWHERE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+async fn check_cell(github: &str, side: TaskSide, cell: Cell<'_>) {
+    let started = start_polling().await;
+    let mut commit = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    let draft = started.worktree().join("draft.txt");
+    match side {
+        TaskSide::Same => {}
+        TaskSide::Newer => commit = started.commit("newer.txt"),
+        TaskSide::DifferentOnGitHub => {
+            started.gh.set_pr("pinnedHead", Value::from(true));
+            started.gh.set_pr("headRefOid", Value::from(ELSEWHERE));
+        }
+        TaskSide::Dirty => std::fs::write(&draft, "draft\n").expect("draft"),
+    }
+    started.gh.set_pr("state", Value::from(github));
+
+    if !cell.options.is_empty() {
+        let shown = || {
+            open_cards(&started.fixture, started.task.id)
+                .into_iter()
+                .find(|card| card.title.starts_with(cell.title))
+        };
+        wait_until(|| shown().is_some(), cell.title).await;
+        let mut card = shown().expect("card");
+        assert_eq!(option_ids(&card), cell.options, "{}", card.body_html);
+        assert!(card.body_html.contains(&commit), "{}", card.body_html);
+        let choice = cell.options[cell.options.len() - 1];
+        if side == TaskSide::Dirty {
+            assert!(
+                card.body_html.contains("uncommitted changes"),
+                "{}",
+                card.body_html
+            );
+            if choice == "finish" {
+                answer(&started.fixture, &card, choice).await;
+                wait_until(
+                    || shown().is_some_and(|next| next.id != card.id),
+                    "the card to come back",
+                )
+                .await;
+                assert!(draft.exists());
+                commit = started.commit("draft.txt");
+                card = started.wait_for_card_showing(&commit).await;
+            }
+        }
+        answer(&started.fixture, &card, choice).await;
+    }
+    started.wait_done().await;
+
+    let receipt = note(&started.fixture, started.task.id, cell.receipt).expect("receipt");
+    let kept = kept_ref(started.task.id);
+    assert!(receipt.body_html.contains(&kept), "{}", receipt.body_html);
+    if github != "OPEN" {
+        for wrong in ["without merging them", "close it", "Close the pull request"] {
+            assert!(!receipt.body_html.contains(wrong), "{}", receipt.body_html);
+        }
+    }
+    assert!(started.has_kept(&commit));
+    if side == TaskSide::Dirty {
+        let file = format!("{kept}:draft.txt");
+        assert_eq!(git_output(&started.repo(), &["show", &file]), "draft");
+    }
+    assert!(!started.worktree().exists());
+    assert!(!ref_exists(&started.repo(), &started.branch()));
+    assert_eq!(started.gh.commands("create"), 1);
+    assert_eq!(started.gh.commands("merge"), 0);
+    assert_eq!(started.gh.commands("close"), 0);
+    started.stop().await;
+}
+
+const NOT_READY: Cell<'_> = Cell {
+    title: "Not ready to merge",
+    options: &["check-again", "discard"],
+    receipt: "Discarded",
+};
+
+const CLOSED: Cell<'_> = Cell {
+    title: "Closed without merging",
+    options: &["check-again", "finish"],
+    receipt: "Closed without merging",
+};
+
+#[tokio::test]
+async fn open_at_the_tasks_commit_offers_merge_or_discard() {
+    let cell = Cell {
+        title: "Merge ",
+        options: &["merge", "discard"],
+        receipt: "Discarded",
+    };
+    check_cell("OPEN", TaskSide::Same, cell).await;
+}
+
+#[tokio::test]
+async fn open_with_newer_local_commits_discards_and_keeps_the_newest() {
+    check_cell("OPEN", TaskSide::Newer, NOT_READY).await;
+}
+
+#[tokio::test]
+async fn open_at_a_different_commit_on_github_can_be_discarded() {
+    check_cell("OPEN", TaskSide::DifferentOnGitHub, NOT_READY).await;
+}
+
+#[tokio::test]
+async fn open_with_uncommitted_changes_is_not_ready_and_discard_keeps_them() {
+    check_cell("OPEN", TaskSide::Dirty, NOT_READY).await;
+}
+
+#[tokio::test]
+async fn closed_at_the_tasks_commit_offers_to_finish() {
+    check_cell("CLOSED", TaskSide::Same, CLOSED).await;
+}
+
+#[tokio::test]
+async fn closed_with_newer_local_commits_finishes_and_keeps_them() {
+    check_cell("CLOSED", TaskSide::Newer, CLOSED).await;
+}
+
+#[tokio::test]
+async fn closed_at_a_different_commit_on_github_finishes_at_the_local_commit() {
+    check_cell("CLOSED", TaskSide::DifferentOnGitHub, CLOSED).await;
+}
+
+#[tokio::test]
+async fn closed_with_uncommitted_changes_waits_until_they_are_committed() {
+    check_cell("CLOSED", TaskSide::Dirty, CLOSED).await;
+}
+
+#[tokio::test]
+async fn merged_at_the_tasks_commit_finishes_without_a_press() {
+    let cell = Cell {
+        title: "",
+        options: &[],
+        receipt: "Merged:",
+    };
+    check_cell("MERGED", TaskSide::Same, cell).await;
+}
+
+#[tokio::test]
+async fn merged_with_newer_local_commits_finishes_and_keeps_them() {
+    let cell = Cell {
+        title: "Merged without the newer commits",
+        options: &["finish"],
+        receipt: "Merged without the newer commits",
+    };
+    check_cell("MERGED", TaskSide::Newer, cell).await;
+}
+
+#[tokio::test]
+async fn merged_at_a_different_commit_says_so_and_keeps_the_local_commit() {
+    let cell = Cell {
+        title: "Merged at another commit",
+        options: &["finish"],
+        receipt: "Merged at another commit",
+    };
+    check_cell("MERGED", TaskSide::DifferentOnGitHub, cell).await;
+}
+
+#[tokio::test]
+async fn merged_with_uncommitted_changes_waits_until_they_are_committed() {
+    let cell = Cell {
+        title: "Merged, but not cleaned up",
+        options: &["finish"],
+        receipt: "Merged without the newer commits",
+    };
+    check_cell("MERGED", TaskSide::Dirty, cell).await;
+}
+
+#[tokio::test]
+async fn a_merge_at_a_commit_the_worker_pushed_itself_finishes_as_this_tasks_merge() {
+    let started = start_polling().await;
+    let pushed = started.commit("pushed.txt");
+    started.gh.set_pr("pinnedHead", Value::from(true));
+    started.gh.set_pr("headRefOid", Value::from(pushed.clone()));
+    started.gh.set_pr("state", Value::from("MERGED"));
+
+    started.wait_done().await;
+
+    let receipt = note(&started.fixture, started.task.id, "Merged:").expect("receipt");
+    assert!(receipt.body_html.contains(&pushed), "{}", receipt.body_html);
+    assert!(started.has_kept(&pushed));
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn a_reopened_pull_request_is_not_finished_as_closed() {
+    let started = start().await;
+    started.gh.set_pr("state", Value::from("CLOSED"));
+    answer(&started.fixture, &started.card, "discard").await;
+    let closed = started.wait_for_card_showing("was closed on GitHub").await;
+    assert!(started.worktree().exists());
+
+    started.gh.set_pr("state", Value::from("OPEN"));
+    answer(&started.fixture, &closed, "finish").await;
+    let open = started.wait_for_card_showing("Merge squashes").await;
+
+    assert_eq!(option_ids(&open), ["merge", "discard"]);
+    assert!(started.worktree().exists());
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn settling_new_work_after_the_pull_request_was_closed_keeps_one_card() {
+    let (fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        settle_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let started = started(fixture, gh).await;
+    let newer = started.commit("newer.txt");
+    started.gh.set_pr("state", Value::from("CLOSED"));
+
+    started.fixture.post_user("finish it").await;
+    let card = started.wait_for_card_showing(&newer).await;
+    started.fixture.post_user("finish it").await;
+    let lines = started
+        .fixture
+        .wait_for_assistant_log(|lines| settle_results(lines).len() == 3)
+        .await;
+
+    for result in &settle_results(&lines)[1..] {
+        let result = result.to_string();
+        assert!(result.contains("pullRequestEnded"), "{result}");
+        assert!(!result.contains("settle_task with outcome done again"));
+    }
+    assert_eq!(started.open_card().id, card.id);
+    assert_eq!(started.gh.commands("create"), 1);
     started.stop().await;
 }

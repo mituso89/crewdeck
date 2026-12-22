@@ -832,6 +832,13 @@
       "type": "string",
       "format": "uuid"
     },
+    "PullRequestEnd": {
+      "type": "string",
+      "enum": [
+        "closed",
+        "merged"
+      ]
+    },
     "RemoveProject": {
       "type": "object",
       "properties": {
@@ -1592,6 +1599,24 @@
               "items": {
                 "type": "string"
               },
+              "default": null
+            },
+            "taskHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "ended": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PullRequestEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "default": null
             }
           },

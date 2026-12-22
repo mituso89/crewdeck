@@ -81,7 +81,7 @@ fn prepare_git_failure(error: &crewdeck_git::Error) -> PrepareFailure {
     } else {
         PrepareFailure::Refused {
             reason: error_chain(error),
-            actual_head: moved_actual_head(error).map(str::to_owned),
+            actual_head: error.moved_head().map(str::to_owned),
         }
     }
 }
@@ -523,7 +523,8 @@ where
                     if is_internal_git_error(&error) {
                         return Err(AssistantToolError::Internal(reason));
                     }
-                    let actual_head = moved_actual_head(&error)
+                    let actual_head = error
+                        .moved_head()
                         .map(str::to_owned)
                         .unwrap_or(inspection.head);
                     return self
@@ -811,7 +812,7 @@ where
                 if is_internal_git_error(&error) {
                     return Err(AssistantToolError::Internal(reason));
                 }
-                let actual_head = moved_actual_head(&error).map(str::to_owned);
+                let actual_head = error.moved_head().map(str::to_owned);
                 return self
                     .refuse(Refusal {
                         state: &state,
@@ -835,7 +836,7 @@ where
                     if is_internal_git_error(&error) {
                         return Err(AssistantToolError::Internal(reason));
                     }
-                    let actual_head = moved_actual_head(&error).map(str::to_owned);
+                    let actual_head = error.moved_head().map(str::to_owned);
                     return self
                         .refuse(Refusal {
                             state: &state,
@@ -1011,7 +1012,7 @@ where
         );
         if let Some(url) = left_on_github {
             body.push_str(&format!(
-                "<p>The pull request and its branch were left on GitHub. Close the pull request and delete the branch there if you do not want them.</p>{}",
+                "<p>The pull request and its branch were left on GitHub as they are. If the pull request is still open there and you do not want it, close it and delete the branch.</p>{}",
                 crewdeck_forge::address_html(url)
             ));
         }
@@ -1169,14 +1170,6 @@ where
     }
 }
 
-pub(crate) fn moved_actual_head(error: &crewdeck_git::Error) -> Option<&str> {
-    match error {
-        crewdeck_git::Error::HeadMoved { actual, .. }
-        | crewdeck_git::Error::PartialCleanupHeadMoved { actual, .. } => Some(actual),
-        _ => None,
-    }
-}
-
 fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {
     if matches!(error, crewdeck_git::Error::PartialCleanupHeadMoved { .. }) {
         RefusalAftermath::WorktreeAlreadyRemoved
@@ -1230,18 +1223,17 @@ fn pull_request_branches(
     events: &[TaskEvent],
     card_id: CardId,
 ) -> Option<(String, String, String)> {
-    let (branch, head) = events.iter().rev().find_map(|event| match &event.kind {
-        TaskEventKind::PullRequestOpened { branch, head, .. } => {
-            Some((branch.clone(), head.clone()))
-        }
+    let branch = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::PullRequestOpened { branch, .. } => Some(branch.clone()),
         _ => None,
     })?;
-    let base = events.iter().find_map(|event| match &event.kind {
+    let (head, base) = events.iter().find_map(|event| match &event.kind {
         TaskEventKind::PullRequestMergeCardPosted {
             card_id: posted,
+            task_head,
             base,
             ..
-        } if *posted == card_id => base.clone(),
+        } if *posted == card_id => task_head.clone().zip(base.clone()),
         _ => None,
     })?;
     Some((branch, head, base))

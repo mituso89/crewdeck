@@ -550,22 +550,36 @@ crewdeck never pushes another branch, never force pushes, and never changes the 
 **The card.**
 It shows the pull request's address, the target branch, each check, and the exact commit.
 The address is plain text: copy it into a browser to open the pull request.
-When a check ran more than once for the commit, only its newest run counts.
+A cancelled run is left out when a newer run of the same check has started; every other failed or unfinished run is shown and blocks the merge.
+For about one minute after a push, an empty list of checks counts as not ready, because checks need a moment to start.
+After that, `Merge` is offered and the card says that this repository reported no checks.
 
 - `Merge` squashes exactly that commit into the target branch on GitHub.
-- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, a closed pull request, missing permission, or GitHub being out of reach.
+- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, GitHub being out of reach, or work on this computer that is not in the pull request.
 - `Discard` removes the task worktree and branch on this computer, keeps the work at `refs/crewdeck/kept/<task-id>`, and leaves the pull request and its branch on GitHub. Close or delete them there if you do not want them.
 
 crewdeck reads the pull request about once a minute while its card is open.
 If the commit, the target branch, or a check changes, the card is replaced.
-If someone merges that same commit on GitHub, crewdeck finishes the task.
+If someone merges the task's current reviewed commit on GitHub, crewdeck finishes the task.
 
-**If it was merged on GitHub while the task had newer work.**
-If the task branch has commits that are not in the merged pull request, crewdeck replaces the card with one that names the merged commit, the newer commit and the branch.
-Its only choice is `Finish and keep the newer commits`: it closes the crewmate, keeps the commits at `refs/crewdeck/kept/<task-id>` without merging them, and removes the task worktree and branch on this computer.
+**What the card offers in each case.**
+The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
+
+| Task on this computer | Open | Closed without merging | Merged |
+| --- | --- | --- | --- |
+| Same commit | `Merge` or `Discard` | `Check again` or `Finish and keep the commits` | Finishes by itself |
+| Newer local commits | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
+| Different commit on GitHub | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
+| Uncommitted changes | `Check again` or `Discard` | Waits for a commit, then as above | Waits for a commit, then as above |
+
+The card names the task's commit on this computer, and `Discard` or `Finish` applies to exactly that commit; if it moves, crewdeck shows a new card.
+`Finish and keep the commits` closes the crewmate, keeps the commits at `refs/crewdeck/kept/<task-id>` without merging them, and removes the task worktree and branch on this computer.
 Until you press it nothing is removed, and the crewmate can go on.
-crewdeck does not open a second pull request for those commits.
-If the worktree has uncommitted changes, or cannot be cleaned up for another reason, the card says so; crewdeck never removes uncommitted changes here, and finishes once the reason is gone and you have agreed to any newer commits.
+Finishing never removes uncommitted changes: the card names them and waits until they are committed or removed.
+`Discard` on an open pull request keeps uncommitted changes at the same kept ref.
+The receipt says what happened: merged, merged at another commit, or closed without merging.
+crewdeck never opens a second pull request for a task.
+If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
 
 **When you press Merge.**
 crewdeck reads the pull request once more and merges only if the commit, target branch and checks are still what the card showed.

@@ -4071,6 +4071,8 @@ async fn card_purpose_follows_the_insert_path() {
                 head: "head".to_owned(),
                 base: "main".to_owned(),
                 checks: vec!["build: passed".to_owned()],
+                task_head: "head".to_owned(),
+                ended: None,
             },
             None,
         )

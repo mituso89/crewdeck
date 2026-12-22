@@ -1,4 +1,5 @@
 mod card;
+mod ending;
 mod error;
 mod gh;
 mod pr;
@@ -13,13 +14,14 @@ use std::time::Duration;
 use crewdeck_git::{Git, TaskWorktree};
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    Card, CardId, CareLevel, Project, Task, TaskEvent, TaskId, crash_point,
-    unsettled_pull_request_merge,
+    Card, CardId, Project, Task, TaskEvent, TaskId, crash_point, unsettled_pull_request_merge,
 };
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
+use ending::{Ended, Standing, TaskWork};
 
 pub use card::address_html;
+pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
 pub use pr::{
     CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
@@ -29,6 +31,7 @@ pub use pr::{
 pub const MERGE_OPTION_ID: &str = "merge";
 pub const CHECK_AGAIN_OPTION_ID: &str = "check-again";
 pub const DISCARD_OPTION_ID: &str = "discard";
+pub const FINISH_OPTION_ID: &str = "finish";
 
 const READ_ATTEMPTS: u32 = 4;
 const READ_DELAY: Duration = Duration::from_secs(1);
@@ -47,18 +50,17 @@ pub enum MergeCardOutcome {
         card: Card,
         posted: bool,
         problem: Option<String>,
+        ended: bool,
     },
     Answered(Card),
-    Merged {
-        url: String,
-        head: String,
-    },
+    Finish(Ending),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
     Merged { url: String, head: String },
     Discard { url: String },
+    Ended,
     CheckedAgain,
     Refused { reason: String },
     Unclear { reason: String },
@@ -157,8 +159,37 @@ impl Forge {
         let state = self.state(task_id).await?;
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
-        let status = self.settled_view(&state, &record).await;
-        self.ensure_card(&state, &record, status, action).await
+        let standing = match Ended::known(&state) {
+            Some(ended) => Ok(Standing::Ended(ended)),
+            None => self
+                .settled_status(&PathBuf::from(&state.project.repo_path), &record.url)
+                .await
+                .map(Standing::new),
+        };
+        let work = self.task_work(&state, &record).await;
+        self.ensure_card(&state, &record, standing, work, action)
+            .await
+    }
+
+    pub async fn ended_card(
+        &self,
+        task_id: TaskId,
+        cleanup_failure: Option<String>,
+        action: Option<AssistantAction>,
+    ) -> Result<Option<MergeCardOutcome>> {
+        let state = self.state(task_id).await?;
+        let record =
+            card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
+        let standing = match self.standing(&state, &record.url).await {
+            Ok(Standing::Open(_)) => return Ok(None),
+            Ok(ended) => ended,
+            Err(error) => Standing::Ended(Ended::agreed(&state).ok_or(error)?),
+        };
+        let mut work = self.task_work(&state, &record).await;
+        work.blocked = cleanup_failure.or(work.blocked);
+        self.ensure_card(&state, &record, Ok(standing), work, action)
+            .await
+            .map(Some)
     }
 
     pub async fn refresh(&self, task_id: TaskId) -> Result<Option<MergeCardOutcome>> {
@@ -168,9 +199,13 @@ impl Forge {
         };
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
-        let dir = PathBuf::from(&state.project.repo_path);
-        let status = self.gh.view(&dir, &record.url).await?;
-        if status.is_undecided()
+        let standing = self.standing(&state, &record.url).await?;
+        let work = self.task_work(&state, &record).await;
+        if let Standing::Open(status) = &standing
+            && status.is_undecided()
+            && shown.ended.is_none()
+            && work.blocked.is_none()
+            && shown.task_head.as_ref() == Some(&work.head)
             && status.head == shown.head
             && shown.base.as_deref() == Some(status.base.as_str())
             && shown.checks == Some(status.check_lines())
@@ -179,9 +214,10 @@ impl Forge {
                 card: open,
                 posted: false,
                 problem: None,
+                ended: false,
             }));
         }
-        self.ensure_card(&state, &record, Ok(status), None)
+        self.ensure_card(&state, &record, Ok(standing), work, None)
             .await
             .map(Some)
     }
@@ -202,7 +238,19 @@ impl Forge {
         match answer {
             MERGE_OPTION_ID => self.merge(&card, &record).await,
             CHECK_AGAIN_OPTION_ID => self.repost(card.task_id, MergeOutcome::CheckedAgain).await,
-            DISCARD_OPTION_ID => Ok(MergeOutcome::Discard { url: record.url }),
+            DISCARD_OPTION_ID => {
+                let state = self.state(card.task_id).await?;
+                if !card::was_discarded(&state.events, card_id)
+                    && matches!(
+                        self.standing(&state, &record.url).await,
+                        Ok(Standing::Ended(_))
+                    )
+                {
+                    return Ok(MergeOutcome::Ended);
+                }
+                Ok(MergeOutcome::Discard { url: record.url })
+            }
+            FINISH_OPTION_ID => Ok(MergeOutcome::Ended),
             other => Err(Error::UnexpectedAnswer {
                 card_id,
                 answer: other.to_owned(),
@@ -243,7 +291,10 @@ impl Forge {
         if status.state == PullRequestState::Merged && status.head == record.head {
             return self.merged(card.task_id, record).await;
         }
-        if let Some(reason) = self.press_problem(&state, record, &status).await {
+        if status.state == PullRequestState::Merged {
+            return self.merged_elsewhere(card.task_id, &status.head).await;
+        }
+        if let Some(reason) = self.press_problem(&state, record, &status).await? {
             return self
                 .refuse(card, record, Some(status.head.clone()), reason)
                 .await;
@@ -305,6 +356,9 @@ impl Forge {
         if let Some(Ok(status)) = &last
             && status.head != record.head
         {
+            if status.state == PullRequestState::Merged {
+                return self.merged_elsewhere(card.task_id, &status.head).await;
+            }
             let reason = moved_reason(&record.head, &status.head);
             return self
                 .refuse(card, record, Some(status.head.clone()), reason)
@@ -334,46 +388,31 @@ impl Forge {
     async fn press_problem(
         &self,
         state: &TaskState,
-        record: &MergeCardRecord,
+        shown: &MergeCardRecord,
         status: &PullRequest,
-    ) -> Option<String> {
-        if status.head != record.head {
-            return Some(moved_reason(&record.head, &status.head));
+    ) -> Result<Option<String>> {
+        if status.head != shown.head {
+            return Ok(Some(moved_reason(&shown.head, &status.head)));
         }
-        if record.base.as_deref() != Some(status.base.as_str()) {
-            return Some(format!(
+        if shown.base.as_deref() != Some(status.base.as_str()) {
+            return Ok(Some(format!(
                 "Nothing was merged. The pull request's target branch is now {}, which is not what the card showed.",
                 status.base
-            ));
+            )));
         }
-        if let Some(problem) = status.readiness_problem() {
-            return Some(format!("Nothing was merged. {problem}"));
+        let task_id = state.task.id;
+        let record =
+            card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
+        let work = self.task_work(state, &record).await;
+        if let Some(problem) = card::merge_problem(state, &record, status, &work, self.now_ms()) {
+            return Ok(Some(format!("Nothing was merged. {problem}")));
         }
-        if record.checks != Some(status.check_lines()) {
-            return Some(
+        if shown.checks != Some(status.check_lines()) {
+            return Ok(Some(
                 "Nothing was merged. The checks changed after the card was shown.".to_owned(),
-            );
-        }
-        if state.project.care == CareLevel::Default && !self.is_reviewed(state, &record.head).await
-        {
-            return Some(format!(
-                "Nothing was merged. Commit {} has no matching review.",
-                card::short_head(&record.head)
             ));
         }
-        let git = self.git(&state.project);
-        match self.committed_head(&git, state.task.id).await {
-            Ok((_, head)) if head == record.head => None,
-            Ok((_, head)) => Some(format!(
-                "Nothing was merged. The task branch on this computer is now at {}, which is not in the pull request.",
-                card::short_head(&head)
-            )),
-            Err(error) => Some(format!("Nothing was merged. {}", card::sentence(&error))),
-        }
-    }
-
-    async fn is_reviewed(&self, state: &TaskState, head: &str) -> bool {
-        matches!(self.review_html(state.task.id, head).await, Ok(Some(_)))
+        Ok(None)
     }
 
     async fn refuse(
@@ -400,9 +439,25 @@ impl Forge {
 
     async fn repost(&self, task_id: TaskId, outcome: MergeOutcome) -> Result<MergeOutcome> {
         Ok(match self.merge_card(task_id, None).await? {
-            MergeCardOutcome::Merged { url, head } => MergeOutcome::Merged { url, head },
+            MergeCardOutcome::Finish(ending) => MergeOutcome::Merged {
+                url: ending.url,
+                head: ending.head,
+            },
+            MergeCardOutcome::Waiting { ended: true, .. }
+                if outcome != MergeOutcome::CheckedAgain =>
+            {
+                MergeOutcome::Ended
+            }
             MergeCardOutcome::Waiting { .. } | MergeCardOutcome::Answered(_) => outcome,
         })
+    }
+
+    async fn merged_elsewhere(&self, task_id: TaskId, head: &str) -> Result<MergeOutcome> {
+        let reason = format!(
+            "The pull request was merged on GitHub at commit {}, not at the commit the card showed.",
+            card::short_head(head)
+        );
+        self.repost(task_id, MergeOutcome::Refused { reason }).await
     }
 
     async fn merged(&self, task_id: TaskId, record: &MergeCardRecord) -> Result<MergeOutcome> {
@@ -430,22 +485,36 @@ impl Forge {
         &self,
         state: &TaskState,
         record: &PullRequestRecord,
-        status: Result<PullRequest>,
+        standing: Result<Standing>,
+        work: TaskWork,
         action: Option<AssistantAction>,
     ) -> Result<MergeCardOutcome> {
         let task_id = state.task.id;
-        if let Ok(status) = &status
-            && status.state == PullRequestState::Merged
-            && status.head == record.head
-        {
-            self.record_merged_once(task_id, &record.url, &record.head)
-                .await?;
-            return Ok(MergeCardOutcome::Merged {
-                url: record.url.clone(),
-                head: record.head.clone(),
-            });
-        }
-        let draft = CardDraft::new(state, record, status.as_ref());
+        let draft = match &standing {
+            Ok(Standing::Ended(ended)) => {
+                let reviewed = self.review_html(task_id, &work.head).await?.is_some();
+                let ending = Ending::new(state, record, ended, &work, reviewed);
+                if ending.is_own_merge() {
+                    self.record_merged_once(task_id, &ending.url, &ending.head)
+                        .await?;
+                }
+                let agreed = ending.kind == EndingKind::Merged
+                    || card::agreed_finish(&state.events, &state.cards).is_some_and(|shown| {
+                        shown.ended == Some(ended.end)
+                            && shown.head == ending.head
+                            && shown.task_head.as_ref() == Some(&ending.task_head)
+                    });
+                if agreed && work.blocked.is_none() {
+                    return Ok(MergeCardOutcome::Finish(ending));
+                }
+                CardDraft::ended(state, &ending, ended, &work)
+            }
+            Ok(Standing::Open(status)) => {
+                CardDraft::open(state, record, Ok(status), &work, self.now_ms())
+            }
+            Err(error) => CardDraft::open(state, record, Err(error), &work, self.now_ms()),
+        };
+        let ended = draft.details.ended.is_some();
         let open = card::open_merge_card(&state.events, &state.cards);
         if let Some((open, shown)) = &open
             && draft.matches(open, shown)
@@ -454,6 +523,7 @@ impl Forge {
                 card: open.clone(),
                 posted: false,
                 problem: draft.problem,
+                ended,
             });
         }
         if let Some((open, _)) = open {
@@ -474,11 +544,14 @@ impl Forge {
                     card,
                     posted: false,
                     problem: draft.problem,
+                    ended,
                 },
                 None => MergeCardOutcome::Answered(open),
             });
         }
-        if let Some(answered) = card::answer_in_progress(&state.events, &state.cards) {
+        if let Some(answered) = card::answer_in_progress(&state.events, &state.cards)
+            && (!ended || card::was_discarded(&state.events, answered.id))
+        {
             return Ok(MergeCardOutcome::Answered(answered));
         }
         let card = self
@@ -497,6 +570,7 @@ impl Forge {
             card,
             posted: true,
             problem: draft.problem,
+            ended,
         })
     }
 
@@ -560,13 +634,46 @@ impl Forge {
         Ok(status)
     }
 
-    async fn settled_view(
-        &self,
-        state: &TaskState,
-        record: &PullRequestRecord,
-    ) -> Result<PullRequest> {
-        self.settled_status(&PathBuf::from(&state.project.repo_path), &record.url)
-            .await
+    async fn standing(&self, state: &TaskState, url: &str) -> Result<Standing> {
+        if let Some(ended) = Ended::known(state) {
+            return Ok(Standing::Ended(ended));
+        }
+        let dir = PathBuf::from(&state.project.repo_path);
+        self.gh.view(&dir, url).await.map(Standing::new)
+    }
+
+    async fn task_work(&self, state: &TaskState, record: &PullRequestRecord) -> TaskWork {
+        let git = self.git(&state.project);
+        let task_id = state.task.id;
+        let expected = card::agreed_finish(&state.events, &state.cards)
+            .and_then(|shown| shown.task_head)
+            .or_else(|| card::recorded_merge(&state.events).map(str::to_owned))
+            .or_else(|| {
+                card::latest_merge_card(&state.events).and_then(|(_, shown)| shown.task_head)
+            })
+            .unwrap_or_else(|| record.head.clone());
+        let head = match git.validate_discard(task_id, &expected).await {
+            Ok(()) => expected,
+            Err(error) => match error.moved_head() {
+                Some(actual) => actual.to_owned(),
+                None => {
+                    return TaskWork {
+                        head: expected,
+                        blocked: Some(error.to_string()),
+                    };
+                }
+            },
+        };
+        let blocked = match has_uncommitted_changes(&git, task_id).await {
+            Ok(false) => None,
+            Ok(true) => Some("the task worktree has uncommitted changes".to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        TaskWork { head, blocked }
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.store.clock().now_ms()
     }
 
     async fn settled_status(&self, dir: &std::path::Path, url: &str) -> Result<PullRequest> {
@@ -678,6 +785,15 @@ fn review_html_at(
         crewdeck_types::verified_review_at(&events, &sessions, &model_identities, head)
             .map(|(reviewer, review)| review.summary_html(reviewer.agent)),
     )
+}
+
+async fn has_uncommitted_changes(git: &Git, task_id: TaskId) -> crewdeck_git::Result<bool> {
+    let worktree = match git.open_worktree(task_id).await {
+        Ok(worktree) => worktree,
+        Err(crewdeck_git::Error::NotFound(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(!git.inspect(&worktree).await?.dirty_files.is_empty())
 }
 
 fn moved_reason(expected: &str, actual: &str) -> String {

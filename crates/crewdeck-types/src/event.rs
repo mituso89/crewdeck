@@ -10,6 +10,13 @@ pub enum LocalMergeAction {
     Discard,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestEnd {
+    Closed,
+    Merged,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -64,6 +71,10 @@ pub enum TaskEventKind {
         base: Option<String>,
         #[serde(default)]
         checks: Option<Vec<String>>,
+        #[serde(default)]
+        task_head: Option<String>,
+        #[serde(default)]
+        ended: Option<PullRequestEnd>,
     },
     PullRequestMergeSent {
         card_id: CardId,
@@ -204,6 +215,8 @@ mod tests {
             TaskEventKind::PullRequestMergeCardPosted {
                 base: None,
                 checks: None,
+                task_head: None,
+                ended: None,
                 ..
             }
         ));

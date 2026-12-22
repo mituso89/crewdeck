@@ -14,7 +14,9 @@ mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use event::{LocalMergeAction, TaskEvent, TaskEventKind, unsettled_pull_request_merge};
+pub use event::{
+    LocalMergeAction, PullRequestEnd, TaskEvent, TaskEventKind, unsettled_pull_request_merge,
+};
 pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{

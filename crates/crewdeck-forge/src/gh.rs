@@ -278,7 +278,7 @@ impl PullRequest {
         let checks = raw.status_check_rollup.map_or_else(
             || vec![missing_checks()],
             |raw_checks| {
-                newest_runs(raw_checks)
+                without_replaced_runs(raw_checks)
                     .into_iter()
                     .map(check_result)
                     .collect()
@@ -332,8 +332,11 @@ impl RawCheck {
             && self.workflow_name == other.workflow_name
     }
 
-    fn is_superseded_by(&self, other: &Self) -> bool {
-        self.is_same_check(other)
+    fn is_replaced_by(&self, other: &Self) -> bool {
+        self.conclusion
+            .as_deref()
+            .is_some_and(|conclusion| conclusion.eq_ignore_ascii_case("CANCELLED"))
+            && self.is_same_check(other)
             && self
                 .started()
                 .zip(other.started())
@@ -341,15 +344,15 @@ impl RawCheck {
     }
 }
 
-fn newest_runs(checks: Vec<RawCheck>) -> Vec<RawCheck> {
-    let newest = checks
+fn without_replaced_runs(checks: Vec<RawCheck>) -> Vec<RawCheck> {
+    let stays = checks
         .iter()
-        .map(|check| !checks.iter().any(|other| check.is_superseded_by(other)))
+        .map(|check| !checks.iter().any(|other| check.is_replaced_by(other)))
         .collect::<Vec<_>>();
     checks
         .into_iter()
-        .zip(newest)
-        .filter_map(|(check, newest)| newest.then_some(check))
+        .zip(stays)
+        .filter_map(|(check, stays)| stays.then_some(check))
         .collect()
 }
 

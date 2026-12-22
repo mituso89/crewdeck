@@ -1,0 +1,162 @@
+use crewdeck_types::{CareLevel, PullRequestEnd, TaskState as State};
+
+use crate::card::{self, PullRequestRecord};
+use crate::{PullRequest, PullRequestState, TaskState};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskWork {
+    pub(crate) head: String,
+    pub(crate) blocked: Option<String>,
+}
+
+pub(crate) enum Standing {
+    Open(PullRequest),
+    Ended(Ended),
+}
+
+pub(crate) struct Ended {
+    pub(crate) end: PullRequestEnd,
+    pub(crate) head: String,
+    pub(crate) base: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndingKind {
+    Merged,
+    MergedWithoutNewerCommits,
+    MergedAtAnotherCommit,
+    MergedWithoutReview,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    pub kind: EndingKind,
+    pub url: String,
+    pub head: String,
+    pub task_head: String,
+}
+
+impl Standing {
+    pub(crate) fn new(status: PullRequest) -> Self {
+        let end = match status.state {
+            PullRequestState::Closed => PullRequestEnd::Closed,
+            PullRequestState::Merged => PullRequestEnd::Merged,
+            PullRequestState::Open | PullRequestState::Other(_) => return Self::Open(status),
+        };
+        Self::Ended(Ended {
+            end,
+            head: status.head,
+            base: status.base,
+        })
+    }
+}
+
+impl Ended {
+    pub(crate) fn known(state: &TaskState) -> Option<Self> {
+        let shown = card::latest_merge_card(&state.events).map(|(_, shown)| shown);
+        let base = shown
+            .as_ref()
+            .and_then(|shown| shown.base.clone())
+            .unwrap_or_else(|| "unknown".to_owned());
+        if let Some(head) = card::recorded_merge(&state.events) {
+            return Some(Self {
+                end: PullRequestEnd::Merged,
+                head: head.to_owned(),
+                base,
+            });
+        }
+        let shown = shown?;
+        let end = shown.ended?;
+        let is_final = end == PullRequestEnd::Merged
+            || matches!(
+                state.task.state,
+                State::Done | State::Failed | State::Cancelled
+            );
+        is_final.then_some(Self {
+            end,
+            head: shown.head,
+            base,
+        })
+    }
+
+    pub(crate) fn agreed(state: &TaskState) -> Option<Self> {
+        let shown = card::agreed_finish(&state.events, &state.cards)?;
+        Some(Self {
+            end: shown.ended?,
+            head: shown.head,
+            base: shown.base?,
+        })
+    }
+}
+
+impl Ending {
+    pub(crate) fn new(
+        state: &TaskState,
+        record: &PullRequestRecord,
+        ended: &Ended,
+        work: &TaskWork,
+        reviewed: bool,
+    ) -> Self {
+        let is_task_commit = ended.head == work.head;
+        let is_own = ended.head == record.head
+            || card::has_merged(&state.events, &record.url, &ended.head)
+            || (is_task_commit && (reviewed || state.project.care != CareLevel::Default));
+        let kind = match ended.end {
+            PullRequestEnd::Closed => EndingKind::Closed,
+            PullRequestEnd::Merged if is_own && is_task_commit => EndingKind::Merged,
+            PullRequestEnd::Merged if is_own => EndingKind::MergedWithoutNewerCommits,
+            PullRequestEnd::Merged if is_task_commit => EndingKind::MergedWithoutReview,
+            PullRequestEnd::Merged => EndingKind::MergedAtAnotherCommit,
+        };
+        Self {
+            kind,
+            url: record.url.clone(),
+            head: ended.head.clone(),
+            task_head: work.head.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_own_merge(&self) -> bool {
+        matches!(
+            self.kind,
+            EndingKind::Merged | EndingKind::MergedWithoutNewerCommits
+        )
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            EndingKind::Merged => "Merged",
+            EndingKind::MergedWithoutNewerCommits => "Merged without the newer commits",
+            EndingKind::MergedAtAnotherCommit => "Merged at another commit",
+            EndingKind::MergedWithoutReview => "Merged without a review",
+            EndingKind::Closed => "Closed without merging",
+        }
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let Self {
+            head, task_head, ..
+        } = self;
+        match self.kind {
+            EndingKind::Merged => {
+                format!("The pull request is merged on GitHub at commit {head}.")
+            }
+            EndingKind::MergedWithoutNewerCommits => format!(
+                "The pull request is merged on GitHub at commit {head}. The task on this computer is at commit {task_head}, and its newer commits are not merged."
+            ),
+            EndingKind::MergedAtAnotherCommit => format!(
+                "The pull request was merged on GitHub at commit {head}, which is not this task's commit. The task on this computer is at commit {task_head}, and crewdeck did not merge it."
+            ),
+            EndingKind::MergedWithoutReview => format!(
+                "The pull request was merged on GitHub at commit {head}. That is this task's commit, but it has no matching review, and crewdeck did not merge it."
+            ),
+            EndingKind::Closed => format!(
+                "The pull request was closed on GitHub without merging. The task on this computer is at commit {task_head}."
+            ),
+        }
+    }
+}

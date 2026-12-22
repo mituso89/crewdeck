@@ -18,7 +18,7 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
-use crate::prompt::{MERGED_GUIDANCE, PULL_REQUEST_GUIDANCE, crewmate_brief, overtaken_guidance};
+use crate::prompt::{ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, crewmate_brief, overtaken_guidance};
 use crate::pull_request::{PreparePullRequest, PullRequestAnswer, PullRequestFinish};
 use crate::review::{GateOutcome, ReviewGate};
 
@@ -723,7 +723,7 @@ where
                     "pullRequestCard": card,
                     "waitingFor": PULL_REQUEST_WAIT,
                     "posted": posted,
-                    "alreadyMerged": format!("{reason} {MERGED_GUIDANCE}"),
+                    "pullRequestEnded": format!("{reason} {ENDED_GUIDANCE}"),
                 })))
             }
             PreparePullRequest::Finished { task } => Ok(Some(json!({

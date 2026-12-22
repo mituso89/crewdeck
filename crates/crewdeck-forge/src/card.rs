@@ -1,21 +1,25 @@
+use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, DecisionOption, TaskEvent, TaskEventKind,
+    Card, CardId, CardShape, CareLevel, DecisionOption, PullRequestEnd, TaskEvent, TaskEventKind,
     unsettled_pull_request_merge,
 };
 
+use crate::ending::{Ended, Ending, EndingKind, TaskWork};
 use crate::{
-    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, MERGE_OPTION_ID, PullRequest,
-    PullRequestState, TaskState,
+    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FINISH_OPTION_ID, MERGE_OPTION_ID,
+    PullRequest, PullRequestState, TaskState,
 };
 
 const SHORT_HEAD_CHARS: usize = 12;
+const CHECKS_GRACE_MS: i64 = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRequestRecord {
     pub(crate) url: String,
     pub(crate) head: String,
     pub(crate) number: u64,
+    pub(crate) pushed_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +28,8 @@ pub(crate) struct MergeCardRecord {
     pub(crate) head: String,
     pub(crate) base: Option<String>,
     pub(crate) checks: Option<Vec<String>>,
+    pub(crate) task_head: Option<String>,
+    pub(crate) ended: Option<PullRequestEnd>,
 }
 
 pub(crate) struct CardDraft {
@@ -35,12 +41,14 @@ pub(crate) struct CardDraft {
 }
 
 impl CardDraft {
-    pub(crate) fn new(
+    pub(crate) fn open(
         state: &TaskState,
         record: &PullRequestRecord,
         status: Result<&PullRequest, &Error>,
+        work: &TaskWork,
+        now_ms: i64,
     ) -> Self {
-        let shown = latest_merge_card(&state.events);
+        let shown = latest_merge_card(&state.events).map(|(_, shown)| shown);
         let (head, base, checks) = match status {
             Ok(status) => (
                 status.head.clone(),
@@ -57,7 +65,7 @@ impl CardDraft {
             ),
         };
         let problem = match status {
-            Ok(status) => status_problem(state, record, status),
+            Ok(status) => merge_problem(state, record, status, work, now_ms),
             Err(error) => Some(unread_problem(state, record, error)),
         };
         let title = match &problem {
@@ -74,13 +82,67 @@ impl CardDraft {
             head,
             base,
             checks,
+            task_head: work.head.clone(),
+            ended: None,
         };
         Self {
             title,
-            body: body(record.number, &details, review, problem.as_deref()),
-            shape: shape(problem.is_none()),
+            body: body(state, record.number, &details, review, problem.as_deref()),
+            shape: shape(&if problem.is_none() {
+                [(MERGE_OPTION_ID, "Merge"), (DISCARD_OPTION_ID, "Discard")]
+            } else {
+                [
+                    (CHECK_AGAIN_OPTION_ID, "Check again"),
+                    (DISCARD_OPTION_ID, "Discard"),
+                ]
+            }),
             details,
             problem,
+        }
+    }
+
+    pub(crate) fn ended(
+        state: &TaskState,
+        ending: &Ending,
+        ended: &Ended,
+        work: &TaskWork,
+    ) -> Self {
+        let mut reason = ending.summary();
+        if let Some(blocked) = &work.blocked {
+            reason.push_str(&format!(
+                " crewdeck cannot clean up the task on this computer yet: {blocked}."
+            ));
+        }
+        let label = match (ending.kind, &work.blocked) {
+            (EndingKind::Merged, Some(_)) => "Merged, but not cleaned up",
+            _ => ending.label(),
+        };
+        let finish = (
+            FINISH_OPTION_ID,
+            if ending.kind == EndingKind::Merged {
+                "Finish"
+            } else {
+                "Finish and keep the commits"
+            },
+        );
+        let shape = if ended.end == PullRequestEnd::Closed {
+            shape(&[(CHECK_AGAIN_OPTION_ID, "Check again"), finish])
+        } else {
+            shape(&[finish])
+        };
+        Self {
+            title: format!("{label}: {}", state.task.title),
+            body: ended_body(state, ending, &reason),
+            shape,
+            details: PullRequestCardDetails {
+                url: ending.url.clone(),
+                head: ending.head.clone(),
+                base: ended.base.clone(),
+                checks: Vec::new(),
+                task_head: ending.task_head.clone(),
+                ended: Some(ended.end),
+            },
+            problem: Some(reason),
         }
     }
 
@@ -92,6 +154,8 @@ impl CardDraft {
             && shown.head == self.details.head
             && shown.base.as_ref() == Some(&self.details.base)
             && shown.checks.as_ref() == Some(&self.details.checks)
+            && shown.task_head.as_ref() == Some(&self.details.task_head)
+            && shown.ended == self.details.ended
     }
 }
 
@@ -115,36 +179,54 @@ pub(crate) fn sentence(error: &Error) -> String {
     }
 }
 
-fn status_problem(
+pub(crate) fn merge_problem(
     state: &TaskState,
     record: &PullRequestRecord,
     status: &PullRequest,
+    work: &TaskWork,
+    now_ms: i64,
 ) -> Option<String> {
     if status.head != record.head {
-        let actual = short_head(&status.head);
-        return Some(if status.state == PullRequestState::Merged {
-            format!(
-                "The pull request was merged on GitHub at commit {actual}, which is not this task's reviewed commit."
-            )
-        } else {
-            format!(
-                "The pull request is now at commit {actual}, which did not come from this task's reviewed work. Someone else may have pushed to its branch."
-            )
-        });
+        return Some(format!(
+            "The pull request is now at commit {}, which did not come from this task's reviewed work. Someone else may have pushed to its branch.",
+            short_head(&status.head)
+        ));
     }
     if status.state == PullRequestState::Open
         && unsettled_pull_request_merge(&state.events, &record.url, &record.head).is_some()
     {
         return Some(unsettled_reason(&state.events, &record.url, &record.head));
     }
-    status.readiness_problem().or_else(|| {
-        (state.project.care == CareLevel::Default && state.review_html.is_none()).then(|| {
-            format!(
-                "Commit {} has no matching review yet.",
-                short_head(&record.head)
+    status
+        .readiness_problem()
+        .or_else(|| {
+            (state.project.care == CareLevel::Default && state.review_html.is_none()).then(|| {
+                format!(
+                    "Commit {} has no matching review yet.",
+                    short_head(&record.head)
+                )
+            })
+        })
+        .or_else(|| local_problem(record, work))
+        .or_else(|| {
+            (status.checks.is_empty() && now_ms - record.pushed_at_ms < CHECKS_GRACE_MS).then(
+                || {
+                    "No checks are reported for this commit yet. crewdeck waits about a minute after a push for checks to start.".to_owned()
+                },
             )
         })
-    })
+}
+
+fn local_problem(record: &PullRequestRecord, work: &TaskWork) -> Option<String> {
+    if work.head != record.head {
+        return Some(format!(
+            "The task on this computer is now at commit {}, which is not in the pull request.",
+            short_head(&work.head)
+        ));
+    }
+    work.blocked
+        .as_ref()
+        .map(|blocked| format!("The work on this computer is not ready: {blocked}."))
 }
 
 pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> String {
@@ -165,35 +247,23 @@ pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> S
     )
 }
 
-fn shape(ready: bool) -> CardShape {
-    let first = if ready {
-        DecisionOption {
-            id: MERGE_OPTION_ID.to_owned(),
-            label: "Merge".to_owned(),
-            recommended: true,
-        }
-    } else {
-        DecisionOption {
-            id: CHECK_AGAIN_OPTION_ID.to_owned(),
-            label: "Check again".to_owned(),
-            recommended: false,
-        }
-    };
+fn shape(options: &[(&str, &str)]) -> CardShape {
     CardShape::Decision {
-        options: vec![
-            first,
-            DecisionOption {
-                id: DISCARD_OPTION_ID.to_owned(),
-                label: "Discard".to_owned(),
-                recommended: false,
-            },
-        ],
+        options: options
+            .iter()
+            .map(|(id, label)| DecisionOption {
+                id: (*id).to_owned(),
+                label: (*label).to_owned(),
+                recommended: *id == MERGE_OPTION_ID,
+            })
+            .collect(),
         answer: None,
         expired_at_ms: None,
     }
 }
 
 fn body(
+    state: &TaskState,
     number: u64,
     details: &PullRequestCardDetails,
     review: &str,
@@ -202,14 +272,26 @@ fn body(
     let lead = problem
         .map(|problem| format!("<p>{}</p>", escape_html(problem)))
         .unwrap_or_default();
-    let checks = if details.checks.is_empty() {
-        "<li>No checks reported</li>".to_owned()
-    } else {
-        details
+    let checks = if !details.checks.is_empty() {
+        let lines = details
             .checks
             .iter()
             .map(|check| format!("<li>{}</li>", escape_html(check)))
-            .collect::<String>()
+            .collect::<String>();
+        format!("<p>Checks:</p><ul>{lines}</ul>")
+    } else if problem.is_none() {
+        "<p>This repository reported no checks for this commit.</p>".to_owned()
+    } else {
+        "<p>Checks: none reported</p>".to_owned()
+    };
+    let local = if details.task_head == details.head {
+        String::new()
+    } else {
+        format!(
+            "<p>The task on this computer is at commit <code>{}</code>. Discard keeps it at <code>{}</code> without merging it.</p>",
+            escape_html(&details.task_head),
+            escape_html(&Git::kept_ref(state.task.id))
+        )
     };
     let base = escape_html(&details.base);
     let choice = if problem.is_none() {
@@ -220,9 +302,25 @@ fn body(
         String::new()
     };
     format!(
-        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}<p>Checks:</p><ul>{checks}</ul><p class=\"faint\">commit <code>{}</code></p><p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p>",
+        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p>",
         escape_html(&details.head),
         address = address_html(&details.url),
+    )
+}
+
+fn ended_body(state: &TaskState, ending: &Ending, reason: &str) -> String {
+    let task_id = state.task.id;
+    let reopen = if ending.kind == EndingKind::Closed {
+        " If you reopen it on GitHub, crewdeck offers to merge it again."
+    } else {
+        ""
+    };
+    format!(
+        "<p>{}</p>{}<p>crewdeck does not open a second pull request for this task.{reopen}</p><p>The crewmate can go on until you choose. Finishing closes it, keeps the commits of <code>{}</code> at <code>{}</code>, and removes the task worktree and branch on this computer. Uncommitted changes are never removed.</p>",
+        escape_html(reason),
+        address_html(&ending.url),
+        escape_html(&Git::branch_name(task_id)),
+        escape_html(&Git::kept_ref(task_id)),
     )
 }
 
@@ -242,7 +340,15 @@ pub(crate) fn latest_pull_request(events: &[TaskEvent]) -> Option<PullRequestRec
             url: url.clone(),
             head: head.clone(),
             number: *number,
+            pushed_at_ms: event.at_ms,
         }),
+        _ => None,
+    })
+}
+
+pub(crate) fn recorded_merge(events: &[TaskEvent]) -> Option<&str> {
+    events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::PullRequestMerged { head, .. } => Some(head.as_str()),
         _ => None,
     })
 }
@@ -257,6 +363,8 @@ fn merge_card_records(
             head,
             base,
             checks,
+            task_head,
+            ended,
         } => Some((
             *card_id,
             MergeCardRecord {
@@ -264,14 +372,33 @@ fn merge_card_records(
                 head: head.clone(),
                 base: base.clone(),
                 checks: checks.clone(),
+                task_head: task_head.clone(),
+                ended: *ended,
             },
         )),
         _ => None,
     })
 }
 
-fn latest_merge_card(events: &[TaskEvent]) -> Option<MergeCardRecord> {
-    merge_card_records(events).next().map(|(_, record)| record)
+pub(crate) fn latest_merge_card(events: &[TaskEvent]) -> Option<(CardId, MergeCardRecord)> {
+    merge_card_records(events).next()
+}
+
+pub(crate) fn agreed_finish(events: &[TaskEvent], cards: &[Card]) -> Option<MergeCardRecord> {
+    let (id, shown) = latest_merge_card(events)?;
+    cards
+        .iter()
+        .any(|card| card.id == id && decision_answer(card) == Some(FINISH_OPTION_ID))
+        .then_some(shown)
+}
+
+pub(crate) fn was_discarded(events: &[TaskEvent], id: CardId) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            &event.kind,
+            TaskEventKind::LocalDiscarded { card_id, .. } if *card_id == id
+        )
+    })
 }
 
 pub(crate) fn merge_card_record(events: &[TaskEvent], card_id: CardId) -> Option<MergeCardRecord> {
@@ -293,7 +420,7 @@ pub(crate) fn open_merge_card(
 }
 
 pub(crate) fn answer_in_progress(events: &[TaskEvent], cards: &[Card]) -> Option<Card> {
-    let (id, _) = merge_card_records(events).next()?;
+    let (id, _) = latest_merge_card(events)?;
     let card = cards.iter().find(|card| card.id == id)?;
     let waiting = match decision_answer(card)? {
         MERGE_OPTION_ID => !events.iter().any(|event| {

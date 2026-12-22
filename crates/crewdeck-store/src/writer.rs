@@ -5,9 +5,9 @@ use std::thread;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
     Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
-    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
-    ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState,
-    Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, PullRequestEnd, Review,
+    ReviewFinding, ReviewRequest, ReviewVerdict, Schedule, ScheduleId, ScheduleRule, SessionRole,
+    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -54,6 +54,8 @@ pub struct PullRequestCardDetails {
     pub head: String,
     pub base: String,
     pub checks: Vec<String>,
+    pub task_head: String,
+    pub ended: Option<PullRequestEnd>,
 }
 
 pub struct LocalMergeCardDetails {
@@ -2922,6 +2924,7 @@ fn pull_request_card_record(merge: PullRequestCardDetails) -> Result<MergeCardRe
     check_required("pull request URL", &merge.url)?;
     check_required("pull request head", &merge.head)?;
     check_required("pull request target", &merge.base)?;
+    check_required("task head", &merge.task_head)?;
     Ok(MergeCardRecord::PullRequest(merge))
 }
 
@@ -2949,6 +2952,8 @@ fn insert_task_card_in_tx(
                 head: merge.head,
                 base: Some(merge.base),
                 checks: Some(merge.checks),
+                task_head: Some(merge.task_head),
+                ended: merge.ended,
             },
             MergeCardRecord::Local {
                 branch,

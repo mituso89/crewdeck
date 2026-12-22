@@ -12,14 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_forge::{
-    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, Forge, GH_SIGN_IN_COMMAND, MERGE_OPTION_ID,
-    MergeCardOutcome, MergeOutcome, PullRequest, PullRequestState,
+    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Ending, EndingKind, Error, FINISH_OPTION_ID, Forge,
+    GH_SIGN_IN_COMMAND, MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest,
+    PullRequestState,
 };
 use crewdeck_git::Git;
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, ReviewRequest, ReviewVerdict,
-    SessionRole, Task, TaskEventKind, TaskId,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, ManualClock, ReviewRequest,
+    ReviewVerdict, SessionRole, Task, TaskEventKind, TaskId,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -42,6 +43,7 @@ struct Fixture {
     worktrees: PathBuf,
     state_path: PathBuf,
     log_path: PathBuf,
+    search_path: OsString,
     store: Arc<Store>,
     forge: Forge,
 }
@@ -98,7 +100,7 @@ impl Fixture {
         }
         let search_path = std::env::join_paths(paths).unwrap();
         let forge = Forge::new(Arc::clone(&store), worktrees.clone())
-            .with_gh_search_path(search_path)
+            .with_gh_search_path(search_path.clone())
             .with_read_delay(Duration::from_millis(1));
         Self {
             _temp: temp,
@@ -107,9 +109,17 @@ impl Fixture {
             worktrees,
             state_path,
             log_path,
+            search_path,
             store,
             forge,
         }
+    }
+
+    fn use_store(&mut self, store: Arc<Store>) {
+        self.store = Arc::clone(&store);
+        self.forge = Forge::new(store, self.worktrees.clone())
+            .with_gh_search_path(self.search_path.clone())
+            .with_read_delay(Duration::from_millis(1));
     }
 
     async fn task(&self) -> Task {
@@ -938,11 +948,6 @@ async fn each_github_state_that_blocks_a_merge_is_named_and_offers_no_merge() {
     let cases = [
         ("isDraft", Value::from(true), "is a draft"),
         (
-            "state",
-            Value::from("CLOSED"),
-            "closed on GitHub without merging",
-        ),
-        (
             "mergeable",
             Value::from("CONFLICTING"),
             "conflicts with main",
@@ -1030,7 +1035,7 @@ async fn each_github_state_that_blocks_a_merge_is_named_and_offers_no_merge() {
 }
 
 #[tokio::test]
-async fn only_the_newest_run_of_a_check_counts() {
+async fn only_a_cancelled_run_with_a_newer_run_is_left_out() {
     let run = |workflow: &str, status: &str, conclusion: Option<&str>, started: &str| {
         let mut check = check_run("build", status, conclusion);
         check["workflowName"] = Value::from(workflow);
@@ -1049,13 +1054,23 @@ async fn only_the_newest_run_of_a_check_counts() {
         ),
         (
             vec![done("SUCCESS", late), done("FAILURE", early)],
-            None,
-            vec!["build: passed"],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+        (
+            vec![run("CI", "IN_PROGRESS", None, early), done("SUCCESS", late)],
+            Some("still running: build"),
+            vec!["build: passed", "build: pending"],
+        ),
+        (
+            vec![done("SUCCESS", early), done("CANCELLED", late)],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
         ),
         (
             vec![done("SUCCESS", early), done("FAILURE", late)],
             Some("These checks failed: build"),
-            vec!["build: failed"],
+            vec!["build: failed", "build: passed"],
         ),
         (
             vec![
@@ -1102,10 +1117,12 @@ async fn a_pull_request_merged_by_someone_else_finishes_the_task_without_a_merge
 
     assert_eq!(
         outcome,
-        Some(MergeCardOutcome::Merged {
+        Some(MergeCardOutcome::Finish(Ending {
+            kind: EndingKind::Merged,
             url: PR_URL.to_owned(),
-            head
-        })
+            head: head.clone(),
+            task_head: head,
+        }))
     );
     assert_eq!(fixture.merges_sent(), 0);
 }
@@ -1117,12 +1134,11 @@ async fn a_merge_of_another_commit_is_not_called_this_tasks_merge() {
     fixture.move_pr_to(&"d".repeat(40));
     fixture.set_pr("state", Value::from("MERGED"));
 
-    let (_, problem) = fixture.waiting(task.id).await;
+    let (card, problem) = fixture.waiting(task.id).await;
 
-    assert!(
-        problem.unwrap().contains("not this task's reviewed commit"),
-        "a different commit was merged"
-    );
+    let problem = problem.unwrap();
+    assert!(problem.contains("not this task's commit"), "{problem}");
+    assert_eq!(option_ids(&card), [FINISH_OPTION_ID]);
     assert_eq!(
         fixture.count(task.id, |kind| matches!(
             kind,
@@ -1204,10 +1220,12 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
         fixture.set_pr("state", Value::from("MERGED"));
         assert_eq!(
             fixture.forge.refresh(task.id).await.unwrap(),
-            Some(MergeCardOutcome::Merged {
+            Some(MergeCardOutcome::Finish(Ending {
+                kind: EndingKind::Merged,
                 url: PR_URL.to_owned(),
-                head
-            })
+                head: head.clone(),
+                task_head: head,
+            }))
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");
     }
@@ -1353,4 +1371,79 @@ async fn a_deleted_remote_branch_does_not_lose_the_pull_request() {
         PullRequestState::Closed
     );
     assert_eq!(fixture.gh_commands_named("create").len(), 1);
+}
+
+#[tokio::test]
+async fn a_merge_at_the_tasks_own_commit_counts_only_once_that_commit_is_reviewed() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.default_care(&task).await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    fixture.card(task.id).await;
+    git(
+        &worktree.path,
+        &argv![
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "pushed by the worker"
+        ],
+    );
+    let next = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    fixture.move_pr_to(&next);
+    fixture.set_pr("state", Value::from("MERGED"));
+
+    let (card, problem) = fixture.waiting(task.id).await;
+    assert!(problem.unwrap().contains("no matching review"));
+    assert_eq!(option_ids(&card), [FINISH_OPTION_ID]);
+
+    fixture.record_review(&task, &next).await;
+    let outcome = fixture.forge.refresh(task.id).await.unwrap();
+
+    let Some(MergeCardOutcome::Finish(ending)) = outcome else {
+        panic!("expected the task's own merge, got {outcome:?}");
+    };
+    assert_eq!(ending.kind, EndingKind::Merged);
+    assert_eq!((&ending.head, &ending.task_head), (&next, &next));
+}
+
+#[tokio::test]
+async fn merge_is_offered_without_checks_only_a_minute_after_the_push() {
+    let mut fixture = Fixture::new();
+    let path = fixture.state_path.with_file_name("clocked.db");
+    let clock = ManualClock::new(1_000_000);
+    let open = || Arc::new(Store::open_with_clock(&path, Arc::new(clock.clone())).unwrap());
+    fixture.use_store(open());
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(Vec::new());
+
+    let (early, problem) = fixture.waiting(task.id).await;
+    assert!(problem.unwrap().contains("No checks are reported"));
+    assert_eq!(option_ids(&early)[0], CHECK_AGAIN_OPTION_ID);
+
+    clock.advance_to(1_059_999);
+    fixture.use_store(open());
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.card(task.id).await.id, early.id);
+
+    clock.advance_to(1_060_000);
+    fixture.use_store(open());
+    fixture.forge.refresh(task.id).await.unwrap();
+    let ready = fixture.card(task.id).await;
+    assert_eq!(option_ids(&ready)[0], MERGE_OPTION_ID);
+    assert!(
+        ready
+            .body_html
+            .contains("This repository reported no checks"),
+        "{}",
+        ready.body_html
+    );
+    assert_eq!(
+        fixture.press(ready.id, MERGE_OPTION_ID).await,
+        MergeOutcome::Merged {
+            url: PR_URL.to_owned(),
+            head
+        }
+    );
 }
