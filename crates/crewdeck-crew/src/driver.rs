@@ -41,6 +41,7 @@ pub(crate) enum Slot<S> {
 pub(crate) struct Registry<S> {
     state: Mutex<RegistryState<S>>,
     pub(crate) changed: Notify,
+    pub(crate) deliveries_stopped: AtomicBool,
 }
 
 pub(crate) struct RegistryState<S> {
@@ -56,6 +57,7 @@ impl<S> Registry<S> {
                 shutting_down: false,
             }),
             changed: Notify::new(),
+            deliveries_stopped: AtomicBool::new(false),
         }
     }
 }
@@ -259,6 +261,12 @@ struct DriverContext<S> {
     steer: SteerMode,
     stop: Arc<AtomicBool>,
     cloud_sync: Option<CloudSync>,
+}
+
+impl<S> DriverContext<S> {
+    fn deliveries_blocked(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.live.deliveries_stopped.load(Ordering::SeqCst)
+    }
 }
 
 struct Completion {
@@ -651,7 +659,7 @@ where
             return false;
         }
     };
-    if context.stop.load(Ordering::SeqCst) {
+    if context.deliveries_blocked() {
         return false;
     }
     let mut deliverable = Vec::new();
@@ -752,7 +760,7 @@ async fn send_prompt<S>(
 where
     S: AgentSession + Clone + 'static,
 {
-    if context.stop.load(Ordering::SeqCst) {
+    if context.deliveries_blocked() {
         return true;
     }
     if let Err(error) = context
@@ -765,11 +773,15 @@ where
         delivery_write_failed(context, &error).await;
         return false;
     }
-    if context.stop.load(Ordering::SeqCst) {
-        ready.push_back(Completion {
-            message_id,
-            result: Err(AcpError::Closed),
-        });
+    if context.deliveries_blocked() {
+        if let Err(error) = context
+            .store
+            .writer()
+            .return_inbox_delivery(message_id)
+            .await
+        {
+            tracing::warn!(%error, session_id = %context.session_id, message_id = %message_id, "unsent delivery could not be returned");
+        }
         return true;
     }
     let text = if redelivered {
@@ -1124,8 +1136,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_while_a_delivery_is_recorded_sends_nothing_and_interrupts_it() {
-        for steer in [false, true] {
+    async fn a_stop_while_a_delivery_is_recorded_sends_nothing_and_returns_the_attempt() {
+        for (steer, app_quit) in [(false, false), (true, false), (false, true), (true, true)] {
             let session = FakeSession::new(false);
             let fixture = Fixture::with_waiting_prompt(&session, 0).await;
             let context = fixture.driver_context(&session);
@@ -1151,35 +1163,36 @@ mod tests {
                     Poll::Ready(sending.as_mut().poll(task_context).is_pending())
                 })
                 .await;
-                assert!(recording, "steer {steer}");
-                context.stop.store(true, Ordering::SeqCst);
+                assert!(recording, "steer {steer}, app quit {app_quit}");
+                if app_quit {
+                    fixture.supervisor.stop_deliveries();
+                } else {
+                    context.stop.store(true, Ordering::SeqCst);
+                }
                 write_lock
                     .execute_batch("ROLLBACK")
                     .expect("release the write lock");
-                assert!(sending.await, "steer {steer}");
+                assert!(sending.await, "steer {steer}, app quit {app_quit}");
             }
 
-            assert_eq!(session.prompts.load(Ordering::SeqCst), 1, "steer {steer}");
-            assert_eq!(fixture.message().delivery_attempts, 2, "steer {steer}");
-            assert!(in_flight.is_empty(), "steer {steer}");
-            let mut interrupted = Vec::new();
-            let completion = ready.pop_front().expect("the interrupted delivery");
-            assert!(
-                !handle_completion(
-                    completion,
-                    &context,
-                    &mut in_flight,
-                    &mut interrupted,
-                    &crewdeck_acp::MessageText::default(),
-                )
-                .await,
-                "steer {steer}"
+            assert_eq!(
+                session.prompts.load(Ordering::SeqCst),
+                1,
+                "steer {steer}, app quit {app_quit}"
             );
-            assert_eq!(interrupted, [message_id], "steer {steer}");
+            assert_eq!(
+                fixture.message().delivery_attempts,
+                1,
+                "steer {steer}, app quit {app_quit}"
+            );
+            assert!(
+                in_flight.is_empty() && ready.is_empty(),
+                "steer {steer}, app quit {app_quit}"
+            );
             assert_eq!(
                 fixture.session_state(),
                 crewdeck_types::SessionState::Active,
-                "steer {steer}"
+                "steer {steer}, app quit {app_quit}"
             );
             fixture.supervisor.shutdown().await;
         }
@@ -1187,11 +1200,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_before_a_delivery_is_recorded_uses_no_attempt() {
-        for steer in [false, true] {
+        for (steer, app_quit) in [(false, false), (true, false), (false, true), (true, true)] {
             let session = FakeSession::new(false);
             let fixture = Fixture::with_waiting_prompt(&session, 0).await;
             let context = fixture.driver_context(&session);
-            context.stop.store(true, Ordering::SeqCst);
+            if app_quit {
+                fixture.supervisor.stop_deliveries();
+            } else {
+                context.stop.store(true, Ordering::SeqCst);
+            }
             let mut in_flight = Vec::new();
             let mut ready = VecDeque::new();
 
@@ -1206,16 +1223,27 @@ mod tests {
                     &mut ready,
                 )
                 .await,
-                "steer {steer}"
+                "steer {steer}, app quit {app_quit}"
             );
 
-            assert_eq!(session.prompts.load(Ordering::SeqCst), 1, "steer {steer}");
-            assert_eq!(fixture.message().delivery_attempts, 1, "steer {steer}");
-            assert!(in_flight.is_empty() && ready.is_empty(), "steer {steer}");
+            assert_eq!(
+                session.prompts.load(Ordering::SeqCst),
+                1,
+                "steer {steer}, app quit {app_quit}"
+            );
+            assert_eq!(
+                fixture.message().delivery_attempts,
+                1,
+                "steer {steer}, app quit {app_quit}"
+            );
+            assert!(
+                in_flight.is_empty() && ready.is_empty(),
+                "steer {steer}, app quit {app_quit}"
+            );
             assert_eq!(
                 fixture.session_state(),
                 crewdeck_types::SessionState::Active,
-                "steer {steer}"
+                "steer {steer}, app quit {app_quit}"
             );
             fixture.supervisor.shutdown().await;
         }

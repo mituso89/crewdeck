@@ -1297,6 +1297,13 @@ where
         Ok(())
     }
 
+    pub fn stop_deliveries(&self) {
+        self.inner
+            .live
+            .deliveries_stopped
+            .store(true, Ordering::SeqCst);
+    }
+
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         let deadline = tokio::time::Instant::now() + SHUTDOWN_START_WAIT;

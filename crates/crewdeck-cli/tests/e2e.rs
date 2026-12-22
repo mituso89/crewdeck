@@ -6,12 +6,15 @@
 
 mod support;
 
+use std::sync::Arc;
+
+use crewdeck_acp::{AcpRuntime, AgentProfile, Launch, SteerMode};
 use crewdeck_store::Store;
-use crewdeck_types::InboxRecipient;
+use crewdeck_types::{InboxMessageBody, InboxRecipient, SteerTask, SubmitText};
 use serde_json::{Value, json};
 use support::{
-    git_output, immediate_turn, init_repo, mcp_results, read_log_lines, received_prompts, run_cli,
-    start_core, wait_for,
+    fake_agent_path, git_output, immediate_turn, init_repo, mcp_results, read_log_lines,
+    received_prompts, run_cli, start_core, wait_for, write_script,
 };
 
 fn create_spawn_turn() -> Value {
@@ -363,4 +366,150 @@ fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_tas
     drop(reader);
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(store.close());
+}
+
+fn scripted_runtime(script: &std::path::Path, log: &std::path::Path) -> AcpRuntime {
+    let mut profile = AgentProfile::devin();
+    profile.steer = SteerMode::Queue;
+    profile.launch = Launch::new(fake_agent_path());
+    profile.launch.args = vec![
+        "--script".to_owned(),
+        script.to_string_lossy().into_owned(),
+        "--log".to_owned(),
+        log.to_string_lossy().into_owned(),
+    ];
+    AcpRuntime::new(profile)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_crew_message_is_not_delivered_while_the_assistant_is_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&data).expect("data dir");
+    init_repo(&repo);
+    let assistant_script = dir.path().join("assistant-script.json");
+    let assistant_log = dir.path().join("assistant.jsonl");
+    write_script(
+        &assistant_script,
+        "assistant-session",
+        &json!([create_spawn_turn(), immediate_turn(), immediate_turn()]),
+    );
+    let mut script: Value =
+        serde_json::from_slice(&std::fs::read(&assistant_script).expect("assistant script"))
+            .expect("assistant script json");
+    script["sessionClose"] = json!({"sleepMs":10_000});
+    std::fs::write(&assistant_script, script.to_string()).expect("slow close script");
+    let crew_script = dir.path().join("crew-script.json");
+    let crew_log = dir.path().join("crew.jsonl");
+    write_script(
+        &crew_script,
+        "crew-session",
+        &json!([{
+            "steps":[{
+                "type":"permission",
+                "toolCall":{
+                    "toolCallId":"call-1",
+                    "title":"touch gate.txt",
+                    "kind":"execute",
+                    "rawInput":{"command":"touch gate.txt"}
+                },
+                "options":[
+                    {"optionId":"allow_once","name":"allow_once","kind":"allow_once"},
+                    {"optionId":"reject_once","name":"reject_once","kind":"reject_once"}
+                ]
+            }],
+            "response":{"stopReason":"end_turn","usage":null}
+        }, immediate_turn()]),
+    );
+    let store = Arc::new(Store::open(data.join("crewdeck.db")).expect("store"));
+    let project = crewdeck_core::ensure_project(&store, &repo)
+        .await
+        .expect("project");
+    let seat = crewdeck_core::start_assistant(
+        Arc::clone(&store),
+        &data,
+        scripted_runtime(&assistant_script, &assistant_log),
+        scripted_runtime(&crew_script, &crew_log),
+    )
+    .await;
+    assert_eq!(seat.down_reason(), None);
+    crewdeck_core::submit_text(
+        &store,
+        SubmitText {
+            project_id: project.id,
+            text: "add hello.txt".to_owned(),
+        },
+    )
+    .await
+    .expect("submit");
+
+    let reader = store.reader().expect("reader");
+    wait_for(
+        || !reader.open_cards().expect("open cards").is_empty(),
+        "the crewmate's permission card",
+    );
+    let card = reader.open_cards().expect("open cards").remove(0);
+    let session = reader.open_sessions().expect("open sessions").remove(0);
+    let recipient = InboxRecipient::CrewSession {
+        session_id: session.id,
+    };
+    let (queued, _) = crewdeck_core::steer_task(
+        &store,
+        SteerTask {
+            task_id: session.task_id,
+            text: "second message".to_owned(),
+        },
+    )
+    .await
+    .expect("steer");
+    wait_for(
+        || {
+            reader
+                .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+                .expect("assistant inbox")
+                .is_empty()
+        },
+        "the assistant to be idle",
+    );
+
+    let shutdown = tokio::spawn(seat.shutdown());
+    wait_for(
+        || {
+            read_log_lines(&assistant_log)
+                .iter()
+                .any(|line| line["message"]["method"] == "session/close")
+        },
+        "the assistant to be stopping",
+    );
+    store
+        .writer()
+        .answer_decision(card.id, "allow", None)
+        .await
+        .expect("answer");
+    wait_for(
+        || {
+            reader
+                .unacknowledged_inbox_messages(&recipient)
+                .expect("crew inbox")
+                .iter()
+                .all(|message| message.id == queued.id)
+        },
+        "the running turn to end",
+    );
+    assert!(!shutdown.is_finished());
+    shutdown.await.expect("shutdown");
+
+    let pending = reader
+        .unacknowledged_inbox_messages(&recipient)
+        .expect("crew inbox");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, queued.id);
+    assert!(matches!(
+        &pending[0].body,
+        InboxMessageBody::UserText { text } if text == "second message"
+    ));
+    assert_eq!(pending[0].delivery_attempts, 0);
+    assert_eq!(received_prompts(&read_log_lines(&crew_log)).len(), 1);
+    store.close().await;
 }

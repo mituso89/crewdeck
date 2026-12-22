@@ -1339,6 +1339,49 @@ async fn a_crewmate_with_a_waiting_permission_card_survives_four_normal_quits() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_dies_after_deliveries_stop_is_recorded_dead_and_keeps_its_attempts() {
+    let mut script = permission_script(&devin_options());
+    script[0]["steps"]
+        .as_array_mut()
+        .expect("steps")
+        .push(json!({"type":"exit"}));
+    let fixture = crate::support::Fixture::new(&script).await;
+    let supervisor = fixture.supervisor();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (card_id, _) = permission_message(&fixture).await;
+    let message_id = fixture.crew_messages(session.id)[0].id;
+    let recorded = fixture
+        .store
+        .writer()
+        .start_inbox_delivery(message_id)
+        .await
+        .expect("a second attempt");
+    assert_eq!(recorded.delivery_attempts, 2);
+
+    supervisor.stop_deliveries();
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "allow", None)
+        .await
+        .expect("answer");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.session_row(session.id).state != crewdeck_types::SessionState::Dead {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the agent death is recorded");
+    supervisor.shutdown().await;
+
+    assert_eq!(fixture.crew_messages(session.id)[0].delivery_attempts, 2);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recover_after_a_crash_expires_the_permission_card_left_waiting() {
     let fixture = crate::support::Fixture::new(&permission_script(&options(&[
         ("allow_once", "allow_once"),

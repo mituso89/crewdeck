@@ -167,6 +167,9 @@ impl AssistantSeat {
     }
 
     pub async fn shutdown(self) {
+        if let Some(crew) = &self.crew {
+            crew.stop_deliveries();
+        }
         stop_assistant(self.assistant).await;
         if let Some(crew) = self.crew {
             crew.shutdown().await;
