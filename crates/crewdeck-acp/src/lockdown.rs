@@ -7,6 +7,7 @@ use crate::{BuiltInTools, StartRequest};
 
 pub(crate) const START_CHECK_COMMAND: &str = "/effort";
 const REVIEW_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+const MODES_THAT_DO_NOT_ASK: &[&str] = &["auto", "bypassPermissions"];
 const SDK_TOOL_OUTSIDE_THE_LIST: &str = "EndConversation";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
@@ -120,10 +121,12 @@ impl ToolGuard {
             init.outside_plugins.iter().collect(),
             "plugins that must be off",
         )?;
-        if init.permission_mode.as_deref() == Some("bypassPermissions") {
-            return Err("it runs without asking for permission".to_owned());
+        match init.permission_mode.as_deref() {
+            Some(mode) if MODES_THAT_DO_NOT_ASK.contains(&mode) => Err(format!(
+                "it runs without asking for permission, in the mode {mode}"
+            )),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn options(&self, start_check: bool) -> Value {
@@ -245,7 +248,7 @@ mod tests {
     fn an_init_report_with_anything_foreign_is_refused() {
         let guard = guard(&[]);
         assert_eq!(guard.check(&init(|_| {})), Ok(()));
-        let cases: [(&str, Value, &str); 5] = [
+        let cases: [(&str, Value, &str); 6] = [
             ("tools", json!(["Bash"]), "Bash"),
             ("tools", Value::Null, "did not report"),
             ("mcp_servers", json!([{"name": "evil"}]), "evil"),
@@ -253,8 +256,9 @@ mod tests {
             (
                 "permissionMode",
                 json!("bypassPermissions"),
-                "without asking",
+                "bypassPermissions",
             ),
+            ("permissionMode", json!("auto"), "the mode auto"),
         ];
         for (field, value, expected) in cases {
             let found = guard.check(&init(|message| message[field] = value));

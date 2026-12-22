@@ -232,8 +232,36 @@ async fn a_session_does_not_start_when_its_tools_are_not_off() {
 }
 
 #[tokio::test]
+async fn both_limited_seats_start_in_default_mode_and_never_in_a_mode_that_does_not_ask() {
+    for limit in [Limit::NoTools, Limit::ReadOnly] {
+        for (mode, starts) in [
+            ("default", true),
+            ("auto", false),
+            ("bypassPermissions", false),
+        ] {
+            let mut script = base_script(&turns(&json!([])));
+            script["startCheckInit"] = json!({"permissionMode":mode});
+            let fixture = FakeFixture::new(&script);
+            let started = fixture
+                .runtime_for(AgentProfile::claude())
+                .new_session(limited_request(&fixture, limit))
+                .await;
+            assert_eq!(started.is_ok(), starts, "{mode}");
+            if let Err(error) = started {
+                assert!(matches!(error, Error::ToolsNotLimited { .. }), "{error}");
+                assert!(error.to_string().contains(mode), "{error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_session_is_stopped_when_a_later_turn_reports_a_foreign_tool() {
-    for report in [json!({"tools":["Write"]}), json!(false)] {
+    for report in [
+        json!({"tools":["Write"]}),
+        json!({"permissionMode":"auto"}),
+        json!(false),
+    ] {
         let mut script = base_script(&turns(&json!([])));
         script["turnInit"] = report;
         let fixture = FakeFixture::new(&script);
