@@ -5948,6 +5948,36 @@ async fn starting_again_opens_one_linked_task_until_it_finishes() {
 }
 
 #[tokio::test]
+async fn a_record_lists_only_the_tasks_started_from_that_task() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let mut started = Vec::new();
+    for project in ["one", "two"] {
+        let project = writer
+            .create_project(project, format!("/repos/{project}"))
+            .await
+            .unwrap();
+        let mut old = Vec::new();
+        for title in ["First", "Second"] {
+            old.push(writer.create_task(project.id, title, "").await.unwrap().id);
+        }
+        for id in old.into_iter().rev() {
+            let (task, _) = writer.start_task_again(saved_from(id)).await.unwrap();
+            started.push((id, vec![task.id]));
+            started.push((task.id, Vec::new()));
+        }
+    }
+
+    let reader = fixture.store.reader().unwrap();
+    for (id, expected) in started {
+        assert_eq!(
+            reader.task_record(id).unwrap().unwrap().started_again_as,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_task_of_a_removed_project_does_not_start_again() {
     let fixture = Fixture::new();
     let old = fixture.task_in(TaskState::Done).await;

@@ -1925,3 +1925,58 @@ async fn a_discarded_task_starts_again_across_crashes_and_lands_on_the_original_
     assert_eq!(events_json(&fixture.data, &old), old_events);
     drop(core);
 }
+
+#[tokio::test]
+async fn a_crash_while_a_discard_removes_files_saves_the_whole_work() {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some("git.discard.before-remove"));
+    let card = wait_for_merge_card(&fixture.data);
+    let old = task_id(&fixture.data);
+    let worktree = fixture.data.join("worktrees").join(&old);
+    std::fs::write(worktree.join("notes.txt"), "unfinished\n").expect("unfinished edit");
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "discard",
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+    std::fs::remove_file(worktree.join("notes.txt")).expect("remove the untracked file");
+    std::fs::remove_file(worktree.join("hello.txt")).expect("remove the committed file");
+
+    let core = fixture.restart(
+        &fixture.assistant_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the discard to finish after the restart",
+    );
+    drop(core);
+    assert!(!worktree.exists());
+
+    let store = std::sync::Arc::new(
+        crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
+    );
+    let (started, _) = crewdeck_core::start_task_again(&store, old.parse().expect("task id"))
+        .await
+        .expect("start again");
+    drop(store);
+    let start = events_json(&fixture.data, &started.task.id.to_string())
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::StartedAgain { saved } => Some(saved.start),
+            _ => None,
+        })
+        .expect("saved start");
+    for (name, content) in [("notes.txt", "unfinished"), ("hello.txt", "hello")] {
+        assert_eq!(
+            git_output(&fixture.repo, &["show", &format!("{start}:{name}")]),
+            content
+        );
+    }
+}

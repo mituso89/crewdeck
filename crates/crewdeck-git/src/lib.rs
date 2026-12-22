@@ -16,6 +16,7 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
+const REMOVING_PREFIX: &str = "refs/crewdeck/removing/";
 const REMOTE_HEADS_PREFIX: &str = "refs/crewdeck/origin/";
 const INCOMING_PREFIX: &str = "refs/crewdeck/incoming/";
 const KEPT_AUTHOR: &str = "crewdeck";
@@ -907,15 +908,22 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let earlier = match self.commit_of(&Self::kept_ref(worktree.task_id)).await? {
-            Some(kept) => self.saved_on(&kept, head).await?,
+        let removing = Self::removing_ref(worktree.task_id);
+        let earlier_ref = if artifacts.worktree_exists {
+            removing.clone()
+        } else {
+            Self::kept_ref(worktree.task_id)
+        };
+        let earlier = match self.commit_of(&earlier_ref).await? {
+            Some(earlier) => self.saved_on(&earlier, head).await?,
             None => None,
         };
         let saved_head = match earlier {
             Some(saved)
                 if !artifacts.worktree_exists
                     || (uncommitted == DiscardUncommitted::Yes
-                        && self.only_lacks_files_of(&worktree.path, &saved).await?) =>
+                        && self.saved_difference(&worktree.path, &saved).await?
+                            != SavedDifference::Content) =>
             {
                 saved
             }
@@ -930,7 +938,23 @@ impl Git {
                 remove.push("--force".into());
             }
             remove.push(worktree.path.clone().into());
-            process::run(&self.repo, remove).await?;
+            if uncommitted == DiscardUncommitted::Yes {
+                process::run(
+                    &self.repo,
+                    argv!["update-ref", removing.clone(), saved_head.clone()],
+                )
+                .await?;
+                crewdeck_types::crash_point("git.discard.before-remove");
+            }
+            if let Err(error) = process::run(&self.repo, remove).await {
+                if uncommitted == DiscardUncommitted::Yes
+                    && let Ok(SavedDifference::Nothing) =
+                        self.saved_difference(&worktree.path, &saved_head).await
+                {
+                    process::run(&self.repo, argv!["update-ref", "-d", removing]).await?;
+                }
+                return Err(error);
+            }
         }
         if let Err(source) = self.remove_task_artifacts(worktree, head, artifacts).await {
             return Err(Error::CleanupIncomplete {
@@ -976,6 +1000,11 @@ impl Git {
         if artifacts.base_recorded {
             self.remove_base_record(&worktree.branch).await?;
         }
+        process::run(
+            &self.repo,
+            argv!["update-ref", "-d", Self::removing_ref(worktree.task_id)],
+        )
+        .await?;
         self.clear_creation_record(worktree.task_id).await?;
         Ok(())
     }
@@ -1642,7 +1671,7 @@ impl Git {
         commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
     }
 
-    async fn only_lacks_files_of(&self, path: &Path, saved: &str) -> Result<bool> {
+    async fn saved_difference(&self, path: &Path, saved: &str) -> Result<SavedDifference> {
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
@@ -1676,9 +1705,19 @@ impl Git {
             &environment,
         )
         .await?;
-        Ok(parse_dirty_files(&status.stdout)?
+        let files = parse_dirty_files(&status.stdout)?;
+        if files
             .iter()
-            .all(|file| matches!(file.worktree_status, ' ' | 'D')))
+            .any(|file| !matches!(file.worktree_status, ' ' | 'D'))
+        {
+            return Ok(SavedDifference::Content);
+        }
+        if !missing_ignore_files.stdout.is_empty()
+            || files.iter().any(|file| file.worktree_status == 'D')
+        {
+            return Ok(SavedDifference::MissingFiles);
+        }
+        Ok(SavedDifference::Nothing)
     }
 
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
@@ -2139,6 +2178,10 @@ impl Git {
         format!("{KEPT_PREFIX}{task_id}")
     }
 
+    fn removing_ref(task_id: TaskId) -> String {
+        format!("{REMOVING_PREFIX}{task_id}")
+    }
+
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
@@ -2153,6 +2196,13 @@ struct WorktreeCreationRecord {
     path: String,
     branch: String,
     base_commit: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedDifference {
+    Nothing,
+    MissingFiles,
+    Content,
 }
 
 #[derive(Debug, Clone, Copy)]

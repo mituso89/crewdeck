@@ -5,10 +5,11 @@ use std::time::Duration;
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
+use crewdeck_git::Git;
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, LocalMergeAction, SessionState, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState,
+    Card, CardId, CardShape, CareLevel, LocalMergeAction, SavedStart, SessionState, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -643,10 +644,7 @@ async fn a_cloud_task_lands_after_another_task_landed_first() {
     let (card_id, rebased) = merge_cards().remove(2);
     assert_ne!(rebased, before);
     assert_eq!(
-        git_output(
-            &repo,
-            &["rev-parse", &crewdeck_git::Git::kept_ref(second.id)]
-        ),
+        git_output(&repo, &["rev-parse", &Git::kept_ref(second.id)]),
         before
     );
     fixture
@@ -3040,6 +3038,120 @@ async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
         ..
     } = started;
     fixture.stop(assistant, crew).await;
+}
+
+async fn assert_a_deletion_survives_discard_and_start_again(
+    fixture: &Fixture,
+    task_id: TaskId,
+    worktree: &Path,
+    deleted: &str,
+) {
+    let posted = local_merge_card_ids(fixture, task_id);
+    assert_eq!(posted.len(), 2);
+    let card = cards(fixture, task_id)
+        .into_iter()
+        .find(|card| card.id == posted[1])
+        .expect("the replaced merge card");
+    std::fs::remove_file(worktree.join(deleted)).expect("delete a tracked file");
+
+    answer(fixture, &card, "discard").await;
+    wait_until(
+        || task(fixture, task_id).state == TaskState::Done,
+        "the discard to finish",
+    )
+    .await;
+
+    let saved = events(fixture, task_id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalDiscarded {
+                base,
+                head,
+                saved_head,
+                ..
+            } => Some(SavedStart {
+                from_task_id: task_id,
+                base,
+                head,
+                start: saved_head.expect("saved head"),
+            }),
+            _ => None,
+        })
+        .expect("discarded event");
+    assert_ne!(saved.start, saved.head);
+    let again = Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("again"),
+    )
+    .create_worktree_from_saved(TaskId::new(), &saved)
+    .await
+    .expect("start again from the saved work");
+    assert!(again.path.is_dir());
+    assert!(!again.path.join(deleted).exists());
+}
+
+#[tokio::test]
+async fn a_deletion_is_saved_by_discard_after_another_task_landed() {
+    let started = start_two_merge_cards(immediate_turn()).await;
+    let fixture = &started.fixture;
+    answer(fixture, &started.first_card, "land").await;
+    wait_until(
+        || {
+            task(fixture, started.first.id).state == TaskState::Done
+                && local_merge_card_ids(fixture, started.second.id).len() == 2
+        },
+        "the first task to land",
+    )
+    .await;
+
+    assert_a_deletion_survives_discard_and_start_again(
+        fixture,
+        started.second.id,
+        &started.second_worktree,
+        "second.txt",
+    )
+    .await;
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_deletion_is_saved_by_discard_after_the_target_moved() {
+    let started = start_merge_card_with(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    std::fs::write(repo.join("base.txt"), "target moved\n").unwrap();
+    git_output(&repo, &["add", "base.txt"]);
+    git_output(&repo, &["commit", "-m", "move target"]);
+    fixture.post_user("the target branch moved").await;
+    wait_until(
+        || local_merge_card_ids(fixture, started.task.id).len() == 2,
+        "the card for the moved target",
+    )
+    .await;
+
+    assert_a_deletion_survives_discard_and_start_again(
+        fixture,
+        started.task.id,
+        &session_worktree(&started),
+        "hello.txt",
+    )
+    .await;
+
+    stop_started(started).await;
 }
 
 #[tokio::test]
