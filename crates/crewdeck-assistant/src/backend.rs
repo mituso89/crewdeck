@@ -523,6 +523,9 @@ where
         reason: String,
     ) -> Result<Value, AssistantToolError> {
         if outcome == SettleOutcome::Done {
+            if let Some(resumed) = self.resume_discard(task_id).await? {
+                return Ok(resumed);
+            }
             self.fetch_cloud_work(task_id).await?;
         }
         let (task, project, sessions, model_identities, events) =
@@ -678,14 +681,35 @@ where
         }
     }
 
+    async fn resume_discard(&self, task_id: TaskId) -> Result<Option<Value>, AssistantToolError> {
+        let Some(prepared) = self.pull_requests.resume_discard(task_id).await? else {
+            return Ok(None);
+        };
+        let project = read_store(&self.store, move |reader| {
+            require_project(reader, require_task(reader, task_id)?.project_id)
+        })
+        .await?;
+        self.pull_request_result(task_id, &project, prepared).await
+    }
+
     async fn offer_pull_request(
         &self,
         task_id: TaskId,
         project: &Project,
     ) -> Result<Option<Value>, AssistantToolError> {
+        let action = self.journal_action(task_id, &ActionKind::WaitingOnPullRequest);
+        let prepared = self.pull_requests.prepare_done(task_id, action).await?;
+        self.pull_request_result(task_id, project, prepared).await
+    }
+
+    async fn pull_request_result(
+        &self,
+        task_id: TaskId,
+        project: &Project,
+        prepared: PreparePullRequest,
+    ) -> Result<Option<Value>, AssistantToolError> {
         let kind = ActionKind::WaitingOnPullRequest;
-        let action = self.journal_action(task_id, &kind);
-        match self.pull_requests.prepare_done(task_id, action).await? {
+        match prepared {
             PreparePullRequest::NotUsed => Ok(None),
             PreparePullRequest::Waiting {
                 task,

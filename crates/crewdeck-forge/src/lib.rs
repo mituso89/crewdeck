@@ -231,6 +231,11 @@ impl Forge {
         }
     }
 
+    pub async fn unfinished_discard(&self, task_id: TaskId) -> Result<Option<CardId>> {
+        let state = self.state(task_id).await?;
+        Ok(card::unfinished_discard(&state.events, &state.cards))
+    }
+
     pub async fn merge_answered(&self, card_id: CardId) -> Result<MergeOutcome> {
         let (card, record) = self.answered_card(card_id).await?;
         let Some(answer) = card::decision_answer(&card) else {

@@ -503,6 +503,12 @@ pub(crate) fn answer_in_progress(events: &[TaskEvent], cards: &[Card]) -> Option
     waiting.then(|| card.clone())
 }
 
+pub(crate) fn unfinished_discard(events: &[TaskEvent], cards: &[Card]) -> Option<CardId> {
+    answer_in_progress(events, cards)
+        .filter(|card| decision_answer(card) == Some(DISCARD_OPTION_ID))
+        .map(|card| card.id)
+}
+
 pub(crate) fn refusal_reason(events: &[TaskEvent], id: CardId) -> Option<String> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::PullRequestMergeRefused {

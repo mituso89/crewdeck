@@ -4,6 +4,8 @@ use std::time::Duration;
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
+use crewdeck_git::{DiscardUncommitted, Git};
+use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
     Card, CardShape, CareLevel, FinishMode, Task, TaskEventKind, TaskId, TaskState, WorkerLocation,
 };
@@ -378,6 +380,213 @@ async fn discard_cleans_this_computer_and_leaves_github_alone() {
         receipt.body_html
     );
     started.stop().await;
+}
+
+struct BrokenDiscard {
+    started: Started,
+    head: String,
+    lock: PathBuf,
+}
+
+impl BrokenDiscard {
+    async fn start(locked_ref: &str, uncommitted: Option<&str>) -> Self {
+        let (fixture, gh) = pull_request_fixture(&json!([
+            create_spawn_turn(),
+            settle_turn(),
+            immediate_turn(),
+            settle_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]))
+        .await;
+        let started = started(fixture, gh).await;
+        let head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+        if let Some(file) = uncommitted {
+            std::fs::write(started.worktree().join(file), "draft\n").expect("uncommitted file");
+        }
+        let lock = started
+            .repo()
+            .join(".git")
+            .join(format!("{locked_ref}/{}.lock", started.task.id));
+        std::fs::create_dir_all(lock.parent().expect("ref folder")).expect("ref folder");
+        std::fs::write(&lock, "").expect("lock");
+        answer(&started.fixture, &started.card, "discard").await;
+        started
+            .fixture
+            .wait_for_assistant_log(|lines| {
+                received_prompts(lines)
+                    .iter()
+                    .any(|prompt| prompt.contains("crewdeck could not finish it"))
+            })
+            .await;
+        assert_eq!(
+            task(&started.fixture, started.task.id).state,
+            TaskState::Waiting
+        );
+        assert!(ref_exists(&started.repo(), &started.branch()));
+        Self {
+            started,
+            head,
+            lock,
+        }
+    }
+
+    async fn settle_again(&self) -> Value {
+        if self.lock.exists() {
+            std::fs::remove_file(&self.lock).expect("remove lock");
+        }
+        self.started.fixture.post_user("settle it again").await;
+        let lines = self
+            .started
+            .fixture
+            .wait_for_assistant_log(|lines| settle_results(lines).len() == 2)
+            .await;
+        let gh = &self.started.gh;
+        assert_eq!(gh.commands("create"), 1);
+        assert_eq!(gh.commands("merge"), 0);
+        assert_eq!(gh.state()["prs"][0]["state"], "OPEN");
+        assert_eq!(
+            git_output(
+                &self.started.origin(),
+                &["rev-parse", &self.started.branch()]
+            ),
+            self.head
+        );
+        settle_results(&lines).remove(1)
+    }
+
+    async fn finish(&self) {
+        let result = self.settle_again().await;
+        let started = &self.started;
+        assert_eq!(
+            task(&started.fixture, started.task.id).state,
+            TaskState::Done,
+            "{result}"
+        );
+        assert!(!started.worktree().exists());
+        assert!(!ref_exists(&started.repo(), &started.branch()));
+        assert!(started.has_kept(&self.head));
+        let kinds = events(&started.fixture, started.task.id);
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+                .count(),
+            1
+        );
+        assert!(!kinds.iter().any(|event| matches!(
+            event.kind,
+            TaskEventKind::LocalMergeRefused { .. } | TaskEventKind::ReviewRequested { .. }
+        )));
+        let receipt = note(&started.fixture, started.task.id, "Discarded").expect("receipt");
+        assert!(receipt.body_html.contains(PR_URL), "{}", receipt.body_html);
+    }
+}
+
+#[tokio::test]
+async fn a_partially_cleaned_pull_request_discard_is_finished_by_the_next_settle() {
+    let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;
+    assert!(!broken.started.worktree().exists());
+    broken.finish().await;
+    broken.started.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_discard_is_finished_without_asking_for_a_commit() {
+    let broken = BrokenDiscard::start("refs/crewdeck/kept", Some("draft.txt")).await;
+    assert!(broken.started.worktree().join("draft.txt").exists());
+    broken
+        .started
+        .gh
+        .set("fail", json!({"pr view": "GitHub is out of reach"}));
+    broken.finish().await;
+    let draft = format!("{}:draft.txt", kept_ref(broken.started.task.id));
+    assert_eq!(
+        git_output(&broken.started.repo(), &["show", &draft]),
+        "draft"
+    );
+    broken.started.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_discard_is_finished_without_a_review() {
+    let broken = BrokenDiscard::start("refs/crewdeck/kept", None).await;
+    let fixture = &broken.started.fixture;
+    fixture
+        .store
+        .writer()
+        .set_project_care(fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+    assert!(broken.started.worktree().exists());
+    broken.finish().await;
+    broken.started.stop().await;
+}
+
+#[tokio::test]
+async fn a_recorded_discard_is_settled_by_the_next_settle() {
+    let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;
+    let started = &broken.started;
+    std::fs::remove_file(&broken.lock).expect("remove lock");
+    let kept = Git::new(started.repo(), started.fixture.dir.path().join("worktrees"))
+        .discard_task(started.task.id, &broken.head, DiscardUncommitted::Yes)
+        .await
+        .expect("discard")
+        .kept
+        .reference;
+    started
+        .fixture
+        .store
+        .writer()
+        .record_local_discarded(
+            started.task.id,
+            started.card.id,
+            LocalMergeDetails {
+                branch: Git::branch_name(started.task.id),
+                base: "main".to_owned(),
+                head: broken.head.clone(),
+            },
+            kept,
+        )
+        .await
+        .expect("recorded discard");
+    broken.finish().await;
+    broken.started.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_discard_of_a_moved_branch_shows_a_new_card_and_pushes_nothing() {
+    let broken = BrokenDiscard::start("refs/crewdeck/kept", None).await;
+    let newer = broken.started.commit("newer.txt");
+
+    broken.settle_again().await;
+
+    let card = broken.started.open_card();
+    assert_ne!(card.id, broken.started.card.id);
+    assert_eq!(option_ids(&card), ["check-again", "discard"]);
+    assert!(card.body_html.contains(&newer), "{}", card.body_html);
+    assert!(broken.started.worktree().join("newer.txt").exists());
+    broken.started.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_discard_of_a_pull_request_closed_meanwhile_offers_to_finish() {
+    let broken = BrokenDiscard::start("refs/crewdeck/kept", None).await;
+    let started = &broken.started;
+    started.gh.set_pr("state", Value::from("CLOSED"));
+    std::fs::remove_file(&broken.lock).expect("remove lock");
+
+    started.fixture.post_user("settle it again").await;
+    let lines = started
+        .fixture
+        .wait_for_assistant_log(|lines| settle_results(lines).len() == 2)
+        .await;
+
+    let result = settle_results(&lines).remove(1).to_string();
+    assert!(result.contains("pullRequestEnded"), "{result}");
+    assert_eq!(option_ids(&started.open_card()), ["check-again", "finish"]);
+    assert!(started.worktree().exists());
+    broken.started.stop().await;
 }
 
 #[tokio::test]

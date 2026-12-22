@@ -93,12 +93,49 @@ where
     C: AgentRuntime + 'static,
     C::Session: Clone + 'static,
 {
+    pub(crate) async fn resume_discard(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
+        let _turn = self.turn().await;
+        self.finish_answered_discard(task_id).await
+    }
+
+    async fn finish_answered_discard(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
+        if is_finished(self.local().state(task_id).await?.task.state) {
+            return Ok(None);
+        }
+        let Some(card_id) = self
+            .store_forge()
+            .unfinished_discard(task_id)
+            .await
+            .map_err(|error| map_forge_error(&error))?
+        else {
+            return Ok(None);
+        };
+        let forge = self.forge().await;
+        match self.carry_out(&forge, card_id).await? {
+            PullRequestAnswer::Held { .. } => {
+                let ended = self.finish_ended(&forge, task_id, None).await?;
+                self.settled(task_id, ended).await
+            }
+            answer => self.after_answer(task_id, card_id, answer).await,
+        }
+        .map(Some)
+    }
+
     pub(crate) async fn prepare_done(
         &self,
         task_id: TaskId,
         action: Option<AssistantAction>,
     ) -> Result<PreparePullRequest, AssistantToolError> {
         let _turn = self.turn().await;
+        if let Some(resumed) = self.finish_answered_discard(task_id).await? {
+            return Ok(resumed);
+        }
         let local = self.local();
         let state = local.state(task_id).await?;
         if !uses_pull_request(&state) {
@@ -168,24 +205,34 @@ where
                 let ended = self.finish_ended(&forge, task_id, action).await?;
                 self.settled(task_id, ended).await
             }
-            MergeCardOutcome::Answered(card) => match self.carry_out(&forge, card.id).await? {
-                PullRequestAnswer::Finished(_) | PullRequestAnswer::Discarded { .. } => {
-                    self.finished(task_id).await
-                }
-                PullRequestAnswer::Held { reason } => Err(AssistantToolError::Refused(format!(
-                    "{reason} {ENDED_GUIDANCE}"
-                ))),
-                PullRequestAnswer::Refused { reason } => Err(AssistantToolError::Refused(format!(
-                    "the user already answered pull request card {}, but crewdeck could not do it: {reason}",
-                    card.id
-                ))),
-                PullRequestAnswer::CheckedAgain | PullRequestAnswer::NotPullRequest => {
-                    Err(AssistantToolError::Refused(format!(
-                        "pull request card {} was answered and a new card is shown",
-                        card.id
-                    )))
-                }
-            },
+            MergeCardOutcome::Answered(card) => {
+                let answer = self.carry_out(&forge, card.id).await?;
+                self.after_answer(task_id, card.id, answer).await
+            }
+        }
+    }
+
+    async fn after_answer(
+        &self,
+        task_id: TaskId,
+        card_id: CardId,
+        answer: PullRequestAnswer,
+    ) -> Result<PreparePullRequest, AssistantToolError> {
+        match answer {
+            PullRequestAnswer::Finished(_) | PullRequestAnswer::Discarded { .. } => {
+                self.finished(task_id).await
+            }
+            PullRequestAnswer::Held { reason } => Err(AssistantToolError::Refused(format!(
+                "{reason} {ENDED_GUIDANCE}"
+            ))),
+            PullRequestAnswer::Refused { reason } => Err(AssistantToolError::Refused(format!(
+                "the user already answered pull request card {card_id}, but crewdeck could not do it: {reason}"
+            ))),
+            PullRequestAnswer::CheckedAgain | PullRequestAnswer::NotPullRequest => {
+                Err(AssistantToolError::Refused(format!(
+                    "pull request card {card_id} was answered and a new card is shown"
+                )))
+            }
         }
     }
 
@@ -194,11 +241,8 @@ where
         card_id: CardId,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let _turn = self.turn().await;
-        let forge = Forge::new(
-            Arc::clone(&self.store),
-            self.crew.worktrees_dir().to_path_buf(),
-        );
-        if !forge
+        if !self
+            .store_forge()
             .is_merge_card(card_id)
             .await
             .map_err(|error| map_forge_error(&error))?
@@ -514,11 +558,15 @@ where
         LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
     }
 
-    async fn forge(&self) -> Forge {
-        let forge = Forge::new(
+    fn store_forge(&self) -> Forge {
+        Forge::new(
             Arc::clone(&self.store),
             self.crew.worktrees_dir().to_path_buf(),
-        );
+        )
+    }
+
+    async fn forge(&self) -> Forge {
+        let forge = self.store_forge();
         let path = match &self.gh_search_path {
             Some(path) => Some(path.clone()),
             None => crewdeck_acp::command_search_path("gh").await,
