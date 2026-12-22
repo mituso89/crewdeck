@@ -163,7 +163,7 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 For a decision card, including a permission card, `<CHOICE>` is the option id.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
-When independent review ran at that head, the local merge card starts with the review summary.
+See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
