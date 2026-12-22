@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,7 +30,7 @@ pub(crate) struct LiveSession<S> {
     pub(crate) grant: GrantId,
     pub(crate) control: mpsc::UnboundedSender<()>,
     pub(crate) stop: Arc<AtomicBool>,
-    pub(crate) driver: JoinHandle<()>,
+    pub(crate) driver: JoinHandle<Vec<InboxMessageId>>,
 }
 
 pub(crate) enum Slot<S> {
@@ -282,7 +283,7 @@ pub(crate) fn emit(sender: &broadcast::Sender<CrewEvent>, event: CrewEvent) {
     }
 }
 
-pub(crate) async fn run_driver<S>(parts: DriverParts<S>)
+pub(crate) async fn run_driver<S>(parts: DriverParts<S>) -> Vec<InboxMessageId>
 where
     S: AgentSession + Clone + 'static,
 {
@@ -303,7 +304,7 @@ where
     let mut control_rx = parts.control;
     if parts.start.await.is_err() {
         tracing::warn!(session_id = %context.session_id, "session driver was dropped before it started");
-        return;
+        return Vec::new();
     }
     let mut events = Some(parts.events);
     let death_session = context.session.clone();
@@ -311,33 +312,30 @@ where
     let mut inbox_changes = context.store.subscribe_inbox();
     let mut in_flight = Vec::<InFlight>::new();
     let mut ready = VecDeque::<Completion>::new();
+    let mut interrupted = Vec::new();
     let mut reply = crewdeck_acp::MessageText::default();
     let recipient = InboxRecipient::CrewSession {
         session_id: context.session_id,
     };
     if try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await {
-        return;
+        return Vec::new();
     }
 
-    loop {
-        let mut stop = false;
+    let stopped = 'driver: loop {
         while let Some(completion) = ready.pop_front() {
             drain_events(&mut events, &context, &mut reply);
-            if handle_completion(
+            if let ControlFlow::Break(stopped) = handle_completion(
                 completion,
                 &context,
                 &mut in_flight,
+                &mut interrupted,
                 &reply,
                 &mut control_rx,
             )
             .await
             {
-                stop = true;
-                break;
+                break 'driver stopped;
             }
-        }
-        if stop {
-            break;
         }
 
         let event_recv = async {
@@ -351,13 +349,14 @@ where
                 if stopped.is_none() {
                     unexpected_exit(&context, "session driver control channel closed").await;
                 }
-                break;
+                break stopped.is_some();
             }
             _ = &mut death => {
-                if !context.stop.load(Ordering::SeqCst) {
+                let stopping = context.stop.load(Ordering::SeqCst);
+                if !stopping {
                     mark_dead(&context, "the agent process exited".to_owned()).await;
                 }
-                break;
+                break stopping;
             }
             event = event_recv => {
                 match event {
@@ -368,23 +367,24 @@ where
             }
             completion = poll_in_flight(&mut in_flight) => {
                 drain_events(&mut events, &context, &mut reply);
-                if handle_completion(
+                if let ControlFlow::Break(stopped) = handle_completion(
                     completion,
                     &context,
                     &mut in_flight,
+                    &mut interrupted,
                     &reply,
                     &mut control_rx,
                 )
                 .await
                 {
-                    break;
+                    break stopped;
                 }
                 true
             }
             changed = inbox_changes.changed() => {
                 if changed.is_err() {
                     unexpected_exit(&context, "session inbox watch closed").await;
-                    break;
+                    break false;
                 }
                 true
             }
@@ -392,9 +392,15 @@ where
         if deliver
             && try_deliver(&context, &recipient, &mut in_flight, &mut ready, &mut reply).await
         {
-            break;
+            break false;
         }
+    };
+    if !stopped {
+        return Vec::new();
     }
+    interrupted.extend(ready.into_iter().map(|item| item.message_id));
+    interrupted.extend(in_flight.into_iter().map(|item| item.message_id));
+    interrupted
 }
 
 fn record_event<S>(
@@ -440,16 +446,17 @@ async fn handle_completion<S>(
     completion: Completion,
     context: &DriverContext<S>,
     in_flight: &mut [InFlight],
+    interrupted: &mut Vec<InboxMessageId>,
     reply: &crewdeck_acp::MessageText,
     control: &mut mpsc::UnboundedReceiver<()>,
-) -> bool
+) -> ControlFlow<bool>
 where
     S: AgentSession + Clone + 'static,
 {
     match completion.result {
         Ok(outcome) => {
             crewdeck_types::crash_point("crew.turn.before-ack");
-            let mut stopped = false;
+            let mut flow = ControlFlow::Continue(());
             let acknowledged = if in_flight.is_empty() {
                 let mut report = report_text(reply.as_str(), outcome.stop_reason);
                 if let Some(sync) = &context.cloud_sync {
@@ -457,7 +464,9 @@ where
                         fetched = sync.fetch() => Some(fetched),
                         _ = control.recv() => None,
                     };
-                    stopped = fetched.is_none();
+                    if fetched.is_none() {
+                        flow = ControlFlow::Break(true);
+                    }
                     let line = cloud_sync_line(&context.store, sync, fetched).await;
                     report = format!("{report}\n\n{line}");
                 }
@@ -493,9 +502,13 @@ where
                     },
                 );
             }
-            return stopped;
+            return flow;
         }
-        Err(AcpError::Closed) => {}
+        Err(AcpError::Closed) => {
+            if context.stop.load(Ordering::SeqCst) {
+                interrupted.push(completion.message_id);
+            }
+        }
         Err(error @ AcpError::SignInRequired { .. }) => {
             context.stop.store(true, Ordering::SeqCst);
             let reason = format!("sign-in required: {error}");
@@ -510,7 +523,7 @@ where
                 let operation = if reviewer { "close" } else { "detach" };
                 tracing::warn!(%finish_error, session_id = %context.session_id, operation, "sign-in session finish failed");
             }
-            return true;
+            return ControlFlow::Break(false);
         }
         Err(error) => {
             let text = error.to_string();
@@ -534,7 +547,7 @@ where
             );
         }
     }
-    false
+    ControlFlow::Continue(())
 }
 
 fn report_text(reply: &str, stop_reason: StopReason) -> String {
@@ -638,6 +651,9 @@ where
             return false;
         }
     };
+    if context.stop.load(Ordering::SeqCst) {
+        return false;
+    }
     let mut deliverable = Vec::new();
     for message in pending {
         if in_flight.iter().any(|item| item.message_id == message.id) {
@@ -833,4 +849,285 @@ async fn mark_dead<S>(context: &DriverContext<S>, reason: String) {
             reason,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use crewdeck_acp::{
+        AgentInfo, AgentProfile, AgentRuntime, CheckReport, CheckRequest, CloseOutcome,
+        StartRequest, Started, TurnOutcome,
+    };
+    use crewdeck_store::NewAgentSession;
+    use crewdeck_types::AgentKind;
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::{CrewConfig, CrewSupervisor, Refusal};
+
+    #[derive(Clone)]
+    struct FakeSession {
+        prompts: Arc<AtomicUsize>,
+        prompt_ended: Arc<Notify>,
+        connection_closed: watch::Sender<bool>,
+        agent_exited: bool,
+    }
+
+    impl FakeSession {
+        fn new(agent_exited: bool) -> Self {
+            Self {
+                prompts: Arc::new(AtomicUsize::new(0)),
+                prompt_ended: Arc::new(Notify::new()),
+                connection_closed: watch::Sender::new(false),
+                agent_exited,
+            }
+        }
+    }
+
+    impl AgentSession for FakeSession {
+        fn acp_session_id(&self) -> &'static str {
+            "fake-session"
+        }
+
+        async fn prompt(&self, _text: String) -> crewdeck_acp::Result<TurnOutcome> {
+            self.prompts.fetch_add(1, Ordering::SeqCst);
+            self.connection_closed
+                .subscribe()
+                .wait_for(|closed| *closed)
+                .await
+                .expect("connection watch");
+            self.prompt_ended.notify_one();
+            Err(AcpError::Closed)
+        }
+
+        async fn steer(&self, text: String) -> crewdeck_acp::Result<TurnOutcome> {
+            self.prompt(text).await
+        }
+
+        async fn cancel(&self) -> crewdeck_acp::Result<()> {
+            Ok(())
+        }
+
+        async fn wait_closed(&self) {
+            std::future::pending().await
+        }
+
+        fn is_closed(&self) -> bool {
+            self.agent_exited || *self.connection_closed.borrow()
+        }
+
+        async fn detach(self) -> crewdeck_acp::Result<()> {
+            self.connection_closed.send_replace(true);
+            Ok(())
+        }
+
+        async fn close(self) -> crewdeck_acp::Result<CloseOutcome> {
+            self.connection_closed.send_replace(true);
+            Ok(CloseOutcome::NotSent)
+        }
+    }
+
+    struct FakeRuntime(AgentProfile);
+
+    impl AgentRuntime for FakeRuntime {
+        type Session = FakeSession;
+
+        fn profile(&self) -> &AgentProfile {
+            &self.0
+        }
+
+        async fn new_session(
+            &self,
+            _req: StartRequest,
+        ) -> crewdeck_acp::Result<Started<FakeSession>> {
+            Err(AcpError::Closed)
+        }
+
+        async fn load_session(
+            &self,
+            _req: StartRequest,
+            _acp_session_id: String,
+        ) -> crewdeck_acp::Result<Started<FakeSession>> {
+            Err(AcpError::Closed)
+        }
+
+        async fn check(&self, _req: CheckRequest) -> crewdeck_acp::Result<CheckReport> {
+            Err(AcpError::Closed)
+        }
+    }
+
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        store: Arc<Store>,
+        supervisor: CrewSupervisor<FakeRuntime>,
+        session_id: AgentSessionId,
+        events: mpsc::UnboundedSender<SessionEvent>,
+    }
+
+    impl Fixture {
+        async fn with_waiting_prompt(session: &FakeSession, earlier_attempts: u32) -> Self {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let store = Arc::new(Store::open(temp.path().join("crewdeck.db")).expect("store"));
+            let mcp = Arc::new(McpServer::start(Arc::clone(&store)).await.expect("mcp"));
+            let project = store
+                .writer()
+                .create_project("demo", temp.path().to_string_lossy().into_owned())
+                .await
+                .expect("project");
+            let task = store
+                .writer()
+                .create_task(project.id, "work", "brief")
+                .await
+                .expect("task");
+            let session_id = AgentSessionId::new();
+            store
+                .writer()
+                .record_session(
+                    NewAgentSession {
+                        id: session_id,
+                        task_id: task.id,
+                        agent: AgentKind::Devin,
+                        model: Some("test-model".to_owned()),
+                        mode: None,
+                        acp_session_id: "fake-session".to_owned(),
+                        worktree_path: None,
+                        role: SessionRole::Builder,
+                        worker_location: crewdeck_types::WorkerLocation::Local,
+                    },
+                    "work".to_owned(),
+                )
+                .await
+                .expect("session");
+            let supervisor = CrewSupervisor::new(
+                Arc::clone(&store),
+                Arc::clone(&mcp),
+                FakeRuntime(AgentProfile::devin()),
+                CrewConfig {
+                    worktrees_dir: temp.path().join("worktrees"),
+                    state_dir: temp.path().join("state"),
+                    data_dir: temp.path().to_path_buf(),
+                },
+            );
+            let (events, event_rx) = mpsc::unbounded_channel();
+            let fixture = Self {
+                _temp: temp,
+                store,
+                supervisor,
+                session_id,
+                events,
+            };
+            let message_id = fixture.message().id;
+            for _ in 0..earlier_attempts {
+                fixture
+                    .store
+                    .writer()
+                    .start_inbox_delivery(message_id)
+                    .await
+                    .expect("earlier attempt");
+            }
+            let grant = mcp
+                .register_session(task.id, session_id, SessionRole::Builder)
+                .await
+                .expect("grant");
+            let Reserve::Reserved(reservation) =
+                reserve(&fixture.supervisor.inner.live, session_id)
+            else {
+                panic!("the session is already reserved")
+            };
+            fixture
+                .supervisor
+                .start_driver(
+                    reservation,
+                    Started {
+                        session: session.clone(),
+                        events: event_rx,
+                        agent: AgentInfo {
+                            name: "fake".to_owned(),
+                            title: None,
+                            version: "1.0".to_owned(),
+                            auth_methods: Vec::new(),
+                        },
+                        model: None,
+                    },
+                    &grant,
+                    SessionRole::Builder,
+                    Refusal::Detach,
+                    None,
+                )
+                .await
+                .expect("driver");
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while session.prompts.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the first prompt");
+            fixture
+        }
+
+        fn message(&self) -> InboxMessage {
+            self.store
+                .reader()
+                .expect("reader")
+                .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+                    session_id: self.session_id,
+                })
+                .expect("crew inbox")
+                .remove(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_ends_after_the_stop_flag_is_not_delivered_again() {
+        let session = FakeSession::new(false);
+        let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+        let mut crew_events = fixture.supervisor.subscribe();
+        match lock(&fixture.supervisor.inner.live)
+            .sessions
+            .get(&fixture.session_id)
+        {
+            Some(Slot::Live(live)) => live.stop.store(true, Ordering::SeqCst),
+            _ => panic!("the session is not live"),
+        }
+
+        session.connection_closed.send_replace(true);
+        session.prompt_ended.notified().await;
+        fixture
+            .events
+            .send(SessionEvent::AgentMessageChunk {
+                text: "marker".to_owned(),
+                message_id: None,
+            })
+            .expect("marker");
+        tokio::time::timeout(std::time::Duration::from_secs(10), crew_events.recv())
+            .await
+            .expect("the driver handled the ended prompt")
+            .expect("crew event");
+
+        assert_eq!(session.prompts.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.message().delivery_attempts, 1);
+        fixture.supervisor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_normal_stop_returns_the_attempt_it_interrupted() {
+        let fixture = Fixture::with_waiting_prompt(&FakeSession::new(false), 1).await;
+        assert_eq!(fixture.message().delivery_attempts, 2);
+
+        fixture.supervisor.shutdown().await;
+
+        assert_eq!(fixture.message().delivery_attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_exited_before_the_stop_keeps_its_attempt() {
+        let fixture = Fixture::with_waiting_prompt(&FakeSession::new(true), 1).await;
+        assert_eq!(fixture.message().delivery_attempts, 2);
+
+        fixture.supervisor.shutdown().await;
+
+        assert_eq!(fixture.message().delivery_attempts, 2);
+    }
 }

@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::support::{TEST_START_MS, base_script, immediate_turn, prepare_worktree, wait_for_turn};
+use crate::support::{
+    TEST_START_MS, base_script, immediate_turn, prepare_worktree, received_prompts, wait_for_turn,
+};
 use crewdeck_types::{CardShape, InboxMessageBody};
 use serde_json::json;
 
@@ -1198,6 +1200,9 @@ async fn a_permission_card_left_waiting_at_restart_is_expired() {
     fixture.clock.advance_to(TEST_START_MS + 4_000);
 
     let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let crew_messages = fixture.crew_messages(session.id);
+    assert_eq!(crew_messages.len(), 1);
+    assert_eq!(crew_messages[0].delivery_attempts, 1);
     let card_state = |fixture: &crate::support::Fixture| {
         let card = fixture
             .store
@@ -1268,6 +1273,59 @@ async fn a_permission_card_left_waiting_at_restart_is_expired() {
         matches!(error, crewdeck_store::Error::CardExpired(id) if id == card_id),
         "{error}"
     );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmate_with_a_waiting_permission_card_survives_four_normal_quits() {
+    let mut fixture = crate::support::Fixture::new(&permission_script(&options(&[
+        ("allow_once", "allow_once"),
+        ("reject_once", "reject_once"),
+    ])))
+    .await;
+    let mut supervisor = fixture.supervisor();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    let (mut card_id, _) = permission_message(&fixture).await;
+
+    for quit in 1..=4 {
+        (fixture, supervisor) = fixture.restart(supervisor).await;
+        let after_quit = fixture.crew_messages(session.id);
+        assert_eq!(after_quit.len(), 1, "quit {quit}");
+        assert_eq!(after_quit[0].delivery_attempts, 1, "quit {quit}");
+
+        let results = supervisor.resume_all().await.expect("resume all");
+        assert!(
+            matches!(
+                results.as_slice(),
+                [(id, crewdeck_crew::ResumeOutcome::Resumed(_))] if *id == session.id
+            ),
+            "quit {quit}: {results:?}"
+        );
+        (card_id, _) = permission_message(&fixture).await;
+        assert_eq!(
+            fixture.crew_messages(session.id)[0].delivery_attempts,
+            2,
+            "quit {quit}"
+        );
+        let prompts = received_prompts(&fixture.log_lines());
+        assert_eq!(prompts.len(), quit + 1);
+        assert!(
+            prompts[quit].starts_with("An earlier attempt to deliver this message did not finish."),
+            "quit {quit}: {}",
+            prompts[quit]
+        );
+    }
+
+    fixture
+        .store
+        .writer()
+        .answer_decision(card_id, "allow", None)
+        .await
+        .expect("answer");
+    fixture.wait_for_crew_empty(session.id).await;
     fixture.stop(supervisor).await;
 }
 
