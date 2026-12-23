@@ -54,9 +54,9 @@ pub trait NoticeService: Send + Sync {
 #[must_use]
 pub fn system_notices(inside_wsl: bool) -> Arc<dyn NoticeService> {
     if inside_wsl {
-        Arc::new(WslNotices::new(SystemNotices::default()))
+        Arc::new(WslNotices::<SystemNotices>::new(Default::default()))
     } else {
-        Arc::new(SystemNotices::default())
+        Arc::<SystemNotices>::default()
     }
 }
 
