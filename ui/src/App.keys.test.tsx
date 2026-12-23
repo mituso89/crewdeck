@@ -311,6 +311,11 @@ describe("keyboard shortcuts", () => {
         .filter((badge) => getComputedStyle(badge).display !== "none")
         .map((badge) => badge.textContent);
 
+    const answerTips = () =>
+      [...document.querySelectorAll(".acts .tip")]
+        .filter((tip) => getComputedStyle(tip).visibility === "visible")
+        .map((tip) => tip.textContent);
+
     const holdModifier = async (key = "Control") => {
       await press(key, key === "Meta" ? { metaKey: true } : { ctrlKey: true });
       act(() => vi.advanceTimersByTime(HOLD_MS));
@@ -353,20 +358,6 @@ describe("keyboard shortcuts", () => {
       expect(badges()).toContain("Ctrl+B");
     });
 
-    it("brings all hints back when a click moves focus from the note field into the card's frame", async () => {
-      const container = await renderApp();
-      await focus(noteField(container));
-      await holdModifier();
-      await act(async () => {
-        container.querySelector<HTMLIFrameElement>(".card-frame")?.focus();
-        window.dispatchEvent(new Event("blur"));
-      });
-      expect(badges()).toEqual(expect.arrayContaining(["Ctrl+B", "Ctrl+D", "Ctrl+I"]));
-      act(() => vi.advanceTimersByTime(1));
-      expect(document.activeElement).toBe(container.querySelector("article.card"));
-      expect(badges()).toContain("Ctrl+B");
-    });
-
     it("follows changed keys", async () => {
       const container = await renderApp({
         bindings: [
@@ -400,10 +391,12 @@ describe("keyboard shortcuts", () => {
       await press("k", { ctrlKey: true });
       await holdModifier();
       expect(badges()).toEqual([]);
+      expect(answerTips()).toEqual([]);
       await press("l", { ctrlKey: true });
       expect(document.querySelector('[role="dialog"][aria-label="Command search"]')).not.toBeNull();
       await press("k", { ctrlKey: true });
       expect(badges()).toContain("Ctrl+B");
+      expect(answerTips().sort()).toEqual(["Ctrl+1", "Ctrl+2"]);
     });
   });
 

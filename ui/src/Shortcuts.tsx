@@ -102,19 +102,14 @@ export function useKeysWhileHeld(platform: Platform) {
         hide();
       }
     };
-    const onBlur = () => {
-      if (!(document.activeElement instanceof HTMLIFrameElement)) {
-        hide();
-      }
-    };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("blur", hide);
     return () => {
       hide();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", hide);
     };
   }, [platform]);
 }

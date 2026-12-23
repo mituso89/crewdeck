@@ -2514,7 +2514,7 @@ button:hover > .tip {
   transition: visibility 0s 250ms;
 }
 button:focus-visible > .tip,
-:root[data-keys] .acts .tip {
+:root[data-keys] .acts .k.hint + .tip {
   visibility: visible;
   transition: none;
 }
