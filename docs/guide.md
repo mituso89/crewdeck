@@ -143,6 +143,8 @@ Claude workers load your own and the project's Claude settings, and those settin
 One risk remains: a command could read the Claude login token from the running Claude process.
 Use Claude crews only on projects you trust.
 
+Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
+
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
 On Devin, the assistant uses Devin's default model.
@@ -166,7 +168,8 @@ Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
 It does not change the assistant.
 The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
-When Codex is chosen, its builder shell commands are not confined by crewdeck.
+When Codex is chosen, its builders run in a sandbox on Linux and macOS, but not on Windows by default; see [What workers can read](#what-workers-can-read).
+Rules in your Codex configuration (`~/.codex/rules`) can still run commands without asking crewdeck.
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
@@ -942,13 +945,14 @@ A builder crewmate can read, grep, glob, and open a `file://` URL inside its own
 A file name search does not show file contents and can run inside the worktree.
 Reads outside the worktree ask you with a card that shows the exact resolved path, unless they are always refused under the rules below.
 
-Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, Git's `git/credentials` file in the user config folder, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
 This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
 A content search over a folder that contains one is refused too.
 An environment variable that is set but empty is ignored, as if it were not set.
 A relative path in one of these variables, or in `HOME`, is read as relative to the task worktree, because that is the builder's working folder.
 A secret store is still matched when it, or a folder above it, becomes a symlink to another place after the builder starts.
 Any file named `.env` or matching `.env.*` is always refused without a card, even inside the worktree.
+The templates `.env.example`, `.env.sample` and `.env.template` are the only exceptions: crewdeck treats them as normal files, so do not put real secrets in them.
 A content search over a folder that contains such an env file is refused too, because the search would show its contents.
 A file named `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc` or `.git-credentials` outside those secret stores, including inside the worktree, asks you with a card that shows the exact resolved path.
 The file that `NPM_CONFIG_USERCONFIG` points to also asks you, even when it is inside the worktree.
@@ -968,7 +972,34 @@ An agent's own user or project configuration can approve tools without asking cr
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
 Run `devin skills list` to check your skills; the `/hooks` command in a Devin session shows the loaded hooks.
-When the Codex profile is used for a builder, shell commands are not confined by crewdeck.
+When the Codex profile is used, crewdeck starts Codex with its own permission profile.
+On Linux and macOS, Codex's sandbox enforces that profile for every shell command and file edit.
+On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
+The sandbox limits below therefore apply only on Linux and macOS.
+Commands can read and write inside the task worktree, and read the system paths that common tools need, the project's Git folder, and the Git configuration files described next.
+The builder can always read `~/.gitconfig`, and `git/config`, `git/ignore` and `git/attributes` in your user config folder.
+When a builder session starts, crewdeck also asks Git which configuration files it takes settings from for the task worktree, including files pulled in by `include` and `includeIf`, and lets the builder read those files and the files that `core.excludesFile` and `core.attributesFile` name.
+Git does not report a file that has no settings in it, such as an included file with only comments, so the builder cannot read that file; on macOS this can make the builder's Git commands fail until you add a setting to the file or remove the include.
+The builder cannot change any of these files, and a file that is also a secret store stays unreadable.
+If Git loads a configuration file from inside the task worktree, or cannot list its configuration, crewdeck allows only the files that are always readable.
+In that case, and for configuration you change while a builder is running, the builder's commits can use another author or include files you ignore globally.
+On macOS, commands cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
+This affects commands such as `rm -rf dist`, `cargo clean`, or `npm ci` when `node_modules` already exists.
+In the project's Git folder, commands can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
+This means a Codex builder can change or delete the branch of any other crewdeck task in the same project, not only its own.
+The worktree files that tell Git which repository and settings to use stay read-only.
+Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
+Commands cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
+This does not cover Git history: a builder can read any version of such a file that was committed, or that Discard saved in a kept ref, from the project's Git folder.
+In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or `.env.test`, a Codex builder cannot read it, and `git add -A` or `git commit -a` fail on it.
+The builder must use `git add <files>` with the names of the files it changed instead.
+If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
+Commands have no network access.
+When the sandbox blocks a command and the command fails, Codex does not report it to crewdeck, so the attempt is missing from the task's activity.
+When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
+On Linux, when the folder of a secret store, such as `~/.config`, does not exist when a builder session starts, even an allowed command cannot create or use that folder until the builder is started again.
+crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.
+Rules in your user Codex configuration, such as `~/.codex/rules`, can still let a command run outside the sandbox without asking crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
 For builders, the Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
@@ -1024,7 +1055,10 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
-- Codex builder shell commands are not confined by crewdeck.
+- Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
+- A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
+- On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
+- Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.

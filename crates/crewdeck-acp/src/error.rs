@@ -28,6 +28,8 @@ pub enum Error {
         "Devin refused the repository {repo}; it is most likely not connected to your Devin organization: {message}"
     )]
     CloudRepoRefused { repo: String, message: String },
+    #[error("{agent} sessions only run in crewdeck's confined mode, not `{mode}`")]
+    ModeNotAllowed { agent: AgentKind, mode: String },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]

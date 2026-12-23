@@ -66,6 +66,7 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -105,6 +106,7 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -142,6 +144,7 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -266,6 +269,7 @@ async fn try_every_tool(review_only: bool, default_mode: Option<&str>) -> (Vec<S
             },
             review_only,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();
@@ -373,6 +377,7 @@ async fn live_claude_assistant_gets_a_picture_and_takes_file_text_as_plain_text(
             built_in_tools: BuiltInTools::Disabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await
         .unwrap();

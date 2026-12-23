@@ -368,14 +368,21 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
-        let mut start = self.start_request(
-            session_id,
-            worktree_path.clone(),
-            crew_runtime.builder_model.clone(),
-            request.mode,
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout,
+                crew_runtime.builder_model.clone(),
+                request.mode,
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1225,14 +1232,21 @@ where
             },
             WorkerLocation::Local => (None, None),
         };
-        let mut start = self.start_request(
-            session_id,
-            worktree_path.clone(),
-            Some(row.model.clone()),
-            row.mode.clone(),
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout.clone(),
+                Some(row.model.clone()),
+                row.mode.clone(),
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1248,7 +1262,7 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant, crew_runtime)
+                        self.start_fresh(session_id, &row, checkout, &grant, crew_runtime)
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1371,11 +1385,22 @@ where
     async fn close_with_reason(&self, session_id: AgentSessionId, reason: String) -> Result<()> {
         let row = self.session_row(session_id).await?;
         let reviewer = row.role == SessionRole::Reviewer;
-        let (_reservation, live) = match driver::claim(&self.inner.live, session_id) {
-            Claim::Claimed(reservation, live) => (reservation, live),
-            Claim::Starting => return Err(Error::SessionStarting(session_id)),
-            Claim::ShuttingDown => return Err(Error::ShuttingDown),
+        let (_reservation, live) = loop {
+            let mut changed = std::pin::pin!(self.inner.live.changed.notified());
+            changed.as_mut().enable();
+            match driver::claim(&self.inner.live, session_id) {
+                Claim::Claimed(reservation, live) => break (reservation, live),
+                Claim::Starting if reviewer => changed.await,
+                Claim::Starting => return Err(Error::SessionStarting(session_id)),
+                Claim::ShuttingDown => return Err(Error::ShuttingDown),
+            }
         };
+        if reviewer
+            && live.is_none()
+            && self.session_row(session_id).await?.state == SessionState::Closed
+        {
+            return Ok(());
+        }
         let (close_result, join_result) = if let Some(live) = live {
             live.stop.store(true, Ordering::SeqCst);
             if live.control.send(()).is_err() {
@@ -1629,18 +1654,20 @@ where
         &self,
         session_id: AgentSessionId,
         row: &crewdeck_types::AgentSession,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(
-            session_id,
-            cwd,
-            Some(row.model.clone()),
-            row.mode.clone(),
-            grant,
-            crew_runtime,
-        );
+        let start = self
+            .start_request(
+                session_id,
+                checkout,
+                Some(row.model.clone()),
+                row.mode.clone(),
+                grant,
+                crew_runtime,
+            )
+            .await;
         let started = crew_runtime
             .runtime
             .new_session(start)
@@ -1806,17 +1833,31 @@ where
         }
     }
 
-    fn start_request(
+    async fn start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         model: Option<String>,
         mode: Option<String>,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
+        let BuilderCheckout { repo, cwd, branch } = checkout;
+        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
+            let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
+            sandbox.read.extend(
+                read_scope
+                    .git_config_files(|key| std::env::var_os(key))
+                    .await,
+            );
+            sandbox.deny = read_scope.denied_paths();
+            sandbox
+        } else {
+            crewdeck_acp::SandboxPaths::default()
+        };
         let permissions = Arc::new(BuilderPermissions::new(
-            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            read_scope,
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
@@ -1851,6 +1892,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox,
         }
     }
 
@@ -1881,6 +1923,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 
@@ -2033,6 +2076,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         };
         let close = async {
             let started = match crew_runtime
@@ -2370,6 +2414,13 @@ fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> S
     format!(
         "You work in Devin's cloud on repo {repo}; {start}; commit your work there and push it to origin; do not rewrite pushed commits unless you are asked to rebase, and then push the rebased branch with --force-with-lease; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
+}
+
+#[derive(Clone)]
+struct BuilderCheckout {
+    repo: PathBuf,
+    cwd: PathBuf,
+    branch: String,
 }
 
 fn canonical_worktree_path(path: &Path) -> PathBuf {

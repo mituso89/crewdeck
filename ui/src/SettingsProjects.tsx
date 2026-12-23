@@ -163,9 +163,6 @@ export function ProjectRow({
     >
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
-      {project.crewAgent === "codex" && (
-        <div className="agent-warning">Shell commands run by Codex builders are not confined by crewdeck.</div>
-      )}
       <ProjectReview project={project} {...reviewProps} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
