@@ -375,6 +375,7 @@ For a crewmate, the session is marked stopped after three unfinished attempts an
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
 A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
 An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started.
+A quit does not wait for a Git command that hangs while it removes a finished reviewer's checkout: crewdeck ends that command after about one second and removes the checkout at the next start.
 A review turn that ends because the quit closes the reviewer does not count as finished either; the review itself counts only when the reviewer reported its verdict.
 A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
 A crewmate answer that crewdeck had already received when it stopped that crewmate counts as finished and is not delivered again.
