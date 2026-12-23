@@ -902,6 +902,7 @@ The pull request shows the task title and how many commits and files changed, an
 If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
 crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
 The push runs in your project folder, so a push hook of the project runs as you have it there, never as a crewmate changed it in the task worktree.
+A push hook that runs tests on the checked-out files therefore checks your project folder, not the task's files.
 
 **The card.**
 It shows the pull request's address, the target branch, each check, and the exact commit.
