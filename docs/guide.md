@@ -957,6 +957,7 @@ New commits need a new review, when the project's care asks for one, and a new c
 **If the answer from GitHub is lost.**
 crewdeck stores that it is about to merge before it sends anything.
 After a timeout, a lost connection or a crash it reads the pull request first, and it does not send that merge again unless GitHub clearly refused it.
+An error that is not a known refusal counts as a lost answer, so crewdeck then does not offer `Merge` for that commit again.
 If the result stays unknown, the card says so and shows the address to copy into a browser.
 If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
 
