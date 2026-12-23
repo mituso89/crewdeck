@@ -164,7 +164,7 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
-export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsTooSlow" | "windowsFailed";
+export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
 
 export interface NotificationsChanged {
   problem?: NotificationProblem | null;

@@ -62,10 +62,8 @@ export const notificationProblemNotes: Record<NotificationProblem, string> = {
     "Notifications cannot reach Windows because this WSL system was not started from the Windows desktop. Start crewdeck from a WSL terminal that you opened on the desktop. Until then, cards show only in the crewdeck window.",
   turnedOffInWindows:
     "Notifications cannot reach Windows because they are turned off there, for all apps or for Windows PowerShell, which sends them for crewdeck. Cards show only in the crewdeck window.",
-  windowsTooSlow:
-    "Notifications cannot reach Windows because it took too long to answer. Cards show only in the crewdeck window.",
   windowsFailed:
-    "Notifications cannot reach Windows because Windows PowerShell, which sends them for crewdeck, could not run or reported an error. Cards show only in the crewdeck window.",
+    "Notifications cannot reach Windows because Windows PowerShell, which sends them for crewdeck, could not run, did not answer in time or reported an error. Cards show only in the crewdeck window.",
 };
 
 export const stayAwakeInWslNote =

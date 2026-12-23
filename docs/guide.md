@@ -408,27 +408,28 @@ Cards that are already waiting when crewdeck starts are not notified either: the
 To turn notifications off, open Settings > General and switch off `Card notifications`.
 They are on by default.
 If crewdeck cannot reach a notification service on the computer, that row says so and cards show only in the window.
-On Linux, crewdeck checks for the service when you open Settings; inside WSL it can use Windows instead, see below.
+On Linux, crewdeck checks for the service when you open Settings; inside WSL it checks Windows first, see below.
 On macOS and Windows, crewdeck only knows after a notification has failed to send, and macOS may not report every failure.
 The message goes away after a notification is sent, or on Linux after a check that succeeds.
 Your system's own settings, such as Do Not Disturb, can still hide a notification, and crewdeck cannot see that.
 
 #### Inside WSL
 
-WSL usually has no notification service of its own.
-When crewdeck runs inside WSL and no Linux notification service answers, it shows the notification in Windows.
+WSL usually has no notification service of its own, so crewdeck shows its notifications in Windows when it runs inside WSL.
 It uses the Windows PowerShell that comes with Windows 10 and 11, so there is nothing to install and crewdeck changes no Windows setting.
 Windows therefore names Windows PowerShell as the sender, and the notification carries the word crewdeck.
 crewdeck gives a click on the notification no action of its own: go back to the crewdeck window to answer the card.
 
-If notifications cannot reach Windows, the `Card notifications` row in Settings says why:
+If crewdeck is certain that Windows did not show a notification, it uses the notification service of the WSL system instead, when there is one.
+If it cannot tell, because Windows did not answer in time or gave an unexpected answer, it does not send the notification a second time.
+
+If neither can be used, or crewdeck cannot tell, the `Card notifications` row in Settings says why notifications cannot reach Windows:
 
 - This WSL system is set not to start Windows programs (WSL calls this interop).
 - No Windows drive with Windows PowerShell is mounted in this WSL system.
 - This WSL system was not started from the Windows desktop, for example by a service, a scheduled task or a remote login. Start crewdeck from a WSL terminal that you opened on the desktop.
 - Notifications are turned off in Windows, for all apps or for Windows PowerShell.
-- Windows took longer than 20 seconds to answer.
-- Windows PowerShell could not run or reported an error.
+- Windows PowerShell could not run, did not answer within 20 seconds or reported an error.
 
 Cards still show in the crewdeck window in each of these cases.
 

@@ -38,7 +38,6 @@ pub enum NotificationProblem {
     WindowsDriveMissing,
     NoWindowsDesktop,
     TurnedOffInWindows,
-    WindowsTooSlow,
     WindowsFailed,
 }
 

@@ -866,7 +866,6 @@
         "windowsDriveMissing",
         "noWindowsDesktop",
         "turnedOffInWindows",
-        "windowsTooSlow",
         "windowsFailed"
       ]
     },

@@ -2,7 +2,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,8 +28,86 @@ impl NoticeService for LinuxService {
 
     fn show(&self, notice: &Notice) -> Result<(), NoticeError> {
         self.shown.lock().unwrap().push(notice.clone());
-        Ok(())
+        if self.answers {
+            Ok(())
+        } else {
+            Err(NoticeError::no_service(&"no bus"))
+        }
     }
+}
+
+impl LinuxService {
+    fn answering() -> Self {
+        Self {
+            answers: true,
+            ..Self::default()
+        }
+    }
+}
+
+type Located = Result<WindowsProgram, NoticeError>;
+
+fn clear_failures() -> Vec<(fn() -> Located, NotificationProblem)> {
+    vec![
+        (
+            || {
+                Err(NoticeError {
+                    problem: NotificationProblem::InteropOff,
+                    detail: "interop is off".to_owned(),
+                })
+            },
+            NotificationProblem::InteropOff,
+        ),
+        (
+            || {
+                Err(NoticeError {
+                    problem: NotificationProblem::WindowsDriveMissing,
+                    detail: "no drive".to_owned(),
+                })
+            },
+            NotificationProblem::WindowsDriveMissing,
+        ),
+        (
+            || {
+                Ok(WindowsProgram {
+                    path: PathBuf::from("/nonexistent/powershell.exe"),
+                    args: Vec::new(),
+                })
+            },
+            NotificationProblem::WindowsFailed,
+        ),
+        (
+            || Ok(stand_in("stand_in_exits", Path::new("40"))),
+            NotificationProblem::NoWindowsDesktop,
+        ),
+        (
+            || Ok(stand_in("stand_in_exits", Path::new("41"))),
+            NotificationProblem::TurnedOffInWindows,
+        ),
+        (
+            || Ok(stand_in("stand_in_exits", Path::new("42"))),
+            NotificationProblem::WindowsFailed,
+        ),
+    ]
+}
+
+fn assert_unclear<F>(limit: Duration, locate: F)
+where
+    F: Fn() -> Located + Send + Sync + 'static,
+{
+    let linux = LinuxService::answering();
+    let notices = WslNotices::with_program(linux.clone(), limit, locate);
+    let started = Instant::now();
+    assert_eq!(
+        problem(notices.check().unwrap()),
+        Some(NotificationProblem::WindowsFailed)
+    );
+    assert_eq!(
+        problem(notices.show(&notice("Q"))),
+        Some(NotificationProblem::WindowsFailed)
+    );
+    assert!(started.elapsed() < HANG / 2);
+    assert!(linux.shown.lock().unwrap().is_empty());
 }
 
 fn stand_in(name: &str, extra: &Path) -> WindowsProgram {
@@ -119,78 +196,62 @@ fn a_check_asks_windows_without_sending_a_notification() {
 }
 
 #[test]
-fn a_linux_service_that_answers_is_used_instead_of_windows() {
-    let linux = LinuxService {
-        answers: true,
-        ..LinuxService::default()
-    };
-    let located = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&located);
+fn a_notification_shown_in_windows_is_not_sent_to_linux() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("input.xml");
+    let linux = LinuxService::answering();
+    let extra = record.clone();
     let notices = WslNotices::with_program(linux.clone(), PATIENT, move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Err(NoticeError::no_service(&"not expected"))
+        Ok(stand_in("stand_in_records", &extra))
     });
-    notices.check().unwrap().unwrap();
     notices.show(&notice("Which one?")).unwrap();
-    assert_eq!(*linux.shown.lock().unwrap(), [notice("Which one?")]);
-    assert_eq!(located.load(Ordering::SeqCst), 0);
+    assert!(
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("Which one?")
+    );
+    assert!(linux.shown.lock().unwrap().is_empty());
 }
 
 #[test]
-fn the_answer_of_the_windows_program_names_the_problem() {
-    for (code, expected) in [
-        ("40", NotificationProblem::NoWindowsDesktop),
-        ("41", NotificationProblem::TurnedOffInWindows),
-        ("42", NotificationProblem::WindowsFailed),
-        ("1", NotificationProblem::WindowsFailed),
-    ] {
-        let windows = windows_with("stand_in_exits", PATIENT, PathBuf::from(code));
-        assert_eq!(problem(windows.check().unwrap()), Some(expected), "{code}");
-        assert_eq!(
-            problem(windows.show(&notice("Q"))),
-            Some(expected),
-            "{code}"
-        );
+fn a_notification_that_windows_did_not_show_is_sent_to_linux_once() {
+    for (locate, reason) in clear_failures() {
+        let linux = LinuxService::answering();
+        let notices = WslNotices::with_program(linux.clone(), PATIENT, locate);
+        assert_eq!(problem(notices.check().unwrap()), None, "{reason:?}");
+        assert!(linux.shown.lock().unwrap().is_empty(), "{reason:?}");
+        assert_eq!(problem(notices.show(&notice("Q"))), None, "{reason:?}");
+        assert_eq!(*linux.shown.lock().unwrap(), [notice("Q")], "{reason:?}");
     }
 }
 
 #[test]
-fn a_windows_program_that_cannot_start_is_reported() {
-    let windows = WslNotices::with_program(LinuxService::default(), PATIENT, || {
-        Ok(WindowsProgram {
-            path: PathBuf::from("/nonexistent/powershell.exe"),
-            args: Vec::new(),
-        })
+fn the_windows_reason_is_kept_when_linux_fails_too() {
+    for (locate, reason) in clear_failures() {
+        let notices = WslNotices::with_program(LinuxService::default(), PATIENT, locate);
+        assert_eq!(problem(notices.check().unwrap()), Some(reason));
+        assert_eq!(problem(notices.show(&notice("Q"))), Some(reason));
+    }
+}
+
+#[test]
+fn an_unexpected_exit_code_is_reported_without_asking_linux() {
+    assert_unclear(PATIENT, || Ok(stand_in("stand_in_exits", Path::new("1"))));
+}
+
+#[test]
+fn a_slow_windows_program_is_given_up_on_without_asking_linux() {
+    assert_unclear(Duration::from_millis(300), || {
+        Ok(stand_in("stand_in_hangs", Path::new("")))
     });
-    assert_eq!(
-        problem(windows.show(&notice("Q"))),
-        Some(NotificationProblem::WindowsFailed)
-    );
 }
 
 #[test]
-fn a_slow_windows_program_is_given_up_on() {
-    let windows = windows_with("stand_in_hangs", Duration::from_millis(300), PathBuf::new());
-    let started = Instant::now();
-    assert_eq!(
-        problem(windows.show(&notice("Q"))),
-        Some(NotificationProblem::WindowsTooSlow)
-    );
-    assert!(started.elapsed() < HANG / 4);
-}
-
-#[test]
-fn a_windows_drive_that_does_not_answer_is_given_up_on() {
-    let windows = WslNotices::with_program(LinuxService::default(), Duration::ZERO, || {
+fn a_windows_drive_that_does_not_answer_is_given_up_on_without_asking_linux() {
+    assert_unclear(Duration::ZERO, || {
         std::thread::sleep(HANG);
         Err(NoticeError::no_service(&"too late"))
     });
-    let started = Instant::now();
-    assert_eq!(
-        problem(windows.check().unwrap()),
-        Some(NotificationProblem::WindowsTooSlow)
-    );
-    assert!(started.elapsed() < HANG / 4);
 }
 
 #[tokio::test]

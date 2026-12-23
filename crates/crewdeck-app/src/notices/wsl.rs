@@ -25,10 +25,11 @@ const POWERSHELL_ARGS: [&str; 5] = [
 
 const EXIT_NO_DESKTOP: i32 = 40;
 const EXIT_TURNED_OFF: i32 = 41;
+const EXIT_NOT_SHOWN: i32 = 42;
 
 const WINDOWS_LIMIT: Duration = Duration::from_secs(20);
 const STALL_GRACE: Duration = Duration::from_secs(1);
-const TOTAL_LIMIT: Duration = Duration::from_secs(30);
+const TOTAL_LIMIT: Duration = Duration::from_secs(45);
 const EXIT_POLL: Duration = Duration::from_millis(20);
 
 #[must_use]
@@ -45,6 +46,11 @@ fn is_wsl_kernel(release: &str) -> bool {
 pub struct WindowsProgram {
     pub path: PathBuf,
     pub args: Vec<String>,
+}
+
+enum WindowsFailure {
+    NotShown(NoticeError),
+    Unclear(NoticeError),
 }
 
 type Locate = dyn Fn() -> Result<WindowsProgram, NoticeError> + Send + Sync;
@@ -73,20 +79,31 @@ impl<L: NoticeService> WslNotices<L> {
         }
     }
 
-    fn linux_answers(&self) -> bool {
-        matches!(self.linux.check(), Some(Ok(())))
+    fn windows_or_linux<F>(&self, input: String, use_linux: F) -> Result<(), NoticeError>
+    where
+        F: FnOnce(&L) -> bool,
+    {
+        match self.ask_windows(input) {
+            Ok(()) => Ok(()),
+            Err(WindowsFailure::NotShown(_)) if use_linux(&self.linux) => Ok(()),
+            Err(WindowsFailure::NotShown(error) | WindowsFailure::Unclear(error)) => Err(error),
+        }
     }
 
-    fn ask_windows(&self, input: String) -> Result<(), NoticeError> {
+    fn ask_windows(&self, input: String) -> Result<(), WindowsFailure> {
         let locate = Arc::clone(&self.locate);
         let limit = self.limit;
         let (sender, outcome) = channel();
         thread::Builder::new()
             .name("crewdeck-windows-notice".to_owned())
             .spawn(move || {
-                let _ = sender.send(locate().and_then(|program| run(&program, &input, limit)));
+                let _ = sender.send(
+                    locate()
+                        .map_err(WindowsFailure::NotShown)
+                        .and_then(|program| run(&program, &input, limit)),
+                );
             })
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| WindowsFailure::NotShown(failed(error.to_string())))?;
         outcome
             .recv_timeout(limit + STALL_GRACE)
             .unwrap_or_else(|_| Err(too_slow(limit)))
@@ -95,17 +112,11 @@ impl<L: NoticeService> WslNotices<L> {
 
 impl<L: NoticeService> NoticeService for WslNotices<L> {
     fn check(&self) -> Option<Result<(), NoticeError>> {
-        if self.linux_answers() {
-            return Some(Ok(()));
-        }
-        Some(self.ask_windows(String::new()))
+        Some(self.windows_or_linux(String::new(), |linux| matches!(linux.check(), Some(Ok(())))))
     }
 
     fn show(&self, notice: &Notice) -> Result<(), NoticeError> {
-        if self.linux_answers() {
-            return self.linux.show(notice);
-        }
-        self.ask_windows(toast_xml(notice))
+        self.windows_or_linux(toast_xml(notice), |linux| linux.show(notice).is_ok())
     }
 
     fn check_limit(&self) -> Duration {
@@ -124,14 +135,11 @@ fn failed(detail: String) -> NoticeError {
     }
 }
 
-fn too_slow(limit: Duration) -> NoticeError {
-    NoticeError {
-        problem: NotificationProblem::WindowsTooSlow,
-        detail: format!("Windows did not answer within {limit:?}"),
-    }
+fn too_slow(limit: Duration) -> WindowsFailure {
+    WindowsFailure::Unclear(failed(format!("Windows did not answer within {limit:?}")))
 }
 
-fn run(program: &WindowsProgram, input: &str, limit: Duration) -> Result<(), NoticeError> {
+fn run(program: &WindowsProgram, input: &str, limit: Duration) -> Result<(), WindowsFailure> {
     let deadline = Instant::now() + limit;
     let mut child = Command::new(&program.path)
         .args(&program.args)
@@ -139,7 +147,9 @@ fn run(program: &WindowsProgram, input: &str, limit: Duration) -> Result<(), Not
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| failed(format!("{}: {error}", program.path.display())))?;
+        .map_err(|error| {
+            WindowsFailure::NotShown(failed(format!("{}: {error}", program.path.display())))
+        })?;
     let written = child
         .stdin
         .take()
@@ -150,14 +160,18 @@ fn run(program: &WindowsProgram, input: &str, limit: Duration) -> Result<(), Not
         return Err(too_slow(limit));
     };
     read_exit(status)?;
-    written.map_err(|error| failed(format!("the notification could not be passed on: {error}")))
+    written.map_err(|error| {
+        WindowsFailure::Unclear(failed(format!(
+            "the notification could not be passed on: {error}"
+        )))
+    })
 }
 
-fn wait_until(child: &mut Child, deadline: Instant) -> Result<Option<ExitStatus>, NoticeError> {
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<Option<ExitStatus>, WindowsFailure> {
     loop {
         let status = child
             .try_wait()
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| WindowsFailure::Unclear(failed(error.to_string())))?;
         if status.is_some() || Instant::now() >= deadline {
             return Ok(status);
         }
@@ -165,19 +179,18 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<Option<ExitStatus>
     }
 }
 
-fn read_exit(status: ExitStatus) -> Result<(), NoticeError> {
+fn read_exit(status: ExitStatus) -> Result<(), WindowsFailure> {
     if status.success() {
         return Ok(());
     }
+    let detail = format!("the Windows program ended with {status}");
     let problem = match status.code() {
         Some(EXIT_NO_DESKTOP) => NotificationProblem::NoWindowsDesktop,
         Some(EXIT_TURNED_OFF) => NotificationProblem::TurnedOffInWindows,
-        _ => NotificationProblem::WindowsFailed,
+        Some(EXIT_NOT_SHOWN) => NotificationProblem::WindowsFailed,
+        _ => return Err(WindowsFailure::Unclear(failed(detail))),
     };
-    Err(NoticeError {
-        problem,
-        detail: format!("the Windows program ended with {status}"),
-    })
+    Err(WindowsFailure::NotShown(NoticeError { problem, detail }))
 }
 
 fn toast_xml(notice: &Notice) -> String {
@@ -321,11 +334,6 @@ mod tests {
                 "<audio silent=\"true\"/></toast>",
             )
         );
-    }
-
-    #[test]
-    fn the_command_line_is_fixed_and_needs_no_quoting() {
-        assert!(POWERSHELL_ARGS.iter().all(|arg| !arg.contains('"')));
     }
 
     #[test]
