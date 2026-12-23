@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 use crewdeck_types::FileChange;
+use tempfile::TempDir;
 
 use crate::process::{self, argv};
-use crate::{Error, Git, Result, git_path, nul_field, parse_review_numstat_count};
+use crate::{Error, Git, Result, git_path, nul_field, parse_review_numstat_count, stdout_line};
 
-const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const ABSENT_MODE: &str = "000000";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +48,10 @@ impl ChangedFile {
 
 impl Git {
     pub async fn changed_files(&self, base_head: &str, head: &str) -> Result<Vec<ChangedFile>> {
-        let empty_tree = empty_tree(base_head)?;
-        empty_tree_matches(empty_tree, head)?;
-        let output = process::run_with_env(
-            self.repo(),
-            guarded(argv![
+        let output = self
+            .guarded([base_head, head])
+            .await?
+            .run(argv![
                 "diff",
                 "--raw",
                 "--numstat",
@@ -68,67 +67,74 @@ impl Git {
                 "--diff-algorithm=default",
                 format!("{base_head}...{head}"),
                 "--",
-            ]),
-            &guarded_environment(empty_tree),
-        )
-        .await?;
+            ])
+            .await?;
         parse_changed_files(&output.stdout)
     }
-}
 
-fn is_object_id(id: &str) -> bool {
-    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-pub(crate) fn empty_tree(id: &str) -> Result<&'static str> {
-    if !is_object_id(id) {
-        return Err(Error::Invalid(format!("`{id}` is not a full commit id")));
+    pub(crate) async fn guarded(&self, ids: [&str; 2]) -> Result<GuardedGit> {
+        let format = object_format(ids[0])?;
+        if object_format(ids[1])? != format {
+            return Err(Error::Invalid(format!(
+                "`{}` and `{}` use different object formats",
+                ids[0], ids[1]
+            )));
+        }
+        let common = process::run(self.repo(), argv!["rev-parse", "--git-common-dir"]).await?;
+        let common = std::path::absolute(self.repo().join(stdout_line(common)?))?;
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir(dir.path().join("refs"))?;
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/none\n")?;
+        let config = dir.path().join("config");
+        std::fs::write(
+            &config,
+            format!(
+                "[core]\nrepositoryFormatVersion = 1\nbare = true\nattributesFile =\ncommitGraph = false\n[extensions]\nobjectFormat = {format}\n"
+            ),
+        )?;
+        Ok(GuardedGit {
+            dir,
+            config,
+            objects: common.join("objects"),
+            shallow: common.join("shallow"),
+        })
     }
-    Ok(if id.len() == EMPTY_TREE_SHA1.len() {
-        EMPTY_TREE_SHA1
-    } else {
-        EMPTY_TREE_SHA256
-    })
 }
 
-pub(crate) fn empty_tree_matches(expected: &'static str, id: &str) -> Result<()> {
-    if empty_tree(id)? == expected {
-        Ok(())
-    } else {
-        Err(Error::Invalid(format!(
-            "`{id}` uses another object format than its base"
-        )))
+pub(crate) struct GuardedGit {
+    dir: TempDir,
+    config: PathBuf,
+    objects: PathBuf,
+    shallow: PathBuf,
+}
+
+impl GuardedGit {
+    fn environment(&self) -> [(&'static str, &OsStr); 6] {
+        [
+            ("GIT_DIR", self.dir.path().as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", self.objects.as_os_str()),
+            ("GIT_SHALLOW_FILE", self.shallow.as_os_str()),
+            ("GIT_CONFIG_GLOBAL", self.config.as_os_str()),
+            ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
+            ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),
+        ]
+    }
+
+    pub(crate) async fn run(&self, args: Vec<OsString>) -> Result<process::Executed> {
+        process::run_with_env(self.dir.path(), args, &self.environment()).await
+    }
+
+    pub(crate) async fn stream(&self, args: Vec<OsString>, sink: impl FnMut(&[u8])) -> Result<()> {
+        process::run_streamed(self.dir.path(), args, &self.environment(), sink).await
     }
 }
 
-pub(crate) fn guarded(args: Vec<OsString>) -> Vec<OsString> {
-    let mut command = argv![
-        "--no-pager",
-        "--no-replace-objects",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.attributesFile=",
-        "-c",
-        "diff.external=",
-        "-c",
-        "diff.orderFile=/dev/null",
-        "-c",
-        "diff.suppressBlankEmpty=false",
-        "-c",
-        "diff.interHunkContext=0",
-    ];
-    command.extend(args);
-    command
-}
-
-pub(crate) fn guarded_environment(empty_tree: &'static str) -> [(&'static str, &'static OsStr); 4] {
-    [
-        ("GIT_ATTR_SOURCE", OsStr::new(empty_tree)),
-        ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),
-        ("GIT_NO_LAZY_FETCH", OsStr::new("1")),
-        ("GIT_ALLOW_PROTOCOL", OsStr::new("")),
-    ]
+fn object_format(id: &str) -> Result<&'static str> {
+    match id.len() {
+        40 if id.bytes().all(|byte| byte.is_ascii_hexdigit()) => Ok("sha1"),
+        64 if id.bytes().all(|byte| byte.is_ascii_hexdigit()) => Ok("sha256"),
+        _ => Err(Error::Invalid(format!("`{id}` is not a full object id"))),
+    }
 }
 
 fn malformed() -> Error {

@@ -1,9 +1,6 @@
-use std::ffi::OsString;
-
 use crewdeck_types::{DiffLine, DiffLineKind, MergeFileDiff};
 
-use crate::change::{empty_tree, empty_tree_matches, guarded, guarded_environment};
-use crate::process::{self, argv};
+use crate::process::argv;
 use crate::{ChangedFile, FileVersion, Git, Result};
 
 const SUBMODULE_MODE: &str = "160000";
@@ -44,8 +41,6 @@ impl Git {
         new: &FileVersion,
         reader: &mut DiffReader,
     ) -> Result<()> {
-        let empty_tree = empty_tree(&old.id)?;
-        empty_tree_matches(empty_tree, &new.id)?;
         let args = argv![
             "diff",
             "--no-ext-diff",
@@ -57,7 +52,9 @@ impl Git {
             new.id.clone(),
             "--",
         ];
-        self.stream(args, empty_tree, |bytes| reader.feed(bytes))
+        self.guarded([&old.id, &new.id])
+            .await?
+            .stream(args, |bytes| reader.feed(bytes))
             .await?;
         reader.end_line();
         Ok(())
@@ -73,30 +70,16 @@ impl Git {
         if version.is_submodule() {
             reader.feed(format!("Subproject commit {}\n", version.id).as_bytes());
         } else {
-            let empty_tree = empty_tree(&version.id)?;
             let args = argv!["cat-file", "blob", version.id.clone()];
-            self.stream(args, empty_tree, |bytes| reader.feed(bytes))
+            self.guarded([&version.id, &version.id])
+                .await?
+                .stream(args, |bytes| reader.feed(bytes))
                 .await?;
         }
         if reader.end_line() {
             reader.push(DiffLineKind::NoNewline, String::new(), 0);
         }
         Ok(())
-    }
-
-    async fn stream(
-        &self,
-        args: Vec<OsString>,
-        empty_tree: &'static str,
-        sink: impl FnMut(&[u8]),
-    ) -> Result<()> {
-        process::run_streamed(
-            self.repo(),
-            guarded(args),
-            &guarded_environment(empty_tree),
-            sink,
-        )
-        .await
     }
 }
 
@@ -139,7 +122,7 @@ impl DiffReader {
             } else {
                 piece
             };
-            let room = (self.limits.line_bytes + 1).saturating_sub(self.line.len());
+            let room = (self.limits.line_bytes + 2).saturating_sub(self.line.len());
             self.line
                 .extend_from_slice(&content[..content.len().min(room)]);
             let characters = content.iter().filter(|byte| **byte & 0xC0 != 0x80).count();
@@ -220,14 +203,14 @@ fn kept_text(line: &[u8], characters: u64, limit: usize) -> (String, u64) {
     if line.len() <= limit {
         return (String::from_utf8_lossy(line).into_owned(), 0);
     }
-    let mut end = limit;
-    while end > 0 && line[end] & 0xC0 == 0x80 {
-        end -= 1;
-    }
+    let end = (limit.saturating_sub(3)..=limit)
+        .rev()
+        .find(|end| line[*end] & 0xC0 != 0x80)
+        .unwrap_or(limit);
     let kept = &line[..end];
     let kept_characters = kept.iter().filter(|byte| **byte & 0xC0 != 0x80).count() as u64;
     (
         String::from_utf8_lossy(kept).into_owned(),
-        characters.saturating_sub(kept_characters),
+        characters.saturating_sub(kept_characters).max(1),
     )
 }

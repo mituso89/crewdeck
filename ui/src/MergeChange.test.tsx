@@ -69,6 +69,7 @@ async function render(maximized: boolean) {
       <MergeChange
         cardId="card-1"
         maximized={maximized}
+        confirming={false}
         onOpen={() => {
           opens += 1;
         }}

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import type { MergeFiles, MergeReview } from "@contract";
 
@@ -76,11 +76,13 @@ function FilesLine({ files, onOpen }: { files: Loaded<MergeFiles | null>; onOpen
 export function MergeChange({
   cardId,
   maximized,
+  confirming,
   onOpen,
   children,
 }: {
   cardId: string;
   maximized: boolean;
+  confirming: boolean;
   onOpen: () => void;
   children: ReactNode;
 }) {
@@ -105,10 +107,27 @@ export function MergeChange({
     opened.current = false;
   }, [maximized]);
 
-  const closeDiff = () => {
-    root.current?.querySelector<HTMLElement>(`[data-file="${openIndex}"]`)?.focus();
+  const closeDiff = useCallback(() => {
+    if (root.current?.contains(document.activeElement)) {
+      root.current.querySelector<HTMLElement>(`[data-file="${openIndex}"]`)?.focus();
+    }
     setOpenIndex(null);
-  };
+  }, [openIndex]);
+
+  const escapeCloses = openFile !== undefined && !confirming;
+  useEffect(() => {
+    if (!escapeCloses) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeDiff();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [escapeCloses, closeDiff]);
 
   return (
     <div ref={root} className={maximized ? "change large" : "change"}>

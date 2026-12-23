@@ -778,11 +778,16 @@ impl Git {
         };
         let (insertions, deletions) = (sum(|counts| counts.added), sum(|counts| counts.removed));
         let files = changed.into_iter().map(|file| file.path).collect();
-        let log = process::run(
-            &worktree.path,
-            argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
-        )
-        .await?;
+        let log = self
+            .guarded([base_head, head])
+            .await?
+            .run(argv![
+                "log",
+                "--format=%s",
+                "-z",
+                format!("{base_head}..{head}")
+            ])
+            .await?;
         let mut subjects = log
             .stdout
             .split(|byte| *byte == 0)

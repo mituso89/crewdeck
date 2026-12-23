@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import type { DiffLine, MergeFile, MergeFileDiff as FileDiff } from "@contract";
 
@@ -125,14 +125,8 @@ export function MergeFileDiff({
   const diff = useLoaded(mergeFileDiff, cardId, file.index);
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => bodyRef.current?.focus(), []);
-  const closeOnEscape = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      onClose();
-    }
-  };
   return (
-    <section className="diff" aria-label={`Diff of ${visibleString(file.path)}`} onKeyDown={closeOnEscape}>
+    <section className="diff" aria-label={`Diff of ${visibleString(file.path)}`}>
       <div className="diff-head">
         <FilePath file={file} />
         <FileFacts file={file} />
