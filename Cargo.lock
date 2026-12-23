@@ -877,6 +877,7 @@ dependencies = [
  "dirs",
  "dunce",
  "glob",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

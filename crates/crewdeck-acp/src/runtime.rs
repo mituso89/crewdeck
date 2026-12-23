@@ -182,6 +182,12 @@ impl AcpRuntime {
     }
 
     #[must_use]
+    pub fn dropping_agents_into(mut self, dropped: DroppedAgents) -> Self {
+        self.dropped = dropped;
+        self
+    }
+
+    #[must_use]
     pub fn startup_timeout(mut self, timeout: Duration) -> Self {
         self.startup_timeout = timeout;
         self
@@ -327,6 +333,7 @@ impl AgentRuntime for AcpRuntime {
             self.profile.clone(),
             req,
             self.startup_timeout,
+            self.dropped.clone(),
         )
         .await
     }
@@ -363,24 +370,26 @@ fn prepare_environment(
 
 struct CheckConnection {
     cx: ConnectionTo<Agent>,
-    close_tx: Option<oneshot::Sender<()>>,
-    task: ConnectionTask,
+    close_tx: oneshot::Sender<()>,
+    connection: Connection,
 }
 
 impl CheckConnection {
-    async fn stop(mut self) {
-        if let Some(close) = self.close_tx.take() {
-            let _ = close.send(());
-        }
-        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+    async fn stop(self) {
+        let Self {
+            close_tx,
+            connection,
+            ..
+        } = self;
+        let _ = close_tx.send(());
+        connection.ended().await;
     }
 
-    async fn kill(mut self) {
-        if let Some(close) = self.close_tx.take() {
-            let _ = close.send(());
+    async fn kill(self) {
+        if let Some(task) = mutex_lock(&self.connection.task).as_ref() {
+            task.abort();
         }
-        self.task.abort();
-        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+        self.stop().await;
     }
 }
 
@@ -388,6 +397,7 @@ async fn connect_check(
     program: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    dropped: DroppedAgents,
 ) -> Result<CheckConnection> {
     let builder = Client.v1().on_receive_notification(
         async |_notification: SessionNotification, _cx| Ok(()),
@@ -405,21 +415,25 @@ async fn connect_check(
             })
             .await
     });
+    let mut connection = Connection {
+        task: Mutex::new(Some(connection_task)),
+        dropped,
+    };
     match ready_rx.await {
         Ok(cx) => Ok(CheckConnection {
             cx,
-            close_tx: Some(close_tx),
-            task: connection_task,
+            close_tx,
+            connection,
         }),
         Err(_) => {
-            let message = match connection_task.await {
-                Ok(Ok(())) => "agent connection ended before startup".to_owned(),
-                Ok(Err(error)) => match error.data {
+            let message = match connection.result().await {
+                None | Some(Ok(Ok(()))) => "agent connection ended before startup".to_owned(),
+                Some(Ok(Err(error))) => match error.data {
                     Some(Value::String(data)) => format!("{}: {data}", error.message),
                     Some(data) => format!("{}: {data}", error.message),
                     None => error.message,
                 },
-                Err(error) => error.to_string(),
+                Some(Err(error)) => error.to_string(),
             };
             Err(Error::Spawn(message))
         }
@@ -483,8 +497,9 @@ async fn check_connected(
     profile: AgentProfile,
     req: CheckRequest,
     startup_timeout: Duration,
+    dropped: DroppedAgents,
 ) -> Result<CheckReport> {
-    let connection = connect_check(program, args, env).await?;
+    let connection = connect_check(program, args, env, dropped).await?;
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
     let initialize = match startup_response(
         startup_deadline,
@@ -1102,6 +1117,8 @@ fn choose_outcome(
 }
 
 type ConnectionTask = JoinHandle<Result<(), agent_client_protocol::Error>>;
+type ConnectionResult =
+    std::result::Result<Result<(), agent_client_protocol::Error>, tokio::task::JoinError>;
 
 struct Connection {
     task: Mutex<Option<ConnectionTask>>,
@@ -1111,6 +1128,17 @@ struct Connection {
 impl Connection {
     fn take(&self) -> Option<ConnectionTask> {
         mutex_lock(&self.task).take()
+    }
+
+    async fn result(&mut self) -> Option<ConnectionResult> {
+        let task = self.task.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let result = task.as_mut()?.await;
+        *task = None;
+        Some(result)
+    }
+
+    async fn ended(mut self) {
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.result()).await;
     }
 }
 
