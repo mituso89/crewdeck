@@ -94,6 +94,12 @@ impl<R: AgentRuntime> CrewRuntimes<R> {
     fn get(&self, agent: AgentKind) -> Option<&StoredCrewRuntime<R>> {
         self.entries.get(&agent)
     }
+
+    async fn dropped_agents_ended(&self) {
+        for entry in self.entries.values() {
+            entry.runtime.dropped_agents().ended().await;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1394,6 +1400,11 @@ where
 
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.finish_sessions().await;
+        self.inner.runtimes.dropped_agents_ended().await;
+    }
+
+    async fn finish_sessions(&self) {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_START_WAIT;
         loop {
             let mut changed = std::pin::pin!(self.inner.live.changed.notified());

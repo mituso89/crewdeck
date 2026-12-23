@@ -83,6 +83,32 @@ pub trait AgentRuntime: Send + Sync {
     ) -> impl Future<Output = Result<Started<Self::Session>>> + Send;
 
     fn check(&self, req: CheckRequest) -> impl Future<Output = Result<CheckReport>> + Send;
+
+    fn dropped_agents(&self) -> DroppedAgents {
+        DroppedAgents::default()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DroppedAgents(Arc<Mutex<Vec<ConnectionTask>>>);
+
+impl DroppedAgents {
+    fn kill(&self, task: ConnectionTask) {
+        task.abort();
+        let mut tasks = mutex_lock(&self.0);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    pub async fn ended(&self) {
+        let tasks = std::mem::take(&mut *mutex_lock(&self.0));
+        let ended = async {
+            for task in tasks {
+                let _ = task.await;
+            }
+        };
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, ended).await;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +140,7 @@ pub struct AcpRuntime {
     profile: AgentProfile,
     env: BTreeMap<String, String>,
     startup_timeout: Duration,
+    dropped: DroppedAgents,
 }
 
 impl AcpRuntime {
@@ -123,6 +150,7 @@ impl AcpRuntime {
             profile,
             env: BTreeMap::new(),
             startup_timeout: STARTUP_TIMEOUT,
+            dropped: DroppedAgents::default(),
         }
     }
 
@@ -208,7 +236,11 @@ impl AcpRuntime {
                 }
             }
         }
-        connect(ConnectParams {
+        let connection = Arc::new(Connection {
+            task: Mutex::new(None),
+            dropped: self.dropped.clone(),
+        });
+        let started = connect(ConnectParams {
             program: launch.program,
             args,
             env,
@@ -216,8 +248,13 @@ impl AcpRuntime {
             req,
             load: acp_session_id,
             startup_timeout: self.startup_timeout,
+            connection: Arc::clone(&connection),
         })
-        .await
+        .await;
+        if started.is_err() {
+            drop(connection.take());
+        }
+        started
     }
 }
 
@@ -272,6 +309,10 @@ impl AgentRuntime for AcpRuntime {
             self.startup_timeout,
         )
         .await
+    }
+
+    fn dropped_agents(&self) -> DroppedAgents {
+        self.dropped.clone()
     }
 }
 
@@ -391,16 +432,15 @@ async fn startup_response<T>(
     }
 }
 
-async fn abort_startup_connection(connection_task: &SharedConnectionTask) {
-    let task = mutex_lock(connection_task).take();
-    if let Some(task) = task {
+async fn abort_startup_connection(connection: &Connection) {
+    if let Some(task) = connection.take() {
         task.abort();
         let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
     }
 }
 
 async fn session_startup_response<T>(
-    connection_task: &SharedConnectionTask,
+    connection: &Connection,
     deadline: tokio::time::Instant,
     request: impl Future<Output = std::result::Result<T, agent_client_protocol::Error>>,
     map_error: impl FnOnce(agent_client_protocol::Error) -> Error,
@@ -409,7 +449,7 @@ async fn session_startup_response<T>(
         Ok(response) => Ok(response),
         Err(error) => {
             if matches!(&error, Error::StartupTimeout) {
-                abort_startup_connection(connection_task).await;
+                abort_startup_connection(connection).await;
             }
             Err(error)
         }
@@ -581,6 +621,8 @@ struct Shared {
     events: mpsc::UnboundedSender<SessionEvent>,
     tool_calls: Mutex<HashMap<String, ToolCallInfo>>,
     closed: AtomicBool,
+    detaching: AtomicBool,
+    turn_cut_off: AtomicBool,
     close_claimed: AtomicBool,
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
@@ -599,6 +641,21 @@ impl Shared {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn end_permission(&self) -> PermissionDecision {
+        if self.detaching.load(Ordering::SeqCst) {
+            self.turn_cut_off.store(true, Ordering::SeqCst);
+        }
+        PermissionDecision::Cancel
+    }
+
+    fn turn_response<T>(&self, response: T) -> Result<T> {
+        if self.turn_cut_off.load(Ordering::SeqCst) {
+            Err(Error::Closed)
+        } else {
+            Ok(response)
+        }
     }
 
     fn claim_close(&self) -> bool {
@@ -677,6 +734,7 @@ impl Shared {
 
     async fn permission(&self, request: RequestPermissionRequest) -> RequestPermissionOutcome {
         if self.is_closed() {
+            self.end_permission();
             return RequestPermissionOutcome::Cancelled;
         }
         let tool_call_id = request.tool_call.tool_call_id.to_string();
@@ -711,12 +769,12 @@ impl Shared {
             let mut closed = self.closed_watch.subscribe();
             let mut cancelled = self.cancel_watch.subscribe();
             if *closed.borrow() {
-                PermissionDecision::Cancel
+                self.end_permission()
             } else {
                 let handler = self.permissions.decide(public);
                 tokio::select! {
                     decision = handler => decision,
-                    _ = closed.changed() => PermissionDecision::Cancel,
+                    _ = closed.changed() => self.end_permission(),
                     _ = cancelled.changed() => PermissionDecision::Cancel,
                 }
             }
@@ -944,7 +1002,25 @@ fn choose_outcome(
 }
 
 type ConnectionTask = JoinHandle<Result<(), agent_client_protocol::Error>>;
-type SharedConnectionTask = Arc<Mutex<Option<ConnectionTask>>>;
+
+struct Connection {
+    task: Mutex<Option<ConnectionTask>>,
+    dropped: DroppedAgents,
+}
+
+impl Connection {
+    fn take(&self) -> Option<ConnectionTask> {
+        mutex_lock(&self.task).take()
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(task) = self.take() {
+            self.dropped.kill(task);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AcpSession {
@@ -954,7 +1030,7 @@ pub struct AcpSession {
     shared: Arc<Shared>,
     close_supported: bool,
     close_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    connection_task: SharedConnectionTask,
+    connection: Arc<Connection>,
     prompt_calls: Arc<AtomicUsize>,
     auth_methods: Vec<AuthMethodInfo>,
 }
@@ -1006,6 +1082,7 @@ impl AgentSession for AcpSession {
     }
 
     async fn detach(self) -> Result<()> {
+        self.shared.detaching.store(true, Ordering::SeqCst);
         self.finish(false).await.map(|_| ())
     }
 
@@ -1065,8 +1142,7 @@ impl AcpSession {
         if let Some(close) = mutex_lock(&self.close_tx).take() {
             let _ = close.send(());
         }
-        let task = mutex_lock(&self.connection_task).take();
-        if let Some(task) = task {
+        if let Some(task) = self.connection.take() {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
         close_result.map(|()| outcome)
@@ -1091,7 +1167,7 @@ impl AcpSession {
             self.session_id.clone(),
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
-        let response = request.block_task().await;
+        let response = self.shared.turn_response(request.block_task().await)?;
         let response = response.map_err(|error| {
             map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
@@ -1158,6 +1234,7 @@ struct ConnectParams {
     req: StartRequest,
     load: Option<String>,
     startup_timeout: Duration,
+    connection: Arc<Connection>,
 }
 
 async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
@@ -1169,6 +1246,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         req,
         load,
         startup_timeout,
+        connection,
     } = params;
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
@@ -1179,6 +1257,8 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         events,
         tool_calls: Mutex::new(HashMap::new()),
         closed: AtomicBool::new(false),
+        detaching: AtomicBool::new(false),
+        turn_cut_off: AtomicBool::new(false),
         close_claimed: AtomicBool::new(false),
         closed_watch,
         cancel_watch,
@@ -1209,7 +1289,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
-    let connection_task = tokio::spawn(async move {
+    *mutex_lock(&connection.task) = Some(tokio::spawn(async move {
         builder
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
                 let _ = ready_tx.send(cx);
@@ -1217,11 +1297,15 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 Ok(())
             })
             .await
-    });
+    }));
     let cx = match ready_rx.await {
         Ok(cx) => cx,
         Err(_) => {
-            let message = match connection_task.await {
+            let ended = match connection.take() {
+                Some(task) => task.await,
+                None => Ok(Ok(())),
+            };
+            let message = match ended {
                 Ok(Ok(())) => "agent connection ended before startup".to_owned(),
                 Ok(Err(error)) => match error.data {
                     Some(Value::String(data)) => format!("{}: {data}", error.message),
@@ -1244,10 +1328,9 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     });
 
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
-    let connection_task: SharedConnectionTask = Arc::new(Mutex::new(Some(connection_task)));
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
     let initialize = match session_startup_response(
-        &connection_task,
+        &connection,
         startup_deadline,
         cx.send_request(initialize_request()).block_task(),
         |error| startup_error("initialize", error, &profile, false, &[]),
@@ -1290,7 +1373,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
-                &connection_task,
+                &connection,
                 startup_deadline,
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
@@ -1308,7 +1391,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
         Some(acp_session_id) => {
             let response = session_startup_response(
-                &connection_task,
+                &connection,
                 startup_deadline,
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
@@ -1330,7 +1413,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         shared,
         close_supported,
         close_tx,
-        connection_task,
+        connection,
         prompt_calls: Arc::new(AtomicUsize::new(0)),
         auth_methods,
     };
@@ -1353,7 +1436,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
             if cloud_repo.is_some() {
                 let _ = session.close().await;
             } else if matches!(&error, Error::StartupTimeout) {
-                abort_startup_connection(&session.connection_task).await;
+                abort_startup_connection(&session.connection).await;
             }
             return Err(error);
         }
@@ -1566,10 +1649,85 @@ fn map_rpc_error(
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    use super::choose_outcome;
-    use crate::{AgentProfile, PermissionDecision};
+    use agent_client_protocol::v1::schema::{
+        PermissionOption, PermissionOptionKind, RequestPermissionRequest, ToolCallUpdate,
+        ToolCallUpdateFields,
+    };
+    use tokio::sync::{Notify, mpsc, watch};
+
+    use super::{Shared, choose_outcome};
+    use crate::{AgentProfile, Error, PermissionDecision, PermissionRequest};
+
+    fn permission_request() -> RequestPermissionRequest {
+        RequestPermissionRequest::new(
+            "session",
+            ToolCallUpdate::new("call", ToolCallUpdateFields::new()),
+            Vec::new(),
+        )
+    }
+
+    fn waiting_agent(asked: &Arc<Notify>) -> Arc<Shared> {
+        let asked = Arc::clone(asked);
+        let (events, _) = mpsc::unbounded_channel();
+        Arc::new(Shared {
+            profile: AgentProfile::devin(),
+            permissions: Arc::new(move |_request: PermissionRequest| {
+                asked.notify_one();
+                std::future::pending::<PermissionDecision>()
+            }),
+            events,
+            tool_calls: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            detaching: AtomicBool::new(false),
+            turn_cut_off: AtomicBool::new(false),
+            close_claimed: AtomicBool::new(false),
+            closed_watch: watch::Sender::new(false),
+            cancel_watch: watch::Sender::new(0),
+            latest_acu_cost: Mutex::new((0, None)),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_permission_ended_with_the_detach_is_not_finished() {
+        for (detaching, asked_first) in [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let asked = Arc::new(Notify::new());
+            let shared = waiting_agent(&asked);
+            let agent = Arc::clone(&shared);
+            let ask = async move { agent.permission(permission_request()).await };
+            shared.detaching.store(detaching, Ordering::SeqCst);
+            let outcome = if asked_first {
+                let asking = tokio::spawn(ask);
+                asked.notified().await;
+                shared.mark_closed();
+                asking.await.unwrap()
+            } else {
+                shared.mark_closed();
+                ask.await
+            };
+            assert!(matches!(
+                outcome,
+                agent_client_protocol::v1::schema::RequestPermissionOutcome::Cancelled
+            ));
+            assert_eq!(
+                matches!(shared.turn_response("end turn"), Err(Error::Closed)),
+                detaching,
+                "detaching {detaching}, asked first {asked_first}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_by_itself_around_the_detach_is_finished() {
+        let shared = waiting_agent(&Arc::new(Notify::new()));
+        shared.detaching.store(true, Ordering::SeqCst);
+        shared.mark_closed();
+        assert!(matches!(shared.turn_response("end turn"), Ok("end turn")));
+    }
 
     fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption::new(id.to_owned(), id, kind)

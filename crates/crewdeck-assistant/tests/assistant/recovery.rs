@@ -307,6 +307,35 @@ async fn a_temporary_startup_failure_is_retried_and_then_handles_the_queued_mess
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_does_not_wait_for_an_assistant_that_is_starting_again() {
+    let fixture = Fixture::new(
+        &json!([{"steps":[{"type":"exit"}],"response":{"stopReason":"end_turn","usage":null}}]),
+        &json!([]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    let mut hanging = base_script("assistant-session", &json!([immediate_turn()]));
+    hanging["initialize"]["sleepMs"] = json!(600_000);
+    fixture.replace_assistant_script(&hanging);
+    let queued = fixture.post_user("fix the login page").await;
+    fixture
+        .wait_for_assistant_log(|lines| {
+            lines.iter().filter(|line| line["type"] == "start").count() == 2
+        })
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(60), assistant.shutdown())
+        .await
+        .expect("the shutdown does not wait for the assistant to start")
+        .expect("assistant shutdown");
+
+    let pending = fixture.assistant_messages();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, queued.id);
+    fixture.stop_without_assistant(crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_agent_at_startup_is_lasting_and_names_the_install_step() {
     let fixture = Fixture::new(&json!([]), &json!([])).await;
     let crew = fixture.supervisor();
