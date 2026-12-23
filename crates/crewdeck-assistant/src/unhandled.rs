@@ -6,6 +6,7 @@ use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskId};
 use tokio::sync::watch;
 
 use crate::backend::escape_html;
+use crate::seat::{Stop, stop_requested};
 use crate::{Error, Result, lock};
 
 pub const UNHANDLED_CARD_TITLE: &str = "The assistant could not handle this";
@@ -58,7 +59,7 @@ pub(crate) async fn report_interrupted(
 pub(crate) async fn report_while_unavailable(
     store: Arc<Store>,
     reason: String,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<Stop>,
     terminal: Arc<Mutex<Option<Error>>>,
 ) {
     let mut inbox_changes = store.subscribe_inbox();
@@ -76,10 +77,7 @@ pub(crate) async fn report_while_unavailable(
                     return;
                 }
             }
-            changed = shutdown.changed() => {
-                let _ = changed;
-                return;
-            }
+            () = stop_requested(&mut shutdown) => return,
         }
     }
 }
@@ -100,6 +98,8 @@ async fn report_user_messages(store: &Arc<Store>, reason: &str) -> Result<()> {
 fn is_from_user(message: &InboxMessage) -> bool {
     matches!(
         message.body,
-        InboxMessageBody::UserMessage { .. } | InboxMessageBody::UserText { .. }
+        InboxMessageBody::UserMessage { .. }
+            | InboxMessageBody::UserText { .. }
+            | InboxMessageBody::TaskStartedAgain { .. }
     )
 }

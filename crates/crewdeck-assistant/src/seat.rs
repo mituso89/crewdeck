@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, McpServerSpec, PermissionDecision, PermissionRequest,
-    StartRequest,
+    Prompt, PromptPart, StartRequest,
 };
-use crewdeck_crew::CloudReloadAnswer;
+use crewdeck_crew::{AttachmentReader, CloudReloadAnswer, attachment_parts};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind};
+use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, saved_start};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -18,6 +18,7 @@ use crate::backend::{
     ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
     open_session as open_crew_session, works_in_cloud,
 };
+use crate::directions;
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
 use crate::prompt::{self, LocalMergeOutcome, RenderContext};
@@ -35,10 +36,25 @@ const EMPTY_RESPONSE_RPC_CODE: i32 = -32021;
 const FALLBACK_TITLE_LIMIT: usize = 80;
 const MCP_SERVER_NAME: &str = "crewdeck";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    No,
+    AfterTurn,
+    Now,
+}
+
+pub(crate) async fn stop_requested(stop: &mut watch::Receiver<Stop>) {
+    let _ = stop.wait_for(|stop| *stop != Stop::No).await.is_ok();
+}
+
+async fn stop_now_requested(stop: &mut watch::Receiver<Stop>) {
+    let _ = stop.wait_for(|stop| *stop == Stop::Now).await.is_ok();
+}
+
 pub(crate) struct SeatParts {
     pub(crate) initial_resumed: Option<bool>,
     pub(crate) events: broadcast::Sender<AssistantEvent>,
-    pub(crate) stop: watch::Sender<bool>,
+    pub(crate) stop: watch::Sender<Stop>,
     pub(crate) task: JoinHandle<()>,
     pub(crate) terminal: Arc<Mutex<Option<Error>>>,
     pub(crate) down: Arc<AtomicBool>,
@@ -52,6 +68,19 @@ struct RunningSession<S: AgentSession> {
     turn_text: mpsc::UnboundedSender<oneshot::Sender<String>>,
     used: bool,
     resumed: bool,
+}
+
+struct LaunchGrant<'a> {
+    mcp: &'a McpServer,
+    id: Option<GrantId>,
+}
+
+impl Drop for LaunchGrant<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.mcp.revoke(id);
+        }
+    }
 }
 
 pub(crate) async fn start_seat<M, C>(
@@ -90,7 +119,7 @@ where
     let terminal = Arc::new(Mutex::new(None));
     let down = Arc::new(AtomicBool::new(false));
     let fallback_down = Arc::clone(&down);
-    let (stop, shutdown) = watch::channel(false);
+    let (stop, shutdown) = watch::channel(Stop::No);
     let fallback_shutdown = shutdown.clone();
     let watcher = {
         let backend = Arc::clone(&backend);
@@ -156,6 +185,10 @@ where
         Ok(grant) => grant,
         Err(error) => return Err(error.into()),
     };
+    let mut launch = LaunchGrant {
+        mcp,
+        id: Some(grant.id),
+    };
     let request = StartRequest {
         cwd: config.cwd.clone(),
         state_dir: config.state_dir.clone(),
@@ -171,6 +204,7 @@ where
         review_only: false,
         placement: crewdeck_acp::Placement::Local,
         github_tokens: crewdeck_acp::GitHubTokens::Inherited,
+        sandbox: crewdeck_acp::SandboxPaths::default(),
     };
     let agent = runtime.profile().agent;
     let stored = {
@@ -211,7 +245,6 @@ where
                 Err(error) => {
                     let error = Error::from(error);
                     if is_lasting(&error) {
-                        mcp.revoke(grant.id);
                         return Err(error);
                     }
                     if transient_session_load_error(&error) && attempt < SESSION_LOAD_ATTEMPTS {
@@ -228,13 +261,7 @@ where
     }
     let mut started = match started {
         Some(started) => started,
-        None => match runtime.new_session(request).await {
-            Ok(started) => started,
-            Err(error) => {
-                mcp.revoke(grant.id);
-                return Err(error.into());
-            }
-        },
+        None => runtime.new_session(request).await?,
     };
     if !resumed
         && let Err(error) = store
@@ -252,6 +279,7 @@ where
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
     let _ = events.send(AssistantEvent::SessionOpened { resumed });
+    launch.id = None;
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
@@ -387,7 +415,7 @@ fn is_empty_response(error: &crewdeck_acp::Error) -> bool {
 fn turn_has_actions(current_turn: &CurrentTurnSlot) -> bool {
     lock(current_turn)
         .as_ref()
-        .is_some_and(|turn| !turn.actions.is_empty())
+        .is_some_and(|turn| !turn.actions.is_empty() || !turn.kept_directions.is_empty())
 }
 
 fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
@@ -397,7 +425,23 @@ fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
         .unwrap_or_default()
 }
 
-fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
+fn take_kept_directions(current_turn: &CurrentTurnSlot) -> Vec<String> {
+    lock(current_turn)
+        .as_mut()
+        .map(|turn| std::mem::take(&mut turn.kept_directions))
+        .unwrap_or_default()
+}
+
+fn fallback_reply(kept: Vec<String>, actions: &[TurnAction]) -> Option<String> {
+    let parts: Vec<String> = kept
+        .into_iter()
+        .map(|reply| format!("{reply}."))
+        .chain(action_reply(actions))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn action_reply(actions: &[TurnAction]) -> Option<String> {
     let first = actions.first()?;
     if let ActionKind::CreatedTask { title } = &first.kind
         && actions.iter().any(|action| {
@@ -488,7 +532,7 @@ async fn seat_loop<M, C>(
     first: std::result::Result<RunningSession<M::Session>, String>,
     current_turn: CurrentTurnSlot,
     events: broadcast::Sender<AssistantEvent>,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<Stop>,
 ) -> Option<Error>
 where
     M: AgentRuntime + 'static,
@@ -523,12 +567,10 @@ where
     loop {
         let outcome = {
             tokio::select! {
-                message = inbox.wait_for_message(&InboxRecipient::Assistant) => WaitOutcome::Message(message),
+                biased;
+                () = stop_requested(&mut shutdown) => WaitOutcome::Shutdown,
                 _ = &mut running.death => WaitOutcome::Death,
-                changed = shutdown.changed() => {
-                    let _ = changed;
-                    WaitOutcome::Shutdown
-                }
+                message = inbox.wait_for_message(&InboxRecipient::Assistant) => WaitOutcome::Message(message),
             }
         };
         let message = match outcome {
@@ -658,14 +700,19 @@ where
             };
         }
 
-        let project_id = match &message.body {
-            InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
-            _ => None,
+        let (project_id, attached) = match &message.body {
+            InboxMessageBody::UserMessage {
+                project_id,
+                attachments,
+                ..
+            } => (Some(*project_id), attachments.clone()),
+            _ => (None, Vec::new()),
         };
         *lock(&current_turn) = Some(CurrentTurn {
             message_id: message.id,
             project_id,
             actions: Vec::new(),
+            kept_directions: Vec::new(),
         });
         let attempted = pending
             .as_ref()
@@ -711,21 +758,33 @@ where
         let text = if running.used {
             rendered
         } else {
-            prompt::first_turn_prompt(&rendered)
+            match directions::first_turn_guide(&store).await {
+                Ok(guide) => prompt::first_turn_prompt(&format!("{guide}\n\n{rendered}")),
+                Err(error) => {
+                    return Some(fatal_stop(running, &mcp, &events, error).await);
+                }
+            }
         };
+        let reader = AttachmentReader::Assistant {
+            accepts_pictures: running.session.accepts_pictures(),
+        };
+        let mut parts = vec![PromptPart::Text(text)];
+        match attachment_parts(&store, attached, reader).await {
+            Ok(attached) => parts.extend(attached),
+            Err(error) => {
+                return Some(fatal_stop(running, &mcp, &events, Error::Attachments(error)).await);
+            }
+        }
         let _ = events.send(AssistantEvent::TurnStarted {
             message_id: message.id,
         });
         let _ = take_turn_text(&running).await;
         let race = {
-            let prompting = running.session.prompt(text);
+            let prompting = running.session.prompt(Prompt(parts));
             tokio::select! {
                 result = prompting => TurnRace::Finished(result),
                 _ = &mut running.death => TurnRace::Death,
-                changed = shutdown.changed() => {
-                    let _ = changed;
-                    TurnRace::Shutdown
-                }
+                () = stop_now_requested(&mut shutdown) => TurnRace::Shutdown,
             }
         };
         let race = match race {
@@ -754,10 +813,11 @@ where
                 }
                 running.used = true;
                 pending = None;
+                let kept = take_kept_directions(&current_turn);
                 let actions = take_actions(&current_turn);
                 let text = take_turn_text(&running).await;
                 let text = if text.trim().is_empty() {
-                    fallback_reply(&actions).unwrap_or(text)
+                    fallback_reply(kept, &actions).unwrap_or(text)
                 } else {
                     text
                 };
@@ -802,8 +862,7 @@ where
                     if let Some(retry_at_ms) = retry_at_ms {
                         tokio::select! {
                             () = clock.sleep_until(retry_at_ms) => {}
-                            changed = shutdown.changed() => {
-                                let _ = changed;
+                            () = stop_requested(&mut shutdown) => {
                                 finish_session(running, &mcp, false).await;
                                 return None;
                             }
@@ -868,7 +927,7 @@ async fn restart_after_death<M, C>(
     mcp: &Arc<McpServer>,
     backend: &Arc<Backend<C>>,
     events: &broadcast::Sender<AssistantEvent>,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<Stop>,
     backoff: &mut Duration,
     reason: String,
 ) -> Restart<M::Session>
@@ -898,7 +957,7 @@ async fn reopen_session<M, C>(
     mcp: &Arc<McpServer>,
     backend: &Arc<Backend<C>>,
     events: &broadcast::Sender<AssistantEvent>,
-    shutdown: &mut watch::Receiver<bool>,
+    shutdown: &mut watch::Receiver<Stop>,
     backoff: &mut Duration,
     mut reason: String,
 ) -> Restart<M::Session>
@@ -916,13 +975,18 @@ where
         });
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
-            changed = shutdown.changed() => {
-                let _ = changed;
-                return Restart::Shutdown;
-            }
+            () = stop_requested(shutdown) => return Restart::Shutdown,
         }
         *backoff = next_backoff(delay);
-        match open_session(store, runtime, config, mcp, backend, events).await {
+        let opened = tokio::select! {
+            opened = open_session(store, runtime, config, mcp, backend, events) => Some(opened),
+            () = stop_requested(shutdown) => None,
+        };
+        let Some(opened) = opened else {
+            runtime.dropped_agents().ended().await;
+            return Restart::Shutdown;
+        };
+        match opened {
             Ok(running) => return Restart::Running(running),
             Err(error) if is_lasting(&error) => return Restart::Failed(error),
             Err(error) => reason = error.to_string(),
@@ -949,6 +1013,7 @@ fn is_lasting(error: &Error) -> bool {
             crewdeck_acp::Error::SignInRequired { .. }
                 | crewdeck_acp::Error::NotInstalled { .. }
                 | crewdeck_acp::Error::BuiltInToolsUnsupported { .. }
+                | crewdeck_acp::Error::ToolsNotLimited { .. }
         )
     )
 }
@@ -1040,9 +1105,13 @@ async fn gather_context(
         let mut review_recorded = false;
         let mut card = None;
         let mut local_merge_refusal = None;
+        let mut saved = None;
+        let mut saved_from = None;
+        let mut unplaced_attachments = Vec::new();
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
+                unplaced_attachments = reader.unplaced_attachments(*project_id, message.seq)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
             | InboxMessageBody::ReviewReported { session_id, .. }
@@ -1075,7 +1144,7 @@ async fn gather_context(
                 if let Some(found) = &task
                     && let Some(project) = reader.project(found.project_id)?
                 {
-                    in_cloud = works_in_cloud(&project, &sessions);
+                    in_cloud = works_in_cloud(&project, &sessions, &reader.events(*task_id)?);
                 }
                 local_merge_refusal =
                     reader
@@ -1089,6 +1158,16 @@ async fn gather_context(
                             } if refused == *card_id => Some(reason),
                             _ => None,
                         });
+            }
+            InboxMessageBody::TaskStartedAgain { task_id } => {
+                task = reader.task(*task_id)?;
+                saved = saved_start(&reader.events(*task_id)?).cloned();
+                if let Some(saved) = &saved {
+                    saved_from = reader
+                        .task(saved.from_task_id)?
+                        .map(|task| KeyedTask::load(&reader, task))
+                        .transpose()?;
+                }
             }
             InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
         }
@@ -1131,10 +1210,13 @@ async fn gather_context(
             }
         }
         Ok(RenderContext {
+            unplaced_attachments,
             message,
             project,
             task,
             session,
+            saved,
+            saved_from,
             in_cloud,
             review_recorded,
             card,
@@ -1163,7 +1245,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use crewdeck_types::TaskId;
 
-    use super::{ActionKind, TurnAction, fallback_reply};
+    use super::{ActionKind, TurnAction, action_reply};
 
     #[test]
     fn review_wait_fallbacks_do_not_claim_the_task_was_settled() {
@@ -1174,7 +1256,7 @@ mod tests {
             confirmed: true,
         }];
         assert_eq!(
-            fallback_reply(&started).as_deref(),
+            action_reply(&started).as_deref(),
             Some("Started the independent review.")
         );
         let waiting = [TurnAction {
@@ -1183,7 +1265,7 @@ mod tests {
             confirmed: true,
         }];
         assert_eq!(
-            fallback_reply(&waiting).as_deref(),
+            action_reply(&waiting).as_deref(),
             Some("The independent review is still running.")
         );
     }

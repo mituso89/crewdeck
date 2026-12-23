@@ -9,13 +9,20 @@ export interface ChordEvent {
   shiftKey: boolean;
 }
 
-export function currentPlatform(): Platform {
+function platformName(): string {
   if (typeof navigator === "undefined") {
-    return "other";
+    return "";
   }
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const name = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
-  return /mac|iphone|ipad/i.test(name) ? "mac" : "other";
+  return nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+}
+
+export function currentPlatform(): Platform {
+  return /mac|iphone|ipad/i.test(platformName()) ? "mac" : "other";
+}
+
+export function runsOnWindows(): boolean {
+  return /^win/i.test(platformName());
 }
 
 const CODE_NAMES: Record<string, string> = {

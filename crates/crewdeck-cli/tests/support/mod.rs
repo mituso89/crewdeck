@@ -223,15 +223,23 @@ pub fn start_core_with_crew_models(
 ) -> CoreRun {
     let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
-    let assistant_log = dir.join("assistant.jsonl");
-    let crew_log = dir.join("crew.jsonl");
     write_script(
         &assistant_script,
         "assistant-session",
-        &["swe-2-1-medium"],
+        &["swe-2-1-medium", "sonnet"],
         assistant_turns,
     );
     write_script(&crew_script, "crew-session", crew_models, crew_turns);
+    let core = launch_core(dir, data_dir);
+    wait_for_ready(&core);
+    core
+}
+
+pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
+    let assistant_script = dir.join("assistant-script.json");
+    let crew_script = dir.join("crew-script.json");
+    let assistant_log = dir.join("assistant.jsonl");
+    let crew_log = dir.join("crew.jsonl");
     let fake = fake_agent_path();
     let assistant_command = serde_json::to_string(&json!([
         fake.to_string_lossy(),
@@ -249,26 +257,30 @@ pub fn start_core_with_crew_models(
         crew_log.to_string_lossy()
     ]))
     .expect("crew command json");
+    let mut command = cli_command(data_dir);
+    command
+        .arg("run")
+        .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
+        .env("CREWDECK_CREW_COMMAND", crew_command);
+    start_command(dir, command)
+}
+
+pub fn start_command(dir: &Path, mut command: Command) -> CoreRun {
     let stdout_path = dir.join("core.stdout");
     let stderr_path = dir.join("core.stderr");
     let stdout = File::create(&stdout_path).expect("core stdout file");
     let stderr = File::create(&stderr_path).expect("core stderr file");
-    let child = cli_command(data_dir)
-        .arg("run")
-        .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
-        .env("CREWDECK_CREW_COMMAND", crew_command)
+    let child = command
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
         .expect("start core");
-    let core = CoreRun {
+    CoreRun {
         child,
         stdout_path,
         stderr_path,
-    };
-    wait_for_ready(&core);
-    core
+    }
 }
 
 pub fn wait_for_ready(core: &CoreRun) {

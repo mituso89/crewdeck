@@ -57,7 +57,9 @@ fn listed(store: &Store) -> Vec<Schedule> {
 
 fn user_message(fired: &FiredTimer) -> (ProjectId, &str) {
     match &fired.message.body {
-        InboxMessageBody::UserMessage { project_id, text } => (*project_id, text),
+        InboxMessageBody::UserMessage {
+            project_id, text, ..
+        } => (*project_id, text),
         other => panic!("expected a user message, got {other:?}"),
     }
 }
@@ -217,6 +219,7 @@ async fn deleting_removes_future_runs_and_leaves_past_tasks() {
             "Update dependencies",
             "update dependencies and open a PR",
             fired[0].message.id,
+            None,
         )
         .await
         .unwrap();

@@ -78,6 +78,7 @@ async fn a_live_claude_builder_creates_and_commits_a_file() {
             base: "main".to_owned(),
             mode: Some("default".to_owned()),
             prompt: "Create crewdeck-live-claude.txt with exactly the line `claude was here`, then commit it with the commit message `live claude proof`. Do not ask questions.".to_owned(),
+            attachments: Vec::new(),
         })
         .await
         .expect("spawn live claude");

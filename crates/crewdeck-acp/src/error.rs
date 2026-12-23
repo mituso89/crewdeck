@@ -18,6 +18,8 @@ pub enum Error {
     NotInstalled { agent: AgentKind, program: PathBuf },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
+    #[error("crewdeck stopped {agent} because its tools are not limited as they must be: {reason}")]
+    ToolsNotLimited { agent: AgentKind, reason: String },
     #[error("{agent} does not support cloud workers; only Devin runs in the cloud")]
     CloudUnsupported { agent: AgentKind },
     #[error("the repository {repo} is not connected to your Devin organization")]
@@ -26,10 +28,14 @@ pub enum Error {
         "Devin refused the repository {repo}; it is most likely not connected to your Devin organization: {message}"
     )]
     CloudRepoRefused { repo: String, message: String },
+    #[error("{agent} sessions only run in crewdeck's confined mode, not `{mode}`")]
+    ModeNotAllowed { agent: AgentKind, mode: String },
     #[error("the agent failed to start: {0}")]
     Spawn(String),
     #[error("the agent startup did not finish in time")]
     StartupTimeout,
+    #[error("{agent} does not accept pictures")]
+    PicturesNotAccepted { agent: AgentKind },
     #[error("the agent session is closed")]
     Closed,
     #[error("the agent did not answer session/close in time")]

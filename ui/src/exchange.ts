@@ -1,5 +1,7 @@
 import type { Exchange } from "@contract";
 
+import { sentLine } from "./attachments";
+
 export interface Receipt {
   text: string;
   error: boolean;
@@ -7,7 +9,7 @@ export interface Receipt {
 }
 
 export type AboveInput =
-  | { kind: "exchange"; text: string; reply: string | null }
+  | { kind: "exchange"; projectId: string; text: string; reply: string | null }
   | { kind: "receipt"; text: string; error: boolean }
   | { kind: "status" };
 
@@ -25,7 +27,8 @@ export function aboveInput(
     return { kind: "receipt", text: receipt.text, error: receipt.error };
   }
   if (visible) {
-    return { kind: "exchange", text: visible.text, reply: visible.reply ?? null };
+    const text = sentLine(visible.text, (visible.attachments ?? []).map((attachment) => attachment.name));
+    return { kind: "exchange", projectId: visible.projectId, text, reply: visible.reply ?? null };
   }
   return { kind: "status" };
 }

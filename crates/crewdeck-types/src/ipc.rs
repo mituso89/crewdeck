@@ -2,8 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSession, Card, CardId, InboxMessage, InboxMessageId, Project, ProjectId, Task, TaskEvent,
-    TaskId,
+    AgentSession, Attachment, AttachmentId, Card, CardId, InboxMessage, InboxMessageId,
+    NewAttachment, NotificationProblem, Project, ProjectId, Task, TaskEvent, TaskId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -31,6 +31,8 @@ pub struct Exchange {
     pub message_id: InboxMessageId,
     pub project_id: ProjectId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     pub sent_at_ms: i64,
     pub handled_at_ms: Option<i64>,
     pub reply: Option<String>,
@@ -48,6 +50,8 @@ pub struct Conversation {
 pub struct SubmitText {
     pub project_id: ProjectId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<NewAttachment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +70,18 @@ pub struct TaskRecord {
     pub events: Vec<TaskEvent>,
     pub sessions: Vec<AgentSession>,
     pub messages: Vec<InboxMessage>,
+    pub started_again_as: Vec<TaskId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_attachments: Vec<AttachmentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStartedAgain {
+    pub task: Task,
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -84,7 +100,7 @@ pub struct StoreChanged {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationsChanged {
-    pub unavailable: bool,
+    pub problem: Option<NotificationProblem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

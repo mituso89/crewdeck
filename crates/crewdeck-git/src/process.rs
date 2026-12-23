@@ -222,6 +222,49 @@ pub(crate) async fn execute_to_file(
     })
 }
 
+pub(crate) async fn run_streamed(
+    dir: &Path,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+    mut sink: impl FnMut(&[u8]),
+) -> Result<()> {
+    let command_text = display_command(&args);
+    let failed = |source| Error::Process {
+        command: command_text.clone(),
+        source,
+    };
+    let piped = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git output was not piped");
+    let mut child = command_with_env(dir, &args, environment)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let mut stdout = child.stdout.take().ok_or_else(|| failed(piped()))?;
+    let stderr = child.stderr.take().ok_or_else(|| failed(piped()))?;
+    let read_stdout = async {
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            match stdout.read(&mut buffer).await? {
+                0 => return Ok(()),
+                read => sink(&buffer[..read]),
+            }
+        }
+    };
+    let (stdout_read, stderr_read) = tokio::join!(read_stdout, read_capped(stderr, STDERR_LIMIT));
+    let status = child.wait().await.map_err(failed)?;
+    stdout_read.map_err(failed)?;
+    let (stderr, _) = stderr_read.map_err(failed)?;
+    Executed {
+        command: command_text.clone(),
+        status,
+        stdout: Vec::new(),
+        stdout_truncated: false,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    }
+    .require_success()?;
+    Ok(())
+}
+
 pub(crate) async fn run(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
     execute(dir, args).await?.require_success()
 }

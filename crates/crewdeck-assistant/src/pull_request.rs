@@ -20,6 +20,7 @@ use crate::finish::{
     map_git_error, open_local_merge_card, review_html_at,
 };
 use crate::prompt::ENDED_GUIDANCE;
+use crate::seat::{Stop, stop_requested};
 
 pub(crate) enum PreparePullRequest {
     NotUsed,
@@ -253,16 +254,16 @@ where
         self.carry_out(&forge, card_id).await
     }
 
-    pub(crate) async fn watch(&self, every: std::time::Duration, mut stop: watch::Receiver<bool>) {
+    pub(crate) async fn watch(&self, every: std::time::Duration, mut stop: watch::Receiver<Stop>) {
         let mut ticks = tokio::time::interval(every);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = stop.changed() => return,
+                () = stop_requested(&mut stop) => return,
                 _ = ticks.tick() => {}
             }
             tokio::select! {
-                _ = stop.changed() => return,
+                () = stop_requested(&mut stop) => return,
                 () = self.refresh_open_cards() => {}
             }
         }

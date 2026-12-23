@@ -1,45 +1,69 @@
+mod attachment;
 mod card;
+mod change;
 mod clock;
+mod direction;
 mod event;
 mod ids;
 mod inbox;
 mod ipc;
 mod keyboard;
 mod project;
+mod remembered;
 mod review;
 mod schedule;
+mod secret_names;
 mod session;
 mod settings;
 mod task;
 
-pub use card::{Card, CardPurpose, CardShape, DecisionOption};
-pub use clock::{Clock, ManualClock, SystemClock};
-pub use event::{
-    LocalMergeAction, PullRequestEnd, PullRequestNeed, TaskEvent, TaskEventKind,
-    unsettled_pull_request_merge,
+pub use attachment::{
+    Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
+    MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
+    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
 };
-pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
+pub use card::{Card, CardPurpose, CardShape, DecisionOption};
+pub use change::{
+    DiffLine, DiffLineKind, FileChange, FileNote, MergeFile, MergeFileDiff, MergeFileRequest,
+    MergeFiles, MergeReview,
+};
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use direction::{AddDirection, Direction, UpdateDirection};
+pub use event::{
+    LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,
+    saved_start, unsettled_pull_request_merge,
+};
+pub use ids::{
+    AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
+    TaskId, TimerId,
+};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, NotificationsChanged, Snapshot, StartupView,
-    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord,
+    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
+pub use remembered::{
+    AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
+    command_path_parts,
+};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
-    builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,
-    verified_review_at,
+    builder_session, can_run_limited, latest_review, latest_review_at, latest_review_request,
+    reports_model_each_turn, reviewer_agent, same_model, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
     parse_time,
 };
+pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    RemoveProject, SetAgentModel, SetAppSwitch, SetFinishMode, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetAssistantAgent,
+    SetFinishMode, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

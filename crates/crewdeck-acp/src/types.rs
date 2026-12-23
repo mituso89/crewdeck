@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crewdeck_types::AttachmentType;
 use serde::{Deserialize, Serialize};
 
-use crate::PermissionHandler;
+use crate::{PermissionHandler, SandboxPaths};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct McpServerSpec {
@@ -99,6 +100,39 @@ pub enum GitHubTokens {
     Withheld,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum PromptPart {
+    Text(String),
+    Picture {
+        media_type: AttachmentType,
+        content: Vec<u8>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Prompt(pub Vec<PromptPart>);
+
+impl Prompt {
+    #[must_use]
+    pub fn has_picture(&self) -> bool {
+        self.0
+            .iter()
+            .any(|part| matches!(part, PromptPart::Picture { .. }))
+    }
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self(vec![PromptPart::Text(text)])
+    }
+}
+
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
 #[derive(Clone)]
 pub struct StartRequest {
     pub cwd: PathBuf,
@@ -111,6 +145,7 @@ pub struct StartRequest {
     pub review_only: bool,
     pub placement: Placement,
     pub github_tokens: GitHubTokens,
+    pub sandbox: SandboxPaths,
 }
 
 #[derive(Clone)]
@@ -142,6 +177,7 @@ pub struct CheckReport {
     pub models: Vec<ModelOption>,
     pub current_model: Option<String>,
     pub signed_in: SignInState,
+    pub accepts_pictures: bool,
 }
 
 #[derive(Debug)]
@@ -194,6 +230,9 @@ pub enum SessionEvent {
     ToolCall(ToolCallInfo),
     ToolCallUpdate(ToolCallUpdateInfo),
     Usage(UsageSnapshot),
+    Model {
+        model: String,
+    },
 }
 
 pub(crate) fn message_chunks_continue(

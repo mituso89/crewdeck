@@ -192,6 +192,7 @@ impl Fixture {
             base: "main".to_owned(),
             mode: Some("ask".to_owned()),
             prompt: prompt.to_owned(),
+            attachments: Vec::new(),
         }
     }
 

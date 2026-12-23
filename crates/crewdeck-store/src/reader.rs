@@ -1,7 +1,7 @@
 use crewdeck_types::{
     AgentSession, AgentSessionId, Card, CardId, Conversation, InboxMessage, InboxMessageId,
-    InboxRecipient, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Snapshot, Task,
-    TaskEvent, TaskId, TaskKey, TaskRecord,
+    InboxRecipient, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId,
+    Snapshot, Task, TaskEvent, TaskId, TaskKey, TaskRecord,
 };
 use std::cmp::Ordering;
 use std::path::Path;
@@ -10,12 +10,12 @@ use rusqlite::Connection;
 
 use crate::{
     AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings,
-    WaitingCard, queries,
+    WaitingCard, attachments, queries,
 };
 
 #[derive(Debug)]
 pub struct Reader {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Reader {
@@ -45,6 +45,10 @@ impl Reader {
 
     pub fn settings(&self) -> Result<StoredSettings> {
         queries::settings(&self.conn)
+    }
+
+    pub fn remembered_commands(&self) -> Result<Vec<RememberedCommand>> {
+        queries::remembered_commands(&self.conn)
     }
 
     pub fn keyboard(&self) -> Result<KeyboardView> {
@@ -156,6 +160,10 @@ impl Reader {
         queries::next_timer_wake_at_ms(&self.conn)
     }
 
+    pub fn no_project_yet(&self) -> Result<bool> {
+        queries::no_project_yet(&self.conn)
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         queries::last_event_seq(&self.conn)
     }
@@ -171,6 +179,12 @@ impl Reader {
             events: queries::events(&tx, task_id)?,
             sessions: queries::sessions(&tx, task_id)?,
             messages: queries::session_messages(&tx, task_id)?,
+            started_again_as: queries::tasks_started_from(&tx, task_id)?
+                .into_iter()
+                .map(|task| task.id)
+                .collect(),
+            attachments: attachments::of_task(&tx, task_id)?,
+            sent_attachments: attachments::sent_of_task(&tx, task_id)?,
         };
         tx.commit()?;
         Ok(Some(record))

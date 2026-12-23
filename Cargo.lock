@@ -869,28 +869,37 @@ name = "crewdeck-acp"
 version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.23.1",
+ "crewdeck-git",
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
+ "dunce",
+ "glob",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
 ]
 
 [[package]]
 name = "crewdeck-app"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-core",
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
+ "gtk",
  "keepawake",
  "keyring",
+ "libc",
  "notify-rust",
  "objc2-io-kit",
  "rusqlite",
@@ -953,6 +962,7 @@ dependencies = [
 name = "crewdeck-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-crew",
@@ -979,6 +989,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "dirs",
+ "dunce",
  "reqwest",
  "rmcp",
  "rusqlite",

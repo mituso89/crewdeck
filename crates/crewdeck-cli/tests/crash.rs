@@ -4,6 +4,7 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+mod processes;
 mod support;
 
 use std::path::Path;
@@ -99,36 +100,10 @@ fn wait_for_file(path: &Path, description: &str) {
 }
 
 fn agent_pids(dir: &Path) -> Vec<u64> {
-    let mut pids = Vec::new();
-    for log in ["assistant.jsonl", "crew.jsonl"] {
-        for line in read_log_lines(&dir.join(log)) {
-            if line["type"] == "start"
-                && let Some(pid) = line["pid"].as_u64()
-                && !pids.contains(&pid)
-            {
-                pids.push(pid);
-            }
-        }
-    }
-    pids
-}
-
-fn process_running(pid: u64) -> bool {
-    let pid_text = pid.to_string();
-    if cfg!(windows) {
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid_text}"), "/NH"])
-            .output()
-            .expect("run tasklist");
-        String::from_utf8_lossy(&output.stdout).contains(&pid_text)
-    } else {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid_text])
-            .output()
-            .expect("run ps");
-        let stat = String::from_utf8_lossy(&output.stdout);
-        output.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
-    }
+    ["assistant.jsonl", "crew.jsonl"]
+        .into_iter()
+        .flat_map(|log| processes::agent_pids(&dir.join(log)))
+        .collect()
 }
 
 fn kill_core(core: &mut support::CoreRun, dir: &Path) {
@@ -140,7 +115,7 @@ fn kill_core(core: &mut support::CoreRun, dir: &Path) {
         let running: Vec<u64> = pids
             .iter()
             .copied()
-            .filter(|pid| process_running(*pid))
+            .filter(|pid| processes::process_running(*pid))
             .collect();
         if running.is_empty() {
             return;
@@ -2037,4 +2012,179 @@ fn pull_request_crash_between_the_intent_and_the_send_never_sends_by_itself() {
     assert_eq!(fixture.gh().commands("merge"), 0);
     assert_ne!(tasks_json(&fixture.data)[0]["state"], "done");
     drop(core);
+}
+
+#[tokio::test]
+async fn a_discarded_task_starts_again_across_crashes_and_lands_on_the_original_branch() {
+    let fixture = CrashFixture::new();
+    let core = drive_to_merge_card(&fixture, None);
+    let card = wait_for_merge_card(&fixture.data);
+    let old = task_id(&fixture.data);
+    std::fs::write(
+        fixture.data.join("worktrees").join(&old).join("notes.txt"),
+        "unfinished\n",
+    )
+    .expect("unfinished edit");
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "discard",
+    );
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the discard to finish",
+    );
+    let receipt = wait_for_merge_card(&fixture.data);
+    assert_eq!(receipt["purpose"], "note", "{receipt:?}");
+    answer(
+        &fixture.data,
+        receipt["id"].as_str().expect("card id"),
+        "ack",
+    );
+    drop(core);
+    let main = git_output(&fixture.repo, &["rev-parse", "main"]);
+    let kept_ref = format!("refs/crewdeck/kept/{old}");
+    let kept = git_output(&fixture.repo, &["rev-parse", &kept_ref]);
+    let old_events = events_json(&fixture.data, &old);
+
+    let store = std::sync::Arc::new(
+        crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
+    );
+    let (started, _) = crewdeck_core::start_task_again(&store, old.parse().expect("task id"))
+        .await
+        .expect("start again");
+    assert!(started.created);
+    drop(store);
+    let new = started.task.id.to_string();
+
+    let assistant = json!([
+        {
+            "steps":[{"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":new,
+                "prompt":"finish the notes"
+            }}],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        settle_done_turn_for(&new),
+        immediate_turn(),
+        immediate_turn()
+    ]);
+    let crew = json!([
+        {
+            "steps":[
+                {"type":"writeFile","path":"more.txt","contents":"more\n"},
+                {"type":"run","program":"git","args":["add","more.txt"]},
+                {"type":"run","program":"git","args":[
+                    "-c","user.name=crewdeck-test",
+                    "-c","user.email=test@example.invalid",
+                    "commit","-m","Finish the notes"
+                ]}
+            ],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        immediate_turn()
+    ]);
+    std::fs::remove_file(fixture.dir.path().join("crew.jsonl")).expect("old crew log");
+    let mut core = fixture.restart_crashing(
+        "git.worktree.before-marker",
+        &fixture.assistant_script(&assistant),
+        &script_json("crew-session-again", &crew),
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+    let core = fixture.restart(
+        &fixture.assistant_script(&assistant),
+        &script_json("crew-session-again", &crew),
+    );
+
+    let card = wait_for_merge_card(&fixture.data);
+    assert_eq!(card["taskId"], new, "{card:?}");
+    assert_eq!(tasks_json(&fixture.data).len(), 2);
+    let prompts = received_prompts(&read_log_lines(&fixture.dir.path().join("crew.jsonl")));
+    assert!(prompts[0].contains("## Saved work"), "{}", prompts[0]);
+    assert!(
+        prompts[0].contains("Nobody reviewed them"),
+        "{}",
+        prompts[0]
+    );
+    assert_eq!(git_output(&fixture.repo, &["rev-parse", "main"]), main);
+    answer(&fixture.data, card["id"].as_str().expect("card id"), "land");
+    wait_for(
+        || local_merged_events(&fixture.data, &new) == 1,
+        "the new task to land",
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:notes.txt"]),
+        "unfinished"
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:more.txt"]),
+        "more"
+    );
+    assert_eq!(
+        git_output(&fixture.repo, &["show", "main:hello.txt"]),
+        "hello"
+    );
+    assert_eq!(git_output(&fixture.repo, &["rev-parse", &kept_ref]), kept);
+    assert_eq!(events_json(&fixture.data, &old), old_events);
+    drop(core);
+}
+
+#[tokio::test]
+async fn a_crash_while_a_discard_removes_files_saves_the_whole_work() {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some("git.discard.before-remove"));
+    let card = wait_for_merge_card(&fixture.data);
+    let old = task_id(&fixture.data);
+    let worktree = fixture.data.join("worktrees").join(&old);
+    std::fs::write(worktree.join("notes.txt"), "unfinished\n").expect("unfinished edit");
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "discard",
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+    std::fs::remove_file(worktree.join("notes.txt")).expect("remove the untracked file");
+    std::fs::remove_file(worktree.join("hello.txt")).expect("remove the committed file");
+
+    let core = fixture.restart(
+        &fixture.assistant_script(&json!([immediate_turn(), immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .first()
+                .is_some_and(|task| task["state"] == "done")
+        },
+        "the discard to finish after the restart",
+    );
+    drop(core);
+    assert!(!worktree.exists());
+
+    let store = std::sync::Arc::new(
+        crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
+    );
+    let (started, _) = crewdeck_core::start_task_again(&store, old.parse().expect("task id"))
+        .await
+        .expect("start again");
+    drop(store);
+    let start = events_json(&fixture.data, &started.task.id.to_string())
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::StartedAgain { saved } => Some(saved.start),
+            _ => None,
+        })
+        .expect("saved start");
+    for (name, content) in [("notes.txt", "unfinished"), ("hello.txt", "hello")] {
+        assert_eq!(
+            git_output(&fixture.repo, &["show", &format!("{start}:{name}")]),
+            content
+        );
+    }
 }

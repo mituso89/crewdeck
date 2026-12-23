@@ -1,3 +1,5 @@
+mod attachments;
+mod directions;
 mod error;
 mod migrations;
 mod queries;
@@ -16,6 +18,10 @@ use crewdeck_types::{
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
+pub use attachments::{
+    AttachmentError, AttachmentFile, CONTENT_KEPT_MS, MessageContent, check_attachment,
+};
+pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
@@ -30,6 +36,8 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct StoredSettings {
     pub claude_api_key_was_chosen: bool,
     pub agent_models: Vec<AgentModel>,
+    pub assistant_agent: Option<AgentKind>,
+    pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,
     pub stay_awake: bool,
 }
@@ -84,6 +92,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         quick_check(&conn, &path)?;
         migrations::apply(&mut conn)?;
+        attachments::remove_old_content(&conn, clock.now_ms())?;
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
         let (cards_version, _) = watch::channel(0);

@@ -166,7 +166,7 @@ describe("card height in the stack", () => {
         reply: null,
       };
       const container = await renderDeck(purpose, pending);
-      expect(container.querySelector(".exchange")?.textContent).toBe("Which one do you suggest?");
+      expect(container.querySelector(".exchange")?.textContent).toBe("Sent to demoWhich one do you suggest?");
       const before = await snapshot();
       vi.mocked(snapshot).mockResolvedValue({
         ...before,

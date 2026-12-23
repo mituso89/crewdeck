@@ -99,7 +99,7 @@ Use `--data-dir <DIR>` for a separate data folder, for example `npm run app -- -
 Without it the app uses the default application data folder, shared with `crewdeck-cli run`.
 Only one of them can own it at a time.
 
-The assistant launches the `devin` CLI, and builder crewmates launch their project's crew agent, which is Devin for new projects.
+The assistant launches the `devin` CLI, or the Claude adapter through `npx` when the assistant is set to Claude, and builder crewmates launch their project's crew agent.
 To launch something else, set the test hooks described in [the CLI reference](cli.md#test-hooks).
 
 For a release build:

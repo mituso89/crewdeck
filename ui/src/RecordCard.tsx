@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { TaskRecord } from "@contract";
 
+import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
 import { KeyTip } from "./Shortcuts";
@@ -15,7 +16,10 @@ import {
   latestReport,
   openCards,
   type RecordTab,
+  type LinkedTask,
   recordStatus,
+  savedStart,
+  savedWork,
   steerableSession,
   type TaskRequest,
   timeline,
@@ -33,6 +37,9 @@ interface RecordCardProps {
   onShowCard: (cardId: string) => void;
   onRequest: (request: TaskRequest) => void;
   onSteer: (text: string) => Promise<void>;
+  linkedTask: (taskId: string) => LinkedTask;
+  onOpenTask: (taskId: string) => void;
+  onStartAgain: () => Promise<void>;
 }
 
 const TABS: { id: RecordTab; label: string }[] = [
@@ -43,15 +50,99 @@ const TABS: { id: RecordTab; label: string }[] = [
   { id: "worker", label: "Worker" },
 ];
 
-function InfoTab({ record, projectName, now }: { record: TaskRecord; projectName: string; now: number }) {
+function TaskLink({ task, onOpenTask }: { task: LinkedTask; onOpenTask: (taskId: string) => void }) {
+  return (
+    <button type="button" className="btn small mono" onClick={() => onOpenTask(task.id)}>
+      {task.key}
+    </button>
+  );
+}
+
+function SavedWorkRows({
+  record,
+  linkedTask,
+  onOpenTask,
+}: Pick<RecordCardProps, "record" | "linkedTask" | "onOpenTask">) {
+  const start = savedStart(record);
+  const saved = savedWork(record);
+  return (
+    <>
+      {start && (
+        <>
+          <dt>Started from</dt>
+          <dd>
+            <TaskLink task={linkedTask(start.fromTaskId)} onOpenTask={onOpenTask} /> The saved work of this discarded
+            task. It lands on <span className="mono">{start.base}</span>.
+            {start.unfinished && (
+              <div className="unfinished">Includes unfinished edits that were never committed or reviewed.</div>
+            )}
+          </dd>
+        </>
+      )}
+      {saved && (
+        <>
+          <dt>Saved work</dt>
+          <dd>
+            Kept when you discarded this task.
+            {saved.unfinished !== false && (
+              <div className="unfinished">
+                {saved.unfinished ? "Includes" : "May include"} unfinished edits that were never committed or reviewed.
+              </div>
+            )}
+          </dd>
+        </>
+      )}
+      {record.startedAgainAs.length > 0 && (
+        <>
+          <dt>Started again as</dt>
+          <dd className="record-links">
+            {record.startedAgainAs.map((id) => (
+              <TaskLink key={id} task={linkedTask(id)} onOpenTask={onOpenTask} />
+            ))}
+          </dd>
+        </>
+      )}
+    </>
+  );
+}
+
+function InfoTab({
+  record,
+  projectName,
+  now,
+  linkedTask,
+  onOpenTask,
+}: Pick<RecordCardProps, "record" | "projectName" | "now" | "linkedTask" | "onOpenTask">) {
   const task = record.task;
   const session = builderSession(record);
   const report = latestReport(record);
   const open = openCards(record).length;
+  const files = record.attachments ?? [];
+  const got = record.sentAttachments ?? [];
+  const sent = files.filter((file) => got.includes(file.id));
+  const unsent = files.filter((file) => !got.includes(file.id));
   return (
     <dl className="record-grid">
       <dt>Brief</dt>
       <dd className="record-brief">{task.brief || "No brief recorded."}</dd>
+      <SavedWorkRows record={record} linkedTask={linkedTask} onOpenTask={onOpenTask} />
+      {sent.length > 0 && (
+        <>
+          <dt>Attached</dt>
+          <dd>
+            <SentAttachments attachments={sent} />
+          </dd>
+        </>
+      )}
+      {unsent.length > 0 && (
+        <>
+          <dt>Not sent</dt>
+          <dd>
+            <SentAttachments attachments={unsent} />
+            <span className="faint">The worker has not got {unsent.length === 1 ? "this file" : "these files"}.</span>
+          </dd>
+        </>
+      )}
       <dt>Latest</dt>
       <dd>
         {report ? (
@@ -319,8 +410,14 @@ export function RecordCard({
   onShowCard,
   onRequest,
   onSteer,
+  linkedTask,
+  onOpenTask,
+  onStartAgain,
 }: RecordCardProps) {
   const [tab, setTab] = useState<RecordTab>("info");
+  const [starting, setStarting] = useState(false);
+  const continued = record.startedAgainAs.map(linkedTask).find((task) => !task.finished) ?? null;
+  const canStartAgain = savedWork(record) !== null && continued === null;
   const task = record.task;
   const status = recordStatus(task.state);
   const finished = isFinished(task.state);
@@ -360,7 +457,15 @@ export function RecordCard({
           ))}
         </div>
         <div className={`record-body ${tab}`} role="tabpanel">
-          {tab === "info" && <InfoTab record={record} projectName={projectName} now={now} />}
+          {tab === "info" && (
+            <InfoTab
+              record={record}
+              projectName={projectName}
+              now={now}
+              linkedTask={linkedTask}
+              onOpenTask={onOpenTask}
+            />
+          )}
           {tab === "timeline" && <TimelineTab record={record} now={now} />}
           {tab === "cards" && (
             <CardsTab record={record} now={now} shownCardIds={shownCardIds} onShowCard={onShowCard} />
@@ -380,6 +485,19 @@ export function RecordCard({
           {!finished && (
             <button type="button" className="btn secondary" onClick={() => onRequest("done")}>
               Mark done
+            </button>
+          )}
+          {canStartAgain && (
+            <button
+              type="button"
+              className={`btn ${firstOpen ? "secondary" : "primary"}`}
+              disabled={starting}
+              onClick={() => {
+                setStarting(true);
+                onStartAgain().finally(() => setStarting(false));
+              }}
+            >
+              Start again
             </button>
           )}
           {firstOpen && (

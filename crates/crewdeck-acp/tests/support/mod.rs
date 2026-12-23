@@ -4,6 +4,7 @@
 )]
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     clippy::unwrap_used,
     reason = "test helpers fail fast on setup errors"
 )]
@@ -73,6 +74,7 @@ impl FakeFixture {
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
             github_tokens: crewdeck_acp::GitHubTokens::Inherited,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 
@@ -82,6 +84,86 @@ impl FakeFixture {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+}
+
+pub fn take_workspace_rules(filesystem: &mut Value) -> serde_json::Map<String, Value> {
+    let Some(Value::Object(rules)) = filesystem
+        .as_object_mut()
+        .unwrap()
+        .remove(":workspace_roots")
+    else {
+        panic!("no workspace rules in {filesystem}");
+    };
+    rules
+}
+
+pub fn assert_workspace_rules(mut rules: serde_json::Map<String, Value>) {
+    assert_eq!(rules.remove("."), Some(json!("write")));
+    let denied = rules
+        .iter()
+        .map(|(rule, access)| {
+            assert_eq!(access, "deny", "{rule}");
+            glob::Pattern::new(rule).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    let is_denied = |file: &str| {
+        denied
+            .iter()
+            .any(|pattern| pattern.matches_with(file, options))
+    };
+    for file in [
+        ".env",
+        "sub/.env",
+        ".env.",
+        ".env.local",
+        "sub/deep/.env.production",
+        ".env.e",
+        ".env.staging",
+        ".env.test",
+        ".env.exampl",
+        ".env.examples",
+        ".env.example.local",
+        ".env.sampler",
+        ".env.templates",
+        ".npmrc",
+        "sub/.yarnrc.yml",
+        ".pypirc",
+        ".netrc",
+        ".git-credentials",
+    ] {
+        assert!(is_denied(file), "{file} is readable");
+    }
+    for file in [
+        ".env.example",
+        "sub/.env.sample",
+        "sub/deep/.env.template",
+        "config/dev.env",
+        ".envrc",
+        "src/main.rs",
+    ] {
+        assert!(!is_denied(file), "{file} is denied");
+    }
+}
+
+pub fn process_running(pid: &str) -> bool {
+    if cfg!(windows) {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(pid)
+    } else {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&output.stdout);
+        output.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
     }
 }
 

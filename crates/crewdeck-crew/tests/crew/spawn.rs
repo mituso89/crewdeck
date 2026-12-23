@@ -3,7 +3,8 @@ use crate::support::{
     methods, next_event, prepare_worktree, received_prompts, spawn_and_wait, wait_for_death,
     wait_for_process_exit, wait_for_turn,
 };
-use crewdeck_crew::{CrewEvent, ReviewSpawn};
+use crewdeck_crew::{CrewEvent, ReviewSpawn, SpawnRequest};
+use crewdeck_store::{AttachmentFile, MessageContent};
 use crewdeck_types::{
     AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
     SessionRole, SessionState, TaskEventKind, TaskState,
@@ -683,6 +684,10 @@ fn aliased_model_script() -> serde_json::Value {
 }
 
 async fn record_builder(fixture: &crate::support::Fixture) {
+    record_builder_with(fixture, "opening prompt".into()).await;
+}
+
+async fn record_builder_with(fixture: &crate::support::Fixture, opening_prompt: MessageContent) {
     fixture
         .store
         .writer()
@@ -698,7 +703,7 @@ async fn record_builder(fixture: &crate::support::Fixture) {
                 role: SessionRole::Builder,
                 worker_location: crewdeck_types::WorkerLocation::Local,
             },
-            "opening prompt".to_owned(),
+            opening_prompt,
         )
         .await
         .expect("builder session");
@@ -719,7 +724,7 @@ fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn 
     ReviewSpawn {
         session_id,
         task_id: fixture.task.id,
-        builder_agent: crewdeck_types::AgentKind::Devin,
+        reviewer_agent: crewdeck_types::AgentKind::Devin,
         request: ReviewRequest {
             head,
             base: "main".to_owned(),
@@ -1848,4 +1853,220 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
     assert!(!cwd.starts_with(fixture.dir.path().join("agent-state")));
     assert!(!cwd.exists(), "the model check state was removed");
     fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_builder_spawn_writes_the_confined_launch_plan() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.task.project_id, crewdeck_types::AgentKind::Codex)
+        .await
+        .expect("set crew agent");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request("open")
+        })
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+
+    let state_dir = fixture
+        .dir
+        .path()
+        .join("agent-state")
+        .join(session.id.to_string());
+    let plan: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("codex-launch.json")).expect("launch plan"),
+    )
+    .expect("plan json");
+    let filesystem = plan["filesystem"].as_object().expect("filesystem map");
+    let access = |path: &std::path::Path| {
+        filesystem
+            .get(&dunce::simplified(path).to_string_lossy().into_owned())
+            .and_then(serde_json::Value::as_str)
+    };
+
+    let worktree = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join(fixture.task.id.to_string());
+    let gitdir_text = std::fs::read_to_string(worktree.join(".git")).expect("gitdir file");
+    let admin = worktree
+        .join(
+            gitdir_text
+                .trim()
+                .strip_prefix("gitdir:")
+                .expect("gitdir")
+                .trim(),
+        )
+        .canonicalize()
+        .expect("admin dir");
+    let commondir_text = std::fs::read_to_string(admin.join("commondir")).expect("commondir");
+    let common = admin
+        .join(commondir_text.trim())
+        .canonicalize()
+        .expect("common dir");
+
+    assert_eq!(access(&common), Some("read"), "common dir: {filesystem:?}");
+    assert_eq!(access(&common.join("objects")), Some("write"));
+    assert_eq!(access(&admin), Some("write"));
+    for control in ["commondir", "gitdir", "config.worktree"] {
+        assert_eq!(access(&admin.join(control)), Some("read"), "{control}");
+    }
+    let lines = fixture.log_lines();
+    let temp = std::path::PathBuf::from(
+        lines
+            .iter()
+            .find(|line| line["type"] == "start")
+            .expect("agent start")["env"]["TMPDIR"]
+            .as_str()
+            .expect("TMPDIR"),
+    );
+    assert!(
+        temp.starts_with(dunce::simplified(&admin)),
+        "{temp:?} is outside {admin:?}"
+    );
+    assert_eq!(access(&temp), Some("write"));
+    std::fs::write(temp.join("left-behind"), "scratch").expect("temp file");
+    assert_eq!(
+        access(&common.join("refs/heads/crewdeck/task")),
+        Some("write"),
+        "task ref namespace: {filesystem:?}"
+    );
+
+    let data_dir = fixture.dir.path();
+    let data_canonical = data_dir.canonicalize().expect("canonical data dir");
+    assert!(
+        access(data_dir) == Some("deny") || access(&data_canonical) == Some("deny"),
+        "data dir not denied: {filesystem:?}"
+    );
+    let home = dirs::home_dir().expect("home");
+    let ssh = home.join(".ssh");
+    let ssh_canonical = ssh.canonicalize().unwrap_or_else(|_| ssh.clone());
+    assert!(
+        access(&ssh) == Some("deny") || access(&ssh_canonical) == Some("deny"),
+        "~/.ssh not denied: {filesystem:?}"
+    );
+    supervisor.close(session.id).await.expect("close builder");
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    let task_worktree = git
+        .open_worktree(fixture.task.id)
+        .await
+        .expect("task worktree");
+    git.discard(&task_worktree, crewdeck_git::DiscardUncommitted::No)
+        .await
+        .expect("discard");
+    assert!(!worktree.exists(), "the worktree was removed");
+    assert!(!admin.exists(), "the temp folder was removed");
+    fixture.stop(supervisor).await;
+}
+
+async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["initialize"]["image"] = json!(accepts_pictures);
+    fixture.rewrite_script(&script);
+    let head = git_output(&fixture.dir.path().join("repo"), &["rev-parse", "HEAD"]);
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message_with_files(
+            fixture.task.project_id,
+            "look".to_owned(),
+            vec![
+                AttachmentFile {
+                    name: "shot.png".to_owned(),
+                    content: b"\x89PNG\r\n\x1a\npixels".to_vec(),
+                },
+                AttachmentFile {
+                    name: "notes.md".to_owned(),
+                    content: b"notes".to_vec(),
+                },
+                AttachmentFile {
+                    name: "left-out.png".to_owned(),
+                    content: b"\x89PNG\r\n\x1a\nleft out".to_vec(),
+                },
+                AttachmentFile {
+                    name: "left-out.md".to_owned(),
+                    content: b"left out".to_vec(),
+                },
+            ],
+        )
+        .await
+        .expect("post");
+    let (task, _) = writer
+        .create_task_from_message(fixture.task.project_id, "job", "brief", message.id, None)
+        .await
+        .expect("task");
+    let InboxMessageBody::UserMessage { attachments, .. } = message.body else {
+        panic!("not a user message")
+    };
+    let mut fixture = fixture;
+    fixture.task = task;
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder_with(
+        &fixture,
+        MessageContent {
+            text: "opening prompt".to_owned(),
+            attachments: attachments[..2].iter().map(|file| file.id).collect(),
+        },
+    )
+    .await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let prompt = fixture
+        .log_lines()
+        .into_iter()
+        .filter(|line| line["message"]["method"] == "session/prompt")
+        .find_map(|line| line["message"]["params"]["prompt"].as_array().cloned())
+        .expect("reviewer prompt");
+    supervisor.close(session.id).await.expect("close");
+    fixture.stop(supervisor).await;
+    prompt
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_gets_the_files_that_the_crewmate_got() {
+    let prompt = reviewer_prompt(true).await;
+    let pictures = prompt
+        .iter()
+        .filter(|part| part["type"] == "image")
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), 1, "{prompt:?}");
+    assert!(prompt.iter().any(|part| part["text"] == "notes"));
+    assert!(
+        !json!(prompt).to_string().contains("left-out"),
+        "{prompt:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_that_cannot_see_a_picture_is_told_which_one() {
+    let prompt = reviewer_prompt(false).await;
+    assert!(prompt.iter().all(|part| part["type"] == "text"));
+    assert!(prompt.iter().any(|part| part["text"] == "notes"));
+    let text = prompt[0]["text"].as_str().expect("text");
+    assert!(
+        text.contains("pictures that you cannot see") && text.contains("\"shot.png\""),
+        "{text}"
+    );
+    assert!(!text.contains("left-out"), "{text}");
 }

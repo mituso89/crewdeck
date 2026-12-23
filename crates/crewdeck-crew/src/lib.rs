@@ -1,4 +1,6 @@
 mod agent_config;
+mod attachments;
+mod briefing;
 mod cloud;
 mod driver;
 mod error;
@@ -19,16 +21,19 @@ use crewdeck_acp::{
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
-use crewdeck_store::{AssistantAction, NewAgentSession, Store};
+use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, FinishMode, InboxMessage,
-    InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task,
-    TaskId, TaskState, WorkerLocation, reviewer_agent_for_builder,
+    AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
+    FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, picture_refusal, same_model,
+    saved_start,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use agent_config::project_configures_agent_approval;
+use attachments::has_picture;
+pub use attachments::{AttachmentReader, attachment_label, attachment_parts};
 use cloud::CloudSync;
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result, error_chain};
@@ -93,6 +98,12 @@ impl<R: AgentRuntime> CrewRuntimes<R> {
     fn get(&self, agent: AgentKind) -> Option<&StoredCrewRuntime<R>> {
         self.entries.get(&agent)
     }
+
+    async fn dropped_agents_ended(&self) {
+        for entry in self.entries.values() {
+            entry.runtime.dropped_agents().ended().await;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -108,6 +119,7 @@ pub struct SpawnRequest {
     pub base: String,
     pub mode: Option<String>,
     pub prompt: String,
+    pub attachments: Vec<AttachmentId>,
 }
 
 pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
@@ -116,7 +128,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
-    pub builder_agent: AgentKind,
+    pub reviewer_agent: AgentKind,
     pub request: ReviewRequest,
     pub prompt: String,
     pub diff_guard: ReviewDiffGuard,
@@ -263,7 +275,9 @@ where
             });
         }
         let sessions = self.sessions_for_task(task_id).await?;
-        let (agent, worker_location) = project.next_builder(&sessions);
+        let events = self.events_for_task(task_id).await?;
+        let saved = saved_start(&events);
+        let (agent, worker_location) = project.next_builder(&sessions, saved);
         let crew_runtime = self.runtime_entry(agent)?;
         if let Some(existing) = sessions.iter().find(|session| {
             session.role == SessionRole::Builder
@@ -282,6 +296,10 @@ where
             self.inner.config.worktrees_dir.clone(),
         );
         let cloud = worker_location == WorkerLocation::Cloud;
+        let sends_picture = has_picture(&self.attachments(&request.attachments).await?);
+        if sends_picture && let Some(reason) = picture_refusal(agent, worker_location, None) {
+            return Err(Error::PicturesRefused(reason));
+        }
         let cloud_repo = if cloud {
             match git.remote_repo_id().await {
                 Ok(repo) => Some(repo),
@@ -301,7 +319,11 @@ where
                 {
                     return Err(Error::Worktree { task_id, source });
                 }
-                match git.create_worktree(task_id, &request.base).await {
+                let created = match saved {
+                    Some(saved) => git.create_worktree_from_saved(task_id, saved).await,
+                    None => git.create_worktree(task_id, &request.base).await,
+                };
+                match created {
                     Ok(worktree) => worktree,
                     Err(crewdeck_git::Error::AlreadyExists(_)) => git
                         .open_worktree(task_id)
@@ -311,7 +333,7 @@ where
                 }
             }
         };
-        let worktree = if session_was_started {
+        let worktree = if session_was_started || saved.is_some() {
             worktree
         } else {
             git.move_unstarted_worktree(&worktree, &request.base)
@@ -322,7 +344,8 @@ where
             git,
             worktree: worktree.clone(),
         };
-        let mut prompt = request.prompt.clone();
+        let mut prompt =
+            briefing::with_directions(&self.inner.store, project.id, request.prompt).await?;
         if let Some(repo) = &cloud_repo {
             let start = sync.start(&self.inner.store, session_was_started).await?;
             prompt = format!("{}\n\n{prompt}", cloud_preamble(repo, &worktree, &start));
@@ -345,17 +368,24 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
-        let mut start = self.start_request(
-            session_id,
-            BuilderStart {
-                cwd: worktree_path.clone(),
-                model: crew_runtime.builder_model.clone(),
-                mode: request.mode,
-                github_tokens: github_tokens(&project),
-            },
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                BuilderStart {
+                    checkout,
+                    model: crew_runtime.builder_model.clone(),
+                    mode: request.mode,
+                    github_tokens: github_tokens(&project),
+                },
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -374,6 +404,19 @@ where
             self.inner.mcp.revoke(grant.id);
             return Err(Error::AgentModelUnknown { session_id });
         }
+        let accepts_pictures = started.session.accepts_pictures();
+        if !cloud {
+            self.remember_picture_support(agent, accepts_pictures).await;
+        }
+        if sends_picture
+            && let Some(reason) = picture_refusal(agent, worker_location, Some(accepts_pictures))
+        {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after picture refusal failed");
+            }
+            self.inner.mcp.revoke(grant.id);
+            return Err(Error::PicturesRefused(reason));
+        }
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -391,7 +434,10 @@ where
                     role: SessionRole::Builder,
                     worker_location,
                 },
-                prompt,
+                MessageContent {
+                    text: prompt,
+                    attachments: request.attachments,
+                },
                 assistant_action,
             )
             .await;
@@ -536,12 +582,11 @@ where
         let ReviewSpawn {
             session_id,
             task_id,
-            builder_agent,
+            reviewer_agent: agent,
             mut request,
             prompt,
             diff_guard,
         } = spawn;
-        let agent = reviewer_agent_for_builder(builder_agent);
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);
@@ -555,6 +600,13 @@ where
         };
         let (task, project) = match self.task_and_project(task_id).await {
             Ok(found) => found,
+            Err(error) => {
+                self.remove_review_diff(session_id).await;
+                return Err(error);
+            }
+        };
+        let prompt = match briefing::with_directions(&self.inner.store, project.id, prompt).await {
+            Ok(prompt) => prompt,
             Err(error) => {
                 self.remove_review_diff(session_id).await;
                 return Err(error);
@@ -633,7 +685,7 @@ where
             }
         };
         let prompt = format!(
-            "{prompt}\n\nThe checkout path is `{}`. Read files with absolute paths inside that folder.",
+            "{prompt}\n\nThe checkout path is `{}`. Read and search files with absolute paths inside that folder.",
             checkout.display()
         );
         let start = self.reviewer_start_request(
@@ -705,7 +757,11 @@ where
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
-        if Some(&reviewer_model) == request.builder_model.as_ref() {
+        if request
+            .builder_model
+            .as_deref()
+            .is_some_and(|builder| same_model(builder, &reviewer_model))
+        {
             if let Err(close_error) = self
                 .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
@@ -719,6 +775,22 @@ where
             });
         }
         request.reviewer_model = reviewer_model.clone();
+        let content = match self.sent_task_attachments(task_id).await {
+            Ok(attachments) => {
+                review_content(prompt, attachments, started.session.accepts_pictures())
+            }
+            Err(error) => {
+                if let Err(close_error) = self
+                    .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
+                    .await
+                {
+                    tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after attachment read failure failed");
+                }
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
+                    .await;
+                return Err(error);
+            }
+        };
         let row = self
             .inner
             .store
@@ -765,7 +837,7 @@ where
         if let Err(error) = self
             .inner
             .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, prompt)
+            .post_user_text(InboxRecipient::CrewSession { session_id }, content)
             .await
         {
             let close_result = self
@@ -820,7 +892,7 @@ where
     pub async fn steer(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        text: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
         self.steer_with_action(session_id, text, None).await
     }
@@ -828,17 +900,31 @@ where
     pub async fn steer_with_action(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
+        let content = content.into();
         let session = self.session_row(session_id).await?;
         if session.state == SessionState::Closed {
             return Err(Error::SessionClosed(session_id));
         }
+        if has_picture(&self.attachments(&content.attachments).await?) {
+            let live = match driver::lock(&self.inner.live).sessions.get(&session_id) {
+                Some(Slot::Live(live)) => Some(live.session.accepts_pictures()),
+                _ => None,
+            };
+            let accepts = match live {
+                Some(accepts) => Some(accepts),
+                None => self.picture_support(session.agent).await?,
+            };
+            if let Some(reason) = picture_refusal(session.agent, session.worker_location, accepts) {
+                return Err(Error::PicturesRefused(reason));
+            }
+        }
         Ok(self
             .inner
             .inbox
-            .steer_crew_session_with_action(session_id, text, assistant_action)
+            .steer_crew_session_with_action(session_id, content, assistant_action)
             .await?)
     }
 
@@ -1150,17 +1236,24 @@ where
             },
             WorkerLocation::Local => (None, None),
         };
-        let mut start = self.start_request(
-            session_id,
-            BuilderStart {
-                cwd: worktree_path.clone(),
-                model: Some(row.model.clone()),
-                mode: row.mode.clone(),
-                github_tokens: github_tokens(&project),
-            },
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                BuilderStart {
+                    checkout: checkout.clone(),
+                    model: Some(row.model.clone()),
+                    mode: row.mode.clone(),
+                    github_tokens: github_tokens(&project),
+                },
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1179,7 +1272,7 @@ where
                         self.start_fresh(
                             session_id,
                             &row,
-                            worktree_path,
+                            checkout,
                             &grant,
                             crew_runtime,
                             github_tokens(&project),
@@ -1225,7 +1318,7 @@ where
                     .inner
                     .store
                     .writer()
-                    .record_session_model_identity(session_id, model)
+                    .record_loaded_model_identity(session_id, model)
                     .await
             {
                 self.inner.mcp.revoke(grant.id);
@@ -1240,6 +1333,10 @@ where
                 .await;
                 return Err(error.into());
             }
+        }
+        if row.worker_location == WorkerLocation::Local {
+            self.remember_picture_support(row.agent, started.session.accepts_pictures())
+                .await;
         }
         let mut result = row.clone();
         started
@@ -1393,6 +1490,11 @@ where
 
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.finish_sessions().await;
+        self.inner.runtimes.dropped_agents_ended().await;
+    }
+
+    async fn finish_sessions(&self) {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_START_WAIT;
         loop {
             let mut changed = std::pin::pin!(self.inner.live.changed.notified());
@@ -1509,26 +1611,70 @@ where
         .await??)
     }
 
+    async fn attachments(&self, ids: &[AttachmentId]) -> Result<Vec<Attachment>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = Arc::clone(&self.inner.store);
+        let ids = ids.to_vec();
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.attachments(&ids)).await??)
+    }
+
+    async fn sent_task_attachments(&self, task_id: TaskId) -> Result<Vec<Attachment>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(tokio::task::spawn_blocking(move || {
+            let reader = store.reader()?;
+            reader.attachments(&reader.sent_task_attachments(task_id)?)
+        })
+        .await??)
+    }
+
+    async fn picture_support(&self, agent: AgentKind) -> Result<Option<bool>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.picture_support(agent)).await??)
+    }
+
+    async fn remember_picture_support(&self, agent: AgentKind, accepts: bool) {
+        if self
+            .picture_support(agent)
+            .await
+            .is_ok_and(|known| known == Some(accepts))
+        {
+            return;
+        }
+        if let Err(error) = self
+            .inner
+            .store
+            .writer()
+            .record_picture_support(agent, accepts)
+            .await
+        {
+            tracing::warn!(%error, %agent, "picture support could not be recorded");
+        }
+    }
+
     async fn start_fresh(
         &self,
         session_id: AgentSessionId,
         row: &crewdeck_types::AgentSession,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
         github_tokens: GitHubTokens,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(
-            session_id,
-            BuilderStart {
-                cwd,
-                model: Some(row.model.clone()),
-                mode: row.mode.clone(),
-                github_tokens,
-            },
-            grant,
-            crew_runtime,
-        );
+        let start = self
+            .start_request(
+                session_id,
+                BuilderStart {
+                    checkout,
+                    model: Some(row.model.clone()),
+                    mode: row.mode.clone(),
+                    github_tokens,
+                },
+                grant,
+                crew_runtime,
+            )
+            .await;
         let started = crew_runtime
             .runtime
             .new_session(start)
@@ -1694,7 +1840,7 @@ where
         }
     }
 
-    fn start_request(
+    async fn start_request(
         &self,
         session_id: AgentSessionId,
         builder: BuilderStart,
@@ -1702,13 +1848,27 @@ where
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
         let BuilderStart {
-            cwd,
+            checkout,
             model,
             mode,
             github_tokens,
         } = builder;
+        let BuilderCheckout { repo, cwd, branch } = checkout;
+        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
+            let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
+            sandbox.read.extend(
+                read_scope
+                    .git_config_files(|key| std::env::var_os(key))
+                    .await,
+            );
+            sandbox.deny = read_scope.denied_paths();
+            sandbox
+        } else {
+            crewdeck_acp::SandboxPaths::default()
+        };
         let permissions = Arc::new(BuilderPermissions::new(
-            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            read_scope,
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
@@ -1727,6 +1887,7 @@ where
                 MCP_SERVER_NAME,
                 Arc::clone(&self.inner.shutting_down),
             ),
+            crew_runtime.runtime.profile().agent,
             github_tokens,
         ));
         StartRequest {
@@ -1744,6 +1905,7 @@ where
             review_only: false,
             placement: Placement::Local,
             github_tokens,
+            sandbox,
         }
     }
 
@@ -1776,6 +1938,7 @@ where
             review_only: true,
             placement: Placement::Local,
             github_tokens,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 
@@ -1929,6 +2092,7 @@ where
             review_only: true,
             placement: Placement::Local,
             github_tokens: GitHubTokens::Withheld,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         };
         let close = async {
             let started = match crew_runtime
@@ -2117,6 +2281,11 @@ where
         row.ok_or(Error::UnknownSession(session_id))
     }
 
+    async fn events_for_task(&self, task_id: TaskId) -> Result<Vec<TaskEvent>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.events(task_id)).await??)
+    }
+
     async fn task_and_project(&self, task_id: TaskId) -> Result<(Task, Project)> {
         let store = Arc::clone(&self.inner.store);
         let pair = tokio::task::spawn_blocking(move || {
@@ -2204,7 +2373,7 @@ fn is_finished(state: TaskState) -> bool {
 }
 
 struct BuilderStart {
-    cwd: PathBuf,
+    checkout: BuilderCheckout,
     model: Option<String>,
     mode: Option<String>,
     github_tokens: GitHubTokens,
@@ -2223,6 +2392,34 @@ fn in_cloud(start: StartRequest, repo: String) -> StartRequest {
         mcp_servers: Vec::new(),
         placement: Placement::Cloud { repo },
         ..start
+    }
+}
+
+fn review_content(
+    prompt: String,
+    attachments: Vec<Attachment>,
+    accepts_pictures: bool,
+) -> MessageContent {
+    let (shown, hidden) = attachments
+        .into_iter()
+        .partition::<Vec<_>, _>(|attachment| {
+            accepts_pictures || !attachment.media_type.is_picture()
+        });
+    let text = if hidden.is_empty() {
+        prompt
+    } else {
+        let names = hidden
+            .iter()
+            .map(attachment_label)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{prompt}\n\nThe crewmate also got pictures that you cannot see, because your agent does not accept them: {names}. Say in your summary that you did not see them, and do not judge what depends on them."
+        )
+    };
+    MessageContent {
+        text,
+        attachments: shown.into_iter().map(|attachment| attachment.id).collect(),
     }
 }
 
@@ -2247,6 +2444,13 @@ fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> S
     format!(
         "You work in Devin's cloud on repo {repo}; {start}; commit your work there and push it to origin; do not rewrite pushed commits unless you are asked to rebase, and then push the rebased branch with --force-with-lease; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
+}
+
+#[derive(Clone)]
+struct BuilderCheckout {
+    repo: PathBuf,
+    cwd: PathBuf,
+    branch: String,
 }
 
 fn canonical_worktree_path(path: &Path) -> PathBuf {

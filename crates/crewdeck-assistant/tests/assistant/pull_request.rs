@@ -528,12 +528,10 @@ async fn a_recorded_discard_is_settled_by_the_next_settle() {
     let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;
     let started = &broken.started;
     std::fs::remove_file(&broken.lock).expect("remove lock");
-    let kept = Git::new(started.repo(), started.fixture.dir.path().join("worktrees"))
+    let report = Git::new(started.repo(), started.fixture.dir.path().join("worktrees"))
         .discard_task(started.task.id, &broken.head, DiscardUncommitted::Yes)
         .await
-        .expect("discard")
-        .kept
-        .reference;
+        .expect("discard");
     started
         .fixture
         .store
@@ -546,7 +544,8 @@ async fn a_recorded_discard_is_settled_by_the_next_settle() {
                 base: "main".to_owned(),
                 head: broken.head.clone(),
             },
-            kept,
+            report.kept.reference,
+            report.saved_head,
         )
         .await
         .expect("recorded discard");

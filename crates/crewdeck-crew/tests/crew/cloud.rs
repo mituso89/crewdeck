@@ -2,9 +2,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crewdeck_crew::{CloudReloadAnswer, CrewEvent, CrewSupervisor};
+use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_store::LocalMergeCardDetails;
 use crewdeck_types::{
-    AgentSession, Card, CardShape, DecisionOption, InboxMessageBody, SessionState, WorkerLocation,
+    AgentSession, Card, CardShape, DecisionOption, InboxMessageBody, SavedStart, SessionState,
+    WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -371,7 +373,7 @@ async fn spawn_on_main_after_an_unpushed_base_was_refused(location: WorkerLocati
     assert_eq!(session.worker_location, location);
     let worktree = PathBuf::from(session.worktree_path.expect("worktree"));
     assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), main);
-    let reopened = crewdeck_git::Git::new(repo, fixture.dir.path().join("worktrees"))
+    let reopened = Git::new(repo, fixture.dir.path().join("worktrees"))
         .open_worktree(fixture.task.id)
         .await
         .expect("task worktree");
@@ -505,7 +507,7 @@ async fn a_new_cloud_worker_starts_on_the_rebase_crewdeck_asked_for() {
         .expect("card that asks for the rebase");
     spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
     assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), rebased);
-    let kept = crewdeck_git::Git::kept_ref(fixture.task.id);
+    let kept = Git::kept_ref(fixture.task.id);
     assert_eq!(run_git(&repo, &["rev-parse", &kept]), before);
     let prompts = received_prompts(&fixture.log_lines());
     let prompt = prompts.last().expect("second opening prompt");
@@ -878,6 +880,7 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
             base: "main".to_owned(),
             mode: None,
             prompt: "add a file CLOUD_PROBE.md with one line".to_owned(),
+            attachments: Vec::new(),
         })
         .await
         .expect("spawn cloud builder");
@@ -901,4 +904,51 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
     let base = run_git(&worktree, &["rev-parse", "refs/heads/main"]);
     assert_ne!(head, base, "the task worktree gained a cloud commit");
     supervisor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_from_saved_work_runs_on_this_computer_even_in_a_cloud_project() {
+    let fixture = Fixture::new(&json!([immediate_turn()])).await;
+    make_cloud_project(&fixture).await;
+    let dir = fixture.dir.path();
+    let repo = dir.join("repo");
+    let main = run_git(&repo, &["rev-parse", "main"]);
+    let git = Git::new(repo.clone(), dir.join("old-worktrees"));
+    let old = git
+        .create_worktree(fixture.task.id, "main")
+        .await
+        .expect("old worktree");
+    std::fs::write(old.path.join("notes.txt"), "unfinished\n").expect("edit");
+    let saved_head = git
+        .discard(&old, DiscardUncommitted::Yes)
+        .await
+        .expect("discard")
+        .saved_head;
+    let (task, _) = fixture
+        .store
+        .writer()
+        .start_task_again(SavedStart {
+            from_task_id: fixture.task.id,
+            base: "main".to_owned(),
+            head: main.clone(),
+            start: saved_head.clone(),
+        })
+        .await
+        .expect("start again");
+
+    let supervisor = fixture.supervisor();
+    let session = supervisor
+        .spawn(fixture.spawn_request_for(task.id, "open"))
+        .await
+        .expect("spawn");
+
+    assert_eq!(session.worker_location, WorkerLocation::Local);
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree path"));
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), saved_head);
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("notes.txt")).expect("notes"),
+        "unfinished\n"
+    );
+    assert_eq!(run_git(&repo, &["rev-parse", "main"]), main);
+    fixture.stop(supervisor).await;
 }

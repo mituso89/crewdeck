@@ -83,6 +83,8 @@ pub enum Error {
     ModelCheckTimeout,
     #[error("a blocking task failed to join")]
     Join(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    PicturesRefused(String),
     #[error("cloud worker setup for task {task_id} failed")]
     Cloud {
         task_id: TaskId,

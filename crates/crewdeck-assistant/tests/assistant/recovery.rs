@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use crewdeck_acp::AgentProfile;
 use crewdeck_assistant::{
-    Assistant, AssistantEvent, INTERRUPTED_CARD_TITLE, MAX_TURN_ATTEMPTS, TURN_RETRY_DELAY,
-    UNHANDLED_CARD_TITLE,
+    Assistant, AssistantConfig, AssistantEvent, INTERRUPTED_CARD_TITLE, MAX_TURN_ATTEMPTS,
+    TURN_RETRY_DELAY, UNHANDLED_CARD_TITLE,
 };
 use crewdeck_types::{Card, CardShape, Task, TaskState};
 use serde_json::{Value, json};
@@ -215,8 +215,8 @@ async fn the_assistant_session_turns_off_every_built_in_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_devin_is_accepted_as_assistant() {
-    for profile in [AgentProfile::claude(), AgentProfile::codex()] {
+async fn codex_is_refused_as_assistant() {
+    for profile in [AgentProfile::codex()] {
         let agent = profile.agent;
         let fixture = Fixture::new(&json!([immediate_turn()]), &json!([])).await;
         let crew = fixture.supervisor();
@@ -243,6 +243,81 @@ async fn only_devin_is_accepted_as_assistant() {
         assert!(!fixture.assistant_log.exists());
         fixture.stop_without_assistant(crew).await;
     }
+}
+
+fn claude_config(fixture: &Fixture) -> AssistantConfig {
+    AssistantConfig {
+        model: None,
+        mode: None,
+        ..fixture.assistant_config()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_runs_the_assistant_and_reads_state_with_every_built_in_tool_off() {
+    let turn = json!({
+        "steps":[{"type":"mcpCall","tool":"read_state","arguments":{}}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(&json!([turn]), &json!([])).await;
+    let crew = fixture.supervisor();
+    let assistant = Assistant::start(
+        Arc::clone(&fixture.store),
+        Arc::clone(&fixture.mcp),
+        fixture.assistant_runtime_for(AgentProfile::claude()),
+        crew.clone(),
+        claude_config(&fixture),
+    )
+    .await
+    .expect("claude assistant");
+    fixture.post_user("what is going on?").await;
+    fixture.wait_for_assistant_empty().await;
+
+    let lines = read_log_lines(&fixture.assistant_log);
+    assert_eq!(mcp_results(&lines, "read_state").len(), 1);
+    for request in lines
+        .iter()
+        .filter(|line| line["message"]["method"] == "session/new")
+    {
+        assert_eq!(
+            request["message"]["params"]["_meta"]["claudeCode"]["options"]["tools"],
+            json!([])
+        );
+    }
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_assistant_whose_tools_are_not_off_does_not_start_and_is_not_retried() {
+    let fixture = Fixture::new(&json!([immediate_turn()]), &json!([])).await;
+    let mut script = base_script("assistant-session", &json!([immediate_turn()]));
+    script["startCheckInit"] = json!({"tools":["Bash"]});
+    fixture.replace_assistant_script(&script);
+    let crew = fixture.supervisor();
+    let result = Assistant::start(
+        Arc::clone(&fixture.store),
+        Arc::clone(&fixture.mcp),
+        fixture.assistant_runtime_for(AgentProfile::claude()),
+        crew.clone(),
+        claude_config(&fixture),
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("an assistant with a shell must not start");
+    };
+    assert!(
+        matches!(
+            error,
+            crewdeck_assistant::Error::Agent(crewdeck_acp::Error::ToolsNotLimited { .. })
+        ),
+        "{error}"
+    );
+    let starts = read_log_lines(&fixture.assistant_log)
+        .iter()
+        .filter(|line| line["type"] == "start")
+        .count();
+    assert_eq!(starts, 1);
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,6 +379,35 @@ async fn a_temporary_startup_failure_is_retried_and_then_handles_the_queued_mess
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("fix the login page"), "{}", prompts[0]);
     fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_does_not_wait_for_an_assistant_that_is_starting_again() {
+    let fixture = Fixture::new(
+        &json!([{"steps":[{"type":"exit"}],"response":{"stopReason":"end_turn","usage":null}}]),
+        &json!([]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    let mut hanging = base_script("assistant-session", &json!([immediate_turn()]));
+    hanging["initialize"]["sleepMs"] = json!(600_000);
+    fixture.replace_assistant_script(&hanging);
+    let queued = fixture.post_user("fix the login page").await;
+    fixture
+        .wait_for_assistant_log(|lines| {
+            lines.iter().filter(|line| line["type"] == "start").count() == 2
+        })
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(60), assistant.shutdown())
+        .await
+        .expect("the shutdown does not wait for the assistant to start")
+        .expect("assistant shutdown");
+
+    let pending = fixture.assistant_messages();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, queued.id);
+    fixture.stop_without_assistant(crew).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -537,6 +641,7 @@ async fn an_unhandled_message_note_lands_on_the_task_already_made_from_it() {
             "Repair login",
             "make login work",
             message.id,
+            None,
         )
         .await
         .expect("task from message");

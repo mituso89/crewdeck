@@ -38,6 +38,12 @@ pub enum Error {
     ReviewCheckoutNotOwned(PathBuf),
     #[error("task {task_id} already has work kept at `{reference}`")]
     KeptWorkExists { task_id: TaskId, reference: String },
+    #[error("the saved work at `{reference}` is missing; nothing was changed")]
+    SavedWorkMissing { reference: String },
+    #[error(
+        "the saved work at `{reference}` is no longer what Discard kept there; nothing was changed, so inspect that ref with git"
+    )]
+    SavedWorkChanged { reference: String },
     #[error("worktree for task {0} was not found")]
     NotFound(TaskId),
     #[error(

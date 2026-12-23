@@ -128,7 +128,7 @@ impl Fixture {
             state_dir: self.dir.path().join("assistant-state"),
             model: Some("swe-2-1-medium".to_owned()),
             mode: Some("ask".to_owned()),
-            crew_mode: Some("ask".to_owned()),
+            crew_mode: None,
             restart_delay: Duration::from_millis(20),
             pull_request_poll: self.pull_request_poll,
             gh_search_path: self.gh_search_path.clone(),
@@ -161,7 +161,7 @@ impl Fixture {
         self.start_with_crew(crew).await
     }
 
-    async fn start_with_crew(
+    pub async fn start_with_crew(
         &self,
         crew: CrewSupervisor<AcpRuntime>,
     ) -> (Assistant, CrewSupervisor<AcpRuntime>) {

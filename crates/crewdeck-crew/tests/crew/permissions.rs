@@ -45,15 +45,6 @@ fn permission_script(options: &serde_json::Value) -> serde_json::Value {
     ])
 }
 
-fn unfinished_permission_script(options: &serde_json::Value) -> serde_json::Value {
-    let mut script = permission_script(options);
-    script[0]["steps"]
-        .as_array_mut()
-        .expect("steps")
-        .push(json!({"type":"sleepMs","ms":2_000}));
-    script
-}
-
 fn devin_options() -> serde_json::Value {
     options(&[
         ("allow_once", "allow_once"),
@@ -213,11 +204,11 @@ fn search_script(glob: bool) -> serde_json::Value {
     }
 }
 
-fn commit_env_example(repo: &Path) {
-    std::fs::write(repo.join(".env.example"), "TOKEN=example\n").expect("env example");
+fn commit_env_file(repo: &Path) {
+    std::fs::write(repo.join(".env.test"), "TOKEN=secret\n").expect("env file");
     for args in [
-        vec!["add", ".env.example"],
-        vec!["commit", "-q", "-m", "env example"],
+        vec!["add", ".env.test"],
+        vec!["commit", "-q", "-m", "env file"],
     ] {
         let output = Command::new("git")
             .current_dir(repo)
@@ -813,7 +804,7 @@ async fn a_content_search_over_a_folder_with_a_gitignored_env_file_is_rejected_w
 async fn a_content_search_over_a_folder_with_an_env_file_is_rejected_without_a_card() {
     let script = search_script(false);
     let fixture = crate::support::Fixture::new(&script).await;
-    commit_env_example(&fixture.dir.path().join("repo"));
+    commit_env_file(&fixture.dir.path().join("repo"));
 
     let outcome = outcome_without_card(fixture).await;
 
@@ -885,7 +876,7 @@ async fn a_content_search_posts_a_card_when_the_env_scan_budget_is_hit() {
 async fn a_file_glob_in_a_folder_with_an_env_file_is_allowed_without_a_card() {
     let script = search_script(true);
     let fixture = crate::support::Fixture::new(&script).await;
-    commit_env_example(&fixture.dir.path().join("repo"));
+    commit_env_file(&fixture.dir.path().join("repo"));
 
     let outcome = outcome_without_card(fixture).await;
 
@@ -1195,7 +1186,7 @@ async fn shutdown_expires_a_waiting_permission_card_with_the_stop_reason() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_card_left_waiting_at_restart_is_expired() {
-    let fixture = crate::support::Fixture::new(&unfinished_permission_script(&options(&[
+    let fixture = crate::support::Fixture::new(&permission_script(&options(&[
         ("allow_once", "allow_once"),
         ("reject_once", "reject_once"),
     ])))
@@ -1287,7 +1278,7 @@ async fn a_permission_card_left_waiting_at_restart_is_expired() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crewmate_with_a_waiting_permission_card_survives_four_normal_quits() {
-    let mut fixture = crate::support::Fixture::new(&unfinished_permission_script(&options(&[
+    let mut fixture = crate::support::Fixture::new(&permission_script(&options(&[
         ("allow_once", "allow_once"),
         ("reject_once", "reject_once"),
     ])))

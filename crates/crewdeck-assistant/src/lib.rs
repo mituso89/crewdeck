@@ -1,4 +1,5 @@
 mod backend;
+mod directions;
 mod finish;
 mod keyed_task;
 mod prompt;
@@ -20,6 +21,8 @@ use crewdeck_store::Store;
 use crewdeck_types::InboxMessageId;
 use tokio::sync::broadcast;
 
+use crate::seat::Stop;
+
 pub use seat::{MAX_RESTART_DELAY, MAX_TURN_ATTEMPTS, TURN_RETRY_DELAY};
 pub use unhandled::{INTERRUPTED_CARD_TITLE, UNHANDLED_CARD_TITLE};
 
@@ -37,7 +40,7 @@ pub struct AssistantConfig {
 
 pub struct Assistant {
     events: broadcast::Sender<AssistantEvent>,
-    stop: tokio::sync::watch::Sender<bool>,
+    stop: tokio::sync::watch::Sender<Stop>,
     task: tokio::task::JoinHandle<()>,
     terminal: Arc<Mutex<Option<Error>>>,
     down: Arc<AtomicBool>,
@@ -77,7 +80,7 @@ impl Assistant {
     #[must_use]
     pub fn unavailable(store: Arc<Store>, reason: String) -> Assistant {
         let (events, _) = broadcast::channel(16);
-        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let (stop, shutdown) = tokio::sync::watch::channel(Stop::No);
         let terminal = Arc::new(Mutex::new(None));
         let task = tokio::spawn(unhandled::report_while_unavailable(
             store,
@@ -105,8 +108,24 @@ impl Assistant {
     }
 
     pub async fn shutdown(self) -> Result<()> {
-        let _ = self.stop.send(true);
-        self.task.await.map_err(Error::Join)?;
+        self.finish(std::future::ready(())).await
+    }
+
+    pub async fn finish(mut self, hurry: impl Future<Output = ()>) -> Result<()> {
+        let _ = self.stop.send(Stop::AfterTurn);
+        let joined = tokio::select! {
+            biased;
+            () = hurry => None,
+            joined = &mut self.task => Some(joined),
+        };
+        match joined {
+            Some(joined) => joined,
+            None => {
+                let _ = self.stop.send(Stop::Now);
+                self.task.await
+            }
+        }
+        .map_err(Error::Join)?;
         if let Some(error) = lock(&self.terminal).take() {
             return Err(error);
         }
@@ -155,6 +174,8 @@ pub enum Error {
     Mcp(#[from] crewdeck_mcp::Error),
     #[error(transparent)]
     Agent(#[from] crewdeck_acp::Error),
+    #[error("the attachments of a message could not be read: {0}")]
+    Attachments(#[source] crewdeck_crew::Error),
     #[error("the assistant seat task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
 }

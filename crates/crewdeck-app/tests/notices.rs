@@ -40,7 +40,7 @@ impl NoticeService for RecordingService {
 impl RecordingService {
     fn answer(&self) -> Result<(), NoticeError> {
         if self.broken.load(Ordering::SeqCst) {
-            return Err(NoticeError("no service".to_owned()));
+            return Err(NoticeError::no_service(&"no service"));
         }
         Ok(())
     }
@@ -129,14 +129,15 @@ impl Fixture {
         self.watch().await;
         self.service.broken.store(true, Ordering::SeqCst);
         self.post("Lost?").await;
-        wait_until(&self.state.notices, |notices| notices.unavailable()).await;
+        wait_until(&self.state.notices, |notices| notices.problem().is_some()).await;
     }
 
     async fn reported_unavailable(&self) -> bool {
         settings(&self.state)
             .await
             .unwrap()
-            .notifications_unavailable
+            .notification_problem
+            .is_some()
     }
 
     async fn shown(&self, count: usize) -> Vec<String> {
@@ -244,7 +245,8 @@ async fn a_failed_notification_stays_reported_until_one_is_sent() {
         open_settings(&fixture.state)
             .await
             .unwrap()
-            .notifications_unavailable
+            .notification_problem
+            .is_some()
     );
     fixture.state.notices.check().await;
     assert!(fixture.reported_unavailable().await);
@@ -254,7 +256,10 @@ async fn a_failed_notification_stays_reported_until_one_is_sent() {
         fixture.shown(2).await,
         ["HA-1: Lost?".to_owned(), "HA-1: Sent?".to_owned()]
     );
-    wait_until(&fixture.state.notices, |notices| !notices.unavailable()).await;
+    wait_until(&fixture.state.notices, |notices| {
+        notices.problem().is_none()
+    })
+    .await;
     assert!(!fixture.reported_unavailable().await);
 }
 
@@ -270,7 +275,7 @@ async fn opening_settings_announces_what_a_real_check_finds() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(*changes.borrow_and_update(), unavailable);
+        assert_eq!(changes.borrow_and_update().is_some(), unavailable);
         assert_eq!(fixture.reported_unavailable().await, unavailable);
     }
 }
@@ -284,7 +289,7 @@ async fn a_hanging_check_neither_delays_settings_nor_changes_what_is_known() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!view.notifications_unavailable);
+    assert!(view.notification_problem.is_none());
     let started = Instant::now();
     fixture.state.notices.check().await;
     assert!(started.elapsed() < HANG_LIMIT);

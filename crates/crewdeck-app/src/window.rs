@@ -132,7 +132,11 @@ pub fn open(app: &AppHandle, data_dir: &Path) -> tauri::Result<()> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(fitted);
     }
-    builder.build()?;
+    let window = builder.build()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    crate::attachments::watch_own_drags(&window)?;
+    #[cfg(any(target_os = "macos", windows))]
+    drop(window);
     Ok(())
 }
 
