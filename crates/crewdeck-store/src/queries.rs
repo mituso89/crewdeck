@@ -3,8 +3,8 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    KeyBinding, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    KeyBinding, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -15,7 +15,7 @@ const PROJECT_COLUMNS: &str =
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose";
+const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose, remember_command";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
@@ -160,6 +160,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
                 )
             })?
         },
+        remember_command: row.get(11)?,
         created_at_ms: row.get(8)?,
         resolved_at_ms: row.get(9)?,
     })
@@ -667,7 +668,7 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
     collect(conn, sql, [], card_row)
 }
 
@@ -730,7 +731,7 @@ pub fn local_crewmates_working(conn: &Connection, since_ms: i64) -> Result<bool>
 }
 
 pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
     let mut cards = collect(conn, sql, [limit], card_row)?;
     cards.reverse();
     Ok(cards)
@@ -751,6 +752,31 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     let mut events = collect(conn, sql, [limit], event_row)?;
     events.reverse();
     Ok(events)
+}
+
+pub fn remembered_commands(conn: &Connection) -> Result<Vec<RememberedCommand>> {
+    let sql = "SELECT remembered_commands.project_id, remembered_commands.command, remembered_commands.created_at_ms FROM remembered_commands JOIN projects ON projects.id = remembered_commands.project_id WHERE projects.removed_at_ms IS NULL ORDER BY remembered_commands.project_id, remembered_commands.command";
+    collect(conn, sql, [], |row| {
+        Ok(RememberedCommand {
+            project_id: parse(row, 0)?,
+            command: row.get(1)?,
+            created_at_ms: row.get(2)?,
+        })
+    })
+}
+
+pub fn is_remembered(conn: &Connection, project_id: ProjectId, command: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM remembered_commands
+            JOIN projects ON projects.id = remembered_commands.project_id
+            WHERE remembered_commands.project_id = ?1
+                AND remembered_commands.command = ?2
+                AND projects.removed_at_ms IS NULL
+        )",
+        params![project_id.to_string(), command],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {

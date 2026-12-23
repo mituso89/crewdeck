@@ -71,6 +71,8 @@ export function eventWords(event: TaskEvent): string {
       return "Crewmate joined";
     case "agentSelfApprovalConfigured":
       return "this project configures the agent to approve some tools by itself";
+    case "rememberedCommandAllowed":
+      return `Allowed without a card: ${kind.command}`;
     case "sessionResumed":
       return "Crewmate resumed";
     case "assistantSessionStartedFresh":

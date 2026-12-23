@@ -196,6 +196,17 @@
         "models"
       ]
     },
+    "AllowAndRemember": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        }
+      },
+      "required": [
+        "cardId"
+      ]
+    },
     "AnswerCard": {
       "type": "object",
       "properties": {
@@ -246,6 +257,12 @@
         },
         "purpose": {
           "$ref": "#/$defs/CardPurpose"
+        },
+        "rememberCommand": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "createdAtMs": {
           "type": "integer",
@@ -911,9 +928,44 @@
         "createdAtMs"
       ]
     },
+    "ProjectCommand": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "command"
+      ]
+    },
     "ProjectId": {
       "type": "string",
       "format": "uuid"
+    },
+    "RememberedCommand": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "projectId",
+        "command",
+        "createdAtMs"
+      ]
     },
     "RemoveProject": {
       "type": "object",
@@ -1294,6 +1346,12 @@
             "$ref": "#/$defs/Project"
           }
         },
+        "rememberedCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RememberedCommand"
+          }
+        },
         "crewModels": {
           "type": "array",
           "items": {
@@ -1313,6 +1371,7 @@
       "required": [
         "agentModels",
         "projects",
+        "rememberedCommands",
         "crewModels",
         "notifyCards",
         "stayAwake",
@@ -1991,6 +2050,26 @@
           },
           "required": [
             "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "rememberedCommandAllowed"
+            },
+            "sessionId": {
+              "$ref": "#/$defs/AgentSessionId"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId",
+            "command"
           ]
         },
         {

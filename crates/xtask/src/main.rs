@@ -6,12 +6,12 @@ use std::process::ExitCode;
 
 use crewdeck_types::{
     AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
-    AnswerCard, Card, CommandError, Conversation, CreateSchedule, Direction, InboxMessage,
-    KeyBinding, KeyboardView, NotificationsChanged, Project, RemoveProject, Schedule,
-    SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
-    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
-    TaskStartedAgain, Timer, UpdateDirection,
+    AllowAndRemember, AnswerCard, Card, CommandError, Conversation, CreateSchedule, Direction,
+    InboxMessage, KeyBinding, KeyboardView, NotificationsChanged, Project, ProjectCommand,
+    RememberedCommand, RemoveProject, Schedule, SetAgentModel, SetAppSwitch, SetKeyBindings,
+    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation,
+    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent,
+    TaskRecord, TaskStartedAgain, Timer, UpdateDirection,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -121,6 +121,9 @@ fn schema_document() -> Value {
     generator.subschema_for::<Direction>();
     generator.subschema_for::<AddDirection>();
     generator.subschema_for::<UpdateDirection>();
+    generator.subschema_for::<AllowAndRemember>();
+    generator.subschema_for::<ProjectCommand>();
+    generator.subschema_for::<RememberedCommand>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

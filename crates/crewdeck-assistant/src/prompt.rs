@@ -838,6 +838,7 @@ mod tests {
                 expired_at_ms: None,
             },
             purpose: CardPurpose::Decision,
+            remember_command: None,
             created_at_ms: 1,
             resolved_at_ms: None,
         };
@@ -873,6 +874,7 @@ mod tests {
                 expired_at_ms: None,
             },
             purpose: CardPurpose::Decision,
+            remember_command: None,
             created_at_ms: 1,
             resolved_at_ms: None,
         };
@@ -1050,6 +1052,7 @@ mod tests {
             body_html: "<p>Pick one.</p>".to_owned(),
             shape: CardShape::Note,
             purpose: CardPurpose::Note,
+            remember_command: None,
             created_at_ms: 1,
             resolved_at_ms: Some(2),
         });
@@ -1153,6 +1156,7 @@ mod tests {
                 body_html: String::new(),
                 shape: CardShape::Note,
                 purpose: CardPurpose::Note,
+                remember_command: None,
                 created_at_ms: 1,
                 resolved_at_ms: None,
             },

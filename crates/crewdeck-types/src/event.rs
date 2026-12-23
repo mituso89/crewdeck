@@ -145,6 +145,10 @@ pub enum TaskEventKind {
         session_id: AgentSessionId,
     },
     AgentSelfApprovalConfigured,
+    RememberedCommandAllowed {
+        session_id: AgentSessionId,
+        command: String,
+    },
     SessionResumed {
         session_id: AgentSessionId,
     },

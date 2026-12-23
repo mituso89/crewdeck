@@ -7,6 +7,7 @@ mod inbox;
 mod ipc;
 mod keyboard;
 mod project;
+mod remembered;
 mod review;
 mod schedule;
 mod session;
@@ -27,6 +28,9 @@ pub use ipc::{
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
+pub use remembered::{
+    AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
+};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
     builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,

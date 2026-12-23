@@ -8,6 +8,7 @@ use crewdeck_types::{
     InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
     ReviewRequest, ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole,
     SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    check_rememberable,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -16,6 +17,8 @@ use crate::queries::CardOrigin;
 use crate::{AssistantAction, Error, Result, WaitingCard, queries};
 
 const QUEUE_DEPTH: usize = 256;
+const PERMISSION_ALLOW: &str = "allow";
+const ALLOW_AND_REMEMBER_LABEL: &str = "Allow and remember for this project";
 const SESSION_PERMISSION_ENDED: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -254,6 +257,10 @@ impl Writer {
             tx.execute(
                 "UPDATE projects SET removed_at_ms = ?1 WHERE id = ?2",
                 params![now, project_id.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM remembered_commands WHERE project_id = ?1",
+                [project_id.to_string()],
             )?;
             Ok(())
         })
@@ -766,6 +773,7 @@ impl Writer {
                         options,
                         posted_by: CardOrigin::Assistant,
                         purpose,
+                        remember_command: None,
                         resume_on_resolve: false,
                     },
                     Some(record),
@@ -815,6 +823,7 @@ impl Writer {
                         options,
                         posted_by,
                         purpose,
+                        remember_command: None,
                         resume_on_resolve,
                     },
                     merge_record,
@@ -1059,6 +1068,7 @@ impl Writer {
                         options,
                         posted_by: CardOrigin::Crewmate,
                         purpose,
+                        remember_command: None,
                     },
                     now,
                     |card_id| InboxMessageBody::CardPosted {
@@ -1110,6 +1120,7 @@ impl Writer {
                         options,
                         posted_by: CardOrigin::Assistant,
                         purpose,
+                        remember_command: None,
                         resume_on_resolve: true,
                     },
                     now,
@@ -1137,6 +1148,22 @@ impl Writer {
         body_html: impl Into<String>,
         options: Vec<DecisionOption>,
     ) -> Result<(Card, InboxMessage)> {
+        self.request_command_permission_card(session_id, card_id, title, body_html, options, None)
+            .await
+    }
+
+    pub async fn request_command_permission_card(
+        &self,
+        session_id: AgentSessionId,
+        card_id: CardId,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        options: Vec<DecisionOption>,
+        remember_command: Option<String>,
+    ) -> Result<(Card, InboxMessage)> {
+        if let Some(command) = &remember_command {
+            check_rememberable(command).map_err(|refusal| Error::Invalid(refusal.to_string()))?;
+        }
         let title = required("card title", title.into())?;
         let body_html = body_html.into();
         let shape = CardShape::Decision {
@@ -1162,6 +1189,7 @@ impl Writer {
                         options,
                         posted_by: CardOrigin::Permission,
                         purpose,
+                        remember_command,
                     },
                     now,
                     |card_id| InboxMessageBody::PermissionRequested {
@@ -1237,79 +1265,91 @@ impl Writer {
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
+            move |tx, now| answer_decision_in_tx(tx, card_id, option_id, None, note, now),
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+                inbox_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
+    pub async fn allow_and_remember(&self, card_id: CardId) -> Result<Card> {
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(
             move |tx, now| {
-                let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+                let card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
                     kind: "card",
                     id: card_id.to_string(),
                 })?;
-                let CardShape::Decision {
-                    options,
-                    answer,
-                    expired_at_ms,
-                } = &mut card.shape
-                else {
-                    return Err(Error::Invalid(format!(
-                        "card {card_id} is a note, not a decision"
-                    )));
-                };
-                if answer.is_some() {
-                    return Err(Error::Invalid(format!(
-                        "card {card_id} is already answered"
-                    )));
-                }
-                if expired_at_ms.is_some() {
-                    return Err(Error::CardExpired(card_id));
-                }
-                let Some(label) = options
-                    .iter()
-                    .find(|option| option.id == option_id)
-                    .map(|option| option.label.clone())
-                else {
-                    return Err(Error::Invalid(format!(
-                        "card {card_id} has no option {option_id}"
-                    )));
-                };
-                tx.execute(
-                    "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
-                    params![option_id, now, card_id.to_string()],
-                )?;
-                *answer = Some(option_id.clone());
-                card.resolved_at_ms = Some(now);
-                if queries::card_origin(tx, card_id)?.is_some_and(CardOrigin::wants_answers) {
-                    queries::insert_inbox_message(
-                        tx,
-                        &InboxRecipient::Assistant,
-                        InboxMessageBody::DecisionAnswered {
-                            task_id: card.task_id,
-                            card_id,
-                            option_id: option_id.clone(),
-                            label: label.clone(),
-                            note: note.clone(),
-                        },
-                        now,
-                    )?;
-                }
-                queries::append_event(
+                let command = card
+                    .remember_command
+                    .filter(|_| card.purpose == CardPurpose::Permission)
+                    .ok_or_else(|| {
+                        Error::Invalid(format!("card {card_id} has no command to remember"))
+                    })?;
+                let project_id = queries::require_task(tx, card.task_id)?.project_id;
+                let answered = answer_decision_in_tx(
                     tx,
-                    card.task_id,
+                    card_id,
+                    PERMISSION_ALLOW.to_owned(),
+                    Some(ALLOW_AND_REMEMBER_LABEL.to_owned()),
+                    None,
                     now,
-                    TaskEventKind::DecisionAnswered {
-                        card_id,
-                        option_id,
-                        label,
-                        note,
-                    },
                 )?;
-                if card_resumes_on_resolve(tx, card_id)? {
-                    resume_when_clear(tx, card.task_id, now)?;
-                }
-                Ok(card)
+                remember_command_in_tx(tx, project_id, &command, now)?;
+                Ok(answered)
             },
             move |_| {
                 cards_version.send_modify(|version| *version += 1);
                 inbox_version.send_modify(|version| *version += 1);
             },
         )
+        .await
+    }
+
+    pub async fn remember_command(&self, project_id: ProjectId, command: String) -> Result<()> {
+        self.write(move |tx, now| remember_command_in_tx(tx, project_id, &command, now))
+            .await
+    }
+
+    pub async fn forget_command(&self, project_id: ProjectId, command: String) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "DELETE FROM remembered_commands WHERE project_id = ?1 AND command = ?2",
+                params![project_id.to_string(), command],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn allow_remembered_command(
+        &self,
+        session_id: AgentSessionId,
+        command: String,
+    ) -> Result<bool> {
+        self.write(move |tx, now| {
+            let session = require_live_session(tx, session_id)?;
+            let eligible = session.state == SessionState::Active
+                && uses_remembered_commands(&session)
+                && check_rememberable(&command).is_ok();
+            let project_id = queries::require_task(tx, session.task_id)?.project_id;
+            if !eligible || !queries::is_remembered(tx, project_id, &command)? {
+                return Ok(false);
+            }
+            queries::append_event(
+                tx,
+                session.task_id,
+                now,
+                TaskEventKind::RememberedCommandAllowed {
+                    session_id,
+                    command,
+                },
+            )?;
+            Ok(true)
+        })
         .await
     }
 
@@ -2265,6 +2305,7 @@ impl Writer {
                         options: None,
                         posted_by: CardOrigin::App,
                         purpose: CardPurpose::Note,
+                        remember_command: None,
                         resume_on_resolve: true,
                     },
                     now,
@@ -2743,6 +2784,110 @@ fn expire_session_permission_cards_in_tx(
     Ok(expired)
 }
 
+fn uses_remembered_commands(session: &AgentSession) -> bool {
+    session.role == SessionRole::Builder
+        && session.worker_location == crewdeck_types::WorkerLocation::Local
+        && matches!(session.agent, AgentKind::Devin | AgentKind::Claude)
+}
+
+fn remember_command_in_tx(
+    tx: &Transaction<'_>,
+    project_id: ProjectId,
+    command: &str,
+    now: i64,
+) -> Result<()> {
+    check_rememberable(command).map_err(|refusal| Error::Invalid(refusal.to_string()))?;
+    if queries::project(tx, project_id)?.is_none() {
+        return Err(Error::NotFound {
+            kind: "project",
+            id: project_id.to_string(),
+        });
+    }
+    tx.execute(
+        "INSERT INTO remembered_commands (project_id, command, created_at_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (project_id, command) DO NOTHING",
+        params![project_id.to_string(), command, now],
+    )?;
+    Ok(())
+}
+
+fn answer_decision_in_tx(
+    tx: &Transaction<'_>,
+    card_id: CardId,
+    option_id: String,
+    shown_label: Option<String>,
+    note: Option<String>,
+    now: i64,
+) -> Result<Card> {
+    let mut card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+        kind: "card",
+        id: card_id.to_string(),
+    })?;
+    let CardShape::Decision {
+        options,
+        answer,
+        expired_at_ms,
+    } = &mut card.shape
+    else {
+        return Err(Error::Invalid(format!(
+            "card {card_id} is a note, not a decision"
+        )));
+    };
+    if answer.is_some() {
+        return Err(Error::Invalid(format!(
+            "card {card_id} is already answered"
+        )));
+    }
+    if expired_at_ms.is_some() {
+        return Err(Error::CardExpired(card_id));
+    }
+    let Some(option_label) = options
+        .iter()
+        .find(|option| option.id == option_id)
+        .map(|option| option.label.clone())
+    else {
+        return Err(Error::Invalid(format!(
+            "card {card_id} has no option {option_id}"
+        )));
+    };
+    let label = shown_label.unwrap_or(option_label);
+    tx.execute(
+        "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
+        params![option_id, now, card_id.to_string()],
+    )?;
+    *answer = Some(option_id.clone());
+    card.resolved_at_ms = Some(now);
+    if queries::card_origin(tx, card_id)?.is_some_and(CardOrigin::wants_answers) {
+        queries::insert_inbox_message(
+            tx,
+            &InboxRecipient::Assistant,
+            InboxMessageBody::DecisionAnswered {
+                task_id: card.task_id,
+                card_id,
+                option_id: option_id.clone(),
+                label: label.clone(),
+                note: note.clone(),
+            },
+            now,
+        )?;
+    }
+    queries::append_event(
+        tx,
+        card.task_id,
+        now,
+        TaskEventKind::DecisionAnswered {
+            card_id,
+            option_id,
+            label,
+            note,
+        },
+    )?;
+    if card_resumes_on_resolve(tx, card_id)? {
+        resume_when_clear(tx, card.task_id, now)?;
+    }
+    Ok(card)
+}
+
 fn expire_decision_in_tx(
     tx: &Transaction<'_>,
     card_id: CardId,
@@ -2807,6 +2952,7 @@ struct SessionCardDraft {
     options: Option<String>,
     posted_by: CardOrigin,
     purpose: CardPurpose,
+    remember_command: Option<String>,
 }
 
 fn insert_session_card_in_tx(
@@ -2835,6 +2981,9 @@ fn insert_session_card_in_tx(
             options: draft.options,
             posted_by: draft.posted_by,
             purpose: draft.purpose,
+            remember_command: draft
+                .remember_command
+                .filter(|_| uses_remembered_commands(&session)),
             resume_on_resolve: true,
         },
         now,
@@ -2911,6 +3060,7 @@ struct CardDraft {
     options: Option<String>,
     posted_by: CardOrigin,
     purpose: CardPurpose,
+    remember_command: Option<String>,
     resume_on_resolve: bool,
 }
 
@@ -2966,12 +3116,13 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         body_html: draft.body_html,
         shape: draft.shape,
         purpose: draft.purpose,
+        remember_command: draft.remember_command,
         created_at_ms: now,
         resolved_at_ms: None,
     };
     tx.execute(
-        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, purpose, resume_on_resolve)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10)",
+        "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, purpose, resume_on_resolve, remember_command)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
         params![
             card.id.to_string(),
             card.task_id.to_string(),
@@ -2983,6 +3134,7 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
             draft.posted_by.as_str(),
             draft.purpose.as_db_str(),
             draft.resume_on_resolve,
+            card.remember_command,
         ],
     )?;
     queries::append_event(
@@ -3109,6 +3261,7 @@ fn insert_failure_notes_in_tx(
                 options: None,
                 posted_by: CardOrigin::App,
                 purpose: CardPurpose::Note,
+                remember_command: None,
                 resume_on_resolve: true,
             },
             now,
