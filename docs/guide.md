@@ -124,8 +124,7 @@ It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
 Its [standing directions](#standing-directions) stop applying, and come back if you add the same repository again.
 
-The input pill has no project picker and does not show which project will receive the task.
-When you have more than one project, name the project in the task text so the assistant does not have to guess.
+The input pill names the project that gets your message; see [Choosing the project](#choosing-the-project).
 The task key on cards, on the board, and in the assistant's replies starts with a short form of the project name.
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
@@ -194,6 +193,25 @@ For example:
 Add a small command line utility that prints the project name, with tests.
 ```
 
+### Choosing the project
+
+The name beside the send button is the project your message goes to.
+With one project it is plain text.
+With two or more it is a picker: click it, or press Tab from the text and then an arrow key to open the list.
+The arrow keys move through the list, Enter picks a project and returns to the text, and Escape closes the list without a change.
+
+The picker starts on the project you last sent a message to, also after a restart, and otherwise on the first project.
+It never changes by itself while there is text in the pill, unless that project is removed.
+Then crewdeck picks another one, says so above the pill, and keeps your text.
+
+A long name is shortened; rest the pointer on it to read it in full.
+Projects with the same name also show the part of their folder path that differs, such as `api (work)`.
+
+After you send, the line above the pill says which project the message went to.
+Requests you make on a task, such as `Mark done`, always go to that task's project, whatever the picker says.
+
+### What happens next
+
 The assistant reads the request, plans the work, and starts one or more crewmates.
 Each crewmate works in its own git worktree on its own branch.
 You do not need to create or clean up those worktrees yourself.
@@ -206,7 +224,7 @@ This is not a full chat history.
 After a reply is handled, the line disappears after thirty minutes.
 
 You can send more direction as another message while work is running.
-Write plainly and include the project name when it matters.
+Write plainly, and check the project in the pill before you send.
 Cards are still the place for decisions.
 
 ## Standing directions
@@ -791,7 +809,6 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Codex builder shell commands are not confined by crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
-- The input pill has no project picker and does not show which project will receive the task.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.

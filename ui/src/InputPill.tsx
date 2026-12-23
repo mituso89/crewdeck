@@ -1,5 +1,10 @@
 import { type KeyboardEvent, forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
 
+import type { Project } from "@contract";
+
+import { MESSAGE_PROJECT_ID, MessageProject } from "./MessageProject";
+import type { Announcement } from "./useMessageProject";
+import type { ProjectLabel } from "./projectLabel";
 import { KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 const LINE_PX = 22;
@@ -12,16 +17,32 @@ function isComposing(event: KeyboardEvent): boolean {
 
 interface InputPillProps {
   value: string;
-  noProject: boolean;
+  projects: Project[];
+  project: Project | null;
+  projectLabel: ProjectLabel | null;
+  announcement: Announcement;
   onChange: (value: string) => void;
   onSubmit: () => void;
   onTyping: (typing: boolean) => void;
   onGrow: (px: number) => void;
   onAddProject: () => void;
+  onChooseProject: (projectId: string) => void;
 }
 
 export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(function InputPill(
-  { value, noProject, onChange, onSubmit, onTyping, onGrow, onAddProject },
+  {
+    value,
+    projects,
+    project,
+    projectLabel,
+    announcement,
+    onChange,
+    onSubmit,
+    onTyping,
+    onGrow,
+    onAddProject,
+    onChooseProject,
+  },
   ref,
 ) {
   const { clicked } = useShortcuts();
@@ -43,9 +64,9 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [value, noProject, onGrow]);
+  }, [value, projectLabel?.full, projects.length, onGrow]);
 
-  if (noProject) {
+  if (!project || !projectLabel) {
     return (
       <button type="button" className="input add-project" onClick={onAddProject}>
         Add a project to start
@@ -66,6 +87,7 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
         value={value}
         placeholder="Give your assistant a task"
         aria-label="Give your assistant a task"
+        aria-describedby={MESSAGE_PROJECT_ID}
         onChange={(event) => {
           onChange(event.target.value);
           onTyping(event.target.value.length > 0);
@@ -86,6 +108,14 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
         }}
       />
       {value.length === 0 && <KeyHint id="input.focus" />}
+      <MessageProject
+        projects={projects}
+        project={project}
+        label={projectLabel}
+        announcement={announcement}
+        field={field}
+        onChoose={onChooseProject}
+      />
       <button className={value.trim() ? "send ready" : "send"} type="submit" aria-label="Send">
         <svg
           width="14"
