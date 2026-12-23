@@ -980,15 +980,20 @@ A new task folder from your target branch is still filled the way Git does it, w
 #### Finish such a task by hand
 
 You need a terminal for this.
-Use the commands as they are written here, and do not open the task folder in a Git tool or in an editor with Git support before step 4.
-Even looking at a folder with Git can start programs that belong to the project, and a task can change those programs.
+Use the commands as they are written here, and stay in the project folder until step 4.
+Before that, do not enter the task folder in a terminal, and do not open it in a Git tool or in an editor with Git support.
+Even looking at a folder with Git can start programs that belong to the project, and a task can change those programs; many terminals use Git as soon as you enter a folder.
 The commands in steps 1 to 3 start no program that the task changed.
 
 Replace `<task id>`, `<task folder>` and `<filter>` with what the message names, and `<target branch>` with the branch the task was meant for.
 
 **1. Stop the crewmate.**
-Ask the assistant to stop the crewmate of this task, then close crewdeck until step 7.
+Skip this step if the message names saved work, because no crewmate is running then.
+Ask the assistant to stop the crewmate of this task.
 If the task runs in Devin's cloud, stop its Devin session too.
+Then ask the assistant to settle the task once more, so that crewdeck checks the task folder again.
+Go on only if the same message comes back; if you get another message, follow that one instead.
+Now close crewdeck until step 7.
 
 **2. Look at the committed work.**
 Do this in the project folder.
@@ -1012,11 +1017,11 @@ git diff --no-ext-diff --no-textconv <target branch>...<work>
 Look closely at files that a filter or a Git hook uses.
 
 **3. Look at the work that is not committed.**
-Do this in the task folder.
+Stay in the project folder; the commands look into the task folder from there.
 First list the filters:
 
 ```sh
-git --no-pager config --get-regexp "^filter[.]"
+git -C "<task folder>" --no-pager config --get-regexp "^filter[.]"
 ```
 
 Every line starts with `filter.` and the name of a filter.
@@ -1024,22 +1029,23 @@ The next two commands switch off one filter.
 If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
 
 ```sh
-git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
+git -C "<task folder>" --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
 ```
 
 ```sh
-git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
+git -C "<task folder>" --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
 ```
 
 New files appear only in the first list, so open them in a plain text editor.
+If a folder in the task is its own Git repository, copy it to another place first, because its content is not merged and step 6 deletes it.
 Because the filter is off, a file that uses it can look changed even if nobody changed it.
 
 **4. Commit what you want to keep.**
 Skip this step if there is nothing to commit.
 **This step runs the project's filters and Git hooks with the files as they are in the task folder now, including changes by the crewmate.**
 Go on only if you trust what you saw in steps 2 and 3.
-Otherwise, copy the files you want to keep to another place instead.
-In the task folder:
+Otherwise, copy the files you want to keep to another place instead, and do not enter the task folder.
+In the task folder, which you enter now for the first time:
 
 ```sh
 git add --all
