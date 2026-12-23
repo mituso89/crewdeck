@@ -108,13 +108,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("input pill without a project", () => {
+describe("a used crewdeck without a project", () => {
   it("is one focusable button that opens the Projects section of settings", async () => {
     const container = await renderApp();
     const pill = addProjectPill(container);
     expect(pill?.disabled).toBe(false);
-    expect(container.querySelectorAll(".input")).toHaveLength(1);
-    expect(container.querySelector(".input textarea")).toBeNull();
+    expect(pill?.classList.contains("btn")).toBe(true);
+    expect(container.querySelector(".input")).toBeNull();
+    expect(container.querySelector(".first-start")).toBeNull();
     act(() => pill?.focus());
     expect(document.activeElement).toBe(pill);
 

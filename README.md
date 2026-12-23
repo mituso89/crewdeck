@@ -27,7 +27,7 @@ Codex builder shell commands are not confined by crewdeck.
 [The user guide](docs/guide.md#claude-and-codex) lists the model each crew agent uses and what to know before choosing Claude or Codex.
 
 For Devin, Settings > Agents can show the program crewdeck will launch and the install or sign-in command needed.
-[The user guide](docs/guide.md#first-start-and-signing-in-devin) explains how crewdeck finds the Devin CLI and checks sign-in.
+[The user guide](docs/guide.md#signing-in-devin) explains how crewdeck finds the Devin CLI and checks sign-in.
 
 Read [the user guide](docs/guide.md) for the full first run, card shortcuts, review, landing, crash recovery, and known limits.
 

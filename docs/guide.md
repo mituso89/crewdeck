@@ -16,14 +16,31 @@ crewdeck needs the Devin CLI for the assistant, for Devin builder crewmates, and
 Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
 A project can instead use Claude or Codex for its builder crewmates; before choosing it, sign in to that agent and install the software listed in [the install guide](install.md#other-software-needed).
 
-## First start and signing in Devin
+## First start
 
 Open crewdeck.
-The first screen has one input pill at the bottom.
-Until you add a project, the pill says `Add a project to start`.
-Click it, or press Tab until it is focused and then Enter, to open Settings at the Projects section.
+The first screen says what crewdeck is and lists three steps.
+Each step says in words whether it is done.
 
-Before the first task, sign in to Devin on the same computer:
+1. `Sign in to Devin`: crewdeck checks whether Devin is installed and signed in on this computer, because the assistant and new projects use it.
+   If it is not, the step shows the command to run in a terminal, with a copy button.
+   Run it, then choose `Check again`.
+   `Agent settings` opens Settings at the Agents section.
+2. `Add a project`: the button opens Settings at the Projects section.
+   After you [add a project](#adding-a-project), crewdeck returns to the first screen.
+3. `Give the first task`: `Write a task` puts the cursor in the message box.
+
+You can do steps 1 and 2 in any order.
+If crewdeck cannot tell whether Devin is signed in, step 1 says so and you can go on.
+Settings stays open to you at any time through the gear button.
+
+The steps go away when you send the first task and do not come back.
+They show only while no project has ever been added to crewdeck's data folder, and then until the first task in that same run.
+If you add a project and close crewdeck before the first task, it opens on the normal screen next time, with the message box ready.
+
+### Signing in Devin
+
+Sign in to Devin on the same computer:
 
 ```sh
 devin auth login
@@ -104,7 +121,7 @@ A project is a folder on this computer that is a git repository.
 
 1. Open Settings.
 2. Open the Projects section.
-   Before the first project, choosing `Add a project to start` in the input pill does steps 1 and 2 at once.
+   When crewdeck has no project, the `Add a project` button of the first start, or `Add a project to start` at the bottom of the window later, does steps 1 and 2 at once and returns to the main screen after the project is added.
 3. Type the repository path, or choose `Choose folder` and pick it.
 4. Choose `Add`.
 
