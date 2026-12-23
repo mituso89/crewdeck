@@ -174,6 +174,7 @@ where
             url: grant.url.clone(),
             headers: grant.headers(),
         }],
+        shell_report: None,
         built_in_tools: BuiltInTools::Disabled,
         review_only: false,
         placement: crewdeck_acp::Placement::Local,

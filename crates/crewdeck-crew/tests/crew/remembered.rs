@@ -66,12 +66,16 @@ fn shell_turn(agent: AgentKind, id: &str, command: &str) -> Value {
     })
 }
 
-fn script(agent: AgentKind, commands: &[&str]) -> Value {
-    let turns = commands
-        .iter()
-        .enumerate()
-        .map(|(index, command)| shell_turn(agent, &format!("call-{index}"), command))
-        .collect::<Vec<_>>();
+fn claude_shell_turn(id: &str, folders: &[&str]) -> Value {
+    let mut turn = shell_turn(AgentKind::Claude, id, "npm test");
+    let steps = turn["steps"].as_array_mut().expect("steps");
+    for folder in folders {
+        steps.insert(1, json!({"type":"shellHook","toolUseId":id,"cwd":folder}));
+    }
+    turn
+}
+
+fn script_with(agent: AgentKind, turns: &[Value]) -> Value {
     let mut script = base_script(&json!(turns));
     if agent != AgentKind::Devin {
         script["configOptions"] = json!([{
@@ -83,6 +87,15 @@ fn script(agent: AgentKind, commands: &[&str]) -> Value {
         }]);
     }
     script
+}
+
+fn script(agent: AgentKind, commands: &[&str]) -> Value {
+    let turns = commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| shell_turn(agent, &format!("call-{index}"), command))
+        .collect::<Vec<_>>();
+    script_with(agent, &turns)
 }
 
 async fn fixture_for(agent: AgentKind, commands: &[&str], remembered: &[&str]) -> Fixture {
@@ -164,6 +177,9 @@ async fn devin_and_claude_get_a_one_time_allow_for_a_remembered_command() {
         (AgentKind::Claude, "allow-once"),
     ] {
         let fixture = fixture_for(agent, &["npm test"], &["npm test"]).await;
+        if agent == AgentKind::Claude {
+            fixture.rewrite_script(&script_with(agent, &[claude_shell_turn("call-0", &["."])]));
+        }
         let supervisor = fixture.supervisor();
         let mut events = supervisor.subscribe();
         let session = supervisor
@@ -267,5 +283,103 @@ async fn a_remembered_command_still_works_after_a_restart() {
     wait_for_turn(&mut events, session.id).await;
     assert!(permission_cards(&fixture).is_empty());
     assert_eq!(allowed_in_activity(&fixture), ["npm test", "npm test"]);
+    fixture.stop(supervisor).await;
+}
+
+async fn assert_plain_card_then_reject(fixture: &Fixture, already: usize) {
+    let card = next_card(fixture, already).await;
+    assert_eq!(card.remember_command, None);
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, "reject", None)
+        .await
+        .expect("answer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_shell_in_another_folder_gets_a_card_until_it_is_back() {
+    let fixture = fixture_for(AgentKind::Claude, &[], &["npm test"]).await;
+    fixture.rewrite_script(&script_with(
+        AgentKind::Claude,
+        &[
+            claude_shell_turn("call-0", &["."]),
+            claude_shell_turn("call-1", &["ui"]),
+            claude_shell_turn("call-2", &["."]),
+        ],
+    ));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+
+    supervisor.steer(session.id, "again").await.expect("steer");
+    assert_plain_card_then_reject(&fixture, 0).await;
+    wait_for_turn(&mut events, session.id).await;
+
+    supervisor.steer(session.id, "again").await.expect("steer");
+    wait_for_turn(&mut events, session.id).await;
+    assert_eq!(permission_cards(&fixture).len(), 1);
+    assert_eq!(allowed_in_activity(&fixture), ["npm test", "npm test"]);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_shell_with_no_clear_folder_report_gets_a_card() {
+    for folders in [&[][..], &[".", "ui"], &["ui", "."]] {
+        let fixture = fixture_for(AgentKind::Claude, &[], &["npm test"]).await;
+        fixture.rewrite_script(&script_with(
+            AgentKind::Claude,
+            &[claude_shell_turn("call-0", folders)],
+        ));
+        let supervisor = fixture.supervisor();
+        let mut events = supervisor.subscribe();
+        let session = supervisor
+            .spawn(fixture.spawn_request("work"))
+            .await
+            .expect("spawn");
+        assert_plain_card_then_reject(&fixture, 0).await;
+        wait_for_turn(&mut events, session.id).await;
+        assert!(allowed_in_activity(&fixture).is_empty(), "{folders:?}");
+        fixture.stop(supervisor).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_report_from_before_a_restart_does_not_count_after_it() {
+    let fixture = fixture_for(AgentKind::Claude, &[], &["npm test"]).await;
+    let mut reported_only = claude_shell_turn("call-1", &["."]);
+    reported_only["steps"].as_array_mut().expect("steps").pop();
+    fixture.rewrite_script(&script_with(AgentKind::Claude, &[reported_only]));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(fixture.spawn_request("work"))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&script_with(
+        AgentKind::Claude,
+        &[
+            claude_shell_turn("call-1", &[]),
+            claude_shell_turn("call-2", &["."]),
+        ],
+    ));
+    let mut events = supervisor.subscribe();
+    supervisor.resume_all().await.expect("resume");
+    supervisor.steer(session.id, "again").await.expect("steer");
+    assert_plain_card_then_reject(&fixture, 0).await;
+    wait_for_turn(&mut events, session.id).await;
+    assert!(allowed_in_activity(&fixture).is_empty());
+
+    supervisor.steer(session.id, "again").await.expect("steer");
+    wait_for_turn(&mut events, session.id).await;
+    assert_eq!(permission_cards(&fixture).len(), 1);
+    assert_eq!(allowed_in_activity(&fixture), ["npm test"]);
     fixture.stop(supervisor).await;
 }

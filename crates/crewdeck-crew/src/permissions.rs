@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crewdeck_acp::{
     PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
 };
+use crewdeck_mcp::ShellFolders;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, check_rememberable,
@@ -124,6 +125,7 @@ pub(crate) struct BuilderPermissions {
     scope: ReadScope,
     cards: CardPermissions,
     agent: AgentKind,
+    shell_folders: Arc<ShellFolders>,
 }
 
 fn is_shell_tool(
@@ -166,11 +168,17 @@ fn plain_shell_field(
 }
 
 impl BuilderPermissions {
-    pub(crate) fn new(scope: ReadScope, cards: CardPermissions, agent: AgentKind) -> Self {
+    pub(crate) fn new(
+        scope: ReadScope,
+        cards: CardPermissions,
+        agent: AgentKind,
+        shell_folders: Arc<ShellFolders>,
+    ) -> Self {
         Self {
             scope,
             cards,
             agent,
+            shell_folders,
         }
     }
 
@@ -189,6 +197,11 @@ impl BuilderPermissions {
         let root = self.scope.classify(&self.scope.worktree);
         let in_worktree =
             |path: &Path| root.0 == Access::Inside && self.scope.classify(path) == root;
+        let shell_in_worktree = self.agent != AgentKind::Claude
+            || self
+                .shell_folders
+                .take(&call.tool_call_id)
+                .is_some_and(|folder| in_worktree(&folder));
         let plain = reported
             .iter()
             .all(|(key, value)| plain_shell_field(key, value, &in_worktree));
@@ -197,6 +210,7 @@ impl BuilderPermissions {
             .iter()
             .all(|path| self.scope.classify(path).0 == Access::Inside);
         (exact
+            && shell_in_worktree
             && plain
             && located
             && self.cards.offered_allow(request)
@@ -1266,7 +1280,12 @@ mod builder_credential_tests {
                 #[cfg(unix)]
                 home,
                 data_container,
-                permissions: BuilderPermissions::new(scope, cards, AgentKind::Devin),
+                permissions: BuilderPermissions::new(
+                    scope,
+                    cards,
+                    AgentKind::Devin,
+                    Arc::default(),
+                ),
             }
         }
     }
@@ -1743,6 +1762,58 @@ mod builder_credential_tests {
         let mut same_in_both = shell_request(serde_json::json!({"command":REMEMBERED}));
         same_in_both.command = Some(REMEMBERED.to_owned());
         assert_allowed_without_card(&fixture, same_in_both).await;
+    }
+
+    fn claude_shell_request(command: &str) -> PermissionRequest {
+        let mut request = shell_request(serde_json::json!({"command":command}));
+        request.rule = None;
+        request.tool_call.as_mut().expect("call").name = Some("Bash".to_owned());
+        request
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_command_needs_a_report_that_names_the_task_folder() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.agent = AgentKind::Claude;
+        let report = |id: &str, folder: PathBuf| {
+            fixture
+                .permissions
+                .shell_folders
+                .report(id.to_owned(), folder);
+        };
+        let top = fixture.worktree.clone();
+
+        report("exec-1", top.clone());
+        assert_allowed_without_card(&fixture, claude_shell_request(REMEMBERED)).await;
+
+        let reported: [&[(&str, PathBuf)]; 5] = [
+            &[],
+            &[("exec-2", top.clone())],
+            &[("exec-1", top.join("sub"))],
+            &[("exec-1", fixture.data_container.clone())],
+            &[("exec-1", top.clone()), ("exec-1", top.join("sub"))],
+        ];
+        for reports in reported {
+            for (id, folder) in reports {
+                report(id, folder.clone());
+            }
+            let offered = remember_offer_on_card(&fixture, claude_shell_request(REMEMBERED)).await;
+            assert_eq!(offered, None, "{reports:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_report_never_replaces_the_exact_match() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.agent = AgentKind::Claude;
+        for command in ["cargo test", "cargo test --locked -p x", "id"] {
+            fixture
+                .permissions
+                .shell_folders
+                .report("exec-1".to_owned(), fixture.worktree.clone());
+            let offered = remember_offer_on_card(&fixture, claude_shell_request(command)).await;
+            assert_eq!(offered.is_some(), command != "id", "{command}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

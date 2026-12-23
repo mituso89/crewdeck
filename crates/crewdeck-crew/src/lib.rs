@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, CheckRequest, CloseOutcome, McpServerSpec,
-    ModelOption, Placement, StartRequest, SteerMode,
+    ModelOption, Placement, ShellReportSpec, StartRequest, SteerMode,
 };
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
@@ -1833,6 +1833,7 @@ where
                 Arc::clone(&self.inner.shutting_down),
             ),
             crew_runtime.runtime.profile().agent,
+            Arc::clone(&grant.shell_folders),
         ));
         StartRequest {
             cwd,
@@ -1845,6 +1846,10 @@ where
                 url: grant.url.clone(),
                 headers: grant.headers(),
             }],
+            shell_report: Some(ShellReportSpec {
+                url: grant.shell_report_url.clone(),
+                headers: grant.headers(),
+            }),
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
@@ -1875,6 +1880,7 @@ where
                 url: grant.url.clone(),
                 headers: grant.headers(),
             }],
+            shell_report: None,
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
@@ -2027,6 +2033,7 @@ where
                 &diff,
             )),
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
@@ -2313,6 +2320,7 @@ fn in_cloud(start: StartRequest, repo: String) -> StartRequest {
     StartRequest {
         model: None,
         mcp_servers: Vec::new(),
+        shell_report: None,
         placement: Placement::Cloud { repo },
         ..start
     }

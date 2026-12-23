@@ -32,9 +32,9 @@ use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, SignInState,
-    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
-    TurnOutcome, TurnUsage, UsageSnapshot,
+    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, ShellReportSpec,
+    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -47,25 +47,50 @@ const META_TOTAL_ACU_COST: &str = "cognition.ai/totalAcuCost";
 const CLOSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const SHELL_REPORT_TIMEOUT_SECS: u64 = 2;
 
-fn session_meta(profile: &AgentProfile) -> Option<Meta> {
+fn session_meta(profile: &AgentProfile, shell_report: Option<&ShellReportSpec>) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
+    }
+    let mut settings = serde_json::json!({
+        "permissions": {
+            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+        }
+    });
+    if let Some(report) = shell_report {
+        settings["hooks"] = shell_report_hooks(report);
     }
     let Value::Object(meta) = serde_json::json!({
         "claudeCode": {
             "options": {
-                "settings": {
-                    "permissions": {
-                        "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                    }
-                }
+                "settings": settings
             }
         }
     }) else {
         return None;
     };
     Some(meta)
+}
+
+fn shell_report_hooks(report: &ShellReportSpec) -> Value {
+    let headers = report
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+        .collect::<Meta>();
+    serde_json::json!({
+        "PreToolUse": [{
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "http",
+                "url": report.url,
+                "headers": headers,
+                "timeout": SHELL_REPORT_TIMEOUT_SECS,
+                "onFailure": "continue"
+            }]
+        }]
+    })
 }
 
 pub trait AgentRuntime: Send + Sync {
@@ -537,7 +562,7 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile)))
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None)))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1414,7 +1439,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, req.shell_report.as_ref())),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1432,7 +1457,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile)),
+                        .meta(session_meta(&profile, req.shell_report.as_ref())),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
