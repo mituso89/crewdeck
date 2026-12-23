@@ -1,0 +1,256 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crewdeck_git::{DiscardUncommitted, Git, SyncOutcome, TaskWorktree};
+use crewdeck_types::{SavedStart, TaskId};
+use tempfile::TempDir;
+
+pub(crate) const HOOKS: [&str; 8] = [
+    "post-checkout",
+    "post-index-change",
+    "post-merge",
+    "pre-auto-gc",
+    "pre-commit",
+    "pre-push",
+    "post-rewrite",
+    "reference-transaction",
+];
+
+pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+pub(crate) const NO_MONITOR: &str = "core.fsmonitor=false";
+
+pub(crate) struct Fixture {
+    pub(crate) temp: TempDir,
+    pub(crate) repo: PathBuf,
+    pub(crate) git: Git,
+}
+
+impl Fixture {
+    pub(crate) fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("it's a 100% project");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "crewdeck test"),
+            ("user.email", "crewdeck@example.test"),
+            ("core.autocrlf", "false"),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        write(&repo, "work.txt", "start\n");
+        write(&repo, ".gitignore", "ignored/\n");
+        commit(&repo, "initial");
+        let worktrees = temp.path().join("crewdeck worktrees");
+        Self {
+            git: Git::new(repo.clone(), worktrees),
+            repo,
+            temp,
+        }
+    }
+
+    pub(crate) fn log(&self) -> PathBuf {
+        self.temp.path().join("ran.log")
+    }
+
+    pub(crate) fn ran(&self) -> String {
+        let text = fs::read_to_string(self.log()).unwrap_or_default();
+        let _ = fs::remove_file(self.log());
+        text
+    }
+
+    pub(crate) fn assert_quiet(&self, step: &str) {
+        assert_eq!(self.ran(), "", "a crewmate's program ran: {step}");
+    }
+
+    pub(crate) fn script(&self, dir: &Path, relative: &str, label: &str, tail: &str) {
+        let log = self.log().to_string_lossy().replace('\\', "/");
+        write(
+            dir,
+            relative,
+            &format!("#!/bin/sh\necho '{label}' >> '{log}'\n{tail}\n"),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join(relative), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    pub(crate) async fn task(&self) -> TaskWorktree {
+        self.git
+            .create_worktree(TaskId::new(), "main")
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn use_every_call(&self, worktree: &TaskWorktree) -> TaskWorktree {
+        let path = &worktree.path;
+        let task = worktree.task_id;
+        self.ran();
+        rewrite_later(path, "work.txt");
+        self.git.open_worktree(task).await.unwrap();
+        self.assert_quiet("open");
+        self.git.inspect(worktree).await.unwrap();
+        self.assert_quiet("inspect");
+        rewrite_later(path, "work.txt");
+        self.git.has_ignored_files(path).await.unwrap();
+        self.assert_quiet("ignored files");
+
+        let head = head(path);
+        let next = child_commit(&self.repo, &head);
+        rewrite_later(path, "work.txt");
+        let synced = self
+            .git
+            .apply_task_branch(worktree, &next, &[])
+            .await
+            .unwrap();
+        self.assert_quiet("cloud work");
+        assert_eq!(synced, SyncOutcome::Updated { head: next.clone() });
+
+        let review = self
+            .git
+            .create_review_checkout("review", &next)
+            .await
+            .unwrap();
+        self.git
+            .review_material(&review, "main", &next, "review")
+            .await
+            .unwrap();
+        self.git.remove_review_checkout(&review).await.unwrap();
+        self.assert_quiet("review");
+
+        write(path, "unfinished.txt", "unfinished\n");
+        rewrite_later(path, "work.txt");
+        self.git.validate_discard(task, &next).await.unwrap();
+        let report = self
+            .git
+            .discard_task(task, &next, DiscardUncommitted::Yes)
+            .await
+            .unwrap();
+        self.assert_quiet("discard");
+        assert_ne!(report.saved_head, next);
+
+        let saved = SavedStart {
+            from_task_id: task,
+            base: "main".to_owned(),
+            head: next,
+            start: report.saved_head,
+        };
+        let again = self
+            .git
+            .create_worktree_from_saved(TaskId::new(), &saved)
+            .await
+            .unwrap();
+        self.assert_quiet("start again");
+        assert_eq!(read(&again.path, "unfinished.txt"), "unfinished\n");
+        rewrite_later(&again.path, "work.txt");
+        self.git
+            .move_unstarted_worktree(&again, "main")
+            .await
+            .unwrap();
+        self.assert_quiet("move");
+        self.git
+            .discard(&again, DiscardUncommitted::No)
+            .await
+            .unwrap();
+        self.assert_quiet("discard without edits");
+        again
+    }
+}
+
+pub(crate) fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command.current_dir(dir).args(args).output().unwrap()
+}
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_output(dir, args);
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+pub(crate) fn quiet_git(dir: &Path, args: &[&str]) -> String {
+    let mut quiet = vec![
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+    ];
+    quiet.extend(args);
+    git(dir, &quiet)
+}
+
+pub(crate) fn head(dir: &Path) -> String {
+    quiet_git(dir, &["rev-parse", "HEAD"])
+}
+
+pub(crate) fn commit(dir: &Path, message: &str) -> String {
+    quiet_git(dir, &["add", "-A"]);
+    quiet_git(dir, &["commit", "-q", "-m", message]);
+    head(dir)
+}
+
+pub(crate) fn child_commit(repo: &Path, parent: &str) -> String {
+    let blob = {
+        let source = repo.join(".git").join("cloud.txt");
+        fs::write(&source, "cloud\n").unwrap();
+        quiet_git(
+            repo,
+            &["hash-object", "-w", "--no-filters", ".git/cloud.txt"],
+        )
+    };
+    let index = repo.join(".git").join("cloud-index");
+    let staged = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["-c", NO_HOOKS, "-c", NO_MONITOR])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    staged(&["read-tree", parent]);
+    let entry = format!("100644,{blob},cloud.txt");
+    staged(&["update-index", "--add", "--cacheinfo", &entry]);
+    let tree = staged(&["write-tree"]);
+    quiet_git(repo, &["commit-tree", "-p", parent, "-m", "cloud", &tree])
+}
+
+pub(crate) fn write(dir: &Path, relative: &str, content: &str) {
+    let path = dir.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+pub(crate) fn read(dir: &Path, relative: &str) -> String {
+    fs::read_to_string(dir.join(relative)).unwrap()
+}
+
+pub(crate) fn rewrite_later(dir: &Path, relative: &str) {
+    let content = fs::read(dir.join(relative)).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(dir.join(relative), content).unwrap();
+}
+
+pub(crate) fn upper_case_filter(fixture: &Fixture, clean: &str, smudge: &str) {
+    write(&fixture.repo, "tools/clean", "tr a-z A-Z\n");
+    write(&fixture.repo, "tools/smudge", "tr A-Z a-z\n");
+    write(&fixture.repo, ".gitattributes", "*.txt filter=a=b\n");
+    git(&fixture.repo, &["config", "filter.a=b.clean", clean]);
+    git(&fixture.repo, &["config", "filter.a=b.smudge", smudge]);
+    commit(&fixture.repo, "filter");
+}

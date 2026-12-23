@@ -1439,6 +1439,68 @@ async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearl
     stop_started(started).await;
 }
 
+fn filter_the_readme(repo: &Path, clean: &str) {
+    git_output(repo, &["config", "filter.f.clean", clean]);
+    let info = repo.join(".git").join("info");
+    std::fs::create_dir_all(&info).expect("git info folder");
+    std::fs::write(info.join("attributes"), "README.md filter=f\n").expect("write attributes");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unfinished_edit_of_the_same_length_is_seen_through_a_filter_that_opens_its_file() {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    filter_the_readme(&repo, "cat %f");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    std::fs::write(worktree.join("README.md"), "edit\n").unwrap();
+
+    let settled = &answer_while_the_assistant_settles(&started, "land").await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("uncommitted changes: README.md"), "{text}");
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "edit\n"
+    );
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn settling_names_the_file_of_a_filter_that_differs_from_the_project_folder() {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    filter_the_readme(&repo, "sed -f rules");
+    std::fs::write(worktree.join("rules"), "s/x/y/\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    std::fs::write(worktree.join("README.md"), "edit\n").unwrap();
+
+    let settled = &answer_while_the_assistant_settles(&started, "land").await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("different versions of `rules`"), "{text}");
+    assert!(text.contains("`README.md`"), "{text}");
+    assert!(
+        text.contains("run `git status` in the task folder"),
+        "{text}"
+    );
+    assert!(worktree.is_dir());
+
+    stop_started(started).await;
+}
+
 #[tokio::test]
 async fn a_locked_target_checkout_during_land_is_retried_without_a_false_refusal() {
     let retry_settle_turn = json!({

@@ -1,6 +1,7 @@
 mod change;
 mod error;
 mod file_diff;
+mod filters;
 mod guard;
 mod process;
 
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::{SavedStart, TaskId};
+use filters::Use;
 use process::{Place, argv};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -331,12 +333,8 @@ impl Git {
             ],
         )
         .await?;
-        let mut checkout = Vec::new();
-        for key in self.filter_config_keys().await? {
-            checkout.extend(argv!["-c", format!("{key}=")]);
-        }
-        checkout.extend(argv!["checkout", "-f", "--detach", head.to_owned()]);
-        if let Err(error) = self.run(&path, checkout).await {
+        let checkout = argv!["checkout", "-f", "--detach", head.to_owned()];
+        if let Err(error) = self.run_without_filters(&path, checkout).await {
             let _ = self
                 .execute(
                     &self.repo,
@@ -390,31 +388,6 @@ impl Git {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(Error::Io(error)),
         }
-    }
-
-    async fn filter_config_keys(&self) -> Result<Vec<String>> {
-        let output = self
-            .execute(
-                &self.repo,
-                argv![
-                    "config",
-                    "--null",
-                    "--name-only",
-                    "--get-regexp",
-                    r"^filter\..*\.(smudge|process)$",
-                ],
-            )
-            .await?;
-        if output.status.code() == Some(1) {
-            return Ok(Vec::new());
-        }
-        let output = output.require_success()?;
-        Ok(output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|key| !key.is_empty())
-            .map(|key| String::from_utf8_lossy(key).into_owned())
-            .collect())
     }
 
     pub async fn current_branch(&self) -> Result<String> {
@@ -880,10 +853,10 @@ impl Git {
         uncommitted: DiscardUncommitted,
         artifacts: TaskArtifacts,
     ) -> Result<DiscardReport> {
-        let dirty_files = if artifacts.worktree_exists {
-            self.dirty_files(&worktree.path).await?
-        } else {
-            Vec::new()
+        let dirty_files = match uncommitted {
+            _ if !artifacts.worktree_exists => Vec::new(),
+            DiscardUncommitted::No => self.dirty_files(&worktree.path).await?,
+            DiscardUncommitted::Yes => self.status_with_filters_off(&worktree.path).await?,
         };
         if !dirty_files.is_empty() && uncommitted == DiscardUncommitted::No {
             return Err(Error::WorktreeDirty {
@@ -1621,8 +1594,54 @@ impl Git {
         Ok(None)
     }
 
+    async fn move_folder(
+        &self,
+        path: &Path,
+        mut args: Vec<OsString>,
+        head: &str,
+        commit: &str,
+    ) -> Result<()> {
+        self.ensure_filters_can_write(path, head, commit).await?;
+        args.push(commit.into());
+        match self.run(path, args).await {
+            Ok(_) => Ok(()),
+            Err(error) => Err(self.explain_filter(path, error).await),
+        }
+    }
+
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
-        self.status(path, "--untracked-files=all").await
+        match self.status(path, "--untracked-files=all").await {
+            Ok(files) => Ok(files),
+            Err(error) => Err(self.explain_filter(path, error).await),
+        }
+    }
+
+    async fn status_with_filters_off(&self, path: &Path) -> Result<Vec<DirtyFile>> {
+        let output = self
+            .run_keeping_content(
+                path,
+                argv!["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+                &[],
+            )
+            .await?;
+        parse_dirty_files(&output.stdout)
+    }
+
+    async fn copy_index(&self, path: &Path, copy: &Path) -> Result<()> {
+        let index = stdout_line(
+            self.run(path, argv!["rev-parse", "--git-path", "index"])
+                .await?,
+        )?;
+        let index = resolve_git_path(path, &index);
+        if index.exists() {
+            let written = std::fs::metadata(&index)?.modified()?;
+            std::fs::copy(&index, copy)?;
+            std::fs::File::options()
+                .write(true)
+                .open(copy)?
+                .set_modified(written)?;
+        }
+        Ok(())
     }
 
     pub async fn has_ignored_files(&self, path: &Path) -> Result<bool> {
@@ -1658,23 +1677,16 @@ impl Git {
     }
 
     async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
-        let index = stdout_line(
-            self.run(path, argv!["rev-parse", "--git-path", "index"])
-                .await?,
-        )?;
-        let index = resolve_git_path(path, &index);
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
         let temporary_index = temporary.path().join("index");
-        if index.exists() {
-            std::fs::copy(&index, &temporary_index)?;
-        }
+        self.copy_index(path, &temporary_index).await?;
         let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
-        self.run_with_env(path, argv!["add", "--all"], &environment)
+        self.run_keeping_content(path, argv!["add", "--all"], &environment)
             .await?;
         let tree = stdout_line(
-            self.run_with_env(path, argv!["write-tree"], &environment)
+            self.run_keeping_content(path, argv!["write-tree"], &environment)
                 .await?,
         )?;
         self.commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE)
@@ -1687,10 +1699,16 @@ impl Git {
             .tempdir()?;
         let temporary_index = temporary.path().join("index");
         let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
-        self.run_with_env(path, argv!["read-tree", saved.to_owned()], &environment)
+        let mut read_saved = argv!["read-tree"];
+        if !self.filter_problems(path, Use::Compare).await?.is_empty() {
+            self.copy_index(path, &temporary_index).await?;
+            read_saved.push("--reset".into());
+        }
+        read_saved.push(saved.to_owned().into());
+        self.run_keeping_content(path, read_saved, &environment)
             .await?;
         let missing_ignore_files = self
-            .run_with_env(
+            .run_keeping_content(
                 path,
                 argv!["ls-files", "--deleted", "-z", "--", ":(glob)**/.gitignore"],
                 &environment,
@@ -1704,10 +1722,10 @@ impl Git {
                 .filter(|field| !field.is_empty())
                 .map(|field| git_path(field).into_os_string()),
         );
-        self.run_with_env(path, use_saved_ignore_files, &environment)
+        self.run_keeping_content(path, use_saved_ignore_files, &environment)
             .await?;
         let status = self
-            .run_with_env(
+            .run_keeping_content(
                 path,
                 argv![
                     "status",
@@ -1905,9 +1923,11 @@ impl Git {
             if !self.base_contains(&worktree.base, &head).await? {
                 self.keep_head(worktree.task_id, &head).await?;
             }
-            self.run(
+            self.move_folder(
                 &worktree.path,
-                argv!["reset", "--quiet", "--keep", base_head],
+                argv!["reset", "--quiet", "--keep"],
+                &head,
+                &base_head,
             )
             .await?;
         }
@@ -1966,11 +1986,8 @@ impl Git {
             return Ok(SyncOutcome::Unchanged);
         }
         if self.is_ancestor(&worktree.path, &head, fetched).await? {
-            self.run(
-                &worktree.path,
-                argv!["merge", "--ff-only", fetched.to_owned()],
-            )
-            .await?;
+            self.move_folder(&worktree.path, argv!["merge", "--ff-only"], &head, fetched)
+                .await?;
             return Ok(SyncOutcome::Updated {
                 head: fetched.to_owned(),
             });
@@ -1997,10 +2014,14 @@ impl Git {
                 files,
             });
         }
+        self.ensure_filters_can_write(&worktree.path, &head, fetched)
+            .await?;
         let kept = self.keep_head(worktree.task_id, &head).await?;
-        self.run(
+        self.move_folder(
             &worktree.path,
-            argv!["reset", "--quiet", "--keep", fetched.to_owned()],
+            argv!["reset", "--quiet", "--keep"],
+            &head,
+            fetched,
         )
         .await?;
         Ok(SyncOutcome::Rebased {

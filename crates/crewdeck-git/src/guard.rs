@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::filters::{Filter, Folders, Use};
 use crate::process::{self, Executed, Place, argv};
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
@@ -14,7 +15,7 @@ const TASK_FOLDER_SETTINGS: [(&str, &str); 7] = [
     ("merge.verifySignatures", "false"),
     ("log.showSignature", "false"),
 ];
-const PROGRAM_SETTINGS: &str = r"^(filter\..*\.(clean|smudge|process)|hook\..*\.(command|event)|credential\.(.*\.)?helper|core\.sshcommand)$";
+const PROGRAM_SETTINGS: &str = r"^(filter\..*\.(clean|smudge|process|required)|lfs\.(extension|customtransfer)\..*|hook\..*\.(command|event)|credential\.(.*\.)?helper|core\.sshcommand)$";
 const PROJECT_PROGRAM_SETTINGS: &str = r"^(core\.(hookspath|fsmonitor|sshcommand)|filter\..*\.(clean|smudge|process)|hook\..*\.command|credential\.(.*\.)?helper)$";
 const STARTS_NOTHING: [&str; 5] = [
     "check-ref-format",
@@ -24,21 +25,26 @@ const STARTS_NOTHING: [&str; 5] = [
     "show-ref",
 ];
 
-type Settings = Vec<(String, String)>;
+pub(crate) type Settings = Vec<(String, String)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Setting {
+    pub(crate) key: String,
+    pub(crate) value: String,
+    pub(crate) of_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filters {
+    Use,
+    UseOrSwitchOff,
+    SwitchOff,
+}
 
 impl Git {
     pub(crate) async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-        self.execute_with_env(dir, args, &[]).await
-    }
-
-    pub(crate) async fn execute_with_env(
-        &self,
-        dir: &Path,
-        args: Vec<OsString>,
-        environment: &[(&str, &OsStr)],
-    ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args).await?;
-        process::execute(&place, args, environment).await
+        let (place, args) = self.guard(dir, args, Filters::Use).await?;
+        process::execute(&place, args, &[]).await
     }
 
     pub(crate) async fn execute_limited(
@@ -47,7 +53,7 @@ impl Git {
         args: Vec<OsString>,
         limit: usize,
     ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args).await?;
+        let (place, args) = self.guard(dir, args, Filters::Use).await?;
         process::execute_limited(&place, args, limit).await
     }
 
@@ -57,7 +63,7 @@ impl Git {
         args: Vec<OsString>,
         stdout: std::fs::File,
     ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args).await?;
+        let (place, args) = self.guard(dir, args, Filters::Use).await?;
         process::execute_to_file(&place, args, stdout).await
     }
 
@@ -65,15 +71,25 @@ impl Git {
         self.execute(dir, args).await?.require_success()
     }
 
-    pub(crate) async fn run_with_env(
+    pub(crate) async fn run_keeping_content(
         &self,
         dir: &Path,
         args: Vec<OsString>,
         environment: &[(&str, &OsStr)],
     ) -> Result<Executed> {
-        self.execute_with_env(dir, args, environment)
+        let (place, args) = self.guard(dir, args, Filters::UseOrSwitchOff).await?;
+        process::execute(&place, args, environment)
             .await?
             .require_success()
+    }
+
+    pub(crate) async fn run_without_filters(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+    ) -> Result<Executed> {
+        let (place, args) = self.guard(dir, args, Filters::SwitchOff).await?;
+        process::execute(&place, args, &[]).await?.require_success()
     }
 
     pub(crate) async fn run_network(&self, args: Vec<OsString>) -> Result<Executed> {
@@ -86,7 +102,9 @@ impl Git {
             .await?
             .require_success()?;
         let hooks = resolve_git_path(self.repo(), &crate::stdout_line(hooks)?);
-        let mut settings = self.program_settings(&place, self.repo()).await?;
+        let mut settings = self
+            .program_settings(&place, self.repo(), Filters::Use)
+            .await?;
         settings.retain(|(key, _)| !key.starts_with("hook."));
         settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
         settings.push(("core.fsmonitor".to_owned(), "false".to_owned()));
@@ -96,7 +114,12 @@ impl Git {
             .require_success()
     }
 
-    async fn guard(&self, dir: &Path, mut args: Vec<OsString>) -> Result<(Place, Vec<OsString>)> {
+    async fn guard(
+        &self,
+        dir: &Path,
+        mut args: Vec<OsString>,
+        wanted: Filters,
+    ) -> Result<(Place, Vec<OsString>)> {
         let command = args.first().cloned().unwrap_or_default();
         if dir != self.repo()
             && let Some(folder) = self.crew_folder(dir)
@@ -105,7 +128,7 @@ impl Git {
                 args.insert(1, "--ignore-submodules=dirty".into());
             }
             let place = self.linked_place(&folder)?;
-            let settings = self.task_settings(&place, &folder).await?;
+            let settings = self.task_settings(&place, &folder, wanted).await?;
             return Ok((place.with_settings(settings), args));
         }
         if command != "worktree" {
@@ -123,10 +146,10 @@ impl Git {
             .filter(|folder| folder.is_dir());
         let settings = match folder {
             Some(folder) => {
-                self.task_settings(&self.linked_place(&folder)?, &folder)
+                self.task_settings(&self.linked_place(&folder)?, &folder, wanted)
                     .await?
             }
-            None => self.task_settings(&place, dir).await?,
+            None => self.task_settings(&place, dir, wanted).await?,
         };
         Ok((place.with_settings(settings), args))
     }
@@ -155,7 +178,8 @@ impl Git {
 
     async fn project_settings(&self, place: &Place) -> Result<Settings> {
         let mut settings = Settings::new();
-        for (key, value) in configured(place, PROJECT_PROGRAM_SETTINGS).await? {
+        for Setting { key, value, .. } in configured(place, PROJECT_PROGRAM_SETTINGS, false).await?
+        {
             if !self.names_a_task_folder(&value) {
                 continue;
             }
@@ -207,32 +231,101 @@ impl Git {
         Ok(Place::linked(folder, git_dir))
     }
 
-    async fn task_settings(&self, place: &Place, folder: &Path) -> Result<Settings> {
-        let mut settings = self.program_settings(place, folder).await?;
+    async fn task_settings(
+        &self,
+        place: &Place,
+        folder: &Path,
+        wanted: Filters,
+    ) -> Result<Settings> {
+        let mut settings = self.program_settings(place, folder, wanted).await?;
         settings
             .extend(TASK_FOLDER_SETTINGS.map(|(name, value)| (name.to_owned(), value.to_owned())));
         Ok(settings)
     }
 
-    async fn program_settings(&self, place: &Place, folder: &Path) -> Result<Settings> {
-        let configured = configured(place, PROGRAM_SETTINGS).await?;
-        self.project_folder_settings(&configured, folder)
+    async fn program_settings(
+        &self,
+        place: &Place,
+        folder: &Path,
+        wanted: Filters,
+    ) -> Result<Settings> {
+        let configured = configured(place, PROGRAM_SETTINGS, folder != self.repo()).await?;
+        let mut settings = self.project_folder_settings(&configured, folder)?;
+        let filters = Filter::all(&configured);
+        if filters.is_empty() {
+            return Ok(settings);
+        }
+        let private = self.common_dir()?;
+        let folders = Folders {
+            project: self.repo(),
+            task: folder,
+            private: &private,
+        };
+        for filter in filters {
+            let switch_off = match wanted {
+                Filters::Use => false,
+                Filters::UseOrSwitchOff => filter.problem(&folders, Use::Compare)?.is_some(),
+                Filters::SwitchOff => true,
+            };
+            settings.extend(if switch_off {
+                filter.switched_off()
+            } else {
+                filter.settings(&folders)?
+            });
+        }
+        Ok(settings)
     }
 
-    fn project_folder_settings(
+    pub(crate) async fn filter_problems(
         &self,
-        configured: &[(String, String)],
-        folder: &Path,
-    ) -> Result<Settings> {
+        path: &Path,
+        wanted: Use,
+    ) -> Result<Vec<(String, String)>> {
+        let Some(folder) = self.crew_folder(path) else {
+            return Ok(Vec::new());
+        };
+        let configured = configured(&self.linked_place(&folder)?, PROGRAM_SETTINGS, true).await?;
+        let private = self.common_dir()?;
+        let folders = Folders {
+            project: self.repo(),
+            task: &folder,
+            private: &private,
+        };
+        let mut problems = Vec::new();
+        for filter in Filter::all(&configured) {
+            if let Some(reason) = filter.problem(&folders, wanted)? {
+                problems.push((filter.name, reason));
+            }
+        }
+        Ok(problems)
+    }
+
+    fn common_dir(&self) -> Result<PathBuf> {
+        common_git_dir(self.repo())?.ok_or_else(|| Error::NotARepository(self.repo().to_path_buf()))
+    }
+
+    fn project_folder_settings(&self, configured: &[Setting], folder: &Path) -> Result<Settings> {
         let mut settings = Settings::new();
         let mut helpers = Settings::new();
+        let mut helper_of_task = false;
+        let mut ssh_of_task = false;
         let project = quoted(self.repo());
-        for (key, value) in configured {
+        for Setting {
+            key,
+            value,
+            of_task,
+        } in configured
+        {
             let (section, last) = (
                 key.split('.').next().unwrap_or_default(),
                 key.rsplit('.').next().unwrap_or_default(),
             );
             let owned = |value: String| (key.clone(), value);
+            if *of_task && section != "hook" {
+                helper_of_task |= section == "credential";
+                ssh_of_task |= last == "sshcommand";
+                continue;
+            }
             if section != "hook" && self.names_a_task_folder(value) {
                 return Err(Error::ProgramInTaskFolder {
                     setting: key.clone(),
@@ -244,27 +337,23 @@ impl Git {
                     settings.push((format!("{name}enabled"), "false".to_owned()));
                 }
                 ("credential", _) => helpers.push(owned(match value.strip_prefix('!') {
-                    Some(command) => format!("!{}", started_in(&project, command)),
+                    Some(command) => format!("!{}", started_as_project(&project, command)),
                     None => value.clone(),
                 })),
-                (_, "sshcommand") if self.names_a_relative_file(value, folder) => {
-                    settings.push(owned(started_in(&project, value)));
-                }
-                ("filter", _) if !value.trim().is_empty() => {
-                    let mut project = quoted(self.repo());
-                    if last != "process" {
-                        project = project.replace('%', "%%");
-                    }
-                    settings.push(owned(started_in(&project, value)));
-                    if self.lost_outside(value, folder) {
-                        let name = &key[..key.len() - last.len()];
-                        settings.push((format!("{name}required"), "true".to_owned()));
-                    }
+                (_, "sshcommand") => {
+                    settings.push(owned(if self.names_a_relative_file(value, folder) {
+                        started_as_project(&project, value)
+                    } else {
+                        value.clone()
+                    }));
                 }
                 _ => {}
             }
         }
-        if helpers.iter().any(|(_, value)| value.starts_with('!')) {
+        if ssh_of_task && !settings.iter().any(|(key, _)| key == "core.sshcommand") {
+            settings.push(("core.sshcommand".to_owned(), "ssh".to_owned()));
+        }
+        if helper_of_task || helpers.iter().any(|(_, value)| value.starts_with('!')) {
             settings.push(("credential.helper".to_owned(), String::new()));
             settings.append(&mut helpers);
         }
@@ -275,31 +364,39 @@ impl Git {
         relative_words(command)
             .any(|word| folder.join(word).exists() || self.repo().join(word).exists())
     }
-
-    fn lost_outside(&self, command: &str, folder: &Path) -> bool {
-        relative_words(command)
-            .any(|word| folder.join(word).exists() && !self.repo().join(word).exists())
-    }
 }
 
-async fn configured(place: &Place, names: &str) -> Result<Settings> {
-    let output =
-        process::execute(place, argv!["config", "--null", "--get-regexp", names], &[]).await?;
+async fn configured(place: &Place, names: &str, in_task: bool) -> Result<Vec<Setting>> {
+    let output = process::execute(
+        place,
+        argv!["config", "--show-scope", "--null", "--get-regexp", names],
+        &[],
+    )
+    .await?;
     if output.status.code() == Some(1) {
-        return Ok(Settings::new());
+        return Ok(Vec::new());
     }
     let output = output.require_success()?;
     let text = String::from_utf8(output.stdout).map_err(|error| {
         Error::MalformedOutput(format!("a git program setting was not UTF-8: {error}"))
     })?;
-    Ok(text
-        .split('\0')
-        .filter_map(|entry| entry.split_once('\n'))
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    let fields = text.split('\0').collect::<Vec<_>>();
+    Ok(fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|entry| {
+            let (key, value) = entry[1].split_once('\n').unwrap_or((entry[1], "true"));
+            Setting {
+                key: key.to_owned(),
+                value: value.to_owned(),
+                of_task: in_task && entry[0] == "worktree",
+            }
+        })
         .collect())
 }
 
-fn plain(value: &str) -> String {
+pub(crate) fn plain(value: &str) -> String {
     let value = if cfg!(windows) {
         value.replace('\\', "/")
     } else {
@@ -313,17 +410,24 @@ fn plain(value: &str) -> String {
     }
 }
 
-fn started_in(project: &str, command: &str) -> String {
+pub(crate) fn started_in(project: &str, command: &str) -> String {
     format!("cd {project} || exit 1\n{command}")
 }
 
-fn relative_words(command: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn started_as_project(project: &str, command: &str) -> String {
+    started_in(
+        project,
+        &format!("GIT_WORK_TREE={project}\nexport GIT_WORK_TREE\n{command}"),
+    )
+}
+
+pub(crate) fn relative_words(command: &str) -> impl Iterator<Item = &str> {
     command
         .split(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | ';' | '&' | '|' | '='))
         .filter(|word| !word.is_empty() && !Path::new(word).has_root())
 }
 
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")
@@ -332,13 +436,20 @@ fn shown(path: &Path) -> String {
     }
 }
 
-fn quoted(path: &Path) -> String {
+pub(crate) fn quoted(path: &Path) -> String {
     format!("'{}'", shown(path).replace('\'', r"'\''"))
 }
 
 pub(crate) fn linked_git_dir(folder: &Path) -> Result<Option<PathBuf>> {
+    git_dir_at(folder, std::fs::symlink_metadata(folder.join(".git")))
+}
+
+fn git_dir_at(
+    folder: &Path,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<Option<PathBuf>> {
     let link = folder.join(".git");
-    let kind = match std::fs::symlink_metadata(&link) {
+    let kind = match metadata {
         Ok(metadata) => metadata.file_type(),
         Err(error) if is_missing(&error) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -383,7 +494,7 @@ fn own_git_dir(repo: &Path, folder: &Path) -> Result<Option<PathBuf>> {
 
 fn common_git_dir(repo: &Path) -> Result<Option<PathBuf>> {
     let repo = std::path::absolute(repo)?;
-    let Some(git_dir) = linked_git_dir(&repo)? else {
+    let Some(git_dir) = git_dir_at(&repo, std::fs::metadata(repo.join(".git")))? else {
         return Ok(None);
     };
     Ok(Some(match read_pointer(&git_dir.join("commondir"))? {
@@ -413,7 +524,7 @@ fn is_missing(error: &std::io::Error) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::Git;
+    use super::{Git, Setting};
 
     #[test]
     fn a_sign_in_helper_command_starts_in_the_project_folder() {
@@ -422,7 +533,11 @@ mod tests {
             ("credential.helper", "store"),
             ("credential.https://example.test.helper", "!sh tools/helper"),
         ]
-        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        .map(|(key, value)| Setting {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            of_task: false,
+        });
 
         let settings = git
             .project_folder_settings(&configured, Path::new("/data/worktrees/task"))
@@ -439,7 +554,7 @@ mod tests {
                 ("credential.helper", "store"),
                 (
                     "credential.https://example.test.helper",
-                    "!cd '/work/project' || exit 1\nsh tools/helper"
+                    "!cd '/work/project' || exit 1\nGIT_WORK_TREE='/work/project'\nexport GIT_WORK_TREE\nsh tools/helper"
                 ),
             ]
         );
