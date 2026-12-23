@@ -4108,6 +4108,7 @@ async fn card_purpose_follows_the_insert_path() {
                 url: "https://example.test/pr/1".to_owned(),
                 head: "head".to_owned(),
                 base: "main".to_owned(),
+                base_head: Some("base".to_owned()),
                 checks: vec!["build: passed".to_owned()],
                 task_head: "head".to_owned(),
                 ended: None,

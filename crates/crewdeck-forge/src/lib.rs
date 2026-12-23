@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_git::{Git, TaskWorktree};
-use crewdeck_store::{AssistantAction, Store};
+use crewdeck_store::{AssistantAction, PullRequestCardDetails, Store};
 use crewdeck_types::{
     Card, CardId, Project, Task, TaskEvent, TaskId, crash_point, unsettled_pull_request_merge,
 };
@@ -499,7 +499,7 @@ impl Forge {
         action: Option<AssistantAction>,
     ) -> Result<MergeCardOutcome> {
         let task_id = state.task.id;
-        let draft = match &standing {
+        let mut draft = match &standing {
             Ok(Standing::Ended(ended)) => {
                 let reviewed = self.review_html(task_id, &work.head).await?.is_some();
                 let ending = Ending::new(state, record, ended, &work, reviewed);
@@ -518,6 +518,11 @@ impl Forge {
             Err(error) => CardDraft::open(state, record, Err(error), &work, self.now_ms()),
         };
         let ended = draft.details.ended.is_some();
+        if !ended {
+            draft.details.base_head = self
+                .change_start(state, &draft.details, standing.is_ok())
+                .await;
+        }
         let open = card::open_merge_card(&state.events, &state.cards);
         if let Some((open, shown)) = &open
             && draft.matches(open, shown)
@@ -575,6 +580,25 @@ impl Forge {
             problem: draft.problem,
             ended,
         })
+    }
+
+    async fn change_start(
+        &self,
+        state: &TaskState,
+        details: &PullRequestCardDetails,
+        refresh: bool,
+    ) -> Option<String> {
+        match self
+            .git(&state.project)
+            .change_start_on_origin(&details.base, &details.head, refresh)
+            .await
+        {
+            Ok(start) => start,
+            Err(error) => {
+                tracing::warn!(%error, task_id = %state.task.id, "the start of a pull request's change could not be read");
+                card::shown_change_start(&state.events, &details.base, &details.head)
+            }
+        }
     }
 
     async fn find_or_create(

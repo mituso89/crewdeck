@@ -2301,6 +2301,13 @@
               ],
               "default": null
             },
+            "baseHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
             "checks": {
               "type": [
                 "array",

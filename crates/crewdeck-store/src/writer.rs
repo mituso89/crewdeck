@@ -56,6 +56,7 @@ pub struct PullRequestCardDetails {
     pub url: String,
     pub head: String,
     pub base: String,
+    pub base_head: Option<String>,
     pub checks: Vec<String>,
     pub task_head: String,
     pub ended: Option<PullRequestEnd>,
@@ -1027,6 +1028,14 @@ impl Writer {
         self.write(move |tx, now| {
             queries::require_task(tx, task_id)?;
             let events = queries::events(tx, task_id)?;
+            let pressed_before = events.iter().any(|event| {
+                matches!(&event.kind, TaskEventKind::PullRequestMergeSent { card_id: sent, .. } if *sent == card_id)
+            });
+            if pressed_before {
+                return Err(Error::Invalid(format!(
+                    "the merge of card {card_id} was already sent"
+                )));
+            }
             if crewdeck_types::unsettled_pull_request_merge(&events, &url, &head).is_some() {
                 return Err(Error::Invalid(format!(
                     "a merge of {url} at {head} was already sent and its outcome is not known"
@@ -3254,6 +3263,7 @@ fn insert_task_card_in_tx(
                 url: merge.url,
                 head: merge.head,
                 base: Some(merge.base),
+                base_head: merge.base_head,
                 checks: Some(merge.checks),
                 task_head: Some(merge.task_head),
                 ended: merge.ended,

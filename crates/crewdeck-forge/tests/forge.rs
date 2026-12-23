@@ -896,6 +896,53 @@ async fn anything_that_changed_after_the_card_refuses_the_press_and_shows_a_new_
     }
 }
 
+fn posted_changes(events: &[TaskEventKind]) -> Vec<(Option<String>, String)> {
+    events
+        .iter()
+        .filter_map(|kind| match kind {
+            TaskEventKind::PullRequestMergeCardPosted {
+                base_head, head, ..
+            } => Some((base_head.clone(), head.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_card_records_the_change_that_merge_would_merge() {
+    let fixture = Fixture::new();
+    let start = git(&fixture.repo, &argv!["rev-parse", "main"]);
+    let (task, head, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+
+    write_file(&fixture.repo, "elsewhere.txt", "other work\n");
+    git(&fixture.repo, &argv!["add", "elsewhere.txt"]);
+    git(&fixture.repo, &argv!["commit", "-q", "-m", "other work"]);
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    git(
+        &fixture.repo,
+        &argv![
+            "fetch",
+            "-q",
+            "origin",
+            "+refs/heads/main:refs/crewdeck/origin/main"
+        ],
+    );
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.card(task.id).await.id, card.id);
+
+    let unknown = "e".repeat(40);
+    fixture.move_pr_to(&unknown);
+    fixture.forge.refresh(task.id).await.unwrap();
+    fixture.set_pr("state", Value::from("CLOSED"));
+    fixture.forge.refresh(task.id).await.unwrap();
+
+    let changes = posted_changes(&fixture.events(task.id));
+    assert_eq!(changes[..2], [(Some(start), head), (None, unknown)]);
+    assert_eq!(changes[2].0, None);
+    assert_eq!(changes.len(), 3);
+}
+
 #[tokio::test]
 async fn an_open_card_is_replaced_when_github_changes_and_kept_when_it_does_not() {
     let fixture = Fixture::new();

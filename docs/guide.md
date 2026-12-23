@@ -604,7 +604,7 @@ Click a file, or move to it with Tab and press Enter, to open its diff beside th
 Escape or `Close diff` closes the diff, and Escape again returns the card to its usual size.
 `Land`, `Discard` and their keys work the same at both sizes.
 
-The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` would add to the target branch.
+The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` or `Merge` would add to the target branch.
 They compare the start and the end of the work: a file that one commit adds and a later commit removes again is not listed, although both commits land.
 crewdeck ignores settings in the repository that would hide a file from a diff or run a program to show it.
 Control characters and characters that reverse the reading direction are shown by name, such as `U+202E`, so text cannot pretend to be something else.
@@ -901,10 +901,15 @@ It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
 If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
 crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
+The push runs in your project folder, so a push hook of the project runs as you have it there, never as a crewmate changed it in the task worktree.
 
 **The card.**
 It shows the pull request's address, the target branch, each check, and the exact commit.
 The address is plain text: copy it into a browser to open the pull request.
+Below that it shows the review findings and the changed files of exactly that commit, as on every [merge card](#merge-cards), and `See the change` opens them.
+The change is compared with the point where it left the target branch on GitHub, so later work of other people there is not listed.
+If that commit is not on this computer, for example because someone else pushed to the branch, the card says so: look at it on GitHub.
+A card for a pull request that is already closed or merged does not show the change, because it offers no merge.
 A cancelled run is left out when a newer run of the same check has started; every other failed or unfinished run is shown and blocks the merge.
 For about one minute after a push, an empty list of checks counts as not ready, because checks need a moment to start.
 After that, `Merge` is offered and the card says that this repository reported no checks.
@@ -938,6 +943,7 @@ Until you press it nothing is removed, and the crewmate can go on.
 Finishing never removes uncommitted changes: the card names them and waits until they are committed or removed.
 `Discard` on an open pull request keeps uncommitted changes at the same kept ref.
 The receipt says what happened: merged, merged without the newer commits, merged at another commit, merged without a review, or closed without merging.
+After `Discard` you can [start the task again](#starting-a-discarded-task-again); a task whose pull request was merged or closed cannot be started again.
 crewdeck never opens a second pull request for a task.
 If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
 
@@ -952,6 +958,10 @@ crewdeck stores that it is about to merge before it sends anything.
 After a timeout, a lost connection or a crash it reads the pull request first, and it does not send that merge again unless GitHub clearly refused it.
 If the result stays unknown, the card says so and shows the address to copy into a browser.
 If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
+
+Quitting crewdeck is safe at any moment.
+A push or a pull request that was cut off is taken up again when the task is finished the next time, and there is still only one pull request.
+A merge that was already sent is finished before crewdeck closes, or read from GitHub at the next start.
 
 **After the merge.**
 After a press on `Merge`, the task worktree and branch on this computer are removed, and the commits are kept at `refs/crewdeck/kept/<task-id>`.
@@ -970,6 +980,8 @@ Open the discarded task's record and press `Start again`.
 crewdeck opens a new task with its own key, the same title, brief and attached files, and a new worktree that starts from the saved work.
 The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
 The old task and its saved work stay as they are, and each record links to the other task.
+In a project that finishes with a pull request, the new task gets its own branch and its own pull request.
+The old pull request stays open on GitHub: close it there if you do not want both, and look first if somebody has merged it since.
 
 If the old task had edits that were never committed, they are part of the saved work.
 The records of both tasks say so, and the new crewmate is told that nobody reviewed them.

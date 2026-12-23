@@ -28,7 +28,7 @@ pub async fn merge_review(
             return Ok(None);
         };
         let events = reader.events(card.task_id)?;
-        let Some((_, head)) = offered_commits(&events, card_id) else {
+        let Some(Offered { head, .. }) = offered_commits(&events, card_id) else {
             return Ok(None);
         };
         let review = latest_review_at(&events, head).map(|(_, review)| review);
@@ -43,14 +43,35 @@ pub async fn merge_review(
     .await
 }
 
-fn offered_commits(events: &[TaskEvent], card_id: CardId) -> Option<(Option<&str>, &str)> {
+struct Offered<'a> {
+    base_head: Option<&'a str>,
+    head: &'a str,
+    pull_request: bool,
+}
+
+fn offered_commits(events: &[TaskEvent], card_id: CardId) -> Option<Offered<'_>> {
     events.iter().find_map(|event| match &event.kind {
         TaskEventKind::LocalMergeCardPosted {
             card_id: posted,
             base_head,
             head,
             ..
-        } if *posted == card_id => Some((base_head.as_deref(), head.as_str())),
+        } if *posted == card_id => Some(Offered {
+            base_head: base_head.as_deref(),
+            head,
+            pull_request: false,
+        }),
+        TaskEventKind::PullRequestMergeCardPosted {
+            card_id: posted,
+            base_head,
+            head,
+            ended: None,
+            ..
+        } if *posted == card_id => Some(Offered {
+            base_head: base_head.as_deref(),
+            head,
+            pull_request: true,
+        }),
         _ => None,
     })
 }
@@ -107,6 +128,7 @@ struct Offer {
     repo: PathBuf,
     base_head: Option<String>,
     head: String,
+    pull_request: bool,
 }
 
 async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, CommandError> {
@@ -115,7 +137,12 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
             return Ok(None);
         };
         let events = reader.events(card.task_id)?;
-        let Some((base_head, head)) = offered_commits(&events, card_id) else {
+        let Some(Offered {
+            base_head,
+            head,
+            pull_request,
+        }) = offered_commits(&events, card_id)
+        else {
             return Ok(None);
         };
         let Some(task) = reader.task(card.task_id)? else {
@@ -125,6 +152,7 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
             repo: project.repo_path.into(),
             base_head: base_head.map(str::to_owned),
             head: head.to_owned(),
+            pull_request,
         }))
     })
     .await
@@ -132,7 +160,14 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
 
 async fn changed_files(offer: &Offer) -> Result<(Git, Vec<ChangedFile>), CommandError> {
     let base_head = offer.base_head.as_deref().ok_or_else(|| CommandError {
-        message: "This card was made by an older crewdeck and does not name the target commit. Ask the assistant for a new merge card.".to_owned(),
+        message: if offer.pull_request {
+            format!(
+                "The change up to commit {} is not on this computer, so look at it on GitHub.",
+                offer.head
+            )
+        } else {
+            "This card was made by an older crewdeck and does not name the target commit. Ask the assistant for a new merge card.".to_owned()
+        },
     })?;
     let repo = crewdeck_git::repo_root(&offer.repo)
         .await

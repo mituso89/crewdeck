@@ -1683,6 +1683,23 @@ async fn claude_review(
     .await
 }
 
+pub(crate) fn claude_review_script(builder_turns: &Value, review: &Value) -> Value {
+    let mut script = crew_script(
+        builder_turns,
+        "unused",
+        review,
+        &["default", "swe-2", "fable", "opus", "sonnet"],
+        true,
+    );
+    script["limitedTurns"] = json!({"readOnly":review});
+    script["resolvedModels"] = json!({
+        "opus":"claude-opus-5-5",
+        "sonnet":"claude-sonnet-5-5",
+        "fable":"claude-fable-5-2"
+    });
+    script
+}
+
 async fn claude_review_with_start_check(
     crew_agent: AgentKind,
     reviewer_agent: Option<AgentKind>,
@@ -1705,20 +1722,8 @@ async fn claude_review_with_start_check(
         "the change is sound",
         &json!([])
     )]);
-    let mut script = crew_script(
-        &builder_turns,
-        "unused",
-        &review,
-        &["default", "swe-2", "fable", "opus", "sonnet"],
-        true,
-    );
-    script["limitedTurns"] = json!({"readOnly":review});
+    let mut script = claude_review_script(&builder_turns, &review);
     script["startCheckInit"] = start_check.clone();
-    script["resolvedModels"] = json!({
-        "opus":"claude-opus-5-5",
-        "sonnet":"claude-sonnet-5-5",
-        "fable":"claude-fable-5-2"
-    });
     fixture.replace_crew_script(&script);
     let writer = fixture.store.writer();
     writer

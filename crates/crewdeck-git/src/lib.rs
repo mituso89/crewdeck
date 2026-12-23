@@ -1885,7 +1885,7 @@ impl Git {
             }
         }
         process::run_push(
-            &worktree.path,
+            &self.repo,
             argv![
                 "push",
                 "--quiet",
@@ -1897,6 +1897,32 @@ impl Git {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn change_start_on_origin(
+        &self,
+        base: &str,
+        head: &str,
+        refresh: bool,
+    ) -> Result<Option<String>> {
+        if self.commit_of(head).await?.is_none() {
+            return Ok(None);
+        }
+        let reference = format!("{REMOTE_HEADS_PREFIX}{base}");
+        let mut target = self.commit_of(&reference).await?;
+        if target.is_none() && refresh {
+            let _fetching = self.fetch_remote_heads().await?;
+            target = self.commit_of(&reference).await?;
+        }
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let output =
+            process::execute(&self.repo, argv!["merge-base", target, head.to_owned()]).await?;
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        Ok(Some(stdout_line(output.require_success()?)?))
     }
 
     async fn starts_on(&self, base: &str, head: &str, remote_base: &str) -> Result<bool> {

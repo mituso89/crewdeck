@@ -106,6 +106,8 @@ pub enum TaskEventKind {
         #[serde(default)]
         base: Option<String>,
         #[serde(default)]
+        base_head: Option<String>,
+        #[serde(default)]
         checks: Option<Vec<String>>,
         #[serde(default)]
         task_head: Option<String>,
@@ -261,6 +263,7 @@ mod tests {
             kind,
             TaskEventKind::PullRequestMergeCardPosted {
                 base: None,
+                base_head: None,
                 checks: None,
                 task_head: None,
                 ended: None,

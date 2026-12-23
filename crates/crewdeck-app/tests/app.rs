@@ -761,6 +761,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
                 url: "https://example.test/pull/1".to_owned(),
                 head: "head".to_owned(),
                 base: "main".to_owned(),
+                base_head: Some("base".to_owned()),
                 checks: vec!["build: passed".to_owned()],
                 task_head: "head".to_owned(),
                 ended: None,

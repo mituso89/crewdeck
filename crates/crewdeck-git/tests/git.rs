@@ -3262,6 +3262,80 @@ fn origin_refs(origin: &OriginFixture) -> String {
 }
 
 #[tokio::test]
+async fn a_push_hook_written_in_the_task_worktree_never_runs() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    git(&fixture.repo, &argv!["config", "core.hooksPath", ".hooks"]);
+    let (worktree, head) = committed_task(&origin).await;
+    let ran = fixture.repo.parent().unwrap().join("hook-ran");
+    let hooks = worktree.path.join(".hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-push");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho ran > '{}'\n",
+            ran.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fixture
+        .git
+        .push_task_branch(&worktree, &head)
+        .await
+        .unwrap();
+
+    assert!(origin_refs(&origin).contains(&head));
+    assert!(!ran.exists());
+}
+
+#[tokio::test]
+async fn the_start_of_a_change_is_where_it_left_the_branch_on_origin() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    let start = fixture.head();
+    let (_, head) = committed_task(&origin).await;
+    let newer = fixture.commit_file(&fixture.repo, "newer.txt", "newer\n", "newer");
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+
+    let git_repo = &fixture.git;
+    assert_eq!(
+        git_repo
+            .change_start_on_origin("main", &head, false)
+            .await
+            .unwrap(),
+        None,
+        "origin was not read yet"
+    );
+    for refresh in [true, false] {
+        assert_eq!(
+            git_repo
+                .change_start_on_origin("main", &head, refresh)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(start.as_str())
+        );
+    }
+    assert_ne!(start, newer);
+    for (base, head) in [("main", "e".repeat(40)), ("missing", head)] {
+        assert_eq!(
+            git_repo
+                .change_start_on_origin(base, &head, true)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
 async fn push_task_branch_sends_only_that_branch_and_repeats_safely() {
     let origin = OriginFixture::new();
     let (worktree, head) = committed_task(&origin).await;

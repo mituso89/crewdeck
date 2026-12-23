@@ -30,6 +30,7 @@ pub(crate) struct MergeCardRecord {
     pub(crate) url: String,
     pub(crate) head: String,
     pub(crate) base: Option<String>,
+    pub(crate) base_head: Option<String>,
     pub(crate) checks: Option<Vec<String>>,
     pub(crate) task_head: Option<String>,
     pub(crate) ended: Option<PullRequestEnd>,
@@ -90,6 +91,7 @@ impl CardDraft {
             url: record.url.clone(),
             head,
             base,
+            base_head: None,
             checks,
             task_head: work.head.clone(),
             ended: None,
@@ -148,6 +150,7 @@ impl CardDraft {
                 url: ending.url.clone(),
                 head: ending.head.clone(),
                 base: ended.base.clone(),
+                base_head: None,
                 checks: Vec::new(),
                 task_head: ending.task_head.clone(),
                 ended: Some(ended.end),
@@ -167,6 +170,7 @@ impl CardDraft {
             && shown.url == self.details.url
             && shown.head == self.details.head
             && shown.base.as_ref() == Some(&self.details.base)
+            && shown.base_head == self.details.base_head
             && shown.checks.as_ref() == Some(&self.details.checks)
             && shown.task_head.as_ref() == Some(&self.details.task_head)
             && shown.ended == self.details.ended
@@ -400,6 +404,7 @@ fn merge_card_records(
             url,
             head,
             base,
+            base_head,
             checks,
             task_head,
             ended,
@@ -410,6 +415,7 @@ fn merge_card_records(
                 url: url.clone(),
                 head: head.clone(),
                 base: base.clone(),
+                base_head: base_head.clone(),
                 checks: checks.clone(),
                 task_head: task_head.clone(),
                 ended: *ended,
@@ -422,6 +428,13 @@ fn merge_card_records(
 
 pub(crate) fn latest_merge_card(events: &[TaskEvent]) -> Option<(CardId, MergeCardRecord)> {
     merge_card_records(events).next()
+}
+
+pub(crate) fn shown_change_start(events: &[TaskEvent], base: &str, head: &str) -> Option<String> {
+    latest_merge_card(events)
+        .map(|(_, shown)| shown)
+        .filter(|shown| shown.base.as_deref() == Some(base) && shown.head == head)
+        .and_then(|shown| shown.base_head)
 }
 
 pub(crate) fn agreed_finish(events: &[TaskEvent], cards: &[Card]) -> Option<MergeCardRecord> {

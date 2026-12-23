@@ -57,6 +57,8 @@ struct FixtureState {
     #[serde(default)]
     create_answer_lost: bool,
     #[serde(default)]
+    create_hangs: bool,
+    #[serde(default)]
     auth_error: Option<String>,
     #[serde(default)]
     views_left: Option<u64>,
@@ -223,6 +225,9 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
     });
     state.prs.push(pr.clone());
     save(state_path, state)?;
+    if state.create_hangs {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
     if state.create_answer_lost {
         return Ok(lost_answer());
     }

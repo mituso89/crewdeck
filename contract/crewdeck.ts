@@ -478,7 +478,7 @@ export type TaskEventKind =
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
-  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null; need?: PullRequestNeed | null }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; baseHead?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null; need?: PullRequestNeed | null }
   | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMerged"; url: string; head: string }
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }

@@ -1,13 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
+use crewdeck_forge::Forge;
 use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
-    Card, CardShape, CareLevel, FinishMode, Task, TaskEventKind, TaskId, TaskState, WorkerLocation,
+    AgentKind, Card, CardShape, CareLevel, FinishMode, SavedStart, SessionRole, Task,
+    TaskEventKind, TaskId, TaskState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +19,9 @@ use crate::finish::{
     crew_commit_turn, events, kept_ref, quick_fixture, ref_exists, run_git, settle_turn, task,
     wait_for_merge_card, wait_until,
 };
-use crate::review::{install_crew_script, reviewer_turn, wait_for_review_request};
+use crate::review::{
+    claude_review_script, install_crew_script, reviewer_turn, wait_for_review_request,
+};
 use crate::support::{
     FakeGh, Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines,
     received_prompts,
@@ -310,6 +315,179 @@ async fn finished_work_opens_a_pull_request_and_merges_only_after_the_press() {
         receipt.body_html
     );
     assert!(!receipt.body_html.contains("<a "), "{}", receipt.body_html);
+    assert!(
+        saved_start(&started).is_none(),
+        "merged work is not offered again"
+    );
+    started.stop().await;
+}
+
+fn saved_start(started: &Started) -> Option<SavedStart> {
+    events(&started.fixture, started.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalDiscarded {
+                base,
+                head,
+                saved_head,
+                ..
+            } => Some(SavedStart {
+                from_task_id: started.task.id,
+                base,
+                head,
+                start: saved_head.expect("saved head"),
+            }),
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn a_discarded_pull_request_task_starts_again_with_its_own_pull_request() {
+    let started = start().await;
+    let old_head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+    answer(&started.fixture, &started.card, "discard").await;
+    started.wait_done().await;
+
+    let saved = saved_start(&started).expect("saved work");
+    assert_eq!((saved.base.as_str(), &saved.start), ("main", &old_head));
+    let store = &started.fixture.store;
+    let (again, created) = store
+        .writer()
+        .start_task_again(saved.clone())
+        .await
+        .expect("start again");
+    assert!(created);
+    let worktrees = started.fixture.dir.path().join("worktrees");
+    let worktree = Git::new(started.repo(), worktrees.clone())
+        .create_worktree_from_saved(again.id, &saved)
+        .await
+        .expect("worktree from the saved work");
+    let head = git_output(&worktree.path, &["rev-parse", "HEAD"]);
+    let opened = Forge::new(Arc::clone(store), worktrees)
+        .with_gh_search_path(started.gh.search_path.clone())
+        .open_pr(again.id, &head)
+        .await
+        .expect("a second pull request");
+
+    assert_eq!(opened.number, 2);
+    assert_eq!(opened.branch, worktree.branch);
+    let prs = started.gh.state()["prs"].clone();
+    assert_eq!(prs[0]["state"], "OPEN");
+    assert_eq!(prs[0]["headRefOid"], old_head.as_str());
+    assert_ne!(prs[0]["headRefName"], prs[1]["headRefName"]);
+    assert_eq!(started.gh.commands("merge"), 0);
+    started.stop().await;
+}
+
+async fn quit_now(assistant: Assistant, crew: &CrewSupervisor<AcpRuntime>) {
+    let began = std::time::Instant::now();
+    assistant
+        .finish(std::future::ready(()))
+        .await
+        .expect("assistant stop");
+    crew.shutdown().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
+        "quit was held up"
+    );
+}
+
+async fn quit_while_opening(hang: impl FnOnce(&Fixture, &FakeGh) -> PathBuf) {
+    let (fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let reached = hang(&fixture, &gh);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    wait_until(
+        || {
+            std::fs::read_to_string(&reached)
+                .is_ok_and(|text| text.contains("pull/1") || text.contains("pushing"))
+        },
+        "GitHub to be reached",
+    )
+    .await;
+    quit_now(assistant, &crew).await;
+    drop(crew);
+    gh.set("createHangs", Value::from(false));
+    let _ = std::fs::remove_file(fixture.dir.path().join("origin.git/hooks/pre-receive"));
+
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([settle_turn(), immediate_turn(), immediate_turn()]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("finish it").await;
+    let (task, card) = wait_for_merge_card(&fixture).await;
+    assert_eq!(gh.state()["prs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(gh.commands("merge"), 0);
+    answer(&fixture, &card, "merge").await;
+    wait_until(
+        || crate::finish::task(&fixture, task.id).state == TaskState::Done,
+        "the task to finish",
+    )
+    .await;
+    assert_eq!(gh.commands("merge"), 1);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn quitting_while_the_pull_request_is_created_leaves_one_pull_request() {
+    quit_while_opening(|_, gh| {
+        gh.set("createHangs", Value::from(true));
+        gh.state.clone()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn quitting_during_the_push_opens_one_pull_request_later() {
+    quit_while_opening(|fixture, _| {
+        let origin = fixture.dir.path().join("origin.git");
+        let hook = origin.join("hooks/pre-receive");
+        std::fs::create_dir_all(origin.join("hooks")).expect("hooks folder");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\necho pushing > \"$GIT_DIR/reached\"\nsleep 20\n",
+        )
+        .expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                .expect("hook mode");
+        }
+        origin.join("reached")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn quitting_while_the_merge_is_sent_never_sends_it_again() {
+    let mut started = start().await;
+    started.gh.set("mergeMode", Value::from("mergesThenHangs"));
+    answer(&started.fixture, &started.card, "merge").await;
+    wait_until(
+        || started.gh.state()["prs"][0]["state"] == "MERGED",
+        "the merge to reach GitHub",
+    )
+    .await;
+    started
+        .assistant
+        .finish(std::future::ready(()))
+        .await
+        .expect("assistant stop");
+    started.crew.shutdown().await;
+
+    let (assistant, crew) = started.fixture.start().await;
+    started.assistant = assistant;
+    started.crew = crew;
+    started.wait_done().await;
+
+    assert_eq!(started.gh.commands("merge"), 1);
     started.stop().await;
 }
 
@@ -774,7 +952,16 @@ async fn a_project_without_a_github_origin_is_told_so_and_the_task_stays_open() 
 }
 
 #[tokio::test]
-async fn nothing_reaches_github_before_the_independent_review() {
+async fn nothing_reaches_github_before_the_review_by_devin() {
+    nothing_reaches_github_before_the_review(AgentKind::Devin).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_reaches_github_before_the_review_by_claude() {
+    nothing_reaches_github_before_the_review(AgentKind::Claude).await;
+}
+
+async fn nothing_reaches_github_before_the_review(reviewer: AgentKind) {
     let (fixture, gh) = pull_request_fixture(&json!([
         create_spawn_turn(),
         settle_turn(),
@@ -783,19 +970,37 @@ async fn nothing_reaches_github_before_the_independent_review() {
         immediate_turn()
     ]))
     .await;
-    install_crew_script(
-        &fixture,
-        &json!([crew_commit_turn(), immediate_turn()]),
-        "opus",
-        &json!([reviewer_turn("looksGood", "no problems", &json!([]))]),
-        &["swe-2-1-medium", "opus"],
-    );
+    let builder_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let review = json!([reviewer_turn("looksGood", "no problems", &json!([]))]);
+    if reviewer == AgentKind::Claude {
+        fixture.replace_crew_script(&claude_review_script(&builder_turns, &review));
+    } else {
+        install_crew_script(
+            &fixture,
+            &builder_turns,
+            "opus",
+            &review,
+            &["swe-2-1-medium", "opus"],
+        );
+    }
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.project.id, reviewer)
+        .await
+        .expect("crew agent");
     fixture
         .store
         .writer()
         .set_project_care(fixture.project.id, CareLevel::Default)
         .await
         .expect("default care");
+    fixture
+        .store
+        .writer()
+        .set_reviewer_agent(Some(reviewer))
+        .await
+        .expect("reviewer agent");
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     wait_until(|| !fixture.tasks().is_empty(), "the task").await;
@@ -809,6 +1014,13 @@ async fn nothing_reaches_github_before_the_independent_review() {
     assert_eq!(branches, "refs/heads/main");
 
     let (_, card) = wait_for_merge_card(&fixture).await;
+    let reviewers = fixture
+        .sessions(task_id)
+        .into_iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .map(|session| session.agent)
+        .collect::<Vec<_>>();
+    assert_eq!(reviewers, [reviewer]);
     assert!(
         card.body_html.starts_with("<p>Review: looks good"),
         "{}",
@@ -816,7 +1028,7 @@ async fn nothing_reaches_github_before_the_independent_review() {
     );
     let tokens = github_token_at_start(&fixture.crew_log);
     let withheld = tokens.iter().filter(|token| *token == "").count();
-    assert_eq!(withheld, 2, "builder and reviewer: {tokens:?}");
+    assert!(withheld >= 2, "builder and reviewer: {tokens:?}");
     answer(&fixture, &card, "merge").await;
     wait_until(
         || task(&fixture, task_id).state == TaskState::Done,
