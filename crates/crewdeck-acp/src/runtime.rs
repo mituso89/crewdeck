@@ -83,6 +83,32 @@ pub trait AgentRuntime: Send + Sync {
     ) -> impl Future<Output = Result<Started<Self::Session>>> + Send;
 
     fn check(&self, req: CheckRequest) -> impl Future<Output = Result<CheckReport>> + Send;
+
+    fn dropped_agents(&self) -> DroppedAgents {
+        DroppedAgents::default()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DroppedAgents(Arc<Mutex<Vec<ConnectionTask>>>);
+
+impl DroppedAgents {
+    fn kill(&self, task: ConnectionTask) {
+        task.abort();
+        let mut tasks = mutex_lock(&self.0);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    pub async fn ended(&self) {
+        let tasks = std::mem::take(&mut *mutex_lock(&self.0));
+        let ended = async {
+            for task in tasks {
+                let _ = task.await;
+            }
+        };
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, ended).await;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +140,7 @@ pub struct AcpRuntime {
     profile: AgentProfile,
     env: BTreeMap<String, String>,
     startup_timeout: Duration,
+    dropped: DroppedAgents,
 }
 
 impl AcpRuntime {
@@ -123,6 +150,7 @@ impl AcpRuntime {
             profile,
             env: BTreeMap::new(),
             startup_timeout: STARTUP_TIMEOUT,
+            dropped: DroppedAgents::default(),
         }
     }
 
@@ -208,7 +236,11 @@ impl AcpRuntime {
                 }
             }
         }
-        connect(ConnectParams {
+        let connection = Arc::new(Connection {
+            task: Mutex::new(None),
+            dropped: self.dropped.clone(),
+        });
+        let started = connect(ConnectParams {
             program: launch.program,
             args,
             env,
@@ -216,8 +248,13 @@ impl AcpRuntime {
             req,
             load: acp_session_id,
             startup_timeout: self.startup_timeout,
+            connection: Arc::clone(&connection),
         })
-        .await
+        .await;
+        if started.is_err() {
+            drop(connection.take());
+        }
+        started
     }
 }
 
@@ -272,6 +309,10 @@ impl AgentRuntime for AcpRuntime {
             self.startup_timeout,
         )
         .await
+    }
+
+    fn dropped_agents(&self) -> DroppedAgents {
+        self.dropped.clone()
     }
 }
 
@@ -391,16 +432,15 @@ async fn startup_response<T>(
     }
 }
 
-async fn abort_startup_connection(connection_task: &SharedConnectionTask) {
-    let task = mutex_lock(connection_task).take();
-    if let Some(task) = task {
+async fn abort_startup_connection(connection: &Connection) {
+    if let Some(task) = connection.take() {
         task.abort();
         let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
     }
 }
 
 async fn session_startup_response<T>(
-    connection_task: &SharedConnectionTask,
+    connection: &Connection,
     deadline: tokio::time::Instant,
     request: impl Future<Output = std::result::Result<T, agent_client_protocol::Error>>,
     map_error: impl FnOnce(agent_client_protocol::Error) -> Error,
@@ -409,7 +449,7 @@ async fn session_startup_response<T>(
         Ok(response) => Ok(response),
         Err(error) => {
             if matches!(&error, Error::StartupTimeout) {
-                abort_startup_connection(connection_task).await;
+                abort_startup_connection(connection).await;
             }
             Err(error)
         }
@@ -944,7 +984,25 @@ fn choose_outcome(
 }
 
 type ConnectionTask = JoinHandle<Result<(), agent_client_protocol::Error>>;
-type SharedConnectionTask = Arc<Mutex<Option<ConnectionTask>>>;
+
+struct Connection {
+    task: Mutex<Option<ConnectionTask>>,
+    dropped: DroppedAgents,
+}
+
+impl Connection {
+    fn take(&self) -> Option<ConnectionTask> {
+        mutex_lock(&self.task).take()
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(task) = self.take() {
+            self.dropped.kill(task);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AcpSession {
@@ -954,7 +1012,7 @@ pub struct AcpSession {
     shared: Arc<Shared>,
     close_supported: bool,
     close_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
-    connection_task: SharedConnectionTask,
+    connection: Arc<Connection>,
     prompt_calls: Arc<AtomicUsize>,
     auth_methods: Vec<AuthMethodInfo>,
 }
@@ -1065,8 +1123,7 @@ impl AcpSession {
         if let Some(close) = mutex_lock(&self.close_tx).take() {
             let _ = close.send(());
         }
-        let task = mutex_lock(&self.connection_task).take();
-        if let Some(task) = task {
+        if let Some(task) = self.connection.take() {
             let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, task).await;
         }
         close_result.map(|()| outcome)
@@ -1158,6 +1215,7 @@ struct ConnectParams {
     req: StartRequest,
     load: Option<String>,
     startup_timeout: Duration,
+    connection: Arc<Connection>,
 }
 
 async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
@@ -1169,6 +1227,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         req,
         load,
         startup_timeout,
+        connection,
     } = params;
     let (events, event_rx) = mpsc::unbounded_channel();
     let (closed_watch, _) = watch::channel(false);
@@ -1209,7 +1268,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
-    let connection_task = tokio::spawn(async move {
+    *mutex_lock(&connection.task) = Some(tokio::spawn(async move {
         builder
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
                 let _ = ready_tx.send(cx);
@@ -1217,11 +1276,15 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 Ok(())
             })
             .await
-    });
+    }));
     let cx = match ready_rx.await {
         Ok(cx) => cx,
         Err(_) => {
-            let message = match connection_task.await {
+            let ended = match connection.take() {
+                Some(task) => task.await,
+                None => Ok(Ok(())),
+            };
+            let message = match ended {
                 Ok(Ok(())) => "agent connection ended before startup".to_owned(),
                 Ok(Err(error)) => match error.data {
                     Some(Value::String(data)) => format!("{}: {data}", error.message),
@@ -1244,10 +1307,9 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     });
 
     let close_tx = Arc::new(Mutex::new(Some(close_tx)));
-    let connection_task: SharedConnectionTask = Arc::new(Mutex::new(Some(connection_task)));
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
     let initialize = match session_startup_response(
-        &connection_task,
+        &connection,
         startup_deadline,
         cx.send_request(initialize_request()).block_task(),
         |error| startup_error("initialize", error, &profile, false, &[]),
@@ -1290,7 +1352,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
-                &connection_task,
+                &connection,
                 startup_deadline,
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
@@ -1308,7 +1370,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         }
         Some(acp_session_id) => {
             let response = session_startup_response(
-                &connection_task,
+                &connection,
                 startup_deadline,
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
@@ -1330,7 +1392,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         shared,
         close_supported,
         close_tx,
-        connection_task,
+        connection,
         prompt_calls: Arc::new(AtomicUsize::new(0)),
         auth_methods,
     };
@@ -1353,7 +1415,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
             if cloud_repo.is_some() {
                 let _ = session.close().await;
             } else if matches!(&error, Error::StartupTimeout) {
-                abort_startup_connection(&session.connection_task).await;
+                abort_startup_connection(&session.connection).await;
             }
             return Err(error);
         }
