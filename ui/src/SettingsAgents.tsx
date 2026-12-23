@@ -1,6 +1,7 @@
 import type { AgentKind, AgentStatusView, KeyState } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
+import { runsOnWindows } from "./keymap";
 import {
   agentCopy,
   agentStatusChip,
@@ -100,7 +101,13 @@ export function AgentRow({
       {agent === "claude" && (
         <div className="agent-warning">Agent settings can approve reads or shell commands without asking crewdeck.</div>
       )}
-      {agent === "codex" && <div className="agent-warning">Shell commands run by Codex builders are not confined by crewdeck.</div>}
+      {agent === "codex" && (
+        <div className="agent-warning">
+          {runsOnWindows()
+            ? "Codex builders are not sandboxed on Windows by default. Permission cards are the only check, and rules in your Codex configuration can run shell commands without asking crewdeck."
+            : "Codex builders run in a sandbox. Rules in your Codex configuration can run shell commands outside it without asking crewdeck."}
+        </div>
+      )}
       {!checking && status && <AgentCommand status={status} onCopy={onCopyCommand} />}
     </SettingsRow>
   );

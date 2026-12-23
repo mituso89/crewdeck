@@ -182,7 +182,7 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
 It does not change the assistant.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
-Codex builder shell commands are not confined by crewdeck.
+Before choosing Codex, read [what its builders can access](guide.md#what-workers-can-read): they are not sandboxed on Windows by default, and your own Codex rules can bypass crewdeck on every platform.
 The user guide lists [the model each agent uses](guide.md#claude-and-codex) and [which agent reviews the work](guide.md#review).
 With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.

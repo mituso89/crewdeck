@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentStatusView, KeyState, Project } from "@contract";
 
@@ -239,28 +239,48 @@ describe("agent row while checking", () => {
 });
 
 describe("agent shell confinement warning", () => {
-  it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands run by Codex builders are not confined by crewdeck.";
-    const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
-    for (const agent of ["devin", "claude", "codex"] as const) {
-      const markup = renderToStaticMarkup(
-        <AgentRow
-          agent={agent}
-          status={statuses.find((status) => status.agent === agent) ?? null}
-          checking={false}
-          savedModel={null}
-          onModelChange={noop}
-          onCopyCommand={noop}
-        />,
-      );
-      expect(markup.includes(shellWarning)).toBe(agent === "codex");
+  const sandboxed = "Codex builders run in a sandbox.";
+  const notSandboxed = "Codex builders are not sandboxed on Windows by default.";
+  const rulesWarning = "rules in your Codex configuration can run shell commands";
+  const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function renderAgent(agent: "devin" | "claude" | "codex"): string {
+    return renderToStaticMarkup(
+      <AgentRow
+        agent={agent}
+        status={statuses.find((status) => status.agent === agent) ?? null}
+        checking={false}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+  }
+
+  it.each([
+    ["Linux x86_64", false],
+    ["MacIntel", false],
+    ["Win32", true],
+  ])("says on %s whether Codex builders are sandboxed", (platform, windows) => {
+    vi.stubGlobal("navigator", { platform, userAgent: "" });
+    const codex = renderAgent("codex");
+    expect(codex.includes(notSandboxed)).toBe(windows);
+    expect(codex.includes(sandboxed)).toBe(!windows);
+    expect(codex.toLowerCase()).toContain(rulesWarning.toLowerCase());
+    for (const agent of ["devin", "claude"] as const) {
+      const markup = renderAgent(agent);
+      expect(markup).not.toContain("Codex builders");
       expect(markup.includes(readsWarning)).toBe(agent === "claude");
     }
   });
 });
 
 describe("project crew agent control", () => {
-  it("shows the select, the chosen agent status, and the Codex shell warning", () => {
+  it("shows the select, the chosen agent status, and no confinement warning", () => {
     const codexProject = { ...project, crewAgent: "codex" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -278,12 +298,12 @@ describe("project crew agent control", () => {
     expect(markup).toContain('aria-label="harbor crew agent"');
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
-    expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
   });
 
-  it("does not show the Codex shell warning for a Claude project", () => {
+  it("shows no confinement warning for a Claude project", () => {
     const claudeProject = { ...project, crewAgent: "claude" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -298,7 +318,7 @@ describe("project crew agent control", () => {
         review={review}
       />,
     );
-    expect(markup).not.toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
   });
 });
 

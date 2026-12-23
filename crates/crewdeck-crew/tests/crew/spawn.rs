@@ -3,7 +3,7 @@ use crate::support::{
     methods, next_event, prepare_worktree, received_prompts, spawn_and_wait, wait_for_death,
     wait_for_process_exit, wait_for_turn,
 };
-use crewdeck_crew::{CrewEvent, ReviewSpawn};
+use crewdeck_crew::{CrewEvent, ReviewSpawn, SpawnRequest};
 use crewdeck_store::{AttachmentFile, MessageContent};
 use crewdeck_types::{
     AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
@@ -1745,6 +1745,53 @@ async fn startup_reconciliation_bounds_a_hung_reviewer_reconnect_close() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_reviewer_that_is_already_closing_waits_for_that_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionClose"]["sleepMs"] = json!(500);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    let first = {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.close(session.id).await })
+    };
+    fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/close".to_owned()))
+        .await;
+    supervisor
+        .close(session.id)
+        .await
+        .expect("close a closing reviewer");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    first.await.expect("join first close").expect("first close");
+    assert_eq!(
+        methods(&fixture.log_lines())
+            .iter()
+            .filter(|method| method.as_str() == "session/close")
+            .count(),
+        1
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let repo = fixture.dir.path().join("repo");
@@ -1852,6 +1899,121 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
     assert!(!cwd.starts_with(fixture.dir.path().join("repo")));
     assert!(!cwd.starts_with(fixture.dir.path().join("agent-state")));
     assert!(!cwd.exists(), "the model check state was removed");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_builder_spawn_writes_the_confined_launch_plan() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    fixture
+        .store
+        .writer()
+        .set_project_crew_agent(fixture.task.project_id, crewdeck_types::AgentKind::Codex)
+        .await
+        .expect("set crew agent");
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request("open")
+        })
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+
+    let state_dir = fixture
+        .dir
+        .path()
+        .join("agent-state")
+        .join(session.id.to_string());
+    let plan: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("codex-launch.json")).expect("launch plan"),
+    )
+    .expect("plan json");
+    let filesystem = plan["filesystem"].as_object().expect("filesystem map");
+    let access = |path: &std::path::Path| {
+        filesystem
+            .get(&dunce::simplified(path).to_string_lossy().into_owned())
+            .and_then(serde_json::Value::as_str)
+    };
+
+    let worktree = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join(fixture.task.id.to_string());
+    let gitdir_text = std::fs::read_to_string(worktree.join(".git")).expect("gitdir file");
+    let admin = worktree
+        .join(
+            gitdir_text
+                .trim()
+                .strip_prefix("gitdir:")
+                .expect("gitdir")
+                .trim(),
+        )
+        .canonicalize()
+        .expect("admin dir");
+    let commondir_text = std::fs::read_to_string(admin.join("commondir")).expect("commondir");
+    let common = admin
+        .join(commondir_text.trim())
+        .canonicalize()
+        .expect("common dir");
+
+    assert_eq!(access(&common), Some("read"), "common dir: {filesystem:?}");
+    assert_eq!(access(&common.join("objects")), Some("write"));
+    assert_eq!(access(&admin), Some("write"));
+    for control in ["commondir", "gitdir", "config.worktree"] {
+        assert_eq!(access(&admin.join(control)), Some("read"), "{control}");
+    }
+    let lines = fixture.log_lines();
+    let temp = std::path::PathBuf::from(
+        lines
+            .iter()
+            .find(|line| line["type"] == "start")
+            .expect("agent start")["env"]["TMPDIR"]
+            .as_str()
+            .expect("TMPDIR"),
+    );
+    assert!(
+        temp.starts_with(dunce::simplified(&admin)),
+        "{temp:?} is outside {admin:?}"
+    );
+    assert_eq!(access(&temp), Some("write"));
+    std::fs::write(temp.join("left-behind"), "scratch").expect("temp file");
+    assert_eq!(
+        access(&common.join("refs/heads/crewdeck/task")),
+        Some("write"),
+        "task ref namespace: {filesystem:?}"
+    );
+
+    let data_dir = fixture.dir.path();
+    let data_canonical = data_dir.canonicalize().expect("canonical data dir");
+    assert!(
+        access(data_dir) == Some("deny") || access(&data_canonical) == Some("deny"),
+        "data dir not denied: {filesystem:?}"
+    );
+    let home = dirs::home_dir().expect("home");
+    let ssh = home.join(".ssh");
+    let ssh_canonical = ssh.canonicalize().unwrap_or_else(|_| ssh.clone());
+    assert!(
+        access(&ssh) == Some("deny") || access(&ssh_canonical) == Some("deny"),
+        "~/.ssh not denied: {filesystem:?}"
+    );
+    supervisor.close(session.id).await.expect("close builder");
+    let git = crewdeck_git::Git::new(
+        fixture.dir.path().join("repo"),
+        fixture.dir.path().join("worktrees"),
+    );
+    let task_worktree = git
+        .open_worktree(fixture.task.id)
+        .await
+        .expect("task worktree");
+    git.discard(&task_worktree, crewdeck_git::DiscardUncommitted::No)
+        .await
+        .expect("discard");
+    assert!(!worktree.exists(), "the worktree was removed");
+    assert!(!admin.exists(), "the temp folder was removed");
     fixture.stop(supervisor).await;
 }
 

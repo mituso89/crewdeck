@@ -192,6 +192,7 @@ where
         built_in_tools: BuiltInTools::Disabled,
         review_only: false,
         placement: crewdeck_acp::Placement::Local,
+        sandbox: crewdeck_acp::SandboxPaths::default(),
     };
     let agent = runtime.profile().agent;
     let stored = {

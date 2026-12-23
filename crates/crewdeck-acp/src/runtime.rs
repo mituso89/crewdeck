@@ -16,7 +16,8 @@ use agent_client_protocol::v1::schema::{
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    TextContent, ToolCall as WireToolCall, ToolCallUpdate as WireToolCallUpdate, Usage,
+    SetSessionTitleRequest, TextContent, ToolCall as WireToolCall,
+    ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use base64::Engine;
@@ -207,6 +208,15 @@ impl AcpRuntime {
                 agent: self.profile.agent,
             });
         }
+        if self.profile.agent == AgentKind::Codex
+            && let Some(mode) = &req.mode
+            && mode != crate::CODEX_CONFINED_MODE
+        {
+            return Err(Error::ModeNotAllowed {
+                agent: self.profile.agent,
+                mode: mode.clone(),
+            });
+        }
         let cloud = matches!(&req.placement, Placement::Cloud { .. });
         if cloud && self.profile.agent != AgentKind::Devin {
             return Err(Error::CloudUnsupported {
@@ -219,6 +229,11 @@ impl AcpRuntime {
         }
         let mut env = prepare_environment(&self.env, &self.profile);
         env.insert("PATH".to_owned(), launch.path_env.clone());
+        if self.profile.agent == AgentKind::Codex {
+            env.extend(
+                crate::codex::prepare_codex_launch(&req.state_dir, &req.cwd, &req.sandbox).await?,
+            );
+        }
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
             .model
@@ -1799,6 +1814,16 @@ async fn configure_session(
             deadline,
             session.cx.send_request(request).block_task(),
             |error| session.setup_error("session/set_mode", error),
+        )
+        .await?;
+    }
+    if profile.agent == AgentKind::Codex {
+        let request =
+            SetSessionTitleRequest::new(session.session_id.clone(), crate::codex::SESSION_TITLE);
+        startup_response(
+            deadline,
+            session.cx.send_request(request).block_task(),
+            |error| session.setup_error("session/set_title", error),
         )
         .await?;
     }
