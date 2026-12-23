@@ -52,6 +52,15 @@ pub enum Error {
     PartialCreateUnsafe { task_id: TaskId, reason: String },
     #[error("worktree for task {task_id} is not recognized as crewdeck-owned: {reason}")]
     NotOwned { task_id: TaskId, reason: String },
+    #[error(
+        "the task folder {} no longer points to its own Git data, so crewdeck did not use Git there; nothing was changed and the work is still in that folder; move the `.git` in it somewhere else, run `git worktree repair` with that folder's path in the project folder, and try again",
+        .path.display()
+    )]
+    GitLinkReplaced { path: PathBuf },
+    #[error(
+        "the Git setting `{setting}` starts a program from a task folder, so crewdeck did not use Git; nothing was changed; remove or correct that setting in the project folder and try again"
+    )]
+    ProgramInTaskFolder { setting: String },
     #[error("worktree for task {task_id} has uncommitted changes")]
     WorktreeDirty {
         task_id: TaskId,

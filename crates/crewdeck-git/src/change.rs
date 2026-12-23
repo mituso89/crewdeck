@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crewdeck_types::FileChange;
 use tempfile::TempDir;
 
-use crate::process::{self, argv};
+use crate::process::{self, Place, argv};
 use crate::{Error, Git, Result, git_path, nul_field, parse_review_numstat_count, stdout_line};
 
 const ABSENT_MODE: &str = "000000";
@@ -80,7 +80,9 @@ impl Git {
                 ids[0], ids[1]
             )));
         }
-        let common = process::run(self.repo(), argv!["rev-parse", "--git-common-dir"]).await?;
+        let common = self
+            .run(self.repo(), argv!["rev-parse", "--git-common-dir"])
+            .await?;
         let common = std::path::absolute(self.repo().join(stdout_line(common)?))?;
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("refs"))?;
@@ -121,11 +123,19 @@ impl GuardedGit {
     }
 
     pub(crate) async fn run(&self, args: Vec<OsString>) -> Result<process::Executed> {
-        process::run_with_env(self.dir.path(), args, &self.environment()).await
+        process::execute(&Place::trusted(self.dir.path()), args, &self.environment())
+            .await?
+            .require_success()
     }
 
     pub(crate) async fn stream(&self, args: Vec<OsString>, sink: impl FnMut(&[u8])) -> Result<()> {
-        process::run_streamed(self.dir.path(), args, &self.environment(), sink).await
+        process::run_streamed(
+            &Place::trusted(self.dir.path()),
+            args,
+            &self.environment(),
+            sink,
+        )
+        .await
     }
 }
 

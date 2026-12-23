@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -62,12 +62,50 @@ const REPOSITORY_ENV: [&str; 15] = [
 const STDERR_LIMIT: usize = 64 * 1024;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn command(dir: &Path, args: &[OsString]) -> tokio::process::Command {
-    command_with_env(dir, args, &[])
+pub(crate) struct Place {
+    dir: PathBuf,
+    environment: Vec<(String, OsString)>,
+}
+
+impl Place {
+    pub(crate) fn trusted(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            environment: Vec::new(),
+        }
+    }
+
+    pub(crate) fn linked(dir: &Path, git_dir: PathBuf) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            environment: vec![
+                ("GIT_DIR".to_owned(), git_dir.into_os_string()),
+                ("GIT_WORK_TREE".to_owned(), dir.as_os_str().to_owned()),
+            ],
+        }
+    }
+
+    pub(crate) fn with_settings(mut self, settings: Vec<(String, String)>) -> Self {
+        self.environment.push((
+            "GIT_CONFIG_COUNT".to_owned(),
+            settings.len().to_string().into(),
+        ));
+        for (index, (key, value)) in settings.into_iter().enumerate() {
+            self.environment
+                .push((format!("GIT_CONFIG_KEY_{index}"), key.into()));
+            self.environment
+                .push((format!("GIT_CONFIG_VALUE_{index}"), value.into()));
+        }
+        self
+    }
+}
+
+fn command(place: &Place, args: &[OsString]) -> tokio::process::Command {
+    command_with_env(place, args, &[])
 }
 
 fn command_with_env(
-    dir: &Path,
+    place: &Place,
     args: &[OsString],
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> tokio::process::Command {
@@ -75,10 +113,14 @@ fn command_with_env(
     for name in REPOSITORY_ENV {
         git.env_remove(name);
     }
+    if let Some(path) = absolute_search_path(std::env::var_os("PATH")) {
+        git.env("PATH", path);
+    }
+    git.envs(place.environment.iter().map(|(name, value)| (name, value)));
     for (name, value) in environment {
         git.env(name, value);
     }
-    git.current_dir(dir)
+    git.current_dir(&place.dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -87,17 +129,22 @@ fn command_with_env(
     git
 }
 
-pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-    execute_with_env(dir, args, &[]).await
+fn absolute_search_path(path: Option<OsString>) -> Option<OsString> {
+    let path = path?;
+    let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+    if entries.iter().all(|entry| entry.is_absolute()) {
+        return None;
+    }
+    std::env::join_paths(entries.into_iter().filter(|entry| entry.is_absolute())).ok()
 }
 
-pub(crate) async fn execute_with_env(
-    dir: &Path,
+pub(crate) async fn execute(
+    place: &Place,
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let output = command_with_env(dir, &args, environment)
+    let output = command_with_env(place, &args, environment)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -116,12 +163,12 @@ pub(crate) async fn execute_with_env(
 }
 
 pub(crate) async fn execute_limited(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
     stdout_limit: usize,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let mut child = command(dir, &args)
+    let mut child = command(place, &args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -185,12 +232,12 @@ where
 }
 
 pub(crate) async fn execute_to_file(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
     stdout: std::fs::File,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let mut child = command(dir, &args)
+    let mut child = command(place, &args)
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::piped())
         .spawn()
@@ -222,7 +269,7 @@ pub(crate) async fn execute_to_file(
 }
 
 pub(crate) async fn run_streamed(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
     mut sink: impl FnMut(&[u8]),
@@ -233,7 +280,7 @@ pub(crate) async fn run_streamed(
         source,
     };
     let piped = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git output was not piped");
-    let mut child = command_with_env(dir, &args, environment)
+    let mut child = command_with_env(place, &args, environment)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -264,29 +311,15 @@ pub(crate) async fn run_streamed(
     Ok(())
 }
 
-pub(crate) async fn run(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-    execute(dir, args).await?.require_success()
-}
-
-pub(crate) async fn run_with_env(
-    dir: &Path,
-    args: Vec<OsString>,
-    environment: &[(&str, &std::ffi::OsStr)],
-) -> Result<Executed> {
-    execute_with_env(dir, args, environment)
-        .await?
-        .require_success()
-}
-
-pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+pub(crate) async fn run_network(place: &Place, args: Vec<OsString>) -> Result<Executed> {
     let command_text = display_command(&args);
-    let ssh = batch_ssh_command(dir).await?;
+    let ssh = batch_ssh_command(place).await?;
     let environment = ssh
         .as_deref()
         .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
     match tokio::time::timeout(
         NETWORK_TIMEOUT,
-        execute_with_env(dir, args, environment.as_slice()),
+        execute(place, args, environment.as_slice()),
     )
     .await
     {
@@ -316,11 +349,11 @@ fn without_url_userinfo(text: &str) -> String {
     cleaned
 }
 
-async fn batch_ssh_command(dir: &Path) -> Result<Option<String>> {
+async fn batch_ssh_command(place: &Place) -> Result<Option<String>> {
     let configured = if let Some(command) = std::env::var_os("GIT_SSH_COMMAND") {
         command.to_string_lossy().into_owned()
     } else {
-        let output = execute(dir, argv!["config", "--get", "core.sshCommand"]).await?;
+        let output = execute(place, argv!["config", "--get", "core.sshCommand"], &[]).await?;
         if output.status.success() {
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         } else if std::env::var_os("GIT_SSH").is_some() {
@@ -345,3 +378,29 @@ fn display_command(args: &[OsString]) -> String {
 }
 
 pub(crate) use argv;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::absolute_search_path;
+
+    #[test]
+    fn only_absolute_folders_stay_on_the_search_path() {
+        let first = std::env::temp_dir();
+        let last = first.join("tools");
+        let join = |entries: &[&Path]| std::env::join_paths(entries).expect("join");
+
+        assert_eq!(
+            absolute_search_path(Some(join(&[
+                &first,
+                Path::new("node_modules/.bin"),
+                Path::new(""),
+                &last,
+            ]))),
+            Some(join(&[&first, &last]))
+        );
+        assert_eq!(absolute_search_path(Some(join(&[&first, &last]))), None);
+        assert_eq!(absolute_search_path(None), None);
+    }
+}
