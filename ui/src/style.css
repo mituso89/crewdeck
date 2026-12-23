@@ -718,7 +718,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font-weight: 500;
   color: var(--faint);
 }
-.change-side p { margin: 0; }
+.change-side p { margin: 0; overflow-wrap: anywhere; }
 .change-findings {
   min-height: 0;
   overflow-y: auto;
