@@ -245,8 +245,8 @@ Like unsent text, unsent attachments are gone when you close crewdeck.
 crewdeck itself passes the files on to the crewmate that does the work, whole and unchanged.
 The assistant sees the list of files, the first 1,000 characters of each text, and the pictures if its agent accepts them; it can read more of a text when it needs to.
 When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
-Files chosen for one task do not go to the crewmate of another task.
-When you attach files to a later message about a task that already exists, its crewmate gets them too, unless the assistant chooses otherwise.
+Files chosen for one task do not go to the crewmate of another task by themselves.
+When you attach files to a later message, crewdeck does not guess whether the crewmate of a task that already exists needs them: it sends that crewmate nothing until the assistant has said which of the files to send, or none.
 A file of the task that was left out at the start comes with the next message to its crewmate, unless the assistant leaves it out again, for example because you agreed to do without it.
 The task record shows under `Attached` which files the crewmate got, and under `Not sent` which files of the task it did not get; you can open both there.
 A review crewmate gets the files that the crewmate got.

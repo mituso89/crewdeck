@@ -21,7 +21,7 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
-use crate::prompt::{crewmate_brief, overtaken_guidance};
+use crate::prompt::{attachment_list, crewmate_brief, overtaken_guidance};
 use crate::review::{GateOutcome, ReviewGate};
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
@@ -501,26 +501,31 @@ where
         let message_id = lock(&self.current_turn)
             .as_ref()
             .map(|turn| turn.message_id);
-        read_store(&self.store, move |reader| {
-            let mut files = reader.task_attachments(task_id)?;
+        let (own, unchosen) = read_store(&self.store, move |reader| {
+            let mut own = reader.task_attachments(task_id)?;
+            let mut unchosen = Vec::new();
             if let Some(message_id) = message_id
                 && reader.task_is_older(task_id, message_id)?
             {
-                for file in reader.message_attachments(message_id)? {
-                    if !files.contains(&file) {
-                        files.push(file);
-                    }
-                }
+                unchosen = reader.message_attachments(message_id)?;
+                unchosen.retain(|file| !own.contains(file));
             }
             if let Some(session_id) = session_id {
                 let sent = reader.sent_session_attachments(session_id)?;
-                files.retain(|file| !sent.contains(&file.id));
+                own.retain(|file| !sent.contains(&file.id));
             }
-            let ids = files.into_iter().map(|file| file.id).collect::<Vec<_>>();
-            reader.stored_attachments(&ids)?;
-            Ok(ids)
+            Ok((own, unchosen))
         })
-        .await
+        .await?;
+        if !unchosen.is_empty() {
+            return Err(AssistantToolError::Refused(format!(
+                "nothing was sent: the user's message has files that do not belong to task {task_id}, and crewdeck does not guess whether its crewmate needs them:\n{}Call again with attachments: pass the ids to send, or an empty list for none. A list replaces the default, so add the ids of any files of the task that the crewmate still needs.",
+                attachment_list(&unchosen)
+            )));
+        }
+        let own = own.into_iter().map(|file| file.id).collect::<Vec<_>>();
+        self.require_stored(Some(&own)).await?;
+        Ok(own)
     }
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, AssistantToolError> {

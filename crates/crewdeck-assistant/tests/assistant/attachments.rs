@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crewdeck_store::{AttachmentFile, CONTENT_KEPT_MS};
-use crewdeck_types::{Attachment, InboxMessageBody, SavedStart, TaskState};
+use crewdeck_types::{Attachment, InboxMessageBody, SavedStart, TaskId, TaskState};
 use serde_json::{Value, json};
 
 use crate::support::{
@@ -178,6 +178,14 @@ fn call(tool: &str, arguments: &Value) -> Value {
     json!({"type":"mcpCall","tool":tool,"arguments":arguments})
 }
 
+fn refusal(line: &Value) -> String {
+    assert_eq!(line["result"]["isError"], true, "{line}");
+    line["result"]["content"][0]["text"]
+        .as_str()
+        .expect("refusal")
+        .to_owned()
+}
+
 fn turn(steps: &[Value]) -> Value {
     json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
 }
@@ -242,13 +250,7 @@ async fn a_crewmate_is_not_started_without_a_file_that_was_removed() {
         .await;
     let refusals = mcp_results(&lines, "spawn_crewmate")
         .iter()
-        .map(|line| {
-            assert_eq!(line["result"]["isError"], true, "{line}");
-            line["result"]["content"][0]["text"]
-                .as_str()
-                .expect("refusal")
-                .to_owned()
-        })
+        .map(refusal)
         .collect::<Vec<_>>();
     assert_eq!(refusals[0], refusals[1]);
     assert!(
@@ -496,51 +498,241 @@ async fn a_file_left_out_at_the_start_comes_with_a_steer_in_a_later_message() {
     fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_older_than_the_message_gets_the_files_of_the_message() {
-    let fixture = Fixture::new(&json!([]), &json!([])).await;
+fn steer_with(task: &str, text: &str, attachments: &Value) -> Value {
+    call(
+        "steer_crewmate",
+        &json!({"taskId":task,"text":text,"attachments":attachments}),
+    )
+}
+
+async fn older_task(fixture: &Fixture) -> TaskId {
     fixture.replace_crew_script(&base_script(
         "crew-session-{pid}",
-        &json!([immediate_turn(), immediate_turn()]),
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
     ));
-    let first = fixture.post_user("two jobs").await;
+    let message = fixture.post_user("start the older job").await;
+    let (task, _) = fixture
+        .store
+        .writer()
+        .create_task_from_message(fixture.project.id, "Older", "b", message.id, None)
+        .await
+        .expect("task");
+    task.id
+}
+
+fn script_turns(fixture: &Fixture, turns: Vec<Value>) {
+    let turns = turns
+        .into_iter()
+        .chain(std::iter::repeat_with(immediate_turn).take(5))
+        .collect::<Vec<_>>();
+    fixture.replace_assistant_script(&base_script("assistant-session", &json!(turns)));
+}
+
+fn files_of(fixture: &Fixture, task: TaskId) -> Vec<Attachment> {
+    fixture
+        .store
+        .reader()
+        .expect("reader")
+        .task_attachments(task)
+        .expect("files")
+}
+
+async fn a_file_for_a_new_task_stays_away_from_the_older_one(steer_first: bool) {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    let older = older_task(&fixture).await;
     let files = post(&fixture, vec![("a.txt", b"alpha".to_vec())]).await;
-    let writer = fixture.store.writer();
-    let mut tasks = Vec::new();
-    for title in ["Started", "Not started"] {
-        let (task, _) = writer
-            .create_task_from_message(fixture.project.id, title, "b", first.id, None)
-            .await
-            .expect("task");
-        tasks.push(task.id.to_string());
+    let old = older.to_string();
+    let mut steps = vec![
+        create("New", &json!([files[0].id]), "new"),
+        steer(&old, "refused hurry"),
+    ];
+    if steer_first {
+        steps.reverse();
     }
-    fixture.replace_assistant_script(&base_script(
-        "assistant-session",
-        &json!([
-            turn(&[spawn(&tasks[0], "start the first")]),
-            turn(&[
-                steer(&tasks[0], "see the file"),
-                spawn(&tasks[1], "start the second"),
-            ]),
-            immediate_turn(),
-            immediate_turn(),
-            immediate_turn()
-        ]),
-    ));
+    steps.push(spawn("{{new.task.id}}", "start the new job"));
+    steps.push(steer_with(&old, "please hurry", &json!([])));
+    script_turns(
+        &fixture,
+        vec![turn(&[spawn(&old, "start the older job")]), turn(&steps)],
+    );
     let (assistant, crew) = fixture.start().await;
     let got = files_with(
         &fixture,
-        &["start the first", "see the file", "start the second"],
+        &["start the older job", "start the new job", "please hurry"],
         &["alpha"],
     )
     .await;
-    assert_eq!(got, [vec![], vec!["alpha"], vec!["alpha"]]);
+    assert_eq!(got, [vec![], vec!["alpha"], vec![]]);
     let lines = fixture
-        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 2)
         .await;
+    let refused = refusal(&mcp_results(&lines, "steer_crewmate")[0]);
+    assert!(
+        refused.contains("\"a.txt\"") && refused.contains(&files[0].id.to_string()),
+        "{refused}"
+    );
+    let crew_lines = fixture.wait_for_crew_log(|_| true).await;
+    assert!(
+        received_prompts(&crew_lines)
+            .iter()
+            .all(|prompt| !prompt.contains("refused hurry"))
+    );
+    assert!(files_of(&fixture, older).is_empty());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_given_to_a_new_task_never_reaches_an_older_one_steered_after_it() {
+    a_file_for_a_new_task_stays_away_from_the_older_one(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_meant_for_a_new_task_never_reaches_an_older_one_steered_before_it() {
+    a_file_for_a_new_task_stays_away_from_the_older_one(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_task_gets_only_the_files_of_the_message_that_were_chosen() {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    let older = older_task(&fixture).await;
+    let files = post(
+        &fixture,
+        vec![
+            ("a.txt", b"alpha".to_vec()),
+            ("b.txt", vec![b'b'; 1_500]),
+            ("shot.png", PICTURE.to_vec()),
+        ],
+    )
+    .await;
+    let old = older.to_string();
+    let read = call("read_state", &json!({"taskId":old}));
+    script_turns(
+        &fixture,
+        vec![
+            immediate_turn(),
+            turn(&[
+                spawn(&old, "refused start"),
+                read,
+                call(
+                    "spawn_crewmate",
+                    &json!({"taskId":old,"prompt":"start with one","attachments":[files[0].id]}),
+                ),
+                steer(&old, "refused steer"),
+                steer_with(&old, "go on without", &json!([])),
+            ]),
+        ],
+    );
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(
+        &fixture,
+        &["start with one", "go on without"],
+        &["alpha", &"b".repeat(1_500)],
+    )
+    .await;
+    assert_eq!(got, [vec!["alpha"], vec![]]);
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 2)
+        .await;
+    let ids = files
+        .iter()
+        .map(|file| file.id.to_string())
+        .collect::<Vec<_>>();
+    let start = refusal(&mcp_results(&lines, "spawn_crewmate")[0]);
+    for (id, words) in ids.iter().zip([
+        "\"a.txt\" (text file, 5 B)",
+        "\"b.txt\" (text file, 2 KB)",
+        "\"shot.png\" (picture, 16 B)",
+    ]) {
+        assert!(
+            start
+                .lines()
+                .any(|line| line.contains(words) && line.contains(id)),
+            "{start}"
+        );
+    }
+    let state = &mcp_results(&lines, "read_state")[0]["result"]["structuredContent"];
+    assert_eq!(state["sessions"], json!([]));
+    assert_eq!(state["attachments"], json!([]));
+    let steered = refusal(&mcp_results(&lines, "steer_crewmate")[0]);
+    assert!(!steered.contains(&ids[0]), "{steered}");
+    assert!(
+        steered.contains(&ids[1]) && steered.contains(&ids[2]),
+        "{steered}"
+    );
+    let crew_lines = fixture.wait_for_crew_log(|_| true).await;
+    assert!(
+        received_prompts(&crew_lines)
+            .iter()
+            .all(|prompt| !prompt.contains("refused"))
+    );
+    assert_eq!(files_of(&fixture, older), files[..1]);
     let prompts = received_prompts(&lines);
-    let id = files[0].id.to_string();
-    assert!(!prompts[0].contains(&id), "{}", prompts[0]);
-    assert!(prompts[1].contains(&id), "{}", prompts[1]);
+    assert!(!prompts[0].contains(&ids[0]), "{}", prompts[0]);
+    assert!(prompts[1].contains(&ids[0]), "{}", prompts[1]);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_from_another_project_is_sent_only_by_its_id() {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    let older = older_task(&fixture).await;
+    let writer = fixture.store.writer();
+    let other = writer
+        .create_project(
+            "other",
+            fixture
+                .dir
+                .path()
+                .join("other")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await
+        .expect("project");
+    let message = writer
+        .post_user_message_with_files(
+            other.id,
+            "look at this".to_owned(),
+            vec![AttachmentFile {
+                name: "a.txt".to_owned(),
+                content: b"alpha".to_vec(),
+            }],
+        )
+        .await
+        .expect("post");
+    let InboxMessageBody::UserMessage { attachments, .. } = message.body else {
+        panic!("not a user message")
+    };
+    let id = attachments[0].id;
+    let old = older.to_string();
+    script_turns(
+        &fixture,
+        vec![
+            turn(&[spawn(&old, "start the older job")]),
+            turn(&[
+                steer(&old, "refused steer"),
+                steer_with(&old, "see the file", &json!([id])),
+            ]),
+        ],
+    );
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(
+        &fixture,
+        &["start the older job", "see the file"],
+        &["alpha"],
+    )
+    .await;
+    assert_eq!(got, [vec![], vec!["alpha"]]);
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 2)
+        .await;
+    let refused = refusal(&mcp_results(&lines, "steer_crewmate")[0]);
+    assert!(refused.contains(&id.to_string()), "{refused}");
+    let crew_lines = fixture.wait_for_crew_log(|_| true).await;
+    assert!(
+        received_prompts(&crew_lines)
+            .iter()
+            .all(|prompt| !prompt.contains("refused steer"))
+    );
     fixture.stop(assistant, crew).await;
 }
