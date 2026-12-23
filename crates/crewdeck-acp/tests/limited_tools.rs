@@ -9,7 +9,7 @@ use crewdeck_acp::{
 use serde_json::{Value, json};
 use support::{FakeFixture, base_script, close_session, recording_handler};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Limit {
     NoTools,
     ReadOnly,
@@ -251,6 +251,153 @@ async fn both_limited_seats_start_in_default_mode_and_never_in_a_mode_that_does_
                 assert!(matches!(error, Error::ToolsNotLimited { .. }), "{error}");
                 assert!(error.to_string().contains(mode), "{error}");
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Seat {
+    Limited(Limit),
+    Crewmate,
+}
+
+const CLAUDE_SEATS: [Seat; 3] = [
+    Seat::Limited(Limit::NoTools),
+    Seat::Limited(Limit::ReadOnly),
+    Seat::Crewmate,
+];
+
+fn auto_script(set_mode: &Value) -> Value {
+    let mut script = base_script(&turns(&json!([])));
+    script["startMode"] = json!("auto");
+    script["setMode"] = set_mode.clone();
+    script["configOptions"] = json!([{
+        "id":"model",
+        "name":"Model",
+        "type":"select",
+        "currentValue":"opus",
+        "options":[{"value":"opus","name":"Opus"},{"value":"sonnet","name":"Sonnet"}]
+    }]);
+    script
+}
+
+async fn start_in_auto(
+    fixture: &FakeFixture,
+    seat: Seat,
+    load: bool,
+) -> crewdeck_acp::Result<crewdeck_acp::Started<impl AgentSession + Clone + std::fmt::Debug + use<>>>
+{
+    let mut request = match seat {
+        Seat::Limited(limit) => {
+            let mut request = limited_request(fixture, limit);
+            request.mode = Some("auto".to_owned());
+            request
+        }
+        Seat::Crewmate => {
+            let (permissions, _) = recording_handler(Vec::new());
+            let mut request = fixture.start_request(permissions);
+            request.mode = None;
+            request
+        }
+    };
+    request.model = Some("sonnet".to_owned());
+    let runtime = fixture.runtime_for(AgentProfile::claude());
+    if load {
+        runtime
+            .load_session(request, "fake-session".to_owned())
+            .await
+    } else {
+        runtime.new_session(request).await
+    }
+}
+
+fn steps_of(lines: &[Value], session: &str) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| &line["message"])
+        .filter(|message| message["params"]["sessionId"] == session)
+        .filter_map(|message| match message["method"].as_str()? {
+            "session/set_mode" => Some(format!("mode {}", message["params"]["modeId"].as_str()?)),
+            "session/set_config_option" => Some("model".to_owned()),
+            "session/prompt" => Some("prompt".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_claude_session_that_starts_in_auto_is_set_to_default_before_any_prompt() {
+    for seat in CLAUDE_SEATS {
+        for load in [false, true] {
+            let fixture = FakeFixture::new(&auto_script(&json!({})));
+            let started = start_in_auto(&fixture, seat, load).await.unwrap();
+            started.session.prompt("go".to_owned()).await.unwrap();
+            close_session(started.session.clone()).await;
+            let lines = fixture.log_lines();
+            let expected = ["mode default", "model", "prompt"];
+            assert_eq!(steps_of(&lines, "fake-session"), expected, "{seat:?}");
+            let check = steps_of(&lines, "start-check");
+            match seat {
+                Seat::Limited(_) => assert_eq!(check, expected, "{seat:?}"),
+                Seat::Crewmate => assert!(check.is_empty(), "{check:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_claude_session_whose_mode_cannot_be_set_is_refused_before_any_prompt() {
+    for seat in CLAUDE_SEATS {
+        for load in [false, true] {
+            let fixture = FakeFixture::new(&auto_script(
+                &json!({"error":{"code":-32602,"message":"mode refused"}}),
+            ));
+            let error = start_in_auto(&fixture, seat, load).await.unwrap_err();
+            assert!(error.to_string().contains("mode refused"), "{error}");
+            let lines = fixture.log_lines();
+            assert!(session_requests(&lines, "session/prompt").is_empty());
+            if let Seat::Limited(_) = seat {
+                assert_eq!(session_requests(&lines, "session/new").len(), 1);
+                assert!(session_requests(&lines, "session/load").is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_start_check_that_stays_in_auto_after_a_good_answer_is_refused() {
+    for limit in [Limit::NoTools, Limit::ReadOnly] {
+        for load in [false, true] {
+            let fixture = FakeFixture::new(&auto_script(&json!({"ignoredFor":["start-check"]})));
+            let error = start_in_auto(&fixture, Seat::Limited(limit), load)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, Error::ToolsNotLimited { .. }), "{error}");
+            assert!(error.to_string().contains("the mode auto"), "{error}");
+            let lines = fixture.log_lines();
+            assert_eq!(
+                steps_of(&lines, "start-check"),
+                ["mode default", "model", "prompt"]
+            );
+            assert_eq!(session_requests(&lines, "session/new").len(), 1);
+            assert!(session_requests(&lines, "session/load").is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_claude_session_that_stays_in_auto_after_a_good_answer_never_gets_a_prompt() {
+    for seat in CLAUDE_SEATS {
+        for load in [false, true] {
+            let fixture = FakeFixture::new(&auto_script(&json!({"ignoredFor":["fake-session"]})));
+            let error = start_in_auto(&fixture, seat, load).await.unwrap_err();
+            assert!(matches!(error, Error::ToolsNotLimited { .. }), "{error}");
+            assert!(error.to_string().contains("the mode auto"), "{error}");
+            assert_eq!(
+                steps_of(&fixture.log_lines(), "fake-session"),
+                ["mode default", "model"],
+                "{seat:?}"
+            );
         }
     }
 }
