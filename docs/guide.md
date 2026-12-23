@@ -989,6 +989,7 @@ This means a Codex builder can change or delete the branch of any other crewdeck
 The worktree files that tell Git which repository and settings to use stay read-only.
 Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
 Commands cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
+This does not cover Git history: a builder can read any version of such a file that was committed, or that Discard saved in a kept ref, from the project's Git folder.
 In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or `.env.test`, a Codex builder cannot read it, and `git add -A` or `git commit -a` fail on it.
 The builder must use `git add <files>` with the names of the files it changed instead.
 If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
