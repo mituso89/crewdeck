@@ -314,7 +314,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Start a crewmate on a task. The prompt is the crewmate's whole assignment. Leave attachments out and crewdeck sends the files of the task and of the user's message itself; pass ids to choose, or an empty list for none."
+        description = "Start a crewmate on a task. The prompt is the crewmate's whole assignment. Leave attachments out and crewdeck sends the files of the task and of the user's message itself; pass ids to choose, or an empty list for none. When a file of the task is no longer stored, ask the user to attach it again, then pass the ids of the files to send. filesNotSent in the result lists files of the task that no crewmate has got yet."
     )]
     async fn spawn_crewmate(
         &self,
@@ -334,7 +334,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Send a message to the crewmate working on a task. Leave attachments out and crewdeck sends the files of the user's message itself; pass ids to choose, or an empty list for none."
+        description = "Send a message to the crewmate working on a task. Leave attachments out and crewdeck sends the files of the user's message that this crewmate has not got yet; pass ids to choose, or an empty list for none. filesNotSent in the result lists files of the task that no crewmate has got yet; send one by its id when the work needs it."
     )]
     async fn steer_crewmate(
         &self,

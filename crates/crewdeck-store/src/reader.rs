@@ -180,6 +180,7 @@ impl Reader {
                 .map(|task| task.id)
                 .collect(),
             attachments: attachments::of_task(&tx, task_id)?,
+            sent_attachments: attachments::sent_of_task(&tx, task_id)?,
         };
         tx.commit()?;
         Ok(Some(record))

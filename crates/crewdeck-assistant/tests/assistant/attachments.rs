@@ -1,8 +1,12 @@
-use crewdeck_store::AttachmentFile;
-use crewdeck_types::{Attachment, InboxMessageBody};
+use std::path::Path;
+
+use crewdeck_store::{AttachmentFile, CONTENT_KEPT_MS};
+use crewdeck_types::{Attachment, InboxMessageBody, SavedStart, TaskState};
 use serde_json::{Value, json};
 
-use crate::support::{Fixture, base_script, immediate_turn, mcp_results, received_prompts};
+use crate::support::{
+    Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+};
 
 const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xffpixels";
 
@@ -167,5 +171,157 @@ async fn files_no_crewmate_got_are_named_again_with_the_next_message() {
         .await;
     let second = &received_prompts(&lines)[1];
     assert!(second.contains(&files[0].id.to_string()), "{second}");
+    fixture.stop(assistant, crew).await;
+}
+
+fn call(tool: &str, arguments: &Value) -> Value {
+    json!({"type":"mcpCall","tool":tool,"arguments":arguments})
+}
+
+fn turn(steps: &[Value]) -> Value {
+    json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmate_is_not_started_without_a_file_that_was_removed() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn()])).await;
+    let writer = fixture.store.writer();
+    let files = post(&fixture, vec![("spec.txt", b"spec".to_vec())]).await;
+    let message = fixture.assistant_messages().remove(0);
+    let (task, _) = writer
+        .create_task_from_message(fixture.project.id, "Build it", "b", message.id, None)
+        .await
+        .expect("task");
+    writer
+        .acknowledge_inbox_message(message.id)
+        .await
+        .expect("acknowledge");
+    writer
+        .transition_task(task.id, TaskState::Cancelled, None)
+        .await
+        .expect("cancel");
+    fixture
+        .clock
+        .advance_to(crate::support::TEST_START_MS + CONTENT_KEPT_MS);
+    post(&fixture, vec![("new.txt", b"new".to_vec())]).await;
+    let kept = format!("refs/crewdeck/kept/{}", task.id);
+    git_output(
+        Path::new(&fixture.project.repo_path),
+        &["update-ref", &kept, "HEAD"],
+    );
+    let head = git_output(
+        Path::new(&fixture.project.repo_path),
+        &["rev-parse", "HEAD"],
+    );
+    let (again, _) = writer
+        .start_task_again(SavedStart {
+            from_task_id: task.id,
+            base: "main".to_owned(),
+            head: head.trim().to_owned(),
+            start: head.trim().to_owned(),
+        })
+        .await
+        .expect("start again");
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[
+                call("spawn_crewmate", &json!({"taskId":again.id,"prompt":"go"})),
+                call(
+                    "spawn_crewmate",
+                    &json!({"taskId":again.id,"prompt":"go","attachments":[files[0].id]})
+                ),
+            ]),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "spawn_crewmate").len() == 2)
+        .await;
+    let refusals = mcp_results(&lines, "spawn_crewmate")
+        .iter()
+        .map(|line| {
+            assert_eq!(line["result"]["isError"], true, "{line}");
+            line["result"]["content"][0]["text"]
+                .as_str()
+                .expect("refusal")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refusals[0], refusals[1]);
+    assert!(
+        refusals[0].contains("\"spec.txt\" is no longer stored")
+            && refusals[0].contains("Ask the user to attach it again"),
+        "{}",
+        refusals[0]
+    );
+    assert!(fixture.sessions(again.id).is_empty());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_left_out_at_the_start_comes_with_a_later_steer() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn(), immediate_turn()])).await;
+    let files = post(
+        &fixture,
+        vec![("a.txt", b"first".to_vec()), ("b.txt", b"second".to_vec())],
+    )
+    .await;
+    let mut create = call("create_task", &json!({"title":"Build it","brief":"b"}));
+    create["saveAs"] = json!("created");
+    let task = "{{created.task.id}}";
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[
+                create,
+                call(
+                    "spawn_crewmate",
+                    &json!({"taskId":task,"prompt":"go","attachments":[files[0].id]})
+                ),
+                call("read_state", &json!({"taskId":task})),
+                call(
+                    "steer_crewmate",
+                    &json!({"taskId":task,"text":"now the other file"})
+                ),
+                call("read_state", &json!({"taskId":task})),
+                call("steer_crewmate", &json!({"taskId":task,"text":"and go on"})),
+            ]),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let lines = fixture
+        .wait_for_crew_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("and go on"))
+        })
+        .await;
+    let holding = |content: &str| {
+        prompt_parts(&lines)
+            .iter()
+            .filter(|parts| parts.iter().any(|part| part["text"] == content))
+            .map(|parts| parts[0]["text"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(holding("first").len(), 1);
+    let second = holding("second");
+    assert_eq!(second.len(), 1);
+    assert!(second[0].contains("now the other file"), "{second:?}");
+    let assistant_lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "read_state").len() == 2)
+        .await;
+    let sent = mcp_results(&assistant_lines, "read_state")
+        .iter()
+        .map(|line| line["result"]["structuredContent"]["sentAttachments"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sent,
+        [json!([files[0].id]), json!([files[0].id, files[1].id])]
+    );
     fixture.stop(assistant, crew).await;
 }

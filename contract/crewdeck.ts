@@ -425,6 +425,7 @@ export interface TaskRecord {
   messages: InboxMessage[];
   startedAgainAs: TaskId[];
   attachments?: Attachment[];
+  sentAttachments?: AttachmentId[];
 }
 
 export interface TaskStartedAgain {

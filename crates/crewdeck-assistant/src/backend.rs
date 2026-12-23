@@ -420,6 +420,7 @@ where
                         .filter(|id| !attached.contains(id))
                         .collect::<Vec<_>>(),
                 );
+                self.require_stored(Some(&attached)).await?;
                 attached
             }
         };
@@ -438,7 +439,11 @@ where
             )
             .await
             .map_err(map_crew_error)?;
-        Ok(json!({"session": session, "alreadyRunning": false}))
+        Ok(json!({
+            "session": session,
+            "alreadyRunning": false,
+            "filesNotSent": self.files_not_sent(task_id).await,
+        }))
     }
 
     async fn steer_crewmate(
@@ -452,12 +457,19 @@ where
         let attachments = match attachments {
             Some(attachments) => attachments,
             None => {
-                let sent = self.task_attachments(task_id).await?;
-                self.message_attachments()
+                let session_id = session.id;
+                let sent = read_store(&self.store, move |reader| {
+                    reader.sent_session_attachments(session_id)
+                })
+                .await?;
+                let unsent = self
+                    .message_attachments()
                     .await?
                     .into_iter()
                     .filter(|id| !sent.contains(id))
-                    .collect()
+                    .collect::<Vec<_>>();
+                self.require_stored(Some(&unsent)).await?;
+                unsent
             }
         };
         let assistant_action =
@@ -471,7 +483,27 @@ where
             )
             .await
             .map_err(map_crew_error)?;
-        Ok(json!({"message": message}))
+        Ok(json!({
+            "message": message,
+            "filesNotSent": self.files_not_sent(task_id).await,
+        }))
+    }
+
+    async fn files_not_sent(&self, task_id: TaskId) -> Value {
+        let found = read_store(&self.store, move |reader| {
+            let sent = reader.sent_task_attachments(task_id)?;
+            let mut files = reader.task_attachments(task_id)?;
+            files.retain(|file| !sent.contains(&file.id));
+            Ok(files)
+        })
+        .await;
+        match found {
+            Ok(files) => json!(files),
+            Err(error) => {
+                tracing::warn!(?error, %task_id, "the files a crewmate did not get could not be read");
+                Value::Null
+            }
+        }
     }
 
     async fn require_stored(
@@ -614,6 +646,7 @@ where
                         "events": events.into_iter().skip(first_event).collect::<Vec<_>>(),
                         "sessions": sessions,
                         "attachments": reader.task_attachments(task_id)?,
+                        "sentAttachments": reader.sent_task_attachments(task_id)?,
                     }))
                 })
                 .await

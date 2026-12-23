@@ -245,7 +245,7 @@ Like unsent text, unsent attachments are gone when you close crewdeck.
 crewdeck itself passes the files on to the crewmate that does the work, whole and unchanged.
 The assistant sees the list of files, the first 1,000 characters of each text, and the pictures if its agent accepts them; it can read more of a text when it needs to.
 When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
-The task record shows under `Attached` which files a task got, and you can open them there.
+The task record shows under `Attached` which files the crewmate got, and under `Not sent` which files of the task it did not get; you can open both there.
 A review crewmate gets the files of the task too.
 If its agent does not accept pictures, crewdeck tells it which ones it did not see.
 
@@ -259,6 +259,8 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
+When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
+Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
 
 The `crewdeck-cli` command sends text only.
 

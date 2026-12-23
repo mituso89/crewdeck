@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
 use crewdeck_types::{
-    AgentKind, Attachment, AttachmentId, AttachmentType, InboxMessage, InboxMessageBody,
-    InboxMessageId, InboxRecipient, MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES,
-    PICTURE_MAX_BYTES, ProjectId, TEXT_MAX_BYTES, TaskId, attachment_name, attachment_size,
-    picture_refusal,
+    AgentKind, AgentSessionId, Attachment, AttachmentId, AttachmentType, InboxMessage,
+    InboxMessageBody, InboxMessageId, InboxRecipient, MAX_ATTACHMENTS, MESSAGE_MAX_BYTES,
+    MESSAGE_TEXT_MAX_BYTES, PICTURE_MAX_BYTES, ProjectId, TEXT_MAX_BYTES, TaskId, attachment_name,
+    attachment_size, picture_refusal,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -165,6 +165,33 @@ pub(crate) fn of_task(conn: &Connection, task_id: TaskId) -> Result<Vec<Attachme
         [task_id.to_string()],
         attachment_row,
     )
+}
+
+fn sent_to(conn: &Connection, sessions: &str, id: String) -> Result<HashSet<AttachmentId>> {
+    let sent = collect(
+        conn,
+        &format!(
+            "SELECT DISTINCT json_extract(attached.value, '$.id')
+             FROM inbox_messages, json_each(inbox_messages.body, '$.attachments') AS attached
+             WHERE inbox_messages.recipient_session_id IN ({sessions})"
+        ),
+        [id],
+        |row| parse(row, 0),
+    )?;
+    Ok(sent.into_iter().collect())
+}
+
+pub(crate) fn sent_of_task(conn: &Connection, task_id: TaskId) -> Result<Vec<AttachmentId>> {
+    let sent = sent_to(
+        conn,
+        "SELECT id FROM agent_sessions WHERE task_id = ?1 AND role = 'builder'",
+        task_id.to_string(),
+    )?;
+    Ok(of_task(conn, task_id)?
+        .into_iter()
+        .map(|attachment| attachment.id)
+        .filter(|id| sent.contains(id))
+        .collect())
 }
 
 fn unplaced(conn: &Connection, project_id: ProjectId) -> Result<Vec<Attachment>> {
@@ -346,6 +373,17 @@ impl Reader {
 
     pub fn task_attachments(&self, task_id: TaskId) -> Result<Vec<Attachment>> {
         of_task(&self.conn, task_id)
+    }
+
+    pub fn sent_task_attachments(&self, task_id: TaskId) -> Result<Vec<AttachmentId>> {
+        sent_of_task(&self.conn, task_id)
+    }
+
+    pub fn sent_session_attachments(
+        &self,
+        session_id: AgentSessionId,
+    ) -> Result<HashSet<AttachmentId>> {
+        sent_to(&self.conn, "?1", session_id.to_string())
     }
 
     pub fn unplaced_attachments(&self, project_id: ProjectId) -> Result<Vec<Attachment>> {

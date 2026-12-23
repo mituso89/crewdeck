@@ -117,16 +117,29 @@ function InfoTab({
   const session = builderSession(record);
   const report = latestReport(record);
   const open = openCards(record).length;
+  const files = record.attachments ?? [];
+  const got = record.sentAttachments ?? [];
+  const sent = files.filter((file) => got.includes(file.id));
+  const unsent = files.filter((file) => !got.includes(file.id));
   return (
     <dl className="record-grid">
       <dt>Brief</dt>
       <dd className="record-brief">{task.brief || "No brief recorded."}</dd>
       <SavedWorkRows record={record} linkedTask={linkedTask} onOpenTask={onOpenTask} />
-      {record.attachments && record.attachments.length > 0 && (
+      {sent.length > 0 && (
         <>
           <dt>Attached</dt>
           <dd>
-            <SentAttachments attachments={record.attachments} />
+            <SentAttachments attachments={sent} />
+          </dd>
+        </>
+      )}
+      {unsent.length > 0 && (
+        <>
+          <dt>Not sent</dt>
+          <dd>
+            <SentAttachments attachments={unsent} />
+            <span className="faint">The worker has not got {unsent.length === 1 ? "this file" : "these files"}.</span>
           </dd>
         </>
       )}

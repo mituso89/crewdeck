@@ -2,8 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSession, Attachment, Card, CardId, InboxMessage, InboxMessageId, NewAttachment,
-    NotificationProblem, Project, ProjectId, Task, TaskEvent, TaskId,
+    AgentSession, Attachment, AttachmentId, Card, CardId, InboxMessage, InboxMessageId,
+    NewAttachment, NotificationProblem, Project, ProjectId, Task, TaskEvent, TaskId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +73,8 @@ pub struct TaskRecord {
     pub started_again_as: Vec<TaskId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_attachments: Vec<AttachmentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
