@@ -35,9 +35,44 @@ const PRIVILEGE: &[&str] = &[
     "sudo", "doas", "su", "pkexec", "runas", "gsudo", "chroot", "unshare", "nsenter",
 ];
 const WRAPPERS: &[&str] = &[
-    "env", "xargs", "nohup", "setsid", "nice", "ionice", "timeout", "gtimeout", "stdbuf", "watch",
-    "parallel", "script", "expect", "start", "strace", "ltrace", "gdb", "lldb", "find", "fd",
-    "awk", "gawk", "mawk", "nawk", "sed", "gsed",
+    "env",
+    "xargs",
+    "nohup",
+    "setsid",
+    "nice",
+    "ionice",
+    "timeout",
+    "gtimeout",
+    "stdbuf",
+    "watch",
+    "parallel",
+    "script",
+    "expect",
+    "start",
+    "strace",
+    "ltrace",
+    "gdb",
+    "lldb",
+    "find",
+    "fd",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "sed",
+    "gsed",
+    "cross-env",
+    "cross-env-shell",
+    "dotenv",
+    "dotenvx",
+    "dotenv-cli",
+    "env-cmd",
+    "direnv",
+    "concurrently",
+    "npm-run-all",
+    "run-s",
+    "run-p",
+    "nodemon",
 ];
 const NETWORK: &[&str] = &[
     "curl",
@@ -80,6 +115,7 @@ const REMOTE_PACKAGES: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "pip", "pip3", "gem", "twine", "flit", "brew", "apt",
     "apt-get", "dnf", "yum", "pacman", "apk", "snap", "flatpak", "winget", "choco", "scoop",
 ];
+const DEPENDENCY_FOLDERS: &[&str] = &["node_modules", "venv", "env", "vendor"];
 const PYTHON_MODULES: &[&str] = &["pytest", "mypy", "ruff", "black", "flake8"];
 const RUNNERS: &[(&str, &str)] = &[
     ("bundle", "exec"),
@@ -113,6 +149,9 @@ const INTERPRETERS: &[&str] = &[
     "osascript",
     "ghci",
     "irb",
+    "ipython",
+    "bpython",
+    "ptpython",
 ];
 const PUBLISHING_WORDS: &[&str] = &[
     "publish",
@@ -139,7 +178,9 @@ enum Operands {
     None,
     Files,
     Local,
-    Names,
+    Targets,
+    Script,
+    ScriptOnly,
     Tasks,
 }
 
@@ -299,19 +340,20 @@ const FORMS: &[Form] = &[
         NO_OPTIONS,
         Operands::None,
     ),
-    form(&["make", "just", "rake"], &[], NO_OPTIONS, Operands::Names),
+    form(
+        &["make", "just", "rake"],
+        &[],
+        NO_OPTIONS,
+        Operands::Targets,
+    ),
     form(
         &["npm", "pnpm", "yarn", "bun"],
         &["test"],
         NO_OPTIONS,
         Operands::Files,
     ),
-    form(
-        &["npm", "pnpm", "yarn"],
-        &["run"],
-        NO_OPTIONS,
-        Operands::Names,
-    ),
+    form(&["npm", "pnpm"], &["run"], NO_OPTIONS, Operands::Script),
+    form(&["yarn"], &["run"], NO_OPTIONS, Operands::ScriptOnly),
     form(&["go"], &["test"], GO_OPTIONS, Operands::Local),
     form(&["go"], &["vet"], NO_OPTIONS, Operands::Local),
     form(&["go"], &["build"], NO_OPTIONS, Operands::Local),
@@ -517,16 +559,7 @@ fn check_program(word: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
     } else {
         word
     };
-    let never = [
-        SHELLS,
-        SHELL_WORDS,
-        PRIVILEGE,
-        WRAPPERS,
-        NETWORK,
-        REMOTE_PACKAGES,
-    ];
-    if base.is_empty() || base == "git" || never.iter().any(|group| group.contains(&base.as_str()))
-    {
+    if base.is_empty() || is_launcher(&base) {
         return Err(CommandRefusal::Program(word.to_owned()));
     }
     let runner = RUNNERS.iter().find(|(runner, _)| *runner == name);
@@ -540,31 +573,87 @@ fn check_program(word: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
     {
         return check_program(module, rest);
     }
-    let subcommand = arguments
-        .first()
-        .filter(|word| PUBLISHING_SUBCOMMANDS.contains(&word.to_ascii_lowercase().as_str()));
-    let anywhere = arguments.iter().find(|word| {
-        word.split(':')
-            .any(|part| PUBLISHING_WORDS.contains(&part.to_ascii_lowercase().as_str()))
-    });
-    if let Some(word) = subcommand.or(anywhere) {
-        return Err(CommandRefusal::Publishing((*word).to_owned()));
-    }
     let mut forms = FORMS
         .iter()
         .filter(|form| form.programs.contains(&name))
         .peekable();
-    let project_script = in_project
-        && !word.starts_with('-')
+    let project_script = is_project_path(word)
         && forms.peek().is_none()
         && runner.is_none()
         && name != "python"
-        && !INTERPRETERS.contains(&name);
-    if project_script || forms.any(|form| form.accepts(arguments)) {
-        Ok(())
-    } else {
-        Err(CommandRefusal::Unrecognised(word.to_owned()))
+        && !is_interpreter(&base);
+    if forms.any(|form| form.accepts(arguments)) {
+        return Ok(());
     }
+    let subcommand = arguments
+        .first()
+        .filter(|word| PUBLISHING_SUBCOMMANDS.contains(&word.to_ascii_lowercase().as_str()));
+    let publishing = subcommand
+        .or_else(|| {
+            arguments
+                .iter()
+                .find(|word| (project_script || !word.starts_with('-')) && names_publishing(word))
+        })
+        .copied()
+        .or_else(|| (project_script && names_publishing(&base)).then_some(word));
+    match publishing {
+        Some(word) => Err(CommandRefusal::Publishing(word.to_owned())),
+        None if project_script => Ok(()),
+        None => Err(CommandRefusal::Unrecognised(word.to_owned())),
+    }
+}
+
+fn is_project_path(word: &str) -> bool {
+    let path = word.strip_prefix("./").unwrap_or(word);
+    word.contains('/')
+        && !word.starts_with('-')
+        && !path.split('/').any(|component| {
+            component.starts_with('.')
+                || DEPENDENCY_FOLDERS.contains(&component.to_ascii_lowercase().as_str())
+        })
+}
+
+fn is_launcher(name: &str) -> bool {
+    let never = [
+        &["git"],
+        SHELLS,
+        SHELL_WORDS,
+        PRIVILEGE,
+        WRAPPERS,
+        NETWORK,
+        REMOTE_PACKAGES,
+    ];
+    never
+        .iter()
+        .any(|group| group.contains(&name) || group.contains(&unversioned(name)))
+}
+
+fn is_interpreter(name: &str) -> bool {
+    is_python(name) || INTERPRETERS.contains(&unversioned(name))
+}
+
+fn unversioned(name: &str) -> &str {
+    name.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.')
+}
+
+fn names_publishing(name: &str) -> bool {
+    let mut spaced = String::new();
+    let mut after_lowercase = false;
+    for ch in name.chars() {
+        if after_lowercase && ch.is_ascii_uppercase() {
+            spaced.push('-');
+        }
+        after_lowercase = ch.is_ascii_lowercase();
+        spaced.push(ch.to_ascii_lowercase());
+    }
+    spaced
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '/')
+        .any(|part| PUBLISHING_WORDS.contains(&part))
+}
+
+fn names_a_target(word: &str) -> bool {
+    let name = program_name(word);
+    !word.contains('/') && !is_launcher(&name) && !is_interpreter(&name)
 }
 
 impl Form {
@@ -615,9 +704,17 @@ impl Operands {
                 Self::Local => operands
                     .iter()
                     .all(|word| *word == "." || word.starts_with("./")),
-                Self::Names => operands
-                    .first()
-                    .is_some_and(|name| *name != "env" && !name.contains('/')),
+                Self::Targets => {
+                    !operands.is_empty()
+                        && operands
+                            .iter()
+                            .all(|name| names_a_target(name) && !names_publishing(name))
+                }
+                Self::Script => {
+                    operands.first().is_some_and(|name| names_a_target(name))
+                        && !operands.iter().any(|word| names_publishing(word))
+                }
+                Self::ScriptOnly => operands.len() == 1 && Self::Script.accept(operands),
                 Self::Tasks => {
                     !operands.is_empty()
                         && operands.iter().all(|word| {
@@ -654,6 +751,18 @@ mod tests {
             "cargo test --locked",
             "cargo clippy --locked --all-targets -- -D warnings",
             "cargo build --release",
+            "cargo build --profile release",
+            "cargo test login",
+            "cargo test -- --skip upload",
+            "dotnet build -c Release",
+            "dotnet test --configuration Release",
+            "dotnet build --configuration=Release",
+            "pytest -k upload",
+            "npm test login",
+            "npm run lint -- src/upload.ts",
+            "scripts/check-all.sh --fast",
+            ".venv/bin/pytest -x",
+            ".venv/bin/python -m pytest",
             "make test",
             "make lint",
             "make build",
@@ -777,6 +886,11 @@ mod tests {
             "pwsh -File a.ps1",
             "env npm test",
             "xargs npm test",
+            "node_modules/.bin/cross-env curl example.com",
+            "node_modules/.bin/cross-env bash x.sh",
+            "node_modules/.bin/dotenv printenv",
+            ".venv/bin/pip3.11 download x",
+            "tools/pip3.11 download x",
             "timeout 5 npm test",
             "find . -delete",
             "sudo npm test",
@@ -853,6 +967,25 @@ mod tests {
             "unknown-tool test",
             "make",
             "make -C sub test",
+            "make env",
+            "make test sub/x",
+            "npm run node a.js",
+            "npm run bash x.sh",
+            "npm run cross-env bash x.sh",
+            "pnpm run dotenv printenv",
+            "yarn run cross-env bash x.sh",
+            "yarn run dotenv printenv",
+            "yarn run unknown-wrapper bash x.sh",
+            "yarn run ts-node a.ts",
+            "node_modules/.bin/unknown-wrapper bash x.sh",
+            "./node_modules/.bin/unknown-wrapper bash x.sh",
+            "ui/node_modules/tool/cli.js",
+            ".venv/bin/ipython -c pass",
+            ".venv/bin/tool",
+            "venv/bin/tool",
+            "vendor/bin/tool",
+            ".tools/run.sh",
+            "tools/ruby3.2 -e x",
             "make -f other.mk test",
             "make test SHELL=./x",
             "just sub/test",
@@ -860,8 +993,6 @@ mod tests {
             "npm run env",
             "npm t",
             "npm it",
-            "npm clean-install",
-            "npm install-test",
             "npm --silent test",
             "npm --silent ci",
             "npm --silent exec x",
@@ -986,6 +1117,24 @@ mod tests {
             "npm publish",
             "npm --silent publish",
             "npm run deploy",
+            "npm run deploy-staging",
+            "npm run release-all",
+            "npm run deployProd",
+            "npm run cli publish",
+            "yarn run release",
+            "make deploy",
+            "make deploy-prod",
+            "make publish_docs",
+            "make test deploy.prod",
+            "rake release",
+            "./scripts/deploy.sh",
+            "./scripts/publish.sh",
+            "./scripts/release.sh",
+            "scripts/prod-deploy.sh",
+            "./scripts/run.sh deploy",
+            "./scripts/run.sh --publish",
+            "npm clean-install",
+            "npm install-test",
             "npm run publish:beta",
             "npm run release",
             "npm install",

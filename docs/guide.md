@@ -398,7 +398,8 @@ Every other command gets a card with `Allow once` and `Reject` only.
 | --- | --- |
 | `cargo` | `test`, `clippy`, `check`, `build`, `fmt --check`, `fmt --all --check` |
 | `make`, `just`, `rake` | a target name, such as `make test` |
-| `npm`, `pnpm`, `yarn` | `test`, `run <script>` |
+| `npm`, `pnpm` | `test`, `run <script>` |
+| `yarn` | `test`, `run <script>` without arguments, because `yarn run` can also start an installed program |
 | `bun` | `test` |
 | `go` | `test`, `vet`, `build`, with packages written as `.` or `./...` |
 | `deno` | `test`, `lint`, `check`, `fmt --check`, with files written as `./<path>` |
@@ -411,9 +412,11 @@ Every other command gets a card with `Allow once` and `Reject` only.
 | `gradle`, `gradlew` | the tasks `test`, `check`, `lint`, `build`, `assemble` and `classes`, also as `:app:test` |
 | `mvn`, `mvnw` | `test`, `verify`, `compile`, `package` |
 | `dotnet` | `test`, `build` |
-| A script in the project | a relative path with a `/`, such as `./scripts/test.sh` |
+| A script in the project | a relative path with a `/`, such as `./scripts/test.sh`. A path through `node_modules`, `venv`, `env`, `vendor` or a folder that starts with a dot is not a project script |
 
 `bundle exec`, `uv run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `rye run` are accepted directly before one of these forms.
+
+An installed tool named by its path, such as `node_modules/.bin/eslint src`, is accepted only in the form listed for that tool.
 
 The form is read strictly:
 
@@ -427,8 +430,8 @@ These always get a card, also inside an accepted form:
 - A variable set before the program, such as `CI=1 npm test`.
 - A network address.
 - A path outside the project, an absolute path or one with `..`, and a credential file such as `.npmrc`. This also holds for the value in `--flag=value` and for a link that leads out of the project.
-- Words that publish, install or fetch packages, such as `npm run deploy` and `npm ci`.
-- A project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network.
+- Subcommands, targets, package scripts and project scripts named with a word that publishes, installs or fetches, such as `npm ci`, `make deploy-prod`, `npm run release-all` and `./scripts/deploy.sh`. The arguments of package scripts and project scripts are checked too. Test filters and the values of known flags are not, so `cargo test login` and `dotnet build -c Release` are accepted.
+- A target, package script or project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network, such as `cross-env`.
 - A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
 
 The same check runs each time, so a saved command that no longer passes also gets a card.
