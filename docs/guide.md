@@ -980,6 +980,7 @@ Read each permission card before allowing it.
 A permission card is a checkpoint, not a complete safety boundary.
 
 Devin builders always start in normal permission mode, even when your Devin configuration or environment chooses another mode.
+Every Claude session is put in Claude's default permission mode before its first message, even when Claude would start in auto mode; if Claude refuses that mode or stays in auto or bypass mode, crewdeck does not start the session.
 An agent's own user or project configuration can approve tools without asking crewdeck.
 Permission allow rules, skills with `allowed-tools` or permission `allow` rules, and `PermissionRequest` hooks can bypass crewdeck.
 When a task worktree contains project Devin hooks or permission allow rules, a project skill that approves tools, or project Claude settings with allow rules, crewdeck adds one warning to the task activity.
