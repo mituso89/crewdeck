@@ -18,6 +18,7 @@ use crate::backend::{
     ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
     open_session as open_crew_session, works_in_cloud,
 };
+use crate::directions;
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
 use crate::prompt::{self, LocalMergeOutcome, RenderContext};
@@ -375,7 +376,7 @@ fn is_empty_response(error: &crewdeck_acp::Error) -> bool {
 fn turn_has_actions(current_turn: &CurrentTurnSlot) -> bool {
     lock(current_turn)
         .as_ref()
-        .is_some_and(|turn| !turn.actions.is_empty())
+        .is_some_and(|turn| !turn.actions.is_empty() || turn.kept_direction.is_some())
 }
 
 fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
@@ -383,6 +384,12 @@ fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
         .take()
         .map(|turn| turn.actions)
         .unwrap_or_default()
+}
+
+fn take_kept_direction(current_turn: &CurrentTurnSlot) -> Option<String> {
+    lock(current_turn)
+        .as_mut()
+        .and_then(|turn| turn.kept_direction.take())
 }
 
 fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
@@ -629,6 +636,7 @@ where
             message_id: message.id,
             project_id,
             actions: Vec::new(),
+            kept_direction: None,
         });
         let attempted = pending
             .as_ref()
@@ -673,7 +681,12 @@ where
         let text = if running.used {
             rendered
         } else {
-            prompt::first_turn_prompt(&rendered)
+            match directions::first_turn_guide(&store).await {
+                Ok(guide) => prompt::first_turn_prompt(&format!("{guide}\n\n{rendered}")),
+                Err(error) => {
+                    return Some(fatal_stop(running, &mcp, &events, error).await);
+                }
+            }
         };
         let _ = events.send(AssistantEvent::TurnStarted {
             message_id: message.id,
@@ -716,10 +729,11 @@ where
                 }
                 running.used = true;
                 pending = None;
+                let kept = take_kept_direction(&current_turn);
                 let actions = take_actions(&current_turn);
                 let text = take_turn_text(&running).await;
                 let text = if text.trim().is_empty() {
-                    fallback_reply(&actions).unwrap_or(text)
+                    kept.or_else(|| fallback_reply(&actions)).unwrap_or(text)
                 } else {
                     text
                 };

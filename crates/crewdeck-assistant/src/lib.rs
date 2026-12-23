@@ -1,4 +1,5 @@
 mod backend;
+mod directions;
 mod finish;
 mod keyed_task;
 mod prompt;

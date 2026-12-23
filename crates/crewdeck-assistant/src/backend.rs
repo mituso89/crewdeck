@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest, error_chain};
 use crewdeck_git::Git;
-use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
+use crewdeck_mcp::{
+    AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
+};
 use crewdeck_store::{AssistantAction, Reader, Store};
 use crewdeck_types::{
     AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskEvent,
@@ -14,6 +16,7 @@ use crewdeck_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::directions;
 use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
@@ -26,6 +29,7 @@ pub(crate) struct CurrentTurn {
     pub(crate) message_id: InboxMessageId,
     pub(crate) project_id: Option<ProjectId>,
     pub(crate) actions: Vec<TurnAction>,
+    pub(crate) kept_direction: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +140,7 @@ where
             )),
             AssistantCall::SettleTask { .. }
             | AssistantCall::CreateTask { .. }
+            | AssistantCall::SaveDirection { .. }
             | AssistantCall::ReadState { .. } => None,
         };
         let settle = match &call {
@@ -278,7 +283,23 @@ where
                 outcome,
                 reason,
             } => self.settle_task(task_id, outcome, reason).await,
+            AssistantCall::SaveDirection { scope, text } => self.save_direction(scope, &text).await,
         }
+    }
+
+    async fn save_direction(
+        &self,
+        scope: DirectionScope,
+        text: &str,
+    ) -> Result<Value, AssistantToolError> {
+        let message_id = lock(&self.current_turn)
+            .as_ref()
+            .map(|turn| turn.message_id);
+        let kept = directions::keep(&self.store, message_id, scope, text).await?;
+        if let Some(turn) = lock(&self.current_turn).as_mut() {
+            turn.kept_direction = Some(kept.reply);
+        }
+        Ok(kept.result)
     }
 
     async fn create_task(
@@ -485,7 +506,7 @@ where
                             }));
                         }
                     }
-                    Ok(json!({"projects": projects, "tasks": tasks}))
+                    Ok(json!({"projects": projects, "tasks": tasks, "directions": directions::current(reader)?}))
                 })
                 .await
             }
@@ -828,6 +849,7 @@ pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolErro
             | crewdeck_store::Error::OpenSessionExists { .. }
             | crewdeck_store::Error::CardExpired(_)
             | crewdeck_store::Error::Invalid(_)
+            | crewdeck_store::Error::Direction(_)
             | crewdeck_store::Error::AlreadyExists(_)
     );
     drop(error);
