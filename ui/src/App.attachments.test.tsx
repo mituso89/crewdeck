@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FileDrag, Project, Snapshot, SubmitText } from "@contract";
+import type { DroppedFiles, FileDrag, Project, Snapshot, SubmitText } from "@contract";
 
 import { App } from "./App";
 import { clipboardPicture, droppedFiles, onFileDrag, onStoreChanged, pictureSupport, snapshot, submitText } from "./ipc";
@@ -153,9 +153,21 @@ describe("attachments in the message box", () => {
 
   it("leaves a short paste to the box and never looks at the clipboard for it", async () => {
     expect(await paste({ text: "short" })).toBe(false);
-    expect(await paste({ types: ["text/html"] })).toBe(false);
     expect(names()).toEqual([]);
     expect(clipboardPicture).not.toHaveBeenCalled();
+  });
+
+  it("attaches a picture copied in a browser, which comes with HTML", async () => {
+    vi.mocked(clipboardPicture).mockResolvedValue({ base64: "iVBORw0KGgoA/w==" });
+    await paste({ types: ["text/html"] });
+    expect(names()).toEqual(["Pasted picture"]);
+  });
+
+  it("leaves copied HTML without a picture to the box", async () => {
+    vi.mocked(clipboardPicture).mockResolvedValue({});
+    expect(await paste({ types: ["text/html"] })).toBe(false);
+    expect(names()).toEqual([]);
+    expect(problems()).toEqual([]);
   });
 
   it("turns a long paste into a text file, shows it as plain text, and puts it back in one click", async () => {
@@ -208,6 +220,15 @@ describe("attachments in the message box", () => {
     expect(document.activeElement).toBe(field());
     await click(button("Remove notes.md"));
     expect(names()).toEqual(["shot.png"]);
+  });
+
+  it("keeps what was said about the first of two quick drops", async () => {
+    const answers: ((read: DroppedFiles) => void)[] = [];
+    vi.mocked(droppedFiles).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    await drag({ type: "dropped" }, { type: "dropped" });
+    await act(async () => answers[0]?.({ files: [], problems: ['"tool.exe" is not a picture.'] }));
+    await act(async () => answers[1]?.({ files: [], problems: [] }));
+    expect(problems()).toEqual(['"tool.exe" is not a picture.']);
   });
 
   it("does not send a picture to an agent that cannot take it", async () => {

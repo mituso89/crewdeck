@@ -120,10 +120,12 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     const data = event.clipboardData;
     const text = data.getData("text/plain");
     const files = [...data.files];
-    if (text ? !isLongPaste(text) : files.length === 0 && data.types.length > 0) {
+    if (text && !isLongPaste(text)) {
       return;
     }
-    event.preventDefault();
+    if (text || files.length > 0 || data.types.length === 0) {
+      event.preventDefault();
+    }
     onAttach();
     if (text) {
       attachments.addText(text);

@@ -53,6 +53,7 @@ export function useAttachments(project: Project | null): AttachmentDraft {
   const [reading, setReading] = useState(0);
   const [checked, setChecked] = useState<CheckedSupport | null>(null);
   const current = useRef<DraftAttachment[]>([]);
+  const running = useRef(0);
 
   const replace = useCallback((next: DraftAttachment[]) => {
     current.current = next;
@@ -79,10 +80,15 @@ export function useAttachments(project: Project | null): AttachmentDraft {
 
   const read = useCallback(async (work: () => Promise<string[]>) => {
     setReading((count) => count + 1);
-    setProblems([]);
+    if (running.current === 0) {
+      setProblems([]);
+    }
+    running.current += 1;
     try {
-      setProblems(await work());
+      const found = await work();
+      setProblems((earlier) => [...earlier, ...found]);
     } finally {
+      running.current -= 1;
       setReading((count) => count - 1);
     }
   }, []);
