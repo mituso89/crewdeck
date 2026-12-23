@@ -176,7 +176,7 @@ The task record and the short task summary show the model that Claude reports it
 When Claude does not accept the model, for example because your account cannot use it, crewdeck names the model and says how to go back to `Automatic`:
 
 - If Claude refuses it at the start, no crewmate is started and the task waits.
-- If Claude refuses it later, the crewmate stops and crewdeck keeps its message without counting the attempt.
+- If Claude refuses it later, the crewmate stops and crewdeck keeps its message, however often that happens.
   Change the model, then tell the assistant to continue: the same crewmate gets the kept message on the new model.
 
 The rules for reviewers are in [Review](#review).

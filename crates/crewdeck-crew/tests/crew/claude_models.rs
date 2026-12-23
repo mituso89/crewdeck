@@ -211,6 +211,7 @@ async fn a_model_refused_in_a_turn_keeps_the_message_for_the_next_model() {
             for part in [NEW_OPUS, message, "message is kept", "Automatic"] {
                 assert!(reason.contains(part), "{part}: {reason}");
             }
+            assert!(!reason.contains(".."), "{reason}");
             let waiting = fixture.crew_messages(session.id);
             assert_eq!(waiting.len(), 1);
             assert!(waiting[0].delivery_attempts <= 1, "{waiting:?}");

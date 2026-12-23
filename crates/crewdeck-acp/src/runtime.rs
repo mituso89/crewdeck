@@ -768,7 +768,7 @@ impl Shared {
         refused.then(|| Error::ModelRefused {
             agent: self.profile.agent,
             model: self.asked_model(),
-            reason: error.message.clone(),
+            reason: without_full_stop(&error.message),
         })
     }
 
@@ -1877,15 +1877,21 @@ fn model_refused(error: Error, profile: &AgentProfile, model: &str) -> Error {
         } => Error::ModelRefused {
             agent: profile.agent,
             model: model.to_owned(),
-            reason: details
-                .filter(|details| !message.contains(details.as_str()))
-                .map_or_else(
-                    || message.clone(),
-                    |details| format!("{message}: {details}"),
-                ),
+            reason: without_full_stop(
+                &details
+                    .filter(|details| !message.contains(details.as_str()))
+                    .map_or_else(
+                        || message.clone(),
+                        |details| format!("{message}: {details}"),
+                    ),
+            ),
         },
         other => other,
     }
+}
+
+fn without_full_stop(text: &str) -> String {
+    text.trim_end().trim_end_matches('.').to_owned()
 }
 
 const MODEL_CONFIG_ID: &str = "model";
