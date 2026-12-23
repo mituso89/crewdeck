@@ -3024,7 +3024,40 @@ fn hang_origin(repo: &Path) {
     git(repo, &argv!["config", "core.sshCommand", "sleep 20; :"]);
 }
 
-#[tokio::test(start_paused = true)]
+async fn error_after_origin_stays_silent<T: std::fmt::Debug>(
+    origin: &std::net::TcpListener,
+    call: impl Future<Output = crewdeck_git::Result<T>>,
+) -> Error {
+    let mut call = std::pin::pin!(call);
+    let connected = async {
+        loop {
+            let accepted = origin.accept();
+            if accepted
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            } else {
+                return accepted.unwrap().0;
+            }
+        }
+    };
+    let reached = tokio::select! {
+        biased;
+        ended_early = &mut call => Err(ended_early),
+        connection = connected => Ok(connection),
+    };
+    let _connection = reached.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap_err()
+}
+
+#[tokio::test]
 async fn a_hung_origin_times_out() {
     let fixture = Fixture::new();
     let worktree = fixture
@@ -3032,15 +3065,15 @@ async fn a_hung_origin_times_out() {
         .create_worktree(TaskId::new(), "main")
         .await
         .unwrap();
-    hang_origin(&fixture.repo);
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    origin.set_nonblocking(true).unwrap();
+    let url = format!("git://{}/owner/repo.git", origin.local_addr().unwrap());
+    git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+    let head = fixture.head();
     for error in [
-        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
-        fixture.git.remote_start(&worktree).await.unwrap_err(),
-        fixture
-            .git
-            .commit_on_remote(&fixture.head())
-            .await
-            .unwrap_err(),
+        error_after_origin_stays_silent(&origin, fixture.git.fetch_task_branch(&worktree)).await,
+        error_after_origin_stays_silent(&origin, fixture.git.remote_start(&worktree)).await,
+        error_after_origin_stays_silent(&origin, fixture.git.commit_on_remote(&head)).await,
     ] {
         assert!(matches!(error, Error::NetworkTimeout { .. }), "{error}");
     }
