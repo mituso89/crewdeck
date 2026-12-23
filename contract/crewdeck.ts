@@ -58,6 +58,22 @@ export interface AnswerCard {
 
 export type AppSwitch = "notifyCards" | "stayAwake";
 
+export interface Attachment {
+  id: AttachmentId;
+  name: string;
+  mediaType: AttachmentType;
+  sizeBytes: number;
+}
+
+export interface AttachmentContent {
+  attachment: Attachment;
+  base64?: string | null;
+}
+
+export type AttachmentId = string;
+
+export type AttachmentType = "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "text/plain";
+
 export interface Card {
   id: CardId;
   taskId: TaskId;
@@ -78,6 +94,10 @@ export type CardShape =
   | { kind: "note" };
 
 export type CareLevel = "quick" | "default";
+
+export interface ClipboardPicture {
+  base64?: string | null;
+}
 
 export interface CommandError {
   message: string;
@@ -119,16 +139,27 @@ export interface Direction {
 
 export type DirectionId = string;
 
+export interface DroppedFiles {
+  files: NewAttachment[];
+  problems: string[];
+}
+
 export interface Exchange {
   messageId: InboxMessageId;
   projectId: ProjectId;
   text: string;
+  attachments?: Attachment[];
   sentAtMs: number;
   handledAtMs?: number | null;
   reply?: string | null;
 }
 
 export type FileChange = "added" | "modified" | "deleted" | "renamed" | "typeChanged";
+
+export type FileDrag =
+  | { type: "over" }
+  | { type: "left" }
+  | { type: "dropped" };
 
 export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" | "submodule";
 
@@ -143,8 +174,8 @@ export interface InboxMessage {
 }
 
 export type InboxMessageBody =
-  | { type: "userMessage"; projectId: ProjectId; text: string }
-  | { type: "userText"; text: string }
+  | { type: "userMessage"; projectId: ProjectId; text: string; attachments?: Attachment[] }
+  | { type: "userText"; text: string; attachments?: Attachment[] }
   | { type: "crewReport"; sessionId: AgentSessionId; report: string }
   | { type: "timerFired"; timerId: TimerId; payload: string }
   | { type: "cardPosted"; sessionId: AgentSessionId; cardId: CardId }
@@ -213,11 +244,21 @@ export interface MergeReview {
   findings: ReviewFinding[];
 }
 
+export interface NewAttachment {
+  name: string;
+  base64: string;
+}
+
 export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
 
 export interface NotificationsChanged {
   problem?: NotificationProblem | null;
 }
+
+export type PictureSupport =
+  | { type: "accepted" }
+  | { type: "refused"; reason: string }
+  | { type: "unknown"; reason: string };
 
 export interface Project {
   id: ProjectId;
@@ -369,6 +410,7 @@ export interface StoreChanged {
 export interface SubmitText {
   projectId: ProjectId;
   text: string;
+  attachments?: NewAttachment[];
 }
 
 export interface Task {
@@ -431,6 +473,8 @@ export interface TaskRecord {
   sessions: AgentSession[];
   messages: InboxMessage[];
   startedAgainAs: TaskId[];
+  attachments?: Attachment[];
+  sentAttachments?: AttachmentId[];
 }
 
 export interface TaskStartedAgain {

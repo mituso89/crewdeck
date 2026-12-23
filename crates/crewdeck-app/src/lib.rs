@@ -1,3 +1,4 @@
+mod attachments;
 mod awake;
 mod directions;
 mod merge_change;
@@ -18,16 +19,18 @@ use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, AppSwitch,
-    Card, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    NotificationProblem, NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel,
-    SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError, Conversation,
+    CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView, NotificationProblem,
+    NotificationsChanged, PictureSupport, ProjectId, RemoveProject, Schedule, ScheduleId,
+    SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
+pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
@@ -529,6 +532,7 @@ async fn check_resolved_agent(
             None,
         ),
         Ok(Ok(report)) => {
+            attachments::remember_picture_support(state, agent, report.accepts_pictures).await;
             let models = report
                 .models
                 .into_iter()
@@ -688,6 +692,36 @@ async fn submit_text_command(
     let (message, last_seq) = submit_text(&state, input).await?;
     emit_changed(&app, last_seq);
     Ok(message)
+}
+
+#[tauri::command(rename = "attachment_content")]
+async fn attachment_content_command(
+    state: tauri::State<'_, AppState>,
+    attachment_id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    attachment_content(&state, attachment_id).await
+}
+
+#[tauri::command(rename = "picture_support")]
+async fn picture_support_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    project_id: ProjectId,
+) -> Result<PictureSupport, CommandError> {
+    let crew = app.state::<AssistantProfiles>().crew.clone();
+    picture_support(&state, &crew, project_id).await
+}
+
+#[tauri::command(rename = "clipboard_picture")]
+async fn clipboard_picture_command(app: AppHandle) -> Result<ClipboardPicture, CommandError> {
+    attachments::clipboard_picture(&app).await
+}
+
+#[tauri::command(rename = "dropped_files")]
+async fn dropped_files_command(
+    dropped: tauri::State<'_, attachments::DroppedPaths>,
+) -> Result<DroppedFiles, CommandError> {
+    Ok(dropped.read().await)
 }
 
 #[tauri::command(rename = "answer_card")]
@@ -1125,6 +1159,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
             app.manage(window::FocusSlot::default());
+            app.manage(attachments::DroppedPaths::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1146,6 +1181,10 @@ pub fn run() -> Result<(), StartupError> {
             first_start_command,
             conversation_command,
             submit_text_command,
+            attachment_content_command,
+            picture_support_command,
+            clipboard_picture_command,
+            dropped_files_command,
             answer_card_command,
             task_record_command,
             start_task_again_command,
@@ -1189,6 +1228,7 @@ pub fn run() -> Result<(), StartupError> {
                         window::remember_once_settled(app);
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    tauri::WindowEvent::DragDrop(event) => attachments::file_drag(app, &event),
                     tauri::WindowEvent::Focused(focused) if cfg!(windows) => {
                         app.state::<window::FocusSlot>().record(focused);
                     }

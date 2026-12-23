@@ -485,7 +485,7 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     }
     let mut agent_capabilities = json!({
         "loadSession": load_session,
-        "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
+        "promptCapabilities": {"image":init.get("image").and_then(Value::as_bool).unwrap_or(false),"audio":false,"embeddedContext":false},
         "mcpCapabilities": {"http":init.get("mcpHttp").and_then(Value::as_bool).unwrap_or(true),"sse":false},
         "sessionCapabilities": session_capabilities,
     });

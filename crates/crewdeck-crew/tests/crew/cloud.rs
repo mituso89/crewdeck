@@ -880,6 +880,7 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
             base: "main".to_owned(),
             mode: None,
             prompt: "add a file CLOUD_PROBE.md with one line".to_owned(),
+            attachments: Vec::new(),
         })
         .await
         .expect("spawn cloud builder");

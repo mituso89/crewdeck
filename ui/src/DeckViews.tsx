@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import type { Card, Conversation } from "@contract";
 
+import { SentAttachments } from "./AttachmentViewer";
 import { cardKindLabel } from "./CardDeck";
 import { InlineText } from "./InlineText";
 import { KeyTip, useShortcuts } from "./Shortcuts";
@@ -220,6 +221,7 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
               return (
                 <div key={item.key} className="thread-said">
                   {item.text}
+                  <SentAttachments attachments={item.attachments ?? []} />
                 </div>
               );
             case "replied":

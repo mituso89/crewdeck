@@ -1,7 +1,7 @@
-import type { Card, Conversation } from "@contract";
+import type { Attachment, Card, Conversation } from "@contract";
 
 export type ThreadEntry =
-  | { type: "said"; key: string; atMs: number; text: string }
+  | { type: "said"; key: string; atMs: number; text: string; attachments?: Attachment[] }
   | { type: "replied"; key: string; atMs: number; text: string }
   | { type: "card"; key: string; atMs: number; card: Card }
   | { type: "answered"; key: string; atMs: number; text: string };
@@ -69,7 +69,13 @@ export function answerText(card: Card): string | null {
 export function threadEntries(conversation: Conversation): ThreadEntry[] {
   const entries: ThreadEntry[] = [];
   for (const message of conversation.messages) {
-    entries.push({ type: "said", key: `said-${message.messageId}`, atMs: message.sentAtMs, text: message.text });
+    entries.push({
+      type: "said",
+      key: `said-${message.messageId}`,
+      atMs: message.sentAtMs,
+      text: message.text,
+      ...(message.attachments && { attachments: message.attachments }),
+    });
     if (message.reply && message.handledAtMs !== null && message.handledAtMs !== undefined) {
       entries.push({
         type: "replied",

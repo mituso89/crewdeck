@@ -533,6 +533,7 @@ async fn say_handler(
         SubmitText {
             project_id: project.id,
             text: input.text,
+            attachments: Vec::new(),
         },
     )
     .await

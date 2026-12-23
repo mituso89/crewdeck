@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, McpServerSpec, PermissionDecision, PermissionRequest,
-    StartRequest,
+    Prompt, PromptPart, StartRequest,
 };
-use crewdeck_crew::CloudReloadAnswer;
+use crewdeck_crew::{AttachmentReader, CloudReloadAnswer, attachment_parts};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
@@ -649,9 +649,13 @@ where
             };
         }
 
-        let project_id = match &message.body {
-            InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
-            _ => None,
+        let (project_id, attached) = match &message.body {
+            InboxMessageBody::UserMessage {
+                project_id,
+                attachments,
+                ..
+            } => (Some(*project_id), attachments.clone()),
+            _ => (None, Vec::new()),
         };
         *lock(&current_turn) = Some(CurrentTurn {
             message_id: message.id,
@@ -709,12 +713,22 @@ where
                 }
             }
         };
+        let reader = AttachmentReader::Assistant {
+            accepts_pictures: running.session.accepts_pictures(),
+        };
+        let mut parts = vec![PromptPart::Text(text)];
+        match attachment_parts(&store, attached, reader).await {
+            Ok(attached) => parts.extend(attached),
+            Err(error) => {
+                return Some(fatal_stop(running, &mcp, &events, Error::Attachments(error)).await);
+            }
+        }
         let _ = events.send(AssistantEvent::TurnStarted {
             message_id: message.id,
         });
         let _ = take_turn_text(&running).await;
         let race = {
-            let prompting = running.session.prompt(text);
+            let prompting = running.session.prompt(Prompt(parts));
             tokio::select! {
                 result = prompting => TurnRace::Finished(result),
                 _ = &mut running.death => TurnRace::Death,
@@ -1050,9 +1064,11 @@ async fn gather_context(
         let mut local_merge_refusal = None;
         let mut saved = None;
         let mut saved_from = None;
+        let mut unplaced_attachments = Vec::new();
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
+                unplaced_attachments = reader.unplaced_attachments(*project_id, message.seq)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
             | InboxMessageBody::ReviewReported { session_id, .. }
@@ -1151,6 +1167,7 @@ async fn gather_context(
             }
         }
         Ok(RenderContext {
+            unplaced_attachments,
             message,
             project,
             task,

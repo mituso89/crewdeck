@@ -210,6 +210,64 @@ For example:
 Add a small command line utility that prints the project name, with tests.
 ```
 
+### Pictures, text files and long pastes
+
+You can send pictures and text files with a message.
+
+- Paste a picture, such as a screenshot, with Ctrl+V, or Cmd+V on macOS, while the cursor is in the pill.
+- Drop picture or text files from your file manager anywhere on the main screen; the pill lights up and takes them.
+- Paste a long text: more than 2,000 characters or more than 40 lines becomes a text file by itself.
+  `Put back as text` turns it into ordinary message text again.
+
+Each attachment appears in the pill with its name and size before you send.
+Choose it to see the picture larger or to read the text, and choose the cross to remove it.
+Tab reaches all of these, and Escape closes the larger view.
+You can send attachments without any text.
+
+crewdeck looks at the content of a file, not at its name.
+It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
+SVG and HTML files count as text; crewdeck never draws them.
+The limits are:
+
+| What | Limit |
+| --- | --- |
+| One picture | 3.5 MB |
+| One text file | 200 KB |
+| Files in one message | 8 |
+| All files in one message | 10 MB, of which at most 400 KB text |
+
+When a file is refused, the pill says why, and the other files stay.
+crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
+Like unsent text, unsent attachments are gone when you close crewdeck.
+
+#### What the crew gets
+
+crewdeck itself passes the files on to the crewmate that does the work, whole and unchanged.
+The assistant sees the list of files, the first 1,000 characters of each text, and the pictures if its agent accepts them; it can read more of a text when it needs to.
+When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
+Files chosen for one task do not go to the crewmate of another task by themselves.
+When you attach files to a later message, crewdeck does not guess whether the crewmate of a task that already exists needs them: it sends that crewmate nothing until the assistant has said which of the files to send, or none.
+A file of the task that was left out at the start comes with the assistant's next message to its crewmate, unless it leaves it out again, for example because you agreed to do without it.
+A message you send yourself from the `Worker` tab of the task record is text only.
+The task record shows under `Attached` which files the crewmate got, and under `Not sent` which files of the task it did not get; you can open both there.
+A review crewmate gets the files that the crewmate got.
+If its agent does not accept pictures, crewdeck tells it which ones it did not see.
+
+A crewmate gets a picture only when its agent says that it accepts pictures.
+crewdeck checks this for the project's crew agent when you attach a picture, and tells you in the pill if it does not.
+[Devin cloud workers](#devin-cloud-workers) do not get pictures: crewdeck refuses the picture in the pill and says so.
+Text files reach every crewmate, also in the cloud, so do not attach secrets.
+
+#### How long files are kept
+
+Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
+crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
+When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
+Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
+
+The `crewdeck-cli` command sends text only.
+
 ### Choosing the project
 
 The name beside the send button is the project your message goes to.
@@ -218,8 +276,8 @@ With two or more it is a picker: click it, or press Tab from the text and then a
 The arrow keys move through the list, Enter picks a project and returns to the text, and Escape closes the list without a change.
 
 The picker starts on the project you last sent a message to, also after a restart, and otherwise on the first project.
-It never changes by itself while there is text in the pill, unless that project is removed.
-Then crewdeck picks another one, says so above the pill, and keeps your text.
+It never changes by itself while there is text or an attachment in the pill, unless that project is removed.
+Then crewdeck picks another one, says so above the pill, and keeps your text and attachments.
 
 A long name is shortened; rest the pointer on it to read it in full.
 Projects with the same name also show the part of their folder path that differs, such as `api (work)`.
@@ -566,7 +624,7 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
+- `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
@@ -656,6 +714,7 @@ See [the CLI guide](cli.md) for the full process model.
 ### What the reviewer can see
 
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
+It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
 
 The reviewer can read files in that checkout and read the diff file.
@@ -696,7 +755,7 @@ They are deleted with the worktree.
 ### Starting a discarded task again
 
 Open the discarded task's record and press `Start again`.
-crewdeck opens a new task with its own key, the same title and brief, and a new worktree that starts from the saved work.
+crewdeck opens a new task with its own key, the same title, brief and attached files, and a new worktree that starts from the saved work.
 The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
 The old task and its saved work stay as they are, and each record links to the other task.
 

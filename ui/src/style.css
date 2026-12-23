@@ -244,6 +244,136 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent);
   border-color: var(--accent);
 }
+.input { flex-wrap: wrap; row-gap: 0; }
+.input.dropping {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.attachment-row { flex: none; width: 100%; }
+.attachment-tray {
+  display: flex;
+  flex-direction: column;
+  max-height: 116px;
+  padding: 2px 10px 6px 0;
+  font-size: 12.5px;
+}
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attachment {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--high);
+}
+.attachment-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: 400 12.5px "IBM Plex Sans", sans-serif;
+}
+.attachment-open.sent {
+  max-width: 100%;
+  border: 1px solid var(--edge);
+  background: var(--high);
+}
+.attachment-open:hover { color: var(--accent); }
+.attachment-thumb {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.attachment-glyph { flex: none; color: var(--muted); }
+.attachment-name {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.attachment-size { flex: none; font-size: 11px; color: var(--muted); }
+.attachment-act {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: 26px;
+  justify-content: center;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 400 12px "IBM Plex Sans", sans-serif;
+}
+.attachment-act:hover { color: var(--text); }
+.attachment-messages {
+  flex: none;
+  max-height: 72px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.attachment-problem { margin-top: 6px; color: var(--danger); overflow-wrap: anywhere; }
+.attachment-notice { margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
+.sent-attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.thread-said .sent-attachments:not(:first-child) { margin: 6px 0 4px; }
+.viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5,7,13,.72);
+}
+.viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: min(1080px, 94vw);
+  max-height: 92vh;
+  min-width: min(420px, 94vw);
+  padding: 14px 16px 16px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--card);
+}
+.viewer:focus { outline: none; }
+.viewer-head { display: flex; align-items: center; gap: 12px; }
+.viewer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+.viewer-size { flex: 1; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.viewer-picture { min-height: 0; max-width: 100%; object-fit: contain; align-self: center; }
+.viewer-text {
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 400 12.5px/1.55 "IBM Plex Mono", ui-monospace, monospace;
+}
+.viewer-text:focus-visible { outline: 1px solid var(--accent); outline-offset: 4px; }
+.viewer-note { margin: 0; color: var(--muted); }
 .btn.add-project {
   position: absolute;
   left: 50%;

@@ -741,6 +741,7 @@ async fn assistant_route_lists_exactly_the_nine_tools() {
             "create_task",
             "interrupt_crewmate",
             "post_card",
+            "read_attachment",
             "read_state",
             "recover_crewmate",
             "save_direction",
@@ -787,7 +788,7 @@ async fn an_assistant_call_reaches_the_backend_with_typed_values() {
     assert!(
         matches!(
             &calls[0],
-            crewdeck_mcp::AssistantCall::CreateTask { project_id, title, brief }
+            crewdeck_mcp::AssistantCall::CreateTask { project_id, title, brief, attachments: None }
                 if *project_id == Some(project) && title == "Build it" && brief == "the details"
         ),
         "{calls:?}"

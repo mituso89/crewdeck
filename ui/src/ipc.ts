@@ -7,7 +7,11 @@ import type {
   AgentKind,
   AgentStatusView,
   AnswerCard,
+  AttachmentContent,
   Card,
+  ClipboardPicture,
+  DroppedFiles,
+  FileDrag,
   Conversation,
   CreateSchedule,
   Direction,
@@ -17,6 +21,7 @@ import type {
   MergeFiles,
   MergeReview,
   NotificationsChanged,
+  PictureSupport,
   RemoveProject,
   Schedule,
   SetAgentModel,
@@ -83,6 +88,26 @@ export function conversation(): Promise<Conversation> {
 
 export function submitText(input: SubmitText): Promise<InboxMessage> {
   return invoke<InboxMessage>("submit_text", { input });
+}
+
+export function attachmentContent(attachmentId: string): Promise<AttachmentContent> {
+  return invoke<AttachmentContent>("attachment_content", { attachmentId });
+}
+
+export function pictureSupport(projectId: string): Promise<PictureSupport> {
+  return invoke<PictureSupport>("picture_support", { projectId });
+}
+
+export function clipboardPicture(): Promise<ClipboardPicture> {
+  return invoke<ClipboardPicture>("clipboard_picture");
+}
+
+export function droppedFiles(): Promise<DroppedFiles> {
+  return invoke<DroppedFiles>("dropped_files");
+}
+
+export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => void> {
+  return listen<FileDrag>("file-drag", (event) => handler(event.payload));
 }
 
 export function answerCard(input: AnswerCard): Promise<Card> {

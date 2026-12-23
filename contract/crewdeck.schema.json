@@ -226,6 +226,61 @@
         "stayAwake"
       ]
     },
+    "Attachment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mediaType": {
+          "$ref": "#/$defs/AttachmentType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "mediaType",
+        "sizeBytes"
+      ]
+    },
+    "AttachmentContent": {
+      "type": "object",
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "base64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attachment"
+      ]
+    },
+    "AttachmentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "AttachmentType": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "text/plain"
+      ]
+    },
     "Card": {
       "type": "object",
       "properties": {
@@ -336,6 +391,17 @@
         "quick",
         "default"
       ]
+    },
+    "ClipboardPicture": {
+      "type": "object",
+      "properties": {
+        "base64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "CommandError": {
       "type": "object",
@@ -481,6 +547,27 @@
       "type": "string",
       "format": "uuid"
     },
+    "DroppedFiles": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewAttachment"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "files",
+        "problems"
+      ]
+    },
     "Exchange": {
       "type": "object",
       "properties": {
@@ -492,6 +579,12 @@
         },
         "text": {
           "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
         },
         "sentAtMs": {
           "type": "integer",
@@ -526,6 +619,46 @@
         "deleted",
         "renamed",
         "typeChanged"
+      ]
+    },
+    "FileDrag": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "over"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "left"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dropped"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
       ]
     },
     "FileNote": {
@@ -593,6 +726,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              }
             }
           },
           "required": [
@@ -610,6 +749,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              }
             }
           },
           "required": [
@@ -1068,6 +1213,21 @@
         "findings"
       ]
     },
+    "NewAttachment": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "base64": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "base64"
+      ]
+    },
     "NotificationProblem": {
       "type": "string",
       "enum": [
@@ -1093,6 +1253,54 @@
           ]
         }
       }
+    },
+    "PictureSupport": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "accepted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        }
+      ]
     },
     "Project": {
       "type": "object",
@@ -1678,6 +1886,12 @@
         },
         "text": {
           "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewAttachment"
+          }
         }
       },
       "required": [
@@ -2431,6 +2645,18 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/TaskId"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
+        },
+        "sentAttachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentId"
           }
         }
       },

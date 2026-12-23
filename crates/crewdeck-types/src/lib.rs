@@ -1,3 +1,4 @@
+mod attachment;
 mod card;
 mod change;
 mod clock;
@@ -14,6 +15,11 @@ mod session;
 mod settings;
 mod task;
 
+pub use attachment::{
+    Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
+    MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
+    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
+};
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use change::{
     DiffLine, DiffLineKind, FileChange, FileNote, MergeFile, MergeFileDiff, MergeFileRequest,
@@ -23,7 +29,8 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
 pub use ids::{
-    AgentSessionId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
+    TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{

@@ -8,10 +8,10 @@ use crewdeck_git::Git;
 use crewdeck_mcp::{
     AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
 };
-use crewdeck_store::{AssistantAction, Reader, Store};
+use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
-    AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskEvent,
-    TaskId, TaskState, WorkerLocation, saved_start,
+    AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, saved_start,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,8 +21,10 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
-use crate::prompt::{crewmate_brief, overtaken_guidance};
+use crate::prompt::{attachment_list, crewmate_brief, overtaken_guidance};
 use crate::review::{GateOutcome, ReviewGate};
+
+const ATTACHMENT_READ_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CurrentTurn {
@@ -123,7 +125,7 @@ where
             AssistantCall::SpawnCrewmate { task_id, .. } => {
                 Some((*task_id, ActionKind::SpawnedCrewmate))
             }
-            AssistantCall::SteerCrewmate { task_id, text } => {
+            AssistantCall::SteerCrewmate { task_id, text, .. } => {
                 Some((*task_id, ActionKind::SteeredCrewmate { text: text.clone() }))
             }
             AssistantCall::InterruptCrewmate { task_id } => {
@@ -141,6 +143,7 @@ where
             AssistantCall::SettleTask { .. }
             | AssistantCall::CreateTask { .. }
             | AssistantCall::SaveDirection { .. }
+            | AssistantCall::ReadAttachment { .. }
             | AssistantCall::ReadState { .. } => None,
         };
         let settle = match &call {
@@ -260,18 +263,32 @@ where
                 project_id,
                 title,
                 brief,
-            } => self.create_task(project_id, title, brief).await,
+                attachments,
+            } => {
+                self.create_task(project_id, title, brief, attachments)
+                    .await
+            }
             AssistantCall::SpawnCrewmate {
                 task_id,
                 prompt,
                 base,
-            } => self.spawn_crewmate(task_id, prompt, base).await,
-            AssistantCall::SteerCrewmate { task_id, text } => {
-                self.steer_crewmate(task_id, text).await
+                attachments,
+            } => {
+                self.spawn_crewmate(task_id, prompt, base, attachments)
+                    .await
             }
+            AssistantCall::SteerCrewmate {
+                task_id,
+                text,
+                attachments,
+            } => self.steer_crewmate(task_id, text, attachments).await,
             AssistantCall::InterruptCrewmate { task_id } => self.interrupt_crewmate(task_id).await,
             AssistantCall::RecoverCrewmate { task_id } => self.recover_crewmate(task_id).await,
             AssistantCall::ReadState { task_id } => self.read_state(task_id).await,
+            AssistantCall::ReadAttachment {
+                attachment_id,
+                offset,
+            } => self.read_attachment(attachment_id, offset).await,
             AssistantCall::PostCard {
                 task_id,
                 title,
@@ -309,7 +326,9 @@ where
         project_id: Option<ProjectId>,
         title: String,
         brief: String,
+        attachments: Option<Vec<AttachmentId>>,
     ) -> Result<Value, AssistantToolError> {
+        self.require_stored(attachments.as_deref()).await?;
         let current = lock(&self.current_turn).clone();
         let projects = read_store(&self.store, |reader| reader.projects()).await?;
         let project_id =
@@ -325,7 +344,7 @@ where
         let (task, created) = if let Some(turn) = current {
             self.store
                 .writer()
-                .create_task_from_message(project_id, title, brief, turn.message_id)
+                .create_task_from_message(project_id, title, brief, turn.message_id, attachments)
                 .await
                 .map_err(map_store_error)?
         } else {
@@ -355,7 +374,9 @@ where
         task_id: TaskId,
         prompt: String,
         base: Option<String>,
+        attachments: Option<Vec<AttachmentId>>,
     ) -> Result<Value, AssistantToolError> {
+        self.require_stored(attachments.as_deref()).await?;
         let (task, project, sessions) = self.task_project_sessions(task_id).await?;
         if is_finished(task.state) {
             return Err(AssistantToolError::Refused(format!(
@@ -388,6 +409,10 @@ where
                 .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?,
         };
         let (_, worker_location) = project.next_builder(&sessions, saved);
+        let attachments = match attachments {
+            Some(attachments) => attachments,
+            None => self.default_attachments(task_id, None).await?,
+        };
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -397,28 +422,110 @@ where
                     base,
                     mode: self.crew_mode.clone(),
                     prompt: crewmate_brief(&task, worker_location, saved, &prompt),
+                    attachments,
                 },
                 assistant_action,
             )
             .await
             .map_err(map_crew_error)?;
-        Ok(json!({"session": session, "alreadyRunning": false}))
+        Ok(json!({
+            "session": session,
+            "alreadyRunning": false,
+            "filesNotSent": self.files_not_sent(task_id).await,
+        }))
     }
 
     async fn steer_crewmate(
         &self,
         task_id: TaskId,
         text: String,
+        attachments: Option<Vec<AttachmentId>>,
     ) -> Result<Value, AssistantToolError> {
+        self.require_stored(attachments.as_deref()).await?;
         let session = self.required_open_session(task_id).await?;
+        let attachments = match attachments {
+            Some(attachments) => attachments,
+            None => self.default_attachments(task_id, Some(session.id)).await?,
+        };
         let assistant_action =
             self.journal_action(task_id, &ActionKind::SteeredCrewmate { text: text.clone() });
         let message = self
             .crew
-            .steer_with_action(session.id, text, assistant_action)
+            .steer_with_action(
+                session.id,
+                MessageContent { text, attachments },
+                assistant_action,
+            )
             .await
             .map_err(map_crew_error)?;
-        Ok(json!({"message": message}))
+        Ok(json!({
+            "message": message,
+            "filesNotSent": self.files_not_sent(task_id).await,
+        }))
+    }
+
+    async fn files_not_sent(&self, task_id: TaskId) -> Value {
+        let found = read_store(&self.store, move |reader| {
+            let sent = reader.sent_task_attachments(task_id)?;
+            let mut files = reader.task_attachments(task_id)?;
+            files.retain(|file| !sent.contains(&file.id));
+            Ok(files)
+        })
+        .await;
+        match found {
+            Ok(files) => json!(files),
+            Err(error) => {
+                tracing::warn!(?error, %task_id, "the files a crewmate did not get could not be read");
+                Value::Null
+            }
+        }
+    }
+
+    async fn require_stored(
+        &self,
+        attachments: Option<&[AttachmentId]>,
+    ) -> Result<(), AssistantToolError> {
+        let Some(ids) = attachments.filter(|ids| !ids.is_empty()) else {
+            return Ok(());
+        };
+        let ids = ids.to_vec();
+        read_store(&self.store, move |reader| reader.stored_attachments(&ids)).await?;
+        Ok(())
+    }
+
+    async fn default_attachments(
+        &self,
+        task_id: TaskId,
+        session_id: Option<AgentSessionId>,
+    ) -> Result<Vec<AttachmentId>, AssistantToolError> {
+        let message_id = lock(&self.current_turn)
+            .as_ref()
+            .map(|turn| turn.message_id);
+        let (own, unchosen) = read_store(&self.store, move |reader| {
+            let mut own = reader.task_attachments(task_id)?;
+            let mut unchosen = Vec::new();
+            if let Some(message_id) = message_id
+                && reader.task_is_older(task_id, message_id)?
+            {
+                unchosen = reader.message_attachments(message_id)?;
+                unchosen.retain(|file| !own.contains(file));
+            }
+            if let Some(session_id) = session_id {
+                let sent = reader.sent_session_attachments(session_id)?;
+                own.retain(|file| !sent.contains(&file.id));
+            }
+            Ok((own, unchosen))
+        })
+        .await?;
+        if !unchosen.is_empty() {
+            return Err(AssistantToolError::Refused(format!(
+                "nothing was sent: the user's message has files that do not belong to task {task_id}, and crewdeck does not guess whether its crewmate needs them:\n{}Call again with attachments: pass the ids to send, or an empty list for none. A list replaces the default, so add the ids of any files of the task that the crewmate still needs.",
+                attachment_list(&unchosen)
+            )));
+        }
+        let own = own.into_iter().map(|file| file.id).collect::<Vec<_>>();
+        self.require_stored(Some(&own)).await?;
+        Ok(own)
     }
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, AssistantToolError> {
@@ -474,6 +581,43 @@ where
         Ok(json!({"session": recovered}))
     }
 
+    async fn read_attachment(
+        &self,
+        id: AttachmentId,
+        offset: usize,
+    ) -> Result<Value, AssistantToolError> {
+        let (attachment, content) = read_store(&self.store, move |reader| {
+            let attachment = reader.stored_attachments(&[id])?.pop();
+            Ok((attachment, reader.attachment_content(id)?))
+        })
+        .await?;
+        let (Some(attachment), Some(content)) = (attachment, content) else {
+            return Err(AssistantToolError::Refused(format!(
+                "attachment {id} is no longer stored"
+            )));
+        };
+        if attachment.media_type.is_picture() {
+            return Err(AssistantToolError::Refused(format!(
+                "\"{}\" is a picture, not text; the crewmate gets it from crewdeck",
+                attachment.name
+            )));
+        }
+        let text = String::from_utf8_lossy(&content);
+        let total = text.chars().count();
+        let part = text
+            .chars()
+            .skip(offset)
+            .take(ATTACHMENT_READ_CHARS)
+            .collect::<String>();
+        let end = offset.saturating_add(ATTACHMENT_READ_CHARS);
+        Ok(json!({
+            "name": attachment.name,
+            "text": part,
+            "totalCharacters": total,
+            "nextOffset": (end < total).then_some(end),
+        }))
+    }
+
     async fn read_state(&self, task_id: Option<TaskId>) -> Result<Value, AssistantToolError> {
         match task_id {
             Some(task_id) => {
@@ -489,6 +633,8 @@ where
                         "cards": cards,
                         "events": events.into_iter().skip(first_event).collect::<Vec<_>>(),
                         "sessions": sessions,
+                        "attachments": reader.task_attachments(task_id)?,
+                        "sentAttachments": reader.sent_task_attachments(task_id)?,
                     }))
                 })
                 .await
@@ -852,6 +998,7 @@ pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolErro
             | crewdeck_store::Error::CardExpired(_)
             | crewdeck_store::Error::Invalid(_)
             | crewdeck_store::Error::Direction(_)
+            | crewdeck_store::Error::Attachment(_)
             | crewdeck_store::Error::AlreadyExists(_)
     );
     drop(error);
@@ -881,6 +1028,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ReviewStartupTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
+        | crewdeck_crew::Error::PicturesRefused(_)
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
