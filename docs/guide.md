@@ -506,7 +506,8 @@ This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model
 
 **A command that you allow, now or by remembering it, still runs as you.**
 It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.
-The rule above stops `crewdeck-cli` from being used by the crew; it is not a wall around a program that you allowed once or that runs without a card because you remembered it.
+`crewdeck-cli` refuses the crew, but it is not a wall: a command that you allowed once, or that runs without a card because you remembered it, can get around this, also to answer a card.
+So read a command before you allow it, and remember only commands whose scripts you trust.
 
 ### Remembered commands
 
@@ -964,10 +965,16 @@ Programs that a crewmate puts into a task folder never run because of that:
   A new task folder is prepared from the target branch with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
   crewdeck runs no other Git filter for a task; see [Projects with other Git filters](#projects-with-other-git-filters).
-- Sign-in helpers and SSH commands from the task's own Git settings (`git config --worktree`) are never started.
+- From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
+  Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.
+  For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
-- The same holds for a Git setting of the project that names a program inside a task folder.
-  Hooks and file monitors from there are ignored; for a filter, a sign-in helper or an SSH command, crewdeck stops and names the setting to correct.
+- Git in a task folder never contacts a remote or asks for a password by itself.
+  In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
+  If Git data is still missing in the task folder, crewdeck stops and says so.
+  Only Git LFS can download its own files there, also with your project's settings.
+- A Git setting of the project that names something inside a task folder is not used.
+  Hooks and file monitors from there are ignored; for any other setting that could start a program or reach a remote, crewdeck stops and names the setting to correct.
 
 If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
 Your work stays in the folder.
@@ -1031,6 +1038,7 @@ Look closely at files that a filter or a Git hook uses.
 
 **3. Look at the work that is not committed.**
 Stay in the project folder; the commands look into the task folder from there.
+The option `--no-lazy-fetch` keeps Git from contacting a remote and needs Git 2.45 or newer; if Git does not know it, update Git first.
 First list the filters:
 
 ```sh
@@ -1042,11 +1050,11 @@ The next two commands switch off one filter.
 If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
 
 ```sh
-git -C "<task folder>" --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
 ```
 
 ```sh
-git -C "<task folder>" --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
 ```
 
 New files appear only in the first list, so open them in a plain text editor.
