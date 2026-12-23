@@ -44,9 +44,10 @@ function sectionTitle(name: SettingsSection): string {
 interface SettingsPageProps {
   initialSection: SettingsSection;
   onClose: () => void;
+  onProjectAdded?: () => void;
 }
 
-export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
+export function SettingsPage({ initialSection, onClose, onProjectAdded }: SettingsPageProps) {
   const [ui, setUi] = useState(() => selectSection(initialSettingsUiState, initialSection));
   const [statuses, setStatuses] = useState<AgentStatusView[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -111,7 +112,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     removeKey,
     copySignInCommand,
     setNewProjectPath,
-  } = useSettingsActions();
+  } = useSettingsActions(onProjectAdded);
 
   const section = ui.section;
   const query = ui.query;

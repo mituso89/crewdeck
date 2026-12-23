@@ -19,7 +19,7 @@ import {
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
 
-export function useSettingsActions() {
+export function useSettingsActions(onProjectAdded?: () => void) {
   const [loadedView, setView] = useState<SettingsView | null>(null);
   const [notificationChange, setNotificationChange] = useState<NotificationsChanged | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -91,10 +91,11 @@ export function useSettingsActions() {
           applyView(next);
           setNewProjectPath("");
           setAddProjectError(null);
+          onProjectAdded?.();
         })
         .catch((cause: unknown) => setAddProjectError(errorText(cause)));
     },
-    [applyView],
+    [applyView, onProjectAdded],
   );
 
   const pickProjectFolder = useCallback(() => {
