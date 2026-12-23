@@ -10,10 +10,10 @@ use crewdeck_types::{
     Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
     KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, NotificationsChanged,
     PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, Schedule,
-    SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
-    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
-    TaskStartedAgain, Timer, UpdateDirection,
+    SetAgentModel, SetAppSwitch, SetAssistantAgent, SetKeyBindings, SetProjectAgent,
+    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused,
+    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
+    Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -120,6 +120,8 @@ fn schema_document() -> Value {
     generator.subschema_for::<CreateSchedule>();
     generator.subschema_for::<SetSchedulePaused>();
     generator.subschema_for::<SetProjectAgent>();
+    generator.subschema_for::<SetAssistantAgent>();
+    generator.subschema_for::<SetReviewerAgent>();
     generator.subschema_for::<Direction>();
     generator.subschema_for::<AddDirection>();
     generator.subschema_for::<UpdateDirection>();

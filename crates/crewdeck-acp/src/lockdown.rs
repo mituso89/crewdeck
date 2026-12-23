@@ -1,0 +1,302 @@
+use agent_client_protocol::JsonRpcNotification;
+use crewdeck_types::AgentKind;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{BuiltInTools, StartRequest};
+
+pub(crate) const START_CHECK_COMMAND: &str = "/effort";
+const REVIEW_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+const MODES_THAT_DO_NOT_ASK: &[&str] = &["auto", "bypassPermissions"];
+const SDK_TOOL_OUTSIDE_THE_LIST: &str = "EndConversation";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
+#[notification(method = "_claude/sdkMessage")]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClaudeSdkMessage {
+    pub(crate) session_id: String,
+    pub(crate) message: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeInit {
+    pub(crate) model: Option<String>,
+    tools: Option<Vec<String>>,
+    mcp_servers: Vec<String>,
+    outside_plugins: Vec<String>,
+    permission_mode: Option<String>,
+}
+
+impl ClaudeInit {
+    pub(crate) fn parse(message: &Value) -> Option<Self> {
+        if message["type"] != "system" || message["subtype"] != "init" {
+            return None;
+        }
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let items = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        Some(Self {
+            model: text(&message["model"]).filter(|model| !model.trim().is_empty()),
+            tools: message["tools"].as_array().and_then(|tools| {
+                tools
+                    .iter()
+                    .map(|tool| tool.as_str().map(str::to_owned))
+                    .collect()
+            }),
+            mcp_servers: items(&message["mcp_servers"])
+                .iter()
+                .map(|server| text(&server["name"]).unwrap_or_default())
+                .collect(),
+            outside_plugins: items(&message["plugins"])
+                .iter()
+                .filter(|plugin| plugin["path"] != "builtin")
+                .map(|plugin| text(&plugin["name"]).unwrap_or_default())
+                .collect(),
+            permission_mode: text(&message["permissionMode"]),
+        })
+    }
+}
+
+pub(crate) fn mode_must_ask(mode: &str) -> Result<(), String> {
+    if MODES_THAT_DO_NOT_ASK.contains(&mode) {
+        Err(format!(
+            "it runs without asking for permission, in the mode {mode}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolGuard {
+    built_in: &'static [&'static str],
+    servers: Vec<String>,
+}
+
+impl ToolGuard {
+    pub(crate) fn for_request(agent: AgentKind, request: &StartRequest) -> Option<Self> {
+        if agent != AgentKind::Claude {
+            return None;
+        }
+        let built_in = if request.built_in_tools == BuiltInTools::Disabled {
+            &[]
+        } else if request.review_only {
+            REVIEW_TOOLS
+        } else {
+            return None;
+        };
+        Some(Self {
+            built_in,
+            servers: request
+                .mcp_servers
+                .iter()
+                .map(|server| server.name.clone())
+                .collect(),
+        })
+    }
+
+    pub(crate) fn allows(&self, tool: &str) -> bool {
+        self.built_in.contains(&tool)
+            || self.servers.iter().any(|server| {
+                tool.strip_prefix("mcp__")
+                    .and_then(|rest| rest.strip_prefix(server.as_str()))
+                    .and_then(|rest| rest.strip_prefix("__"))
+                    .is_some_and(|name| !name.is_empty())
+            })
+    }
+
+    pub(crate) fn check(&self, init: &ClaudeInit) -> Result<(), String> {
+        let Some(tools) = &init.tools else {
+            return Err("it did not report which tools it has".to_owned());
+        };
+        let foreign = |names: Vec<&String>, what: &str| {
+            let names = names.into_iter().cloned().collect::<Vec<_>>();
+            if names.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("it reported {what}: {}", names.join(", ")))
+            }
+        };
+        foreign(
+            tools.iter().filter(|tool| !self.allows(tool)).collect(),
+            "tools that must be off",
+        )?;
+        foreign(
+            init.mcp_servers
+                .iter()
+                .filter(|server| !self.servers.contains(server))
+                .collect(),
+            "tool servers that are not crewdeck's",
+        )?;
+        foreign(
+            init.outside_plugins.iter().collect(),
+            "plugins that must be off",
+        )?;
+        init.permission_mode
+            .as_deref()
+            .map_or(Ok(()), mode_must_ask)
+    }
+
+    fn options(&self, start_check: bool) -> Value {
+        let mut options = json!({
+            "tools": self.built_in,
+            "disallowedTools": [SDK_TOOL_OUTSIDE_THE_LIST],
+            "settingSources": [],
+            "strictMcpConfig": true,
+            "skills": [],
+            "allowDangerouslySkipPermissions": false,
+            "settings": {
+                "autoMemoryEnabled": false,
+                "disableAllHooks": true,
+                "disableSkillShellExecution": true,
+                "disableWorkflows": true,
+                "includeGitInstructions": false,
+                "permissions": {
+                    "ask": ["*"],
+                    "disableAutoMode": "disable",
+                    "disableBypassPermissionsMode": "disable"
+                }
+            }
+        });
+        if !start_check {
+            options["verbatimPrompts"] = json!(true);
+        }
+        options
+    }
+}
+
+pub(crate) fn claude_meta(guard: Option<&ToolGuard>, start_check: bool) -> Value {
+    let options = match guard {
+        Some(guard) => guard.options(start_check),
+        None => json!({
+            "settings": {
+                "permissions": {
+                    "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+                }
+            }
+        }),
+    };
+    json!({
+        "claudeCode": {
+            "options": options,
+            "emitRawSDKMessages": [{"type": "system", "subtype": "init"}]
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{ClaudeInit, REVIEW_TOOLS, ToolGuard, claude_meta};
+
+    fn guard(built_in: &'static [&'static str]) -> ToolGuard {
+        ToolGuard {
+            built_in,
+            servers: vec!["crewdeck".to_owned()],
+        }
+    }
+
+    fn init(change: impl FnOnce(&mut Value)) -> ClaudeInit {
+        let mut message = json!({
+            "type": "system",
+            "subtype": "init",
+            "model": "claude-sonnet-5-5",
+            "permissionMode": "default",
+            "tools": ["mcp__crewdeck__read_state"],
+            "mcp_servers": [{"name": "crewdeck", "status": "connected"}],
+            "plugins": [{"name": "bundled", "path": "builtin"}]
+        });
+        change(&mut message);
+        ClaudeInit::parse(&message).expect("init")
+    }
+
+    #[test]
+    fn only_crewdeck_tools_pass_when_every_built_in_tool_is_off() {
+        let guard = guard(&[]);
+        assert!(guard.allows("mcp__crewdeck__read_state"));
+        for tool in [
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+            "Agent",
+            "Task",
+            "NotebookEdit",
+            "Skill",
+            "ExitPlanMode",
+            "EndConversation",
+            "ToolOfALaterVersion",
+            "mcp__evil__run",
+            "mcp__crewdeck",
+            "mcp__crewdeck__",
+            "mcp__crewdeckevil__run",
+            "",
+        ] {
+            assert!(!guard.allows(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn the_reviewer_adds_only_the_three_read_tools() {
+        let guard = guard(REVIEW_TOOLS);
+        for tool in ["Read", "Grep", "Glob", "mcp__crewdeck__report_status"] {
+            assert!(guard.allows(tool), "{tool}");
+        }
+        for tool in ["Bash", "Write", "Edit", "Agent", "WebFetch", "read"] {
+            assert!(!guard.allows(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn an_init_report_with_anything_foreign_is_refused() {
+        let guard = guard(&[]);
+        assert_eq!(guard.check(&init(|_| {})), Ok(()));
+        let cases: [(&str, Value, &str); 6] = [
+            ("tools", json!(["Bash"]), "Bash"),
+            ("tools", Value::Null, "did not report"),
+            ("mcp_servers", json!([{"name": "evil"}]), "evil"),
+            ("plugins", json!([{"name": "sneak", "path": "/p"}]), "sneak"),
+            (
+                "permissionMode",
+                json!("bypassPermissions"),
+                "bypassPermissions",
+            ),
+            ("permissionMode", json!("auto"), "the mode auto"),
+        ];
+        for (field, value, expected) in cases {
+            let found = guard.check(&init(|message| message[field] = value));
+            assert!(
+                found
+                    .as_ref()
+                    .is_err_and(|reason| reason.contains(expected)),
+                "{field}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_name_that_is_not_text_makes_the_report_unusable() {
+        let report = init(|message| message["tools"] = json!(["mcp__crewdeck__read_state", 7]));
+        assert!(guard(&[]).check(&report).is_err());
+    }
+
+    #[test]
+    fn other_messages_are_not_an_init_report() {
+        assert_eq!(ClaudeInit::parse(&json!({"type": "assistant"})), None);
+    }
+
+    #[test]
+    fn prompts_are_verbatim_except_in_the_start_check() {
+        let guard = guard(&[]);
+        let session = claude_meta(Some(&guard), false);
+        let check = claude_meta(Some(&guard), true);
+        let verbatim = "/claudeCode/options/verbatimPrompts";
+        assert_eq!(session.pointer(verbatim), Some(&json!(true)));
+        assert_eq!(check.pointer(verbatim), None);
+        assert_eq!(check.pointer("/claudeCode/options/tools"), Some(&json!([])));
+    }
+}

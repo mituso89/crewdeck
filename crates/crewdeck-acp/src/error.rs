@@ -18,6 +18,8 @@ pub enum Error {
     NotInstalled { agent: AgentKind, program: PathBuf },
     #[error("{agent} cannot turn off its built-in tools")]
     BuiltInToolsUnsupported { agent: AgentKind },
+    #[error("crewdeck stopped {agent} because its tools are not limited as they must be: {reason}")]
+    ToolsNotLimited { agent: AgentKind, reason: String },
     #[error("{agent} does not support cloud workers; only Devin runs in the cloud")]
     CloudUnsupported { agent: AgentKind },
     #[error("the repository {repo} is not connected to your Devin organization")]

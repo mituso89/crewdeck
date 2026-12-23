@@ -788,10 +788,10 @@ pub fn is_remembered(conn: &Connection, project_id: ProjectId, command: &str) ->
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {
-    let (claude_api_key_was_chosen, notify_cards, stay_awake) = conn.query_row(
-        "SELECT claude_sign_in = 'api_key', notify_cards, stay_awake FROM app_settings WHERE id = 1",
+    let (claude_api_key_was_chosen, assistant_agent, reviewer_agent, notify_cards, stay_awake) = conn.query_row(
+        "SELECT claude_sign_in = 'api_key', assistant_agent, reviewer_agent, notify_cards, stay_awake FROM app_settings WHERE id = 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?, row.get(3)?, row.get(4)?)),
     )?;
     let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
     let rows = statement
@@ -812,6 +812,8 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
     Ok(StoredSettings {
         claude_api_key_was_chosen,
         agent_models,
+        assistant_agent,
+        reviewer_agent,
         notify_cards,
         stay_awake,
     })

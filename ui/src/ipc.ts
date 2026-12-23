@@ -28,10 +28,12 @@ import type {
   Schedule,
   SetAgentModel,
   SetAppSwitch,
+  SetAssistantAgent,
   SetKeyBindings,
   SetProjectAgent,
   SetProjectCare,
   SetProjectReviewerModel,
+  SetReviewerAgent,
   SetSchedulePaused,
   SetWorkerLocation,
   SettingsView,
@@ -190,6 +192,14 @@ export function settings(): Promise<SettingsView> {
 
 export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
+}
+
+export function setAssistantAgent(input: SetAssistantAgent): Promise<SettingsView> {
+  return invoke<SettingsView>("set_assistant_agent", { input });
+}
+
+export function setReviewerAgent(input: SetReviewerAgent): Promise<SettingsView> {
+  return invoke<SettingsView>("set_reviewer_agent", { input });
 }
 
 export function setAppSwitch(input: SetAppSwitch): Promise<SettingsView> {

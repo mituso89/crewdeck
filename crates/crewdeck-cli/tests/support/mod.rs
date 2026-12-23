@@ -227,7 +227,7 @@ pub fn start_core_with_crew_models(
     write_script(
         &assistant_script,
         "assistant-session",
-        &["swe-2-1-medium"],
+        &["swe-2-1-medium", "sonnet"],
         assistant_turns,
     );
     write_script(&crew_script, "crew-session", crew_models, crew_turns);
@@ -258,14 +258,20 @@ pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
         crew_log.to_string_lossy()
     ]))
     .expect("crew command json");
+    let mut command = cli_command(data_dir);
+    command
+        .arg("run")
+        .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
+        .env("CREWDECK_CREW_COMMAND", crew_command);
+    start_command(dir, command)
+}
+
+pub fn start_command(dir: &Path, mut command: Command) -> CoreRun {
     let stdout_path = dir.join("core.stdout");
     let stderr_path = dir.join("core.stderr");
     let stdout = File::create(&stdout_path).expect("core stdout file");
     let stderr = File::create(&stderr_path).expect("core stderr file");
-    let child = cli_command(data_dir)
-        .arg("run")
-        .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
-        .env("CREWDECK_CREW_COMMAND", crew_command)
+    let child = command
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)

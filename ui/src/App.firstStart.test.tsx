@@ -93,6 +93,10 @@ const settingsView: SettingsView = {
   insideWsl: false,
 };
 
+function claude(status: AgentStatus, more: Partial<AgentStatusView> = {}): AgentStatusView {
+  return { agent: "claude", status, detail: null, models: [], ...more };
+}
+
 function devin(status: AgentStatus, more: Partial<AgentStatusView> = {}): AgentStatusView {
   return { agent: "devin", status, detail: null, models: [], ...more };
 }
@@ -102,7 +106,7 @@ let storeChanged: () => void = () => {};
 
 async function flush() {
   await act(async () => {
-    for (let turn = 0; turn < 6; turn += 1) {
+    for (let turn = 0; turn < 20; turn += 1) {
       await Promise.resolve();
     }
   });
@@ -262,6 +266,42 @@ describe("the first start", () => {
     vi.mocked(checkAgent).mockResolvedValue(devin("signedIn"));
     await click(button(container, "Check again"));
     expect(steps(container)[0]).toEqual(["Sign in to Devin", "Done"]);
+  });
+
+  it("follows the assistant chosen in Settings and never asks for Devin then", async () => {
+    vi.mocked(settings).mockResolvedValue({ ...settingsView, assistantAgent: "claude" });
+    vi.mocked(checkAgent).mockResolvedValue(claude("needsSignIn", { signInCommand: "claude auth login" }));
+    const container = await renderApp();
+    expect(checkAgent).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(steps(container)[0]).toEqual(["Sign in to Claude", "Needs sign-in"]);
+    expect(container.querySelector(".command-pill")?.textContent).toBe("claude auth login");
+    expect(container.querySelector(".first-step")?.textContent).toContain(
+      "The assistant and new projects use Claude. To use Devin instead, choose it in Agent settings.",
+    );
+
+    vi.mocked(checkAgent).mockResolvedValue(claude("signedIn"));
+    await click(button(container, "Check again"));
+    expect(steps(container)[0]).toEqual(["Sign in to Claude", "Done"]);
+    expect(container.querySelector(".first-start")?.textContent).not.toContain("Devin");
+  });
+
+  it("changes to the agent that the check settled on", async () => {
+    vi.mocked(checkAgent).mockImplementation((agent) => {
+      vi.mocked(settings).mockResolvedValue({ ...settingsView, assistantAgent: "claude" });
+      return Promise.resolve(agent === "devin" ? devin("notInstalled") : claude("signedIn"));
+    });
+    const container = await renderApp();
+    expect(vi.mocked(checkAgent).mock.calls).toEqual([["devin"], ["claude"]]);
+    expect(steps(container)[0]).toEqual(["Sign in to Claude", "Done"]);
+  });
+
+  it("follows a change made in Settings after coming back", async () => {
+    const container = await renderApp();
+    await click(container.querySelector('button[aria-label="Settings"]'));
+    vi.mocked(settings).mockResolvedValue({ ...settingsView, assistantAgent: "claude" });
+    vi.mocked(checkAgent).mockResolvedValue(claude("signedIn"));
+    await click(container.querySelector('button[aria-label="Back"]'));
+    expect(steps(container)[0]).toEqual(["Sign in to Claude", "Done"]);
   });
 
   it("says plainly when it cannot tell", async () => {
