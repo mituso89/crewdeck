@@ -1515,7 +1515,8 @@ where
             tracing::warn!(session_id = %session_id, "session driver was already stopped");
         }
         let reviewer = live.role == SessionRole::Reviewer;
-        if reviewer {
+        let ended = if reviewer {
+            let ended = live.driver.await;
             let result = match self.session_row(session_id).await {
                 Ok(row) => {
                     self.close_reviewer_agent_session(&row, Some(live.session))
@@ -1533,11 +1534,16 @@ where
             if let Err(error) = result {
                 tracing::warn!(%error, session_id = %session_id, "reviewer shutdown close failed");
             }
-        } else if let Err(error) = live.session.detach().await {
-            tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
-        }
-        self.inner.mcp.revoke(live.grant);
-        match live.driver.await {
+            self.inner.mcp.revoke(live.grant);
+            ended
+        } else {
+            if let Err(error) = live.session.detach().await {
+                tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
+            }
+            self.inner.mcp.revoke(live.grant);
+            live.driver.await
+        };
+        match ended {
             Ok(interrupted) if !reviewer && !agent_exited => {
                 self.return_deliveries(session_id, interrupted).await;
             }
