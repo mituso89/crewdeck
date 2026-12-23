@@ -1392,11 +1392,22 @@ where
     async fn close_with_reason(&self, session_id: AgentSessionId, reason: String) -> Result<()> {
         let row = self.session_row(session_id).await?;
         let reviewer = row.role == SessionRole::Reviewer;
-        let (_reservation, live) = match driver::claim(&self.inner.live, session_id) {
-            Claim::Claimed(reservation, live) => (reservation, live),
-            Claim::Starting => return Err(Error::SessionStarting(session_id)),
-            Claim::ShuttingDown => return Err(Error::ShuttingDown),
+        let (_reservation, live) = loop {
+            let mut changed = std::pin::pin!(self.inner.live.changed.notified());
+            changed.as_mut().enable();
+            match driver::claim(&self.inner.live, session_id) {
+                Claim::Claimed(reservation, live) => break (reservation, live),
+                Claim::Starting if reviewer => changed.await,
+                Claim::Starting => return Err(Error::SessionStarting(session_id)),
+                Claim::ShuttingDown => return Err(Error::ShuttingDown),
+            }
         };
+        if reviewer
+            && live.is_none()
+            && self.session_row(session_id).await?.state == SessionState::Closed
+        {
+            return Ok(());
+        }
         let (close_result, join_result) = if let Some(live) = live {
             live.stop.store(true, Ordering::SeqCst);
             if live.control.send(()).is_err() {
