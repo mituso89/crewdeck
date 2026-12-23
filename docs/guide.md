@@ -360,11 +360,61 @@ The body can also show the agent's own title for the action and the file locatio
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.
 Both buttons always look the same, because crewdeck does not recommend an answer.
-There is no always-allow choice in crewdeck.
+There is no choice that allows everything.
+
+When a shell command is simple enough, the card also has a quieter `Allow and remember for this project` choice below the two buttons, next to the exact command.
+It has no number key and is never highlighted.
+See [Remembered commands](#remembered-commands).
 
 Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
+
+### Remembered commands
+
+A remembered command runs without a card, for one project, every time a crewmate asks for exactly that command.
+Use it for commands you would always allow, such as the project's test, lint and build.
+
+**A remembered command also runs code the crewmate has just written.**
+`npm test` runs whatever the tests and scripts contain at that moment, so a remembered command is as powerful as that code.
+Do not remember a command you would not run on the crewmate's unreviewed work.
+
+Only you can add one:
+
+- On a permission card, choose `Allow and remember for this project`.
+- In Settings > Projects, type the exact command under `Remembered commands` and press `Add`.
+
+Agents, repository files and command output cannot add, suggest or change one.
+The same list in Settings > Projects shows every remembered command and deletes it.
+Deleting works at once, also for a crewmate that is already running: its next request gets a card.
+
+The match is exact, character by character, including spaces.
+One more argument, other quoting or a trailing character is a different command and gets a card.
+
+Some commands always get a card and cannot be remembered:
+
+- Anything other than plain letters, digits, spaces and `_-./:=@+,`. This leaves out quotes, variables, pipes, redirection, `;`, `&`, several lines and wildcards.
+- A variable set before the program, such as `CI=1 npm test`.
+- Shells, and programs that start other commands, such as `bash`, `env`, `xargs`, `find` and `sudo`.
+- `git`, because it can push, change history and run configured programs.
+- Programs that use the network or other machines, such as `curl`, `ssh`, `gh` and `docker`, and any command with a network address in it.
+- Interpreters without a script file or module, such as `python -c` or `node -e`.
+- Commands that publish, install or fetch packages, such as `npm publish`, `npm install` and `npx`.
+- A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
+
+These checks read only the command text.
+A script with a harmless name can still do any of these things.
+
+The secret-file rules come first: a command that plainly names a secret path is refused even when it is remembered.
+Every command allowed this way is recorded in the task's activity as `Allowed without a card`, with the command.
+crewdeck passes a one-time allow to the agent each time and never changes the agent's own settings.
+
+Remembered commands work for local Devin and Claude crewmates.
+Codex crewmates still ask every time, because Codex asks when it wants to run a command outside its own sandbox.
+Reviewers and Devin cloud workers never use them.
+
+Removing a project deletes its remembered commands, also when you add the same folder again later.
+A project belongs to its folder path: if you rename or move the folder and add it again, it is a new project with no remembered commands.
 
 ### Merge cards
 
@@ -701,7 +751,7 @@ A content search over a folder that contains one of these package-manager creden
 A content search can also produce a card when crewdeck cannot fully check the folder for secret files.
 For a content search outside the worktree, crewdeck checks the folder after you allow the card and still refuses the search when that check finds protected files.
 
-Shell commands, edits, and web access still produce permission cards.
+Shell commands, edits, and web access still produce permission cards, except for [remembered commands](#remembered-commands).
 A shell command that plainly names a secret path is refused without a card.
 This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
 Read each permission card before allowing it.

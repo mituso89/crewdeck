@@ -201,6 +201,7 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
+The CLI cannot remember a command for a project; see [Remembered commands](guide.md#remembered-commands) in the user guide.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
