@@ -717,7 +717,7 @@ async fn clipboard_picture_command(app: AppHandle) -> Result<ClipboardPicture, C
 async fn dropped_files_command(
     dropped: tauri::State<'_, attachments::DroppedPaths>,
 ) -> Result<DroppedFiles, CommandError> {
-    Ok(read_dropped(dropped.take()).await)
+    Ok(dropped.read().await)
 }
 
 #[tauri::command(rename = "answer_card")]

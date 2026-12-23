@@ -894,6 +894,7 @@ dependencies = [
  "gtk",
  "keepawake",
  "keyring",
+ "libc",
  "notify-rust",
  "objc2-io-kit",
  "rusqlite",

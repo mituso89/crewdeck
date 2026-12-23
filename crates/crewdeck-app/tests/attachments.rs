@@ -260,3 +260,59 @@ async fn only_as_many_dropped_files_as_a_message_can_have_are_read() {
         dropped.problems
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_swapped_for_a_pipe_never_hangs_the_read() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let pipe = dir.path().join("pipe");
+    let spare = dir.path().join("spare");
+    std::fs::write(&path, "notes").unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let swapping = std::thread::spawn({
+        let (path, pipe, spare) = (path.clone(), pipe.clone(), spare.clone());
+        let stop = Arc::clone(&stop);
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                for (from, to) in [
+                    (&path, &spare),
+                    (&pipe, &path),
+                    (&path, &pipe),
+                    (&spare, &path),
+                ] {
+                    std::fs::rename(from, to).unwrap();
+                }
+            }
+        }
+    });
+    let mut read = 0;
+    let mut hung = false;
+    for _ in 0..2_000 {
+        let reading = tokio::spawn(read_dropped(vec![path.clone()]));
+        let Ok(dropped) = tokio::time::timeout(std::time::Duration::from_secs(3), reading).await
+        else {
+            hung = true;
+            break;
+        };
+        read += dropped.unwrap().files.len();
+    }
+    stop.store(true, Ordering::Relaxed);
+    swapping.join().unwrap();
+    if hung {
+        for stuck in [&path, &pipe, &spare] {
+            let _ = std::fs::OpenOptions::new().write(true).open(stuck);
+        }
+    }
+    assert!(!hung, "a read hung on the pipe");
+    assert!(read > 0);
+}
