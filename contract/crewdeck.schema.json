@@ -858,16 +858,32 @@
         "discard"
       ]
     },
+    "NotificationProblem": {
+      "type": "string",
+      "enum": [
+        "noService",
+        "interopOff",
+        "windowsDriveMissing",
+        "noWindowsDesktop",
+        "turnedOffInWindows",
+        "windowsTooSlow",
+        "windowsFailed"
+      ]
+    },
     "NotificationsChanged": {
       "type": "object",
       "properties": {
-        "unavailable": {
-          "type": "boolean"
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
-      },
-      "required": [
-        "unavailable"
-      ]
+      }
     },
     "Project": {
       "type": "object",
@@ -1306,7 +1322,17 @@
         "stayAwake": {
           "type": "boolean"
         },
-        "notificationsUnavailable": {
+        "notificationProblem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "insideWsl": {
           "type": "boolean"
         }
       },
@@ -1316,7 +1342,7 @@
         "crewModels",
         "notifyCards",
         "stayAwake",
-        "notificationsUnavailable"
+        "insideWsl"
       ]
     },
     "Snapshot": {

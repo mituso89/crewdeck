@@ -1,14 +1,16 @@
 mod system;
+mod wsl;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_core::{command_error, read};
 use crewdeck_store::{Store, WaitingCard};
-use crewdeck_types::{CardPurpose, CommandError};
+use crewdeck_types::{CardPurpose, CommandError, NotificationProblem};
 use tokio::sync::watch;
 
 pub use system::SystemNotices;
+pub use wsl::{WindowsProgram, WslNotices, inside_wsl};
 
 const TITLE_MAX_CHARS: usize = 80;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -21,39 +23,71 @@ pub struct Notice {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct NoticeError(pub String);
+#[error("{detail}")]
+pub struct NoticeError {
+    pub problem: NotificationProblem,
+    pub detail: String,
+}
+
+impl NoticeError {
+    pub fn no_service(detail: &impl ToString) -> Self {
+        Self {
+            problem: NotificationProblem::NoService,
+            detail: detail.to_string(),
+        }
+    }
+}
 
 pub trait NoticeService: Send + Sync {
     fn check(&self) -> Option<Result<(), NoticeError>>;
     fn show(&self, notice: &Notice) -> Result<(), NoticeError>;
+
+    fn check_limit(&self) -> Duration {
+        CHECK_TIMEOUT
+    }
+
+    fn show_limit(&self) -> Duration {
+        SEND_TIMEOUT
+    }
+}
+
+#[must_use]
+pub fn system_notices(inside_wsl: bool) -> Arc<dyn NoticeService> {
+    if inside_wsl {
+        Arc::new(WslNotices::new(SystemNotices::default()))
+    } else {
+        Arc::new(SystemNotices::default())
+    }
 }
 
 pub struct Notices {
     service: Arc<dyn NoticeService>,
-    unavailable: watch::Sender<bool>,
+    problem: watch::Sender<Option<NotificationProblem>>,
 }
 
 impl Notices {
     pub fn new(service: Arc<dyn NoticeService>) -> Self {
         Self {
             service,
-            unavailable: watch::Sender::new(false),
+            problem: watch::Sender::new(None),
         }
     }
 
     #[must_use]
-    pub fn unavailable(&self) -> bool {
-        *self.unavailable.borrow()
+    pub fn problem(&self) -> Option<NotificationProblem> {
+        *self.problem.borrow()
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> watch::Receiver<bool> {
-        self.unavailable.subscribe()
+    pub fn subscribe(&self) -> watch::Receiver<Option<NotificationProblem>> {
+        self.problem.subscribe()
     }
 
     pub async fn check(&self) {
-        match self.call(CHECK_TIMEOUT, |service| service.check()).await {
+        match self
+            .call(self.service.check_limit(), |service| service.check())
+            .await
+        {
             Ok(Some(result)) => {
                 self.record("the notification service could not be reached", result);
             }
@@ -66,7 +100,9 @@ impl Notices {
 
     async fn show(&self, notice: Notice) {
         let result = self
-            .call(SEND_TIMEOUT, move |service| service.show(&notice))
+            .call(self.service.show_limit(), move |service| {
+                service.show(&notice)
+            })
             .await
             .and_then(|sent| sent);
         self.record("a notification could not be shown", result);
@@ -81,14 +117,14 @@ impl Notices {
         let running = tokio::task::spawn_blocking(move || call(service.as_ref()));
         tokio::time::timeout(limit, running)
             .await
-            .map_err(|error| NoticeError(error.to_string()))?
-            .map_err(|error| NoticeError(error.to_string()))
+            .map_err(|error| NoticeError::no_service(&error))?
+            .map_err(|error| NoticeError::no_service(&error))
     }
 
     fn record(&self, failure: &str, result: Result<(), NoticeError>) {
-        let failed = result.is_err();
-        self.unavailable
-            .send_if_modified(|unavailable| std::mem::replace(unavailable, failed) != failed);
+        let found = result.as_ref().err().map(|error| error.problem);
+        self.problem
+            .send_if_modified(|problem| std::mem::replace(problem, found) != found);
         if let Err(error) = result {
             eprintln!("crewdeck: {failure}: {error}");
         }

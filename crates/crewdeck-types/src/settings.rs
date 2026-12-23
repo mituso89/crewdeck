@@ -26,7 +26,20 @@ pub struct SettingsView {
     pub crew_models: Vec<AgentModel>,
     pub notify_cards: bool,
     pub stay_awake: bool,
-    pub notifications_unavailable: bool,
+    pub notification_problem: Option<NotificationProblem>,
+    pub inside_wsl: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationProblem {
+    NoService,
+    InteropOff,
+    WindowsDriveMissing,
+    NoWindowsDesktop,
+    TurnedOffInWindows,
+    WindowsTooSlow,
+    WindowsFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

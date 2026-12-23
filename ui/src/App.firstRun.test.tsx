@@ -45,7 +45,8 @@ const settingsView: SettingsView = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
   notifyCards: true,
   stayAwake: true,
-  notificationsUnavailable: false,
+  notificationProblem: null,
+  insideWsl: false,
 };
 
 let root: Root | null = null;

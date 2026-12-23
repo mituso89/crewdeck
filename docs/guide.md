@@ -285,7 +285,7 @@ crewdeck cannot wake a computer that is already asleep.
 A schedule therefore still needs the computer to be on and awake at its time; a run that was missed during sleep starts after the computer wakes.
 Cloud workers do not need this computer to be awake for their own work, so they do not keep it awake.
 On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
-Inside WSL it does not stop Windows from going to sleep.
+Inside WSL, crewdeck cannot keep Windows awake: Windows can go to sleep while a crewmate works, and Settings says so under the switch.
 
 ## Cards and how to answer them
 
@@ -408,10 +408,29 @@ Cards that are already waiting when crewdeck starts are not notified either: the
 To turn notifications off, open Settings > General and switch off `Card notifications`.
 They are on by default.
 If crewdeck cannot reach a notification service on the computer, that row says so and cards show only in the window.
-On Linux, crewdeck checks for the service when you open Settings; WSL usually has none.
+On Linux, crewdeck checks for the service when you open Settings; inside WSL it can use Windows instead, see below.
 On macOS and Windows, crewdeck only knows after a notification has failed to send, and macOS may not report every failure.
 The message goes away after a notification is sent, or on Linux after a check that succeeds.
 Your system's own settings, such as Do Not Disturb, can still hide a notification, and crewdeck cannot see that.
+
+#### Inside WSL
+
+WSL usually has no notification service of its own.
+When crewdeck runs inside WSL and no Linux notification service answers, it shows the notification in Windows.
+It uses the Windows PowerShell that comes with Windows 10 and 11, so there is nothing to install and crewdeck changes no Windows setting.
+Windows therefore names Windows PowerShell as the sender, and the notification carries the word crewdeck.
+crewdeck gives a click on the notification no action of its own: go back to the crewdeck window to answer the card.
+
+If notifications cannot reach Windows, the `Card notifications` row in Settings says why:
+
+- This WSL system is set not to start Windows programs (WSL calls this interop).
+- No Windows drive with Windows PowerShell is mounted in this WSL system.
+- This WSL system was not started from the Windows desktop, for example by a service, a scheduled task or a remote login. Start crewdeck from a WSL terminal that you opened on the desktop.
+- Notifications are turned off in Windows, for all apps or for Windows PowerShell.
+- Windows took longer than 20 seconds to answer.
+- Windows PowerShell could not run or reported an error.
+
+Cards still show in the crewdeck window in each of these cases.
 
 ### Keyboard shortcuts
 

@@ -18,10 +18,10 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, AppSwitch,
     Card, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch,
-    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
-    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    TaskId, TaskRecord, TaskStartedAgain,
+    NotificationProblem, NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel,
+    SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
+    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
+    StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -30,7 +30,8 @@ use tokio::sync::watch;
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use notices::{
-    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, notices_for,
+    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WindowsProgram,
+    WslNotices, inside_wsl, notices_for, system_notices,
 };
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
@@ -44,6 +45,7 @@ pub struct AppState {
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
+    pub inside_wsl: bool,
 }
 
 impl AppState {
@@ -63,12 +65,14 @@ impl AppState {
         agent_profiles: HashMap<AgentKind, AgentProfile>,
         check_root: PathBuf,
     ) -> Result<Self, StoreError> {
+        let inside_wsl = inside_wsl();
         Ok(Self {
             store: Arc::new(Store::open(path)?),
             secrets,
             agent_profiles,
             check_root,
-            notices: Arc::new(Notices::new(Arc::<SystemNotices>::default())),
+            notices: Arc::new(Notices::new(system_notices(inside_wsl))),
+            inside_wsl,
         })
     }
 }
@@ -169,7 +173,8 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         crew_models: crewdeck_core::crew_models(),
         notify_cards: stored.notify_cards,
         stay_awake: stored.stay_awake,
-        notifications_unavailable: state.notices.unavailable(),
+        notification_problem: state.notices.problem(),
+        inside_wsl: state.inside_wsl,
     })
 }
 
@@ -599,14 +604,15 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     }
 }
 
-fn forward_notification_changes(app: AppHandle, mut changes: watch::Receiver<bool>) {
+fn forward_notification_changes(
+    app: AppHandle,
+    mut changes: watch::Receiver<Option<NotificationProblem>>,
+) {
     tauri::async_runtime::spawn(async move {
         while changes.changed().await.is_ok() {
-            let unavailable = *changes.borrow_and_update();
-            if let Err(error) = app.emit(
-                "notifications-changed",
-                NotificationsChanged { unavailable },
-            ) {
+            let problem = *changes.borrow_and_update();
+            if let Err(error) = app.emit("notifications-changed", NotificationsChanged { problem })
+            {
                 eprintln!("failed to emit notifications-changed: {error}");
             }
         }
