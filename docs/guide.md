@@ -526,6 +526,7 @@ These always get a card, also inside an accepted form:
 - Subcommands, targets, package scripts and project scripts named with a word that publishes, installs or fetches, such as `npm ci`, `make deploy-prod`, `npm run release-all` and `./scripts/deploy.sh`. The arguments of package scripts and project scripts are checked too. Test filters and the values of known flags are not, so `cargo test login` and `dotnet build -c Release` are accepted.
 - A target, package script or project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network, such as `cross-env`.
 - A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
+- A Claude command when crewdeck does not know that it runs in the top folder of the task worktree.
 
 The same check runs each time, so a saved command that no longer passes also gets a card.
 It reads the command text and the paths in it, not what the command does.
@@ -538,6 +539,18 @@ crewdeck passes a one-time allow to the agent each time and never changes the ag
 Remembered commands work for local Devin and Claude crewmates.
 Codex crewmates still ask every time, because Codex asks when it wants to run a command outside its own sandbox.
 Reviewers and Devin cloud workers never use them.
+
+A remembered command belongs to the top folder of the task worktree.
+Claude's shell stays in a folder after `cd ui`, and its request does not name the folder.
+So Claude also reports the folder of each shell command to crewdeck, through a hook that crewdeck adds to the session.
+crewdeck skips the card only when the report for that same command names the top folder.
+A command in another folder, such as `ui`, or in a separate worktree of a Claude subagent gets a card, and so does a command without a clear report.
+After `cd ui` the cards come back until Claude returns to the top folder.
+
+Your own Claude hooks and those of the project keep working.
+When Claude settings turn hooks off or limit the addresses they may call, no report arrives and every remembered command gets a card with Claude.
+The report names the folder in which Claude starts the command.
+It does not show a `cd` inside your own shell aliases or functions, or in a script that your Claude hooks load before each command.
 
 Removing a project deletes its remembered commands, also when you add the same folder again later.
 A project belongs to its folder path: if you rename or move the folder and add it again, it is a new project with no remembered commands.
