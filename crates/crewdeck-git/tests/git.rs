@@ -8,9 +8,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use crewdeck_git::{
-    DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
+    ChangedFile, DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome,
+    TaskWorktree,
 };
-use crewdeck_types::{SavedStart, TaskId};
+use crewdeck_types::{FileChange, SavedStart, TaskId};
 use tempfile::TempDir;
 
 macro_rules! argv {
@@ -3685,4 +3686,117 @@ async fn a_discard_interrupted_after_removal_does_not_bring_back_reverted_edits(
 
     assert_eq!(saved, head);
     assert!(kept_contains(&fixture, worktree.task_id, &reverted));
+}
+
+async fn changed(fixture: &Fixture, worktree: &TaskWorktree) -> Vec<ChangedFile> {
+    let inspection = fixture.git.inspect(worktree).await.unwrap();
+    fixture
+        .git
+        .changed_files(&inspection.base_head, &inspection.head)
+        .await
+        .unwrap()
+}
+
+fn row(file: &ChangedFile) -> (&str, Option<&str>, FileChange, Option<(u64, u64)>) {
+    (
+        &file.path,
+        file.old_path.as_deref(),
+        file.kind,
+        file.counts
+            .as_ref()
+            .map(|counts| (counts.added, counts.removed)),
+    )
+}
+
+#[tokio::test]
+async fn changed_files_name_every_kind_of_change_with_its_line_counts() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "old name.txt", "1\n2\n3\n4\n5\n6\n");
+    write_file(&fixture.repo, "gone.txt", "one\ntwo\n");
+    write_file(&fixture.repo, "image.bin", "a\0b");
+    fixture.commit_all(&fixture.repo, "more files");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&worktree.path, &argv!["mv", "old name.txt", "new name.txt"]);
+    git(&worktree.path, &argv!["rm", "-q", "gone.txt"]);
+    write_file(&worktree.path, "image.bin", "a\0c");
+    write_file(&worktree.path, "initial.txt", "changed\nmore\n");
+    write_file(&worktree.path, "sub/.env", "KEY=1\n");
+    fixture.commit_all(&worktree.path, "every kind");
+
+    let files = changed(&fixture, &worktree).await;
+
+    assert_eq!(
+        files.iter().map(row).collect::<Vec<_>>(),
+        [
+            ("gone.txt", None, FileChange::Deleted, Some((0, 2))),
+            ("image.bin", None, FileChange::Modified, None),
+            ("initial.txt", None, FileChange::Modified, Some((2, 1))),
+            (
+                "new name.txt",
+                Some("old name.txt"),
+                FileChange::Renamed,
+                Some((0, 0))
+            ),
+            ("sub/.env", None, FileChange::Added, Some((1, 0))),
+        ]
+    );
+    let secret = files
+        .iter()
+        .filter(|file| file.has_secret_name())
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(secret, ["sub/.env"]);
+}
+
+#[tokio::test]
+async fn a_renamed_secret_file_keeps_its_mark() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".npmrc", "token=abc\nregistry=x\n");
+    fixture.commit_all(&fixture.repo, "token");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&worktree.path, &argv!["mv", ".npmrc", "notes.txt"]);
+    fixture.commit_all(&worktree.path, "rename");
+    let files = changed(&fixture, &worktree).await;
+    assert_eq!(files.len(), 1);
+    assert!(files[0].has_secret_name());
+}
+
+#[tokio::test]
+async fn attributes_in_the_repository_cannot_hide_a_change() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".gitattributes", "* binary\n");
+    fixture.commit_all(&fixture.repo, "hide in the target");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    write_file(&worktree.path, ".gitattributes", "* -diff\n");
+    write_file(&worktree.path, "initial.txt", "changed\n");
+    fixture.commit_all(&worktree.path, "hide in the branch");
+    let files = changed(&fixture, &worktree).await;
+    assert_eq!(files[1].path, "initial.txt");
+    assert_eq!(row(&files[1]).3, Some((1, 1)));
+}
+
+#[tokio::test]
+async fn changed_files_refuse_anything_but_full_commit_ids() {
+    let fixture = Fixture::new();
+    let head = fixture.head();
+    for (base, head) in [
+        ("main", head.as_str()),
+        (&head, "--output=/tmp/x"),
+        (&head, ""),
+    ] {
+        let error = fixture.git.changed_files(base, head).await.unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+    }
 }

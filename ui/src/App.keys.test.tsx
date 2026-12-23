@@ -156,7 +156,7 @@ describe("keyboard shortcuts", () => {
     expect(tipOf(container.querySelector('button[aria-label="Schedules"]'))).toEqual(["Schedules"]);
     expect(tipOf(container.querySelector('button[aria-label="Settings"]'))).toEqual(["Settings", "Ctrl+,"]);
     expect(tipOf(container.querySelector('button[aria-label="Put card aside"]'))).toEqual(["Put card aside", "Ctrl+D"]);
-    expect(tipOf(container.querySelector('button[aria-label="Maximize card"]'))).toEqual(["Maximize card"]);
+    expect(tipOf(container.querySelector('button[aria-label="Maximize card"]'))).toEqual(["Maximize card", "Ctrl+I"]);
     for (const icon of container.querySelectorAll("button > svg")) {
       const button = icon.parentElement;
       expect(button?.getAttribute("aria-label")).toBeTruthy();

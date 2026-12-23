@@ -1,39 +1,17 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
-import type { MergeReview } from "@contract";
+import type { MergeFiles, MergeReview } from "@contract";
 
-import { mergeReview } from "./ipc";
+import { mergeFiles, mergeReview } from "./ipc";
+import { filesCount, LineCounts, MergeFileList, secretSummary } from "./MergeFileList";
 import { FindingPlace, findingsSummary, MergeFindings } from "./MergeFindings";
+import { ariaKeys, KeyTip, useShortcuts } from "./Shortcuts";
+import { type Loaded, useLoaded } from "./useLoaded";
 import { VisibleText } from "./VisibleText";
-
-type Loaded<T> = { state: "loading" } | { state: "failed"; reason: string } | { state: "ready"; value: T };
-
-function useLoaded<T>(load: (cardId: string) => Promise<T>, cardId: string): Loaded<T> {
-  const [loaded, setLoaded] = useState<Loaded<T>>({ state: "loading" });
-  useEffect(() => {
-    let live = true;
-    load(cardId).then(
-      (value) => {
-        if (live) {
-          setLoaded({ state: "ready", value });
-        }
-      },
-      (cause: unknown) => {
-        if (live) {
-          setLoaded({ state: "failed", reason: cause instanceof Error ? cause.message : String(cause) });
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [load, cardId]);
-  return loaded;
-}
 
 function FindingsLine({ review }: { review: Loaded<MergeReview | null> }) {
   if (review.state === "loading") {
-    return <p className="change-line faint">Reading the review…</p>;
+    return <p className="change-line faint">Reading the review{"\u2026"}</p>;
   }
   if (review.state === "failed") {
     return (
@@ -59,26 +37,97 @@ function FindingsLine({ review }: { review: Loaded<MergeReview | null> }) {
   );
 }
 
+function FilesLine({ files, onOpen }: { files: Loaded<MergeFiles | null>; onOpen: () => void }) {
+  const { clicked, hint } = useShortcuts();
+  const secrets = files.state === "ready" && files.value ? secretSummary(files.value) : null;
+  return (
+    <div className="change-bar">
+      <p className={files.state === "failed" ? "change-line error" : "change-line"}>
+        {files.state === "loading" && "Reading the change\u2026"}
+        {files.state === "failed" && (
+          <>
+            The files could not be read: <VisibleText text={files.reason} />
+          </>
+        )}
+        {files.state === "ready" && files.value && (
+          <>
+            {secrets && <span className="file-secret">{secrets}</span>} <b>{filesCount(files.value.total)}</b>{" "}
+            <LineCounts added={files.value.added} removed={files.value.removed} />
+          </>
+        )}
+      </p>
+      <button
+        type="button"
+        className="btn small change-open"
+        aria-keyshortcuts={ariaKeys(hint("card.maximize"))}
+        onClick={(event) => {
+          clicked("card.maximize", event);
+          onOpen();
+        }}
+      >
+        See the change
+        <KeyTip id="card.maximize" />
+      </button>
+    </div>
+  );
+}
+
 export function MergeChange({
   cardId,
   maximized,
+  onOpen,
   children,
 }: {
   cardId: string;
   maximized: boolean;
+  onOpen: () => void;
   children: ReactNode;
 }) {
   const review = useLoaded(mergeReview, cardId);
-  const side = maximized && review.state === "ready" ? review.value : null;
+  const files = useLoaded(mergeFiles, cardId);
+  const root = useRef<HTMLDivElement>(null);
+  const opened = useRef(false);
+  const local = !(review.state === "ready" && review.value === null);
+
+  useEffect(() => {
+    if (!opened.current) {
+      return;
+    }
+    opened.current = maximized;
+    root.current?.querySelector<HTMLElement>(maximized ? ".change-side" : ".change-open")?.focus();
+  }, [maximized]);
+
   return (
-    <div className={maximized ? "change large" : "change"}>
-      {side && (
-        <div className="change-side">
-          <MergeFindings review={side} />
+    <div ref={root} className={maximized ? "change large" : "change"}>
+      {maximized && local && (
+        <div className="change-side" role="group" aria-label="The change" tabIndex={-1}>
+          {review.state === "ready" && review.value ? (
+            <MergeFindings review={review.value} />
+          ) : (
+            <FindingsLine review={review} />
+          )}
+          {files.state === "ready" && files.value && <MergeFileList files={files.value} />}
+          {files.state === "loading" && <p className="faint">Reading the change{"\u2026"}</p>}
+          {files.state === "failed" && (
+            <p className="error">
+              The files could not be read: <VisibleText text={files.reason} />
+            </p>
+          )}
         </div>
       )}
       <div className="change-main">{children}</div>
-      {!side && <FindingsLine review={review} />}
+      {!maximized && local && (
+        <>
+          <FindingsLine review={review} />
+          <FilesLine
+            files={files}
+            onOpen={() => {
+              opened.current = true;
+              onOpen();
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

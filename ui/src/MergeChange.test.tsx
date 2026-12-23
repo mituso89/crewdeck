@@ -4,12 +4,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { MergeReview } from "@contract";
+import type { MergeFile, MergeFiles, MergeReview } from "@contract";
 
-import { mergeReview } from "./ipc";
+import { mergeFiles, mergeReview } from "./ipc";
 import { MergeChange } from "./MergeChange";
 
-vi.mock("./ipc", () => ({ mergeReview: vi.fn() }));
+vi.mock("./ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ipc")>()),
+  mergeReview: vi.fn(),
+  mergeFiles: vi.fn(),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,13 +26,36 @@ const review: MergeReview = {
   ],
 };
 
+function file(index: number, path: string, more: Partial<MergeFile> = {}): MergeFile {
+  return { index, path, change: "modified", binary: false, added: 1, removed: 0, secret: false, ...more };
+}
+
+const files: MergeFiles = {
+  total: 3,
+  added: 1204,
+  removed: 7,
+  secrets: 1,
+  files: [
+    file(2, "z/.env", { change: "added", secret: true }),
+    file(0, "a<b>.ts", { change: "renamed", oldPath: "old\u202e.ts", note: "nowExecutable" }),
+    file(1, "logo.png", { change: "deleted", binary: true }),
+  ],
+};
+
+let opens = 0;
 let root: Root;
 let container: HTMLElement;
 
 async function render(maximized: boolean) {
   await act(async () => {
     root.render(
-      <MergeChange cardId="card-1" maximized={maximized}>
+      <MergeChange
+        cardId="card-1"
+        maximized={maximized}
+        onOpen={() => {
+          opens += 1;
+        }}
+      >
         <iframe title="card" />
       </MergeChange>,
     );
@@ -39,7 +66,9 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  opens = 0;
   vi.mocked(mergeReview).mockResolvedValue(review);
+  vi.mocked(mergeFiles).mockResolvedValue(files);
 });
 
 afterEach(() => {
@@ -86,6 +115,7 @@ describe("review findings on the merge card", () => {
 
   it("adds nothing to a merge card that is not a local one", async () => {
     vi.mocked(mergeReview).mockResolvedValue(null);
+    vi.mocked(mergeFiles).mockResolvedValue(null);
     await render(true);
     expect(container.querySelector("iframe")).not.toBeNull();
     expect(container.querySelector(".change-side, .change-line")).toBeNull();
@@ -96,5 +126,49 @@ describe("review findings on the merge card", () => {
     const frame = container.querySelector("iframe");
     await render(true);
     expect(container.querySelector("iframe")).toBe(frame);
+  });
+});
+
+describe("changed files on the merge card", () => {
+  it("counts files and lines, names a secret file and opens the change from the normal card", async () => {
+    await render(false);
+    const bar = container.querySelector(".change-bar");
+    expect(bar?.textContent).toContain("3 files");
+    expect(bar?.textContent).toContain("+1,204 lines added");
+    expect(bar?.querySelector(".file-secret")?.textContent).toBe("z/.env may hold secrets");
+    const open = container.querySelector<HTMLButtonElement>(".change-open");
+    expect(open?.getAttribute("aria-keyshortcuts")).toBe("Control+I");
+    act(() => open?.click());
+    expect(opens).toBe(1);
+    await render(true);
+    expect(document.activeElement?.className).toBe("change-side");
+    await render(false);
+    expect(document.activeElement).toBe(container.querySelector(".change-open"));
+  });
+
+  it("shows each file with its kind, old name and counts as plain text", async () => {
+    await render(true);
+    const rows = [...container.querySelectorAll(".file-row")].map((entry) => entry.textContent);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain("added");
+    expect(rows[0]).toContain("may hold secrets");
+    expect(rows[1]).toContain("oldU+202E.ts \u2192 a<b>.ts");
+    expect(rows[1]).toContain("renamed \u00b7 now executable");
+    expect(rows[2]).toContain("deleted \u00b7 binary");
+    expect(rows[2]).not.toContain("+");
+  });
+
+  it("says how many files are left out", async () => {
+    vi.mocked(mergeFiles).mockResolvedValue({ ...files, total: 1303 });
+    await render(true);
+    expect(container.querySelector(".change-cut")?.textContent).toBe(
+      "The first 3 files are listed. 1,300 more are not shown.",
+    );
+  });
+
+  it.each([false, true])("says when the files could not be read (large: %s)", async (large) => {
+    vi.mocked(mergeFiles).mockRejectedValue(new Error("bad object"));
+    await render(large);
+    expect(container.textContent).toContain("The files could not be read: bad object");
   });
 });

@@ -120,6 +120,10 @@ export interface Exchange {
   reply?: string | null;
 }
 
+export type FileChange = "added" | "modified" | "deleted" | "renamed" | "typeChanged";
+
+export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" | "submodule";
+
 export interface InboxMessage {
   id: InboxMessageId;
   seq: number;
@@ -163,6 +167,26 @@ export interface KeyboardView {
 }
 
 export type LocalMergeAction = "land" | "discard";
+
+export interface MergeFile {
+  index: number;
+  path: string;
+  oldPath?: string | null;
+  change: FileChange;
+  note?: FileNote | null;
+  binary: boolean;
+  added: number;
+  removed: number;
+  secret: boolean;
+}
+
+export interface MergeFiles {
+  total: number;
+  added: number;
+  removed: number;
+  secrets: number;
+  files: MergeFile[];
+}
 
 export interface MergeReview {
   head: string;

@@ -1,3 +1,4 @@
+mod change;
 mod error;
 mod process;
 
@@ -11,6 +12,7 @@ use crewdeck_types::{SavedStart, TaskId};
 use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use error::{Error, Result};
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
@@ -83,6 +85,11 @@ pub fn is_package_credential_file_name(path: &Path) -> bool {
     )
 }
 
+#[must_use]
+pub fn is_secret_file_name(path: &Path) -> bool {
+    is_env_file_name(path) || is_package_credential_file_name(path)
+}
+
 fn file_name_without_stream(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
@@ -112,7 +119,7 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
         while let Some(entry) = entries.next_entry().await? {
             entries_seen += 1;
             let path = entry.path();
-            if is_env_file_name(&path) || is_package_credential_file_name(&path) {
+            if is_secret_file_name(&path) {
                 files.push(path.clone());
             }
             if entry.file_type().await?.is_dir() {
@@ -760,18 +767,15 @@ impl Git {
         head: &str,
     ) -> Result<ChangeSummary> {
         self.verify(worktree).await?;
-        let numstat = process::run(
-            &worktree.path,
-            argv![
-                "diff",
-                "--numstat",
-                "-z",
-                "--no-renames",
-                format!("{base_head}...{head}"),
-            ],
-        )
-        .await?;
-        let (files, insertions, deletions) = parse_numstat(&numstat.stdout)?;
+        let changed = self.changed_files(base_head, head).await?;
+        let sum = |of: fn(&LineCounts) -> u64| {
+            changed
+                .iter()
+                .filter_map(|file| file.counts.as_ref().map(of))
+                .fold(0, u64::saturating_add)
+        };
+        let (insertions, deletions) = (sum(|counts| counts.added), sum(|counts| counts.removed));
+        let files = changed.into_iter().map(|file| file.path).collect();
         let log = process::run(
             &worktree.path,
             argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
@@ -2646,44 +2650,6 @@ fn git_path(field: &[u8]) -> PathBuf {
 #[cfg(not(unix))]
 fn git_path(field: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(field).into_owned())
-}
-
-fn parse_numstat(bytes: &[u8]) -> Result<(Vec<String>, u64, u64)> {
-    let mut files = Vec::new();
-    let mut insertions = 0_u64;
-    let mut deletions = 0_u64;
-    for field in bytes.split(|byte| *byte == 0) {
-        if field.is_empty() {
-            continue;
-        }
-        let first_tab = field
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
-        let second_offset = field[first_tab + 1..]
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
-        let second_tab = first_tab + 1 + second_offset;
-        let added = parse_numstat_count(&field[..first_tab])?;
-        let removed = parse_numstat_count(&field[first_tab + 1..second_tab])?;
-        insertions = insertions.saturating_add(added);
-        deletions = deletions.saturating_add(removed);
-        files.push(String::from_utf8_lossy(&field[second_tab + 1..]).into_owned());
-    }
-    Ok((files, insertions, deletions))
-}
-
-fn parse_numstat_count(field: &[u8]) -> Result<u64> {
-    if field == b"-" {
-        return Ok(0);
-    }
-    let text = std::str::from_utf8(field).map_err(|error| {
-        Error::MalformedOutput(format!("git numstat count was not UTF-8: {error}"))
-    })?;
-    text.parse::<u64>().map_err(|error| {
-        Error::MalformedOutput(format!("invalid git numstat count `{text}`: {error}"))
-    })
 }
 
 fn parse_dirty_files(bytes: &[u8]) -> Result<Vec<DirtyFile>> {

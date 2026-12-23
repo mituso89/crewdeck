@@ -30,7 +30,7 @@ use tokio::sync::watch;
 
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
-pub use merge_change::merge_review;
+pub use merge_change::{merge_files, merge_review};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WindowsProgram,
     WslNotices, inside_wsl, notices_for, system_notices,
@@ -1129,6 +1129,7 @@ pub fn run() -> Result<(), StartupError> {
             directions::update_direction_command,
             directions::delete_direction_command,
             merge_change::merge_review_command,
+            merge_change::merge_files_command,
             settings_command,
             set_app_switch_command,
             set_agent_model_command,

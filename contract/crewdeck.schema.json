@@ -487,6 +487,25 @@
         "sentAtMs"
       ]
     },
+    "FileChange": {
+      "type": "string",
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed",
+        "typeChanged"
+      ]
+    },
+    "FileNote": {
+      "type": "string",
+      "enum": [
+        "nowExecutable",
+        "noLongerExecutable",
+        "symbolicLink",
+        "submodule"
+      ]
+    },
     "InboxMessage": {
       "type": "object",
       "properties": {
@@ -856,6 +875,101 @@
       "enum": [
         "land",
         "discard"
+      ]
+    },
+    "MergeFile": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "oldPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change": {
+          "$ref": "#/$defs/FileChange"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "secret": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "index",
+        "path",
+        "change",
+        "binary",
+        "added",
+        "removed",
+        "secret"
+      ]
+    },
+    "MergeFiles": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "secrets": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeFile"
+          }
+        }
+      },
+      "required": [
+        "total",
+        "added",
+        "removed",
+        "secrets",
+        "files"
       ]
     },
     "MergeReview": {

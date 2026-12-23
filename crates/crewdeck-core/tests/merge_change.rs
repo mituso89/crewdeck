@@ -1,11 +1,14 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, ReviewFinding,
-    ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskId, TaskState, WorkerLocation,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, FileChange, MergeFiles,
+    ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskId, TaskState,
+    WorkerLocation,
 };
 
 struct Fixture {
@@ -42,10 +45,17 @@ fn finding(line: Option<u32>, note: &str) -> ReviewFinding {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::at(Path::new("/repo")).await
+    }
+
+    async fn at(repo: &Path) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
         let writer = store.writer();
-        let project = writer.create_project("demo", "/repo").await.unwrap();
+        let project = writer
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .unwrap();
         let task = writer
             .create_task(project.id, "Fix it", "brief")
             .await
@@ -181,4 +191,126 @@ async fn cards_without_a_local_merge_have_no_review() {
             .unwrap();
         assert_eq!(review, None);
     }
+}
+
+struct RepoFixture {
+    fixture: Fixture,
+    repo: tempfile::TempDir,
+}
+
+impl RepoFixture {
+    async fn new() -> Self {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("kept.txt"), "one\ntwo\n").unwrap();
+        commit(repo.path());
+        Self {
+            fixture: Fixture::at(repo.path()).await,
+            repo,
+        }
+    }
+
+    fn head(&self) -> String {
+        git(self.repo.path(), &["rev-parse", "HEAD"])
+    }
+
+    async fn card_for(&self, write: impl FnOnce(&Path)) -> CardId {
+        let base = self.head();
+        write(self.repo.path());
+        commit(self.repo.path());
+        self.fixture.merge_card(&base, &self.head()).await.id
+    }
+
+    async fn files(&self, card: CardId) -> MergeFiles {
+        crewdeck_core::merge_files(&self.fixture.store, card)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args([
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn commit(repo: &Path) {
+    git(repo, &["add", "-A", "-f"]);
+    git(repo, &["commit", "-q", "-m", "change"]);
+}
+
+#[tokio::test]
+async fn a_merge_card_lists_the_files_between_its_base_and_head() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            std::fs::write(repo.join("kept.txt"), "one\n2\nthree\n").unwrap();
+            std::fs::write(repo.join("picture.bin"), "a\0b").unwrap();
+        })
+        .await;
+    std::fs::write(fixture.repo.path().join("later.txt"), "later\n").unwrap();
+    commit(fixture.repo.path());
+
+    let files = fixture.files(card).await;
+
+    assert_eq!((files.total, files.added, files.removed), (2, 2, 1));
+    let kept = &files.files[0];
+    assert_eq!(
+        (kept.path.as_str(), kept.change),
+        ("kept.txt", FileChange::Modified)
+    );
+    assert_eq!((kept.added, kept.removed, kept.binary), (2, 1, false));
+    let picture = &files.files[1];
+    assert_eq!((picture.change, picture.binary), (FileChange::Added, true));
+}
+
+#[tokio::test]
+async fn a_long_list_is_cut_but_always_keeps_files_that_may_hold_secrets() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            for index in 0..310 {
+                std::fs::write(repo.join(format!("a{index:03}.txt")), "x\n").unwrap();
+            }
+            std::fs::create_dir(repo.join("z")).unwrap();
+            std::fs::write(repo.join("z/.env"), "KEY=1\n").unwrap();
+        })
+        .await;
+
+    let files = fixture.files(card).await;
+
+    assert_eq!((files.total, files.added, files.secrets), (311, 311, 1));
+    assert_eq!(files.files.len(), 300);
+    assert_eq!(files.files[0].path, "z/.env");
+    assert_eq!(files.files[0].index, 310);
+    assert!(files.files[0].secret);
+    assert!(!files.files[1].secret);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_read_says_why() {
+    let fixture = RepoFixture::new().await;
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let card = fixture.fixture.merge_card(missing, &fixture.head()).await;
+    let error = crewdeck_core::merge_files(&fixture.fixture.store, card.id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("git"), "{}", error.message);
 }

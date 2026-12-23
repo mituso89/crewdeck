@@ -214,7 +214,7 @@ export function CardDeck({
         </div>
         <h3 title={card.title}>{card.title}</h3>
         {card.purpose === "merge" ? (
-          <MergeChange cardId={card.id} maximized={maximized}>
+          <MergeChange cardId={card.id} maximized={maximized} onOpen={onToggleMaximize}>
             {frame}
           </MergeChange>
         ) : (

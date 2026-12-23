@@ -671,6 +671,34 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .change .error { color: var(--danger); }
 .card.merge.maximized > :not(.row) { width: 100%; }
 .card.merge.maximized .card-frame { max-width: 720px; }
+.change-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.change-bar .change-line { flex: 1; min-width: 0; margin: 0; }
+.change-open { flex: none; }
+.change-open .tip {
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.line-counts { font-size: 12px; font-weight: 400; white-space: nowrap; }
+.line-counts .added { color: var(--accent); }
+.line-counts .removed { color: var(--danger); }
+.file-secret { color: var(--hot); }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .change.large {
   flex-direction: row;
   gap: 20px;
@@ -696,6 +724,37 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   scrollbar-width: thin;
   font-size: 13px;
 }
+.change-side:focus { outline: none; }
+.change-findings { flex: 0 1 auto; max-height: 45%; }
+.change-files {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 13px;
+}
+.change-files ul { margin: 0; padding: 0; list-style: none; }
+.file-row {
+  display: block;
+  width: 100%;
+  padding: 7px 8px;
+}
+.change-files li + li { border-top: 1px solid var(--line); }
+.file-path {
+  display: block;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.file-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.change-cut { color: var(--hot); font-size: 12.5px; }
+.change-files:focus-visible,
 .change-findings:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
