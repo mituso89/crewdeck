@@ -621,6 +621,8 @@ struct Shared {
     events: mpsc::UnboundedSender<SessionEvent>,
     tool_calls: Mutex<HashMap<String, ToolCallInfo>>,
     closed: AtomicBool,
+    detaching: AtomicBool,
+    turn_cut_off: AtomicBool,
     close_claimed: AtomicBool,
     closed_watch: watch::Sender<bool>,
     cancel_watch: watch::Sender<u64>,
@@ -639,6 +641,21 @@ impl Shared {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn end_permission(&self) -> PermissionDecision {
+        if self.detaching.load(Ordering::SeqCst) {
+            self.turn_cut_off.store(true, Ordering::SeqCst);
+        }
+        PermissionDecision::Cancel
+    }
+
+    fn turn_response<T>(&self, response: T) -> Result<T> {
+        if self.turn_cut_off.load(Ordering::SeqCst) {
+            Err(Error::Closed)
+        } else {
+            Ok(response)
+        }
     }
 
     fn claim_close(&self) -> bool {
@@ -717,6 +734,7 @@ impl Shared {
 
     async fn permission(&self, request: RequestPermissionRequest) -> RequestPermissionOutcome {
         if self.is_closed() {
+            self.end_permission();
             return RequestPermissionOutcome::Cancelled;
         }
         let tool_call_id = request.tool_call.tool_call_id.to_string();
@@ -751,12 +769,12 @@ impl Shared {
             let mut closed = self.closed_watch.subscribe();
             let mut cancelled = self.cancel_watch.subscribe();
             if *closed.borrow() {
-                PermissionDecision::Cancel
+                self.end_permission()
             } else {
                 let handler = self.permissions.decide(public);
                 tokio::select! {
                     decision = handler => decision,
-                    _ = closed.changed() => PermissionDecision::Cancel,
+                    _ = closed.changed() => self.end_permission(),
                     _ = cancelled.changed() => PermissionDecision::Cancel,
                 }
             }
@@ -1064,6 +1082,7 @@ impl AgentSession for AcpSession {
     }
 
     async fn detach(self) -> Result<()> {
+        self.shared.detaching.store(true, Ordering::SeqCst);
         self.finish(false).await.map(|_| ())
     }
 
@@ -1148,7 +1167,7 @@ impl AcpSession {
             self.session_id.clone(),
             vec![ContentBlock::Text(TextContent::new(text))],
         ));
-        let response = request.block_task().await;
+        let response = self.shared.turn_response(request.block_task().await)?;
         let response = response.map_err(|error| {
             map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
@@ -1238,6 +1257,8 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         events,
         tool_calls: Mutex::new(HashMap::new()),
         closed: AtomicBool::new(false),
+        detaching: AtomicBool::new(false),
+        turn_cut_off: AtomicBool::new(false),
         close_claimed: AtomicBool::new(false),
         closed_watch,
         cancel_watch,
@@ -1628,10 +1649,85 @@ fn map_rpc_error(
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    use super::choose_outcome;
-    use crate::{AgentProfile, PermissionDecision};
+    use agent_client_protocol::v1::schema::{
+        PermissionOption, PermissionOptionKind, RequestPermissionRequest, ToolCallUpdate,
+        ToolCallUpdateFields,
+    };
+    use tokio::sync::{Notify, mpsc, watch};
+
+    use super::{Shared, choose_outcome};
+    use crate::{AgentProfile, Error, PermissionDecision, PermissionRequest};
+
+    fn permission_request() -> RequestPermissionRequest {
+        RequestPermissionRequest::new(
+            "session",
+            ToolCallUpdate::new("call", ToolCallUpdateFields::new()),
+            Vec::new(),
+        )
+    }
+
+    fn waiting_agent(asked: &Arc<Notify>) -> Arc<Shared> {
+        let asked = Arc::clone(asked);
+        let (events, _) = mpsc::unbounded_channel();
+        Arc::new(Shared {
+            profile: AgentProfile::devin(),
+            permissions: Arc::new(move |_request: PermissionRequest| {
+                asked.notify_one();
+                std::future::pending::<PermissionDecision>()
+            }),
+            events,
+            tool_calls: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            detaching: AtomicBool::new(false),
+            turn_cut_off: AtomicBool::new(false),
+            close_claimed: AtomicBool::new(false),
+            closed_watch: watch::Sender::new(false),
+            cancel_watch: watch::Sender::new(0),
+            latest_acu_cost: Mutex::new((0, None)),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_permission_ended_with_the_detach_is_not_finished() {
+        for (detaching, asked_first) in [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let asked = Arc::new(Notify::new());
+            let shared = waiting_agent(&asked);
+            let agent = Arc::clone(&shared);
+            let ask = async move { agent.permission(permission_request()).await };
+            shared.detaching.store(detaching, Ordering::SeqCst);
+            let outcome = if asked_first {
+                let asking = tokio::spawn(ask);
+                asked.notified().await;
+                shared.mark_closed();
+                asking.await.unwrap()
+            } else {
+                shared.mark_closed();
+                ask.await
+            };
+            assert!(matches!(
+                outcome,
+                agent_client_protocol::v1::schema::RequestPermissionOutcome::Cancelled
+            ));
+            assert_eq!(
+                matches!(shared.turn_response("end turn"), Err(Error::Closed)),
+                detaching,
+                "detaching {detaching}, asked first {asked_first}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_by_itself_around_the_detach_is_finished() {
+        let shared = waiting_agent(&Arc::new(Notify::new()));
+        shared.detaching.store(true, Ordering::SeqCst);
+        shared.mark_closed();
+        assert!(matches!(shared.turn_response("end turn"), Ok("end turn")));
+    }
 
     fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
         PermissionOption::new(id.to_owned(), id, kind)

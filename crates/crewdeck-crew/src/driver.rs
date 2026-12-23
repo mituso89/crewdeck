@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
 use crewdeck_git::SyncOutcome;
@@ -406,7 +406,24 @@ where
     if !stopped {
         return Vec::new();
     }
-    interrupted.extend(ready.into_iter().map(|item| item.message_id));
+    while let Some(completion) = match ready.pop_front() {
+        Some(completion) => Some(completion),
+        None => finished_prompt(&mut in_flight).await,
+    } {
+        drain_events(&mut events, &context, &mut reply);
+        if let ControlFlow::Break(false) = handle_completion(
+            completion,
+            &context,
+            &mut in_flight,
+            &mut interrupted,
+            &reply,
+            &mut control_rx,
+        )
+        .await
+        {
+            return Vec::new();
+        }
+    }
     interrupted.extend(in_flight.into_iter().map(|item| item.message_id));
     interrupted
 }
@@ -468,9 +485,13 @@ where
             let acknowledged = if in_flight.is_empty() {
                 let mut report = report_text(reply.as_str(), outcome.stop_reason);
                 if let Some(sync) = &context.cloud_sync {
-                    let fetched = tokio::select! {
-                        fetched = sync.fetch() => Some(fetched),
-                        _ = control.recv() => None,
+                    let fetched = if context.stop.load(Ordering::SeqCst) {
+                        None
+                    } else {
+                        tokio::select! {
+                            fetched = sync.fetch() => Some(fetched),
+                            _ = control.recv() => None,
+                        }
                     };
                     if fetched.is_none() {
                         flow = ControlFlow::Break(true);
@@ -814,20 +835,29 @@ where
     true
 }
 
-async fn poll_in_flight(in_flight: &mut Vec<InFlight>) -> Completion {
-    std::future::poll_fn(|task_context| {
-        let mut index = 0;
-        while index < in_flight.len() {
-            if let Poll::Ready(result) = in_flight[index].future.as_mut().poll(task_context) {
-                let item = in_flight.remove(index);
-                return Poll::Ready(Completion {
-                    message_id: item.message_id,
-                    result,
-                });
-            }
-            index += 1;
+fn poll_prompts(in_flight: &mut Vec<InFlight>, task_context: &mut Context<'_>) -> Poll<Completion> {
+    let mut index = 0;
+    while index < in_flight.len() {
+        if let Poll::Ready(result) = in_flight[index].future.as_mut().poll(task_context) {
+            let item = in_flight.remove(index);
+            return Poll::Ready(Completion {
+                message_id: item.message_id,
+                result,
+            });
         }
-        Poll::Pending
+        index += 1;
+    }
+    Poll::Pending
+}
+
+async fn poll_in_flight(in_flight: &mut Vec<InFlight>) -> Completion {
+    std::future::poll_fn(|task_context| poll_prompts(in_flight, task_context)).await
+}
+
+async fn finished_prompt(in_flight: &mut Vec<InFlight>) -> Option<Completion> {
+    std::future::poll_fn(|task_context| match poll_prompts(in_flight, task_context) {
+        Poll::Ready(completion) => Poll::Ready(Some(completion)),
+        Poll::Pending => Poll::Ready(None),
     })
     .await
 }
@@ -893,6 +923,7 @@ mod tests {
         prompts: Arc<AtomicUsize>,
         prompt_ended: Arc<Notify>,
         connection_closed: watch::Sender<bool>,
+        turn_finished: watch::Sender<bool>,
         agent_exited: bool,
     }
 
@@ -902,6 +933,7 @@ mod tests {
                 prompts: Arc::new(AtomicUsize::new(0)),
                 prompt_ended: Arc::new(Notify::new()),
                 connection_closed: watch::Sender::new(false),
+                turn_finished: watch::Sender::new(false),
                 agent_exited,
             }
         }
@@ -914,11 +946,21 @@ mod tests {
 
         async fn prompt(&self, _text: String) -> crewdeck_acp::Result<TurnOutcome> {
             self.prompts.fetch_add(1, Ordering::SeqCst);
-            self.connection_closed
-                .subscribe()
-                .wait_for(|closed| *closed)
-                .await
-                .expect("connection watch");
+            let mut finished = self.turn_finished.subscribe();
+            let mut closed = self.connection_closed.subscribe();
+            tokio::select! {
+                biased;
+                finished = finished.wait_for(|finished| *finished) => {
+                    finished.expect("turn watch");
+                    return Ok(TurnOutcome {
+                        stop_reason: StopReason::EndTurn,
+                        usage: None,
+                    });
+                }
+                closed = closed.wait_for(|closed| *closed) => {
+                    closed.expect("connection watch");
+                }
+            }
             self.prompt_ended.notify_one();
             Err(AcpError::Closed)
         }
@@ -1095,7 +1137,7 @@ mod tests {
             fixture
         }
 
-        fn message(&self) -> InboxMessage {
+        fn pending(&self) -> Vec<InboxMessage> {
             self.store
                 .reader()
                 .expect("reader")
@@ -1103,7 +1145,10 @@ mod tests {
                     session_id: self.session_id,
                 })
                 .expect("crew inbox")
-                .remove(0)
+        }
+
+        fn message(&self) -> InboxMessage {
+            self.pending().remove(0)
         }
 
         fn driver_context(&self, session: &FakeSession) -> DriverContext<FakeSession> {
@@ -1295,6 +1340,19 @@ mod tests {
         fixture.supervisor.shutdown().await;
 
         assert_eq!(fixture.message().delivery_attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_finished_just_before_the_stop_is_not_delivered_again() {
+        for run in 0..20 {
+            let session = FakeSession::new(false);
+            let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+
+            session.turn_finished.send_replace(true);
+            fixture.supervisor.shutdown().await;
+
+            assert!(fixture.pending().is_empty(), "run {run}");
+        }
     }
 
     #[tokio::test]
