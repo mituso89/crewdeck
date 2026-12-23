@@ -113,6 +113,7 @@ async fn ask_agent(
 
 #[derive(Default)]
 struct Drops {
+    #[cfg(any(test, not(any(target_os = "macos", windows))))]
     own_drag_runs: bool,
     from_own_drag: bool,
     waiting: Vec<(Instant, Vec<PathBuf>)>,
