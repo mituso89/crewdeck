@@ -376,7 +376,7 @@ fn is_empty_response(error: &crewdeck_acp::Error) -> bool {
 fn turn_has_actions(current_turn: &CurrentTurnSlot) -> bool {
     lock(current_turn)
         .as_ref()
-        .is_some_and(|turn| !turn.actions.is_empty() || turn.kept_direction.is_some())
+        .is_some_and(|turn| !turn.actions.is_empty() || !turn.kept_directions.is_empty())
 }
 
 fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
@@ -386,13 +386,23 @@ fn take_actions(current_turn: &CurrentTurnSlot) -> Vec<TurnAction> {
         .unwrap_or_default()
 }
 
-fn take_kept_direction(current_turn: &CurrentTurnSlot) -> Option<String> {
+fn take_kept_directions(current_turn: &CurrentTurnSlot) -> Vec<String> {
     lock(current_turn)
         .as_mut()
-        .and_then(|turn| turn.kept_direction.take())
+        .map(|turn| std::mem::take(&mut turn.kept_directions))
+        .unwrap_or_default()
 }
 
-fn fallback_reply(actions: &[TurnAction]) -> Option<String> {
+fn fallback_reply(kept: Vec<String>, actions: &[TurnAction]) -> Option<String> {
+    let parts: Vec<String> = kept
+        .into_iter()
+        .map(|reply| format!("{reply}."))
+        .chain(action_reply(actions))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn action_reply(actions: &[TurnAction]) -> Option<String> {
     let first = actions.first()?;
     if let ActionKind::CreatedTask { title } = &first.kind
         && actions.iter().any(|action| {
@@ -636,7 +646,7 @@ where
             message_id: message.id,
             project_id,
             actions: Vec::new(),
-            kept_direction: None,
+            kept_directions: Vec::new(),
         });
         let attempted = pending
             .as_ref()
@@ -729,11 +739,11 @@ where
                 }
                 running.used = true;
                 pending = None;
-                let kept = take_kept_direction(&current_turn);
+                let kept = take_kept_directions(&current_turn);
                 let actions = take_actions(&current_turn);
                 let text = take_turn_text(&running).await;
                 let text = if text.trim().is_empty() {
-                    kept.or_else(|| fallback_reply(&actions)).unwrap_or(text)
+                    fallback_reply(kept, &actions).unwrap_or(text)
                 } else {
                     text
                 };
@@ -1152,7 +1162,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use crewdeck_types::TaskId;
 
-    use super::{ActionKind, TurnAction, fallback_reply};
+    use super::{ActionKind, TurnAction, action_reply};
 
     #[test]
     fn review_wait_fallbacks_do_not_claim_the_task_was_settled() {
@@ -1163,7 +1173,7 @@ mod tests {
             confirmed: true,
         }];
         assert_eq!(
-            fallback_reply(&started).as_deref(),
+            action_reply(&started).as_deref(),
             Some("Started the independent review.")
         );
         let waiting = [TurnAction {
@@ -1172,7 +1182,7 @@ mod tests {
             confirmed: true,
         }];
         assert_eq!(
-            fallback_reply(&waiting).as_deref(),
+            action_reply(&waiting).as_deref(),
             Some("The independent review is still running.")
         );
     }

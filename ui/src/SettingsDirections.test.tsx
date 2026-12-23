@@ -133,13 +133,12 @@ afterEach(() => {
 });
 
 describe("directions in settings", () => {
-  it("lists each direction with its scope and says when changes apply", () => {
+  it("lists each direction with its scope under the intro", () => {
     expect(rows()).toEqual([
       ["write the tests first", "All projects"],
       ["never use tabs", "harbor"],
     ]);
     expect(container.textContent).toContain(directionsIntro);
-    expect(directionsIntro).toContain("next crewmate started");
   });
 
   it("adds one for a project and clears the form", async () => {

@@ -112,8 +112,62 @@ async fn a_rule_the_user_states_is_kept_and_said_back() {
     assert_eq!(result["structuredContent"]["alreadyKept"], false);
     assert_eq!(
         replies(&fixture),
-        ["Kept for all projects: \"write the tests first\""]
+        ["Kept for all projects: \"write the tests first\"."]
     );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_turn_says_back_every_rule_it_kept() {
+    let fixture = Fixture::new(
+        &json!([turn(&json!([
+            save_step("allProjects", None, "write the tests first"),
+            save_step("allProjects", None, "never use tabs")
+        ]))]),
+        &json!([]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture
+        .post_user("From now on, write the tests first and never use tabs, for all projects.")
+        .await;
+    fixture.wait_for_assistant_empty().await;
+
+    assert_eq!(directions(&fixture).len(), 2);
+    let replies = replies(&fixture);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].lines().count(), 1, "{}", replies[0]);
+    for text in ["write the tests first", "never use tabs"] {
+        assert!(replies[0].contains(text), "{}", replies[0]);
+    }
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_turn_says_back_the_rule_and_the_task_it_created() {
+    let fixture = Fixture::new(
+        &json!([turn(&json!([
+            save_step("allProjects", None, "never use tabs"),
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Build the feature",
+                "brief":"build it well"
+            }}
+        ]))]),
+        &json!([]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture
+        .post_user("From now on, never use tabs, for all projects. Note a task for the feature.")
+        .await;
+    fixture.wait_for_assistant_empty().await;
+
+    let replies = replies(&fixture);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].lines().count(), 1, "{}", replies[0]);
+    for text in ["never use tabs", "Build the feature"] {
+        assert!(replies[0].contains(text), "{}", replies[0]);
+    }
     fixture.stop(assistant, crew).await;
 }
 

@@ -29,7 +29,7 @@ pub(crate) struct CurrentTurn {
     pub(crate) message_id: InboxMessageId,
     pub(crate) project_id: Option<ProjectId>,
     pub(crate) actions: Vec<TurnAction>,
-    pub(crate) kept_direction: Option<String>,
+    pub(crate) kept_directions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,8 +296,10 @@ where
             .as_ref()
             .map(|turn| turn.message_id);
         let kept = directions::keep(&self.store, message_id, scope, text).await?;
-        if let Some(turn) = lock(&self.current_turn).as_mut() {
-            turn.kept_direction = Some(kept.reply);
+        if let Some(turn) = lock(&self.current_turn).as_mut()
+            && !turn.kept_directions.contains(&kept.reply)
+        {
+            turn.kept_directions.push(kept.reply);
         }
         Ok(kept.result)
     }
