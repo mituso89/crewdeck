@@ -1720,6 +1720,7 @@ where
                 MCP_SERVER_NAME,
                 Arc::clone(&self.inner.shutting_down),
             ),
+            crew_runtime.runtime.profile().agent,
         ));
         StartRequest {
             cwd,
