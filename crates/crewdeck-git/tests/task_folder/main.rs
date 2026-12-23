@@ -172,6 +172,8 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
 
         if link.is_dir() {
             fs::remove_dir_all(&link).unwrap();
+        } else if link.exists() {
+            fs::remove_file(&link).unwrap();
         }
         git_output(
             &fixture.repo,
