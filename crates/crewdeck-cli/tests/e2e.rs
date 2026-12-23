@@ -284,7 +284,13 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
 
 #[test]
 fn neither_the_assistant_nor_a_crewmate_can_act_as_the_user() {
-    let dir = tempfile::tempdir().unwrap();
+    for agent in ["devin", "claude"] {
+        agents_cannot_act_as_the_user(agent);
+    }
+}
+
+fn agents_cannot_act_as_the_user(agent: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
     let data = dir.path().join("data");
     let repo = dir.path().join("repo");
     init_repo(&repo);
@@ -301,12 +307,24 @@ fn neither_the_assistant_nor_a_crewmate_can_act_as_the_user() {
         .as_array_mut()
         .expect("steps")
         .insert(0, press.clone());
-    let _core = start_core(
+    let core = start_core(
         dir.path(),
         &data,
         &json!([assistant_turn, immediate_turn(), immediate_turn()]),
         &json!([{"steps":[press],"response":{"stopReason":"end_turn"}}]),
     );
+
+    if agent != "devin" {
+        let chosen = run_cli(&data, &["assistant-agent", agent]);
+        assert!(chosen.status.success(), "{chosen:?}");
+        wait_for(
+            || {
+                core.stdout()
+                    .contains(&format!("the assistant now runs on {agent}"))
+            },
+            "the assistant to change",
+        );
+    }
 
     say(&data, &repo, "add a file");
 

@@ -251,7 +251,9 @@ impl Command {
             | Self::WorkerLocation { .. }
             | Self::ReviewerModel { .. }
             | Self::Answer { .. }
-            | Self::CrewAgent { agent: Some(_) } => true,
+            | Self::CrewAgent { agent: Some(_) }
+            | Self::AssistantAgent { agent: Some(_) }
+            | Self::ReviewerAgent { agent: Some(_) } => true,
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
                 | ScheduleCommand::Pause { .. }
@@ -262,7 +264,9 @@ impl Command {
             Self::Tasks { .. }
             | Self::Task { .. }
             | Self::Cards { .. }
-            | Self::CrewAgent { agent: None } => false,
+            | Self::CrewAgent { agent: None }
+            | Self::AssistantAgent { agent: None }
+            | Self::ReviewerAgent { agent: None } => false,
         }
     }
 }

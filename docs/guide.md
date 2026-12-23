@@ -498,8 +498,8 @@ crewdeck shows the command on the card, but it does not check every path inside 
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
 
 A crewmate cannot answer your cards or change your settings with `crewdeck-cli`.
-crewdeck refuses such a command without a card, and `crewdeck-cli` itself refuses every command that acts as you when it was started by the assistant or a crewmate.
-This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and every `schedule` command except `list`.
+crewdeck refuses such a command without a card, and `crewdeck-cli` itself refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
+This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
 
 **A command that you allow still runs as you.**
 It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.

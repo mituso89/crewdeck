@@ -198,6 +198,49 @@ async fn a_limited_session_turns_everything_off_when_new_and_when_loaded() {
 }
 
 #[tokio::test]
+async fn every_agent_program_is_marked_as_an_agent_session() {
+    for (profile, limit) in [
+        (AgentProfile::devin(), None),
+        (AgentProfile::claude(), None),
+        (AgentProfile::codex(), None),
+        (AgentProfile::devin(), Some(Limit::NoTools)),
+        (AgentProfile::claude(), Some(Limit::NoTools)),
+        (AgentProfile::claude(), Some(Limit::ReadOnly)),
+    ] {
+        let name = format!("{:?} {limit:?}", profile.agent);
+        let fixture = FakeFixture::new(&base_script(&turns(&json!([]))));
+        let request = limit.map_or_else(
+            || {
+                let (permissions, _) = recording_handler(Vec::new());
+                let mut request = fixture.start_request(permissions);
+                request.model = None;
+                request
+            },
+            |limit| limited_request(&fixture, limit),
+        );
+        let started = fixture
+            .runtime_for(profile)
+            .new_session(request)
+            .await
+            .unwrap();
+        close_session(started.session.clone()).await;
+        let lines = fixture.log_lines();
+        let starts = lines
+            .iter()
+            .filter(|line| line["type"] == "start")
+            .collect::<Vec<_>>();
+        assert!(!starts.is_empty(), "{name}");
+        for start in starts {
+            assert_eq!(
+                start["env"][crewdeck_types::AGENT_SESSION_VAR],
+                "1",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_session_does_not_start_when_its_tools_are_not_off() {
     for (report, expected) in [
         (

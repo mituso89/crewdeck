@@ -95,7 +95,9 @@ fn acting_arguments(arguments: &[&str], more_from_input: bool) -> bool {
     };
     match *command {
         "schedule" => positional.get(1).is_none_or(|action| *action != "list"),
-        "crew-agent" => positional.len() > 1 || more_from_input,
+        "crew-agent" | "assistant-agent" | "reviewer-agent" => {
+            positional.len() > 1 || more_from_input
+        }
         command if READ_ONLY.contains(&command) => false,
         command => {
             command.contains('$')
@@ -147,6 +149,9 @@ mod tests {
             "crewdeck-cli worker-location cloud",
             "crewdeck-cli reviewer-model auto",
             "crewdeck-cli crew-agent claude",
+            "crewdeck-cli assistant-agent claude",
+            "crewdeck-cli --data-dir /data reviewer-agent auto",
+            "echo devin | xargs crewdeck-cli assistant-agent",
             "crewdeck-cli schedule create --name a",
             "crewdeck-cli schedule delete 0190",
             "crewdeck-cli a-later-command",
@@ -162,6 +167,8 @@ mod tests {
             "crewdeck-cli --data-dir answer tasks",
             "crewdeck-cli task 0190",
             "crewdeck-cli crew-agent --project .",
+            "crewdeck-cli assistant-agent",
+            "crewdeck-cli --data-dir /data reviewer-agent",
             "crewdeck-cli schedule list",
             "crewdeck-cli --help",
             "crewdeck-cli answer --help",

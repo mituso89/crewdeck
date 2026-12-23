@@ -209,6 +209,8 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["worker-location", "cloud"],
         &["reviewer-model", "auto"],
         &["crew-agent", "claude"],
+        &["assistant-agent", "claude"],
+        &["reviewer-agent", "auto"],
         &create,
         &["schedule", "pause", id],
         &["schedule", "resume", id],
@@ -219,7 +221,13 @@ fn only_reading_commands_work_inside_an_agent_session() {
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(stderr.contains("acts as the user"), "{args:?}: {stderr}");
     }
-    for args in [&["tasks"][..], &["cards", "--json"], &["schedule", "list"]] {
+    for args in [
+        &["tasks"][..],
+        &["cards", "--json"],
+        &["schedule", "list"],
+        &["assistant-agent"],
+        &["reviewer-agent"],
+    ] {
         let output = run(args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{args:?}: {stderr}");
