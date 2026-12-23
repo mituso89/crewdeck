@@ -994,6 +994,7 @@ In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or 
 The builder must use `git add <files>` with the names of the files it changed instead.
 If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
 Commands have no network access.
+When the sandbox blocks a command and the command fails, Codex does not report it to crewdeck, so the attempt is missing from the task's activity.
 When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
 On Linux, when the folder of a secret store, such as `~/.config`, does not exist when a builder session starts, even an allowed command cannot create or use that folder until the builder is started again.
 crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.
