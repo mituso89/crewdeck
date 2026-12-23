@@ -62,9 +62,9 @@ pub enum Error {
     )]
     ProgramInTaskFolder { setting: String },
     #[error(
-        "this project uses a Git filter crewdeck will not run; finish this task by hand (the filter is `{filter}`; the work is still in the task folder)"
+        "this project uses a Git filter crewdeck will not run; finish this task by hand (the filter is `{filter}`; {work})"
     )]
-    FilterNotRun { filter: String },
+    FilterNotRun { filter: String, work: String },
     #[error("worktree for task {task_id} has uncommitted changes")]
     WorktreeDirty {
         task_id: TaskId,

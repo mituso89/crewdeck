@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
 use crewdeck_types::{SavedStart, TaskId};
+use filters::{WorkIn, in_task_folder};
 use process::{Place, argv};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -79,6 +80,12 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
 pub struct ConfigSources {
     pub loaded: Vec<PathBuf>,
     pub named: Vec<PathBuf>,
+}
+
+fn is_task_branch(name: &str) -> bool {
+    name.to_uppercase()
+        .to_lowercase()
+        .starts_with(TASK_BRANCH_PREFIX)
 }
 
 pub async fn config_sources(dir: &Path, environment: &[(&str, &OsStr)]) -> Result<ConfigSources> {
@@ -198,8 +205,10 @@ impl Git {
         let base = base.as_ref();
         self.validate_base(base).await?;
         let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
-        if base.starts_with(TASK_BRANCH_PREFIX) {
-            self.refuse_filters_of(&[&start]).await?;
+        if is_task_branch(base) {
+            self.refuse_filters_of(&[&start])
+                .await
+                .work_in(|| format!("the work is still in the branch {base}"))?;
         }
         self.create_worktree_at(task_id, base, start, None).await
     }
@@ -217,7 +226,15 @@ impl Git {
         let base_commit = self
             .rev_parse(&self.repo, &Self::base_ref(&saved.base))
             .await?;
-        self.refuse_filters_of(&[&base_commit, &start]).await?;
+        self.refuse_filters_of(&[&base_commit, &start])
+            .await
+            .work_in(|| {
+                format!(
+                    "the saved work of task {} is still at {}",
+                    saved.from_task_id,
+                    Self::kept_ref(saved.from_task_id)
+                )
+            })?;
         self.create_worktree_at(task_id, &saved.base, base_commit, Some(start))
             .await
     }
@@ -590,7 +607,9 @@ impl Git {
         let base_head = self
             .rev_parse(&self.repo, &Self::base_ref(&worktree.base))
             .await?;
-        self.land_verified(worktree, &head, &base_head).await
+        self.land_verified(worktree, &head, &base_head)
+            .await
+            .work_in(|| in_task_folder(worktree.task_id, &worktree.path))
     }
 
     pub async fn land_at(
@@ -609,7 +628,9 @@ impl Git {
                 actual,
             });
         }
-        self.land_verified(worktree, head, base_head).await
+        self.land_verified(worktree, head, base_head)
+            .await
+            .work_in(|| in_task_folder(worktree.task_id, &worktree.path))
     }
 
     async fn land_verified(
@@ -1250,7 +1271,7 @@ impl Git {
             path.to_path_buf(),
             record.base_commit.clone(),
         ];
-        if base.starts_with(TASK_BRANCH_PREFIX) {
+        if is_task_branch(base) {
             self.run(&self.repo, add).await?;
         } else {
             self.add_with_project_hooks(add).await?;
@@ -2000,6 +2021,24 @@ impl Git {
         requested_bases: &[String],
     ) -> Result<SyncOutcome> {
         let _writing = self.lock_writes().await?;
+        self.apply_verified(worktree, fetched, requested_bases)
+            .await
+            .work_in(|| {
+                format!(
+                    "the new cloud work of task {} is only on origin, in the branch {}; its earlier work is still in its task folder {}",
+                    worktree.task_id,
+                    worktree.branch,
+                    worktree.path.display()
+                )
+            })
+    }
+
+    async fn apply_verified(
+        &self,
+        worktree: &TaskWorktree,
+        fetched: &str,
+        requested_bases: &[String],
+    ) -> Result<SyncOutcome> {
         self.verify(worktree).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         if fetched == head {

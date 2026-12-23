@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::filters::{Driver, refused_filter};
+use crate::filters::Driver;
 use crate::process::{self, Executed, Place, argv};
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
@@ -47,7 +47,8 @@ impl Git {
     ) -> Result<Executed> {
         let (place, args) = self.guard(dir, args).await?;
         let output = process::execute(&place, args, environment).await?;
-        refused_filter(&output, &place.refused_filters).map_or(Ok(output), Err)
+        self.stopped_by_filter(dir, &output, &place.refused_filters)?;
+        Ok(output)
     }
 
     pub(crate) async fn run_with_input(
@@ -171,7 +172,7 @@ impl Git {
             let (settings, refused) = self.task_settings(&place, &folder).await?;
             return Ok((with_refused(place.with_settings(settings), refused), args));
         }
-        if command == "merge" {
+        if command == "merge" || command == "status" {
             let place = Place::trusted(dir);
             let mut settings = self.project_settings(&place).await?;
             let mut refused = Vec::new();

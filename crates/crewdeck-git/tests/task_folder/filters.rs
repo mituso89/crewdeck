@@ -31,7 +31,7 @@ fn state(worktree: &TaskWorktree, names: &[&str]) -> (String, String, Vec<Option
 }
 
 #[track_caller]
-fn assert_refused<T: std::fmt::Debug>(step: &str, result: Result<T, Error>) {
+fn assert_refused<T: std::fmt::Debug>(step: &str, result: Result<T, Error>) -> String {
     let error = result.err();
     assert!(
         matches!(error, Some(Error::FilterNotRun { .. })),
@@ -44,6 +44,7 @@ fn assert_refused<T: std::fmt::Debug>(step: &str, result: Result<T, Error>) {
         ),
         "{step}: {message}"
     );
+    message
 }
 
 async fn every_step_is_refused(fixture: &Fixture, worktree: &TaskWorktree, case: &str) {
@@ -58,18 +59,44 @@ async fn every_step_is_refused(fixture: &Fixture, worktree: &TaskWorktree, case:
     let project = head(&fixture.repo);
     let git = &fixture.git;
 
-    assert_refused(case, git.inspect(worktree).await);
-    assert_refused(case, git.land(worktree).await);
-    assert_refused(case, git.land_at(worktree, &task_head, &project).await);
-    assert_refused(case, git.validate_discard(task, &task_head).await);
+    let place = path.display().to_string();
+    let id = task.to_string();
+    let in_folder = |message: String| {
+        assert!(
+            message.contains(&place) && message.contains(&id),
+            "{case}: {message}"
+        );
+    };
+    in_folder(assert_refused(case, git.inspect(worktree).await));
+    in_folder(assert_refused(case, git.land(worktree).await));
+    in_folder(assert_refused(
+        case,
+        git.land_at(worktree, &task_head, &project).await,
+    ));
+    in_folder(assert_refused(
+        case,
+        git.validate_discard(task, &task_head).await,
+    ));
     for uncommitted in [DiscardUncommitted::No, DiscardUncommitted::Yes] {
-        assert_refused(case, git.discard(worktree, uncommitted).await);
-        assert_refused(case, git.discard_task(task, &task_head, uncommitted).await);
+        in_folder(assert_refused(
+            case,
+            git.discard(worktree, uncommitted).await,
+        ));
+        in_folder(assert_refused(
+            case,
+            git.discard_task(task, &task_head, uncommitted).await,
+        ));
     }
-    assert_refused(case, git.apply_task_branch(worktree, &next, &[]).await);
     if task_head != project {
-        assert_refused(case, git.move_unstarted_worktree(worktree, "main").await);
+        in_folder(assert_refused(
+            case,
+            git.move_unstarted_worktree(worktree, "main").await,
+        ));
     }
+    let cloud = assert_refused(case, git.apply_task_branch(worktree, &next, &[]).await);
+    assert!(cloud.contains("only on origin"), "{case}: {cloud}");
+    assert!(cloud.contains(&worktree.branch), "{case}: {cloud}");
+    in_folder(cloud);
     fixture.assert_quiet(case);
     assert_eq!(state(worktree, &FILES), before, "{case}");
     assert_eq!(head(&fixture.repo), project, "{case}");
@@ -247,6 +274,33 @@ async fn landing_into_a_project_folder_whose_own_rules_need_a_filter_changes_not
 }
 
 #[tokio::test]
+async fn landing_starts_no_filter_when_the_task_removed_the_last_file_that_uses_it() {
+    let fixture = Fixture::new();
+    use_filter(&fixture, "cat");
+    let worktree = fixture.task().await;
+    git(&worktree.path, &["rm", "-q", "work.txt"]);
+    write(&worktree.path, "other.md", "other\n");
+    commit(&worktree.path, "remove");
+    fixture.script(fixture.temp.path(), "filter", "project filter", "cat");
+    let filter = fixture.temp.path().join("filter");
+    let command = format!("sh '{}'", filter.to_string_lossy().replace('\\', "/"));
+    git(&fixture.repo, &["config", "filter.f.clean", &command]);
+    rewrite_later(&fixture.repo, "work.txt");
+    let before = head(&fixture.repo);
+
+    fixture.git.inspect(&worktree).await.unwrap();
+    let message = assert_refused("land", fixture.git.land(&worktree).await);
+
+    assert!(
+        message.contains(&worktree.path.display().to_string()),
+        "{message}"
+    );
+    fixture.assert_quiet("land");
+    assert_eq!(head(&fixture.repo), before);
+    assert!(!fixture.repo.join("other.md").exists());
+}
+
+#[tokio::test]
 async fn starting_again_from_work_that_uses_a_filter_is_refused_before_any_change() {
     let fixture = Fixture::new();
     let worktree = fixture.task().await;
@@ -270,7 +324,12 @@ async fn starting_again_from_work_that_uses_a_filter_is_refused_before_any_chang
 
     let again = fixture.git.create_worktree_from_saved(task, &saved).await;
 
-    assert_refused("start again", again);
+    let message = assert_refused("start again", again);
+    assert!(
+        message.contains(&Git::kept_ref(worktree.task_id)),
+        "{message}"
+    );
+    assert!(!message.contains("task folder"), "{message}");
     assert_eq!(git(&fixture.repo, &["for-each-ref"]), refs);
     assert!(!fixture.git.worktrees().join(task.to_string()).exists());
 }
@@ -339,15 +398,21 @@ async fn a_new_task_folder_from_another_tasks_branch_starts_no_filter() {
     let first = fixture.task().await;
     fixture.script(&first.path, "tools/clean", "task", "cat");
     commit(&first.path, "own filter");
+    let id = first.task_id;
+    let other_case = format!("Crewdeck/TASK/{id}");
+    let known = git_output(&fixture.repo, &["rev-parse", "--verify", &other_case]);
+    if !known.status.success() {
+        git(&fixture.repo, &["branch", &other_case, &first.branch]);
+    }
     fixture.ran();
 
-    let second = fixture
-        .git
-        .create_worktree(TaskId::new(), &first.branch)
-        .await;
+    for branch in [&first.branch, &other_case] {
+        let second = fixture.git.create_worktree(TaskId::new(), branch).await;
 
-    assert_refused("task branch", second);
-    fixture.assert_quiet("task branch");
+        let message = assert_refused(branch, second);
+        assert!(message.contains(branch.as_str()), "{message}");
+        fixture.assert_quiet(branch);
+    }
 }
 
 #[tokio::test]

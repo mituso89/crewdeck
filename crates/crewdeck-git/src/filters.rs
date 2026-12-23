@@ -1,6 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crewdeck_types::TaskId;
+
 use crate::guard::{Setting, Settings, quoted, started_in};
 use crate::process::{self, Executed, argv};
 use crate::{Error, Git, Result, comparable_path};
@@ -104,26 +106,74 @@ fn is_lfs(command: &str) -> bool {
         .is_some_and(|arguments| LFS_COMMANDS.contains(&arguments))
 }
 
-pub(crate) fn refused_filter(output: &Executed, refused: &[String]) -> Option<Error> {
-    if output.status.success() {
-        return None;
+pub(crate) trait WorkIn {
+    fn work_in(self, place: impl FnOnce() -> String) -> Self;
+}
+
+impl<T> WorkIn for Result<T> {
+    fn work_in(self, place: impl FnOnce() -> String) -> Self {
+        self.map_err(|error| match error {
+            Error::FilterNotRun { filter, .. } => Error::FilterNotRun {
+                filter,
+                work: place(),
+            },
+            error => error,
+        })
     }
-    refused
-        .iter()
-        .find(|name| {
-            output
-                .stderr
-                .contains(&format!("clean filter '{name}' failed"))
-                || output
-                    .stderr
-                    .contains(&format!("smudge filter {name} failed"))
-        })
-        .map(|filter| Error::FilterNotRun {
-            filter: filter.clone(),
-        })
+}
+
+pub(crate) fn in_task_folder(task_id: TaskId, folder: &Path) -> String {
+    format!(
+        "the work of task {task_id} is still in its task folder {}",
+        folder.display()
+    )
 }
 
 impl Git {
+    pub(crate) fn stopped_by_filter(
+        &self,
+        dir: &Path,
+        output: &Executed,
+        refused: &[String],
+    ) -> Result<()> {
+        if output.status.success() {
+            return Ok(());
+        }
+        let stopped = |name: &&String| {
+            let clean = format!("clean filter '{name}' failed");
+            let smudge = format!("smudge filter {name} failed");
+            output.stderr.contains(&clean) || output.stderr.contains(&smudge)
+        };
+        match refused.iter().find(stopped) {
+            Some(filter) => Err(self.filter_not_run(dir, filter)),
+            None => Ok(()),
+        }
+    }
+
+    fn filter_not_run(&self, dir: &Path, filter: &str) -> Error {
+        let task = self.crew_folder(dir).and_then(|folder| {
+            let name = folder.file_name()?.to_str()?;
+            Some((name.parse::<TaskId>().ok()?, folder))
+        });
+        Error::FilterNotRun {
+            filter: filter.to_owned(),
+            work: match task {
+                Some((task_id, folder)) => in_task_folder(task_id, &folder),
+                None => "no work was removed".to_owned(),
+            },
+        }
+    }
+
+    fn stop_at_refused(&self, dir: &Path, attributes: &[u8], refused: &[String]) -> Result<()> {
+        let fields = attributes.split(|byte| *byte == 0).collect::<Vec<_>>();
+        let used = fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .find_map(|[_, _, value]| refused.iter().find(|name| name.as_bytes() == *value));
+        used.map_or(Ok(()), |filter| Err(self.filter_not_run(dir, filter)))
+    }
+
     pub(crate) async fn drivers(&self, configured: &[Setting]) -> Result<Vec<Driver>> {
         let names_lfs = configured
             .iter()
@@ -192,6 +242,9 @@ impl Git {
         if refused.is_empty() {
             return Ok(());
         }
+        let list = argv!["ls-files", "--cached", "-z"];
+        self.stop_at_filters(checkout, list, &[], true, &refused)
+            .await?;
         self.stop_at_filters_of(checkout, head, true, &refused)
             .await
     }
@@ -231,7 +284,7 @@ impl Git {
         }
         for check in checks {
             let attributes = self.run_with_input(dir, check, &list, environment).await?;
-            stop_at_refused(&attributes.stdout, refused)?;
+            self.stop_at_refused(dir, &attributes.stdout, refused)?;
         }
         Ok(())
     }
@@ -241,21 +294,6 @@ fn temporary_folder() -> Result<tempfile::TempDir> {
     Ok(tempfile::Builder::new()
         .prefix("crewdeck-filters-")
         .tempdir()?)
-}
-
-fn stop_at_refused(attributes: &[u8], refused: &[String]) -> Result<()> {
-    let fields = attributes.split(|byte| *byte == 0).collect::<Vec<_>>();
-    let used = fields
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .find_map(|[_, _, value]| refused.iter().find(|name| name.as_bytes() == *value));
-    match used {
-        Some(filter) => Err(Error::FilterNotRun {
-            filter: filter.clone(),
-        }),
-        None => Ok(()),
-    }
 }
 
 #[cfg(test)]
