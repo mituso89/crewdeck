@@ -16,12 +16,12 @@ use crewdeck_acp::{
 use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, AppSwitch,
-    Card, CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    NotificationsChanged, RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch,
-    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
-    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    TaskId, TaskRecord, TaskStartedAgain,
+    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
+    AnswerCard, AppSwitch, Card, CommandError, Conversation, CreateSchedule, InboxMessage,
+    KeyState, KeyboardView, NotificationsChanged, ProjectCommand, RemoveProject, Schedule,
+    ScheduleId, SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -102,6 +102,18 @@ pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i
     crewdeck_core::answer_card(&state.store, input).await
 }
 
+pub async fn allow_and_remember(
+    state: &AppState,
+    input: AllowAndRemember,
+) -> Result<Card, CommandError> {
+    state
+        .store
+        .writer()
+        .allow_and_remember(input.card_id)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 pub async fn task_record(state: &AppState, task_id: TaskId) -> Result<TaskRecord, CommandError> {
     crewdeck_core::task_record(&state.store, task_id).await
 }
@@ -146,8 +158,12 @@ pub async fn delete_schedule(
 }
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
-    let (stored, projects) = read(&state.store, |reader| {
-        Ok((reader.settings()?, reader.projects()?))
+    let (stored, projects, remembered_commands) = read(&state.store, |reader| {
+        Ok((
+            reader.settings()?,
+            reader.projects()?,
+            reader.remembered_commands()?,
+        ))
     })
     .await?;
     let secrets = Arc::clone(&state.secrets);
@@ -166,6 +182,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         agent_models: stored.agent_models,
         projects,
+        remembered_commands,
         crew_models: crewdeck_core::crew_models(),
         notify_cards: stored.notify_cards,
         stay_awake: stored.stay_awake,
@@ -336,6 +353,32 @@ pub async fn set_project_worker_location(
         .store
         .writer()
         .set_project_worker_location(input.project_id, input.worker_location)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn remember_command(
+    state: &AppState,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .remember_command(input.project_id, input.command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn forget_command(
+    state: &AppState,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .forget_command(input.project_id, input.command)
         .await
         .map_err(|error| command_error(&error))?;
     settings(state).await
@@ -848,6 +891,30 @@ async fn set_project_worker_location_command(
     set_project_worker_location(&state, input).await
 }
 
+#[tauri::command(rename = "allow_and_remember")]
+async fn allow_and_remember_command(
+    state: tauri::State<'_, AppState>,
+    input: AllowAndRemember,
+) -> Result<Card, CommandError> {
+    allow_and_remember(&state, input).await
+}
+
+#[tauri::command(rename = "remember_command")]
+async fn remember_command_command(
+    state: tauri::State<'_, AppState>,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    remember_command(&state, input).await
+}
+
+#[tauri::command(rename = "forget_command")]
+async fn forget_command_command(
+    state: tauri::State<'_, AppState>,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    forget_command(&state, input).await
+}
+
 #[tauri::command(rename = "choose_project_folder")]
 async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
     choose_project_folder(app).await
@@ -1134,6 +1201,9 @@ pub fn run() -> Result<(), StartupError> {
             set_project_reviewer_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
+            allow_and_remember_command,
+            remember_command_command,
+            forget_command_command,
             choose_project_folder_command,
             check_agents_command
         ])

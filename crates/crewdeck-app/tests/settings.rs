@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
-    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, set_agent_model,
-    set_key_bindings, set_project_agent, set_project_care, set_project_reviewer_model,
-    set_project_worker_location, settings,
+    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents,
+    forget_command, keyboard, mark_key_learned, mark_key_shown, remember_command,
+    remove_anthropic_key, remove_project, set_agent_model, set_key_bindings, set_project_agent,
+    set_project_care, set_project_reviewer_model, set_project_worker_location, settings,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState, RemoveProject,
-    SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetWorkerLocation,
+    AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState,
+    ProjectCommand, RemoveProject, SetAgentModel, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetWorkerLocation,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -934,4 +934,39 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .unwrap();
     assert_eq!(view.projects[0].reviewer_model, None);
     state.store.close().await;
+}
+
+#[tokio::test]
+async fn remembered_commands_are_listed_added_refused_and_deleted_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, state) = memory_and_state(&dir, HashMap::new());
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let view = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(view.remembered_commands.is_empty());
+    let input = |command: &str| ProjectCommand {
+        project_id: view.projects[0].id,
+        command: command.to_owned(),
+    };
+
+    let added = remember_command(&state, input("npm test")).await.unwrap();
+    assert_eq!(added.remembered_commands.len(), 1);
+    assert_eq!(added.remembered_commands[0].command, "npm test");
+    let refused = remember_command(&state, input("npm test | tee log"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("cannot be remembered"),
+        "{refused:?}"
+    );
+    let deleted = forget_command(&state, input("npm test")).await.unwrap();
+    assert!(deleted.remembered_commands.is_empty());
 }
