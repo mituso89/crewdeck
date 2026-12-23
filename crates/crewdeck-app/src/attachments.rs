@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -6,10 +8,12 @@ use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, CheckRequest};
 use crewdeck_core::{command_error, read};
 use crewdeck_store::check_attachment;
 use crewdeck_types::{
-    AgentKind, AttachmentContent, AttachmentId, ClipboardPicture, CommandError, PictureSupport,
-    ProjectId, picture_refusal,
+    AgentKind, AttachmentContent, AttachmentId, ClipboardPicture, CommandError, DroppedFiles,
+    FileDrag, MAX_ATTACHMENTS, NewAttachment, PICTURE_MAX_BYTES, PictureSupport, ProjectId,
+    attachment_name, attachment_size, picture_refusal,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager};
+use tokio::io::AsyncReadExt;
 
 use crate::AppState;
 
@@ -101,6 +105,83 @@ async fn ask_agent(
         Ok(Err(error)) => Err(error.to_string()),
         Err(_) => Err("the check timed out".to_owned()),
     }
+}
+
+#[derive(Default)]
+pub(crate) struct DroppedPaths(Mutex<Vec<PathBuf>>);
+
+impl DroppedPaths {
+    fn replace(&self, paths: Vec<PathBuf>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = paths;
+    }
+
+    pub(crate) fn take(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+pub(crate) fn file_drag(app: &AppHandle, event: &DragDropEvent) {
+    let drag = match event {
+        DragDropEvent::Enter { paths, .. } if !paths.is_empty() => FileDrag::Over,
+        DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
+            app.state::<DroppedPaths>().replace(paths.clone());
+            FileDrag::Dropped
+        }
+        DragDropEvent::Leave => FileDrag::Left,
+        _ => return,
+    };
+    if let Err(error) = app.emit("file-drag", drag) {
+        eprintln!("crewdeck: file-drag event failed: {error}");
+    }
+}
+
+pub async fn read_dropped(paths: Vec<PathBuf>) -> DroppedFiles {
+    let mut dropped = DroppedFiles::default();
+    let left_out = paths.len().saturating_sub(MAX_ATTACHMENTS);
+    for path in paths.into_iter().take(MAX_ATTACHMENTS) {
+        match read_dropped_file(&path).await {
+            Ok(file) => dropped.files.push(file),
+            Err(problem) => dropped.problems.push(problem),
+        }
+    }
+    if left_out > 0 {
+        dropped.problems.push(format!(
+            "A message can have at most {MAX_ATTACHMENTS} attachments, so {left_out} of the dropped files were not read."
+        ));
+    }
+    dropped
+}
+
+async fn read_dropped_file(path: &Path) -> Result<NewAttachment, String> {
+    let name = attachment_name(&path.to_string_lossy());
+    let unreadable = |error: std::io::Error| format!("\"{name}\" could not be read: {error}.");
+    let found = tokio::fs::metadata(path).await.map_err(unreadable)?;
+    if !found.is_file() {
+        return Err(format!(
+            "\"{name}\" is not a file. Folders cannot be attached."
+        ));
+    }
+    let limit = PICTURE_MAX_BYTES as u64;
+    if found.len() > limit {
+        return Err(format!(
+            "\"{name}\" is {}, and an attachment can be at most {}.",
+            attachment_size(usize::try_from(found.len()).unwrap_or(usize::MAX)),
+            attachment_size(PICTURE_MAX_BYTES)
+        ));
+    }
+    let mut content = Vec::new();
+    tokio::fs::File::open(path)
+        .await
+        .map_err(unreadable)?
+        .take(limit + 1)
+        .read_to_end(&mut content)
+        .await
+        .map_err(unreadable)?;
+    check_attachment(&name, &content).map_err(|error| format!("{error}."))?;
+    Ok(NewAttachment {
+        base64: BASE64.encode(content),
+        name,
+    })
 }
 
 pub fn checked_picture(content: &[u8]) -> Result<ClipboardPicture, CommandError> {

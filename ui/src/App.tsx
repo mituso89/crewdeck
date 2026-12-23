@@ -24,7 +24,6 @@ import { buildCommands, type Command, commandSpec } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
-import { guardFileDrops } from "./fileDrag";
 import type { GlanceSource } from "./glance";
 import {
   answerCard,
@@ -657,8 +656,6 @@ export function App() {
         sendingFiles.current = false;
       });
   }, [input, attached, blocked, targetProject, targetLabel, projectSent, attachmentsSent]);
-
-  useEffect(() => guardFileDrops(window), []);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");

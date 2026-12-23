@@ -215,7 +215,7 @@ Add a small command line utility that prints the project name, with tests.
 You can send pictures and text files with a message.
 
 - Paste a picture, such as a screenshot, with Ctrl+V, or Cmd+V on macOS, while the cursor is in the pill.
-- Drop picture or text files from your file manager on the pill.
+- Drop picture or text files from your file manager anywhere on the main screen; the pill lights up and takes them.
 - Paste a long text: more than 2,000 characters or more than 40 lines becomes a text file by itself.
   `Put back as text` turns it into ordinary message text again.
 

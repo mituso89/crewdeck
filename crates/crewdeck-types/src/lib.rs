@@ -15,9 +15,9 @@ mod settings;
 mod task;
 
 pub use attachment::{
-    Attachment, AttachmentContent, AttachmentType, ClipboardPicture, MAX_ATTACHMENTS,
-    MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES, PictureSupport,
-    TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
+    Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
+    MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
+    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
 };
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};

@@ -249,7 +249,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
-:root[data-file-drag] iframe { pointer-events: none; }
 .attachment-row { flex: none; width: 100%; }
 .attachment-tray {
   max-height: 116px;

@@ -131,6 +131,11 @@ export interface Direction {
 
 export type DirectionId = string;
 
+export interface DroppedFiles {
+  files: NewAttachment[];
+  problems: string[];
+}
+
 export interface Exchange {
   messageId: InboxMessageId;
   projectId: ProjectId;
@@ -140,6 +145,11 @@ export interface Exchange {
   handledAtMs?: number | null;
   reply?: string | null;
 }
+
+export type FileDrag =
+  | { type: "over" }
+  | { type: "left" }
+  | { type: "dropped" };
 
 export interface InboxMessage {
   id: InboxMessageId;

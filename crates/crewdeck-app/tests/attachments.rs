@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, attachment_content, checked_picture, conversation,
-    picture_support, submit_text,
+    picture_support, read_dropped, submit_text,
 };
 use crewdeck_types::{
     AgentKind, NewAttachment, PictureSupport, ProjectId, SubmitText, WorkerLocation,
@@ -199,4 +199,64 @@ fn the_clipboard_command_hands_out_pictures_only() {
     let mut large = b"\x89PNG\r\n\x1a\n".to_vec();
     large.resize(crewdeck_types::PICTURE_MAX_BYTES + 1, 0);
     assert!(checked_picture(&large).is_err());
+}
+
+#[tokio::test]
+async fn dropped_files_are_read_whole_and_refused_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, content: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+    let large = std::fs::File::create(dir.path().join("large.png")).unwrap();
+    large.set_len(5_000_000).unwrap();
+    let dropped = read_dropped(vec![
+        write("shot.txt", b"\x89PNG\r\n\x1a\n\x00\xffpixels"),
+        write("tool.png", b"\x7fELF\x00\x01"),
+        dir.path().to_path_buf(),
+        dir.path().join("large.png"),
+        dir.path().join("gone.txt"),
+        write("notes.md", b"notes"),
+    ])
+    .await;
+    let read = dropped
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.base64.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(read, [("shot.txt", PNG_BASE64), ("notes.md", "bm90ZXM=")]);
+    let words = [
+        "\"tool.png\" is not a PNG",
+        "Folders cannot be attached",
+        "\"large.png\" is 5.0 MB",
+        "\"gone.txt\" could not be read",
+    ];
+    assert_eq!(dropped.problems.len(), words.len());
+    for (problem, words) in dropped.problems.iter().zip(words) {
+        assert!(problem.contains(words), "{problem}");
+        assert!(
+            !problem.contains(dir.path().to_string_lossy().as_ref()),
+            "{problem}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_as_many_dropped_files_as_a_message_can_have_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = (0..11)
+        .map(|index| {
+            let path = dir.path().join(format!("{index}.txt"));
+            std::fs::write(&path, "x").unwrap();
+            path
+        })
+        .collect();
+    let dropped = read_dropped(paths).await;
+    assert_eq!(dropped.files.len(), 8);
+    assert!(
+        dropped.problems[0].contains("3 of the dropped files"),
+        "{:?}",
+        dropped.problems
+    );
 }

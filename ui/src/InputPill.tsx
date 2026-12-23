@@ -2,17 +2,19 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   forwardRef,
+  useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
-import type { Project } from "@contract";
+import type { FileDrag, Project } from "@contract";
 
 import { type DraftAttachment, isLongPaste, textOf } from "./attachments";
 import { AttachmentTray } from "./AttachmentTray";
-import { dragsFiles } from "./fileDrag";
+import { onFileDrag } from "./ipc";
 import { MESSAGE_PROJECT_ID, MessageProject } from "./MessageProject";
 import type { ProjectLabel } from "./projectLabel";
 import { KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
@@ -85,6 +87,35 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     return () => window.removeEventListener("resize", fit);
   }, [value, projectLabel?.full, projects.length, items, problems, notice, onGrow]);
 
+  const onDrag = useEffectEvent((drag: FileDrag) => {
+    setDropping(drag.type === "over");
+    if (drag.type === "dropped") {
+      onAttach();
+      attachments.addDropped();
+      field.current?.focus();
+    }
+  });
+  useEffect(() => {
+    let mounted = true;
+    let stop = () => {};
+    onFileDrag((drag) => {
+      if (mounted) {
+        onDrag(drag);
+      }
+    })
+      .then((unlisten) => {
+        stop = unlisten;
+        if (!mounted) {
+          stop();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      stop();
+    };
+  }, []);
+
   const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const data = event.clipboardData;
     const text = data.getData("text/plain");
@@ -122,27 +153,6 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
   return (
     <form
       className={dropping ? "input dropping" : "input"}
-      onDragOver={(event) => {
-        if (dragsFiles(event)) {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-          setDropping(true);
-        }
-      }}
-      onDragLeave={(event) => {
-        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
-          setDropping(false);
-        }
-      }}
-      onDrop={(event) => {
-        setDropping(false);
-        if (dragsFiles(event)) {
-          event.preventDefault();
-          onAttach();
-          attachments.addFiles([...event.dataTransfer.files]);
-          field.current?.focus();
-        }
-      }}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit();

@@ -14,7 +14,7 @@ import {
   sizeRefusal,
   typeRefusal,
 } from "./attachments";
-import { clipboardPicture, errorText, pictureSupport } from "./ipc";
+import { clipboardPicture, droppedFiles, errorText, pictureSupport } from "./ipc";
 
 export interface AttachmentDraft {
   items: DraftAttachment[];
@@ -25,6 +25,7 @@ export interface AttachmentDraft {
   addFiles: (files: File[]) => void;
   addText: (text: string) => void;
   addFromClipboard: () => void;
+  addDropped: () => void;
   remove: (key: string) => void;
   sent: (items: DraftAttachment[]) => void;
 }
@@ -36,6 +37,7 @@ interface CheckedSupport {
 
 const READING = "crewdeck is still reading an attachment. Send again in a moment.";
 const CHECKING = "Checking whether this project's crew agent accepts pictures. Send again in a moment.";
+const REFUSED = "Not sent: this project's crew cannot get the picture. The message box says what you can do.";
 
 let nextKey = 0;
 
@@ -131,6 +133,18 @@ export function useAttachments(project: Project | null): AttachmentDraft {
     });
   }, [add, read]);
 
+  const addDropped = useCallback(() => {
+    void read(async () => {
+      try {
+        const { files, problems: refused } = await droppedFiles();
+        const refusals = files.map((file) => add(file.name, fromBase64(file.base64), false));
+        return [...refused, ...refusals.filter((refusal) => refusal !== null)];
+      } catch (cause) {
+        return [`The dropped files could not be read. ${errorText(cause)}`];
+      }
+    });
+  }, [add, read]);
+
   const remove = useCallback(
     (key: string) => {
       const removed = current.current.find((item) => item.key === key);
@@ -181,10 +195,11 @@ export function useAttachments(project: Project | null): AttachmentDraft {
     problems: refused === null ? problems : [...problems, refused],
     notice: support?.type === "unknown" ? support.reason : null,
     spoken,
-    blocked: reading > 0 ? READING : checking ? CHECKING : refused,
+    blocked: reading > 0 ? READING : checking ? CHECKING : refused === null ? null : REFUSED,
     addFiles,
     addText,
     addFromClipboard,
+    addDropped,
     remove,
     sent,
   };

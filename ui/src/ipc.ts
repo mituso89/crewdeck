@@ -10,6 +10,8 @@ import type {
   AttachmentContent,
   Card,
   ClipboardPicture,
+  DroppedFiles,
+  FileDrag,
   Conversation,
   CreateSchedule,
   Direction,
@@ -95,6 +97,14 @@ export function pictureSupport(projectId: string): Promise<PictureSupport> {
 
 export function clipboardPicture(): Promise<ClipboardPicture> {
   return invoke<ClipboardPicture>("clipboard_picture");
+}
+
+export function droppedFiles(): Promise<DroppedFiles> {
+  return invoke<DroppedFiles>("dropped_files");
+}
+
+export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => void> {
+  return listen<FileDrag>("file-drag", (event) => handler(event.payload));
 }
 
 export function answerCard(input: AnswerCard): Promise<Card> {

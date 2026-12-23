@@ -4,10 +4,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Project, Snapshot, SubmitText } from "@contract";
+import type { FileDrag, Project, Snapshot, SubmitText } from "@contract";
 
 import { App } from "./App";
-import { clipboardPicture, onStoreChanged, pictureSupport, snapshot, submitText } from "./ipc";
+import { clipboardPicture, droppedFiles, onFileDrag, onStoreChanged, pictureSupport, snapshot, submitText } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
@@ -18,6 +18,8 @@ vi.mock("./ipc", async (importOriginal) => {
     submitText: vi.fn(),
     pictureSupport: vi.fn(),
     clipboardPicture: vi.fn(),
+    droppedFiles: vi.fn(),
+    onFileDrag: vi.fn(),
   };
 });
 
@@ -45,6 +47,7 @@ const snap: Snapshot = {
 };
 
 let root: Root | null = null;
+let fileDrag: (drag: FileDrag) => void = () => {};
 
 const field = () => document.querySelector<HTMLTextAreaElement>(".input textarea")!;
 const names = () => [...document.querySelectorAll(".attachments .attachment-name")].map((name) => name.textContent);
@@ -77,14 +80,11 @@ async function paste(data: { text?: string; files?: File[]; types?: string[] }):
   return event.defaultPrevented;
 }
 
-async function drag(type: string, target: Element, files: File[]): Promise<boolean> {
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.assign(event, { dataTransfer: { types: ["Files"], files, dropEffect: "" } });
-  await act(async () => {
-    target.dispatchEvent(event);
-  });
+async function drag(...drags: FileDrag[]) {
+  for (const next of drags) {
+    await act(async () => fileDrag(next));
+  }
   await flush();
-  return event.defaultPrevented;
 }
 
 async function press(key: string) {
@@ -107,6 +107,10 @@ const sent = () => vi.mocked(submitText).mock.calls.map(([input]) => input);
 beforeEach(async () => {
   window.localStorage.clear();
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
+  vi.mocked(onFileDrag).mockImplementation((handler) => {
+    fileDrag = handler;
+    return Promise.resolve(() => {});
+  });
   vi.mocked(snapshot).mockResolvedValue(snap);
   vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);
   vi.mocked(pictureSupport).mockResolvedValue({ type: "accepted" });
@@ -185,20 +189,25 @@ describe("attachments in the message box", () => {
 
   it("takes dropped files, says why one is refused, and keeps the others", async () => {
     const form = document.querySelector(".input")!;
-    expect(await drag("dragover", form, [])).toBe(true);
+    await drag({ type: "over" });
     expect(form.classList.contains("dropping")).toBe(true);
-    await drag("drop", form, [new File(["notes"], "notes.md"), new File([Uint8Array.of(0, 1)], "tool.exe"), png()]);
+    await drag({ type: "left" });
+    expect(form.classList.contains("dropping")).toBe(false);
+    expect(droppedFiles).not.toHaveBeenCalled();
+    vi.mocked(droppedFiles).mockResolvedValue({
+      files: [
+        { name: "notes.md", base64: "bm90ZXM=" },
+        { name: "shot.png", base64: "iVBORw0KGgoA/w==" },
+      ],
+      problems: ['"tool.exe" is not a picture.'],
+    });
+    await drag({ type: "over" }, { type: "dropped" });
     expect(form.classList.contains("dropping")).toBe(false);
     expect(names()).toEqual(["notes.md", "shot.png"]);
-    expect(problems()[0]).toContain('"tool.exe" is not a PNG');
+    expect(problems()).toEqual(['"tool.exe" is not a picture.']);
+    expect(document.activeElement).toBe(field());
     await click(button("Remove notes.md"));
     expect(names()).toEqual(["shot.png"]);
-  });
-
-  it("never lets a file dropped elsewhere replace the page", async () => {
-    expect(await drag("dragover", document.body, [])).toBe(true);
-    expect(await drag("drop", document.body, [png()])).toBe(true);
-    expect(names()).toEqual([]);
   });
 
   it("does not send a picture to an agent that cannot take it", async () => {
@@ -207,7 +216,7 @@ describe("attachments in the message box", () => {
     expect(problems()).toEqual(["Claude does not accept pictures."]);
     await send();
     expect(submitText).not.toHaveBeenCalled();
-    expect(receipt()).toBe("Claude does not accept pictures.");
+    expect(receipt()).toContain("Not sent: this project's crew cannot get the picture.");
     expect(names()).toEqual(["shot.png"]);
     await click(button("Remove shot.png"));
     expect(problems()).toEqual([]);

@@ -516,6 +516,27 @@
       "type": "string",
       "format": "uuid"
     },
+    "DroppedFiles": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewAttachment"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "files",
+        "problems"
+      ]
+    },
     "Exchange": {
       "type": "object",
       "properties": {
@@ -557,6 +578,46 @@
         "projectId",
         "text",
         "sentAtMs"
+      ]
+    },
+    "FileDrag": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "over"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "left"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dropped"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
       ]
     },
     "InboxMessage": {
