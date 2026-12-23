@@ -123,7 +123,8 @@ async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
                             "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
                         }
                     }
-                }
+                },
+                "emitRawSDKMessages": [{"type": "system", "subtype": "init"}]
             }
         })
     );
@@ -745,16 +746,24 @@ async fn devin_with_built_in_tools_on_asks_before_edits_and_denies_nothing() {
 }
 
 #[tokio::test]
-async fn claude_and_codex_refuse_to_turn_off_built_in_tools_before_spawning() {
-    for profile in [AgentProfile::claude(), AgentProfile::codex()] {
-        let agent = profile.agent;
+async fn codex_refuses_limited_tools_before_spawning() {
+    for (tools, review_only) in [
+        (BuiltInTools::Disabled, false),
+        (BuiltInTools::Enabled, true),
+    ] {
         let fixture = FakeFixture::new(&base_script(&one_turn()));
-        let runtime = fixture.runtime_for(profile);
+        let runtime = fixture.runtime_for(AgentProfile::codex());
         let mut request = fixture.start_request(decision_handler(PermissionDecision::RejectOnce));
-        request.built_in_tools = BuiltInTools::Disabled;
+        request.built_in_tools = tools;
+        request.review_only = review_only;
         let error = runtime.new_session(request).await.unwrap_err();
         assert!(
-            matches!(error, Error::BuiltInToolsUnsupported { agent: refused } if refused == agent),
+            matches!(
+                error,
+                Error::BuiltInToolsUnsupported {
+                    agent: AgentKind::Codex
+                }
+            ),
             "{error}"
         );
         assert!(!fixture.log.exists());

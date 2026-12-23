@@ -1656,6 +1656,17 @@
         "on"
       ]
     },
+    "SetAssistantAgent": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        }
+      },
+      "required": [
+        "agent"
+      ]
+    },
     "SetKeyBindings": {
       "type": "object",
       "properties": {
@@ -1724,6 +1735,21 @@
         "projectId"
       ]
     },
+    "SetReviewerAgent": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "SetSchedulePaused": {
       "type": "object",
       "properties": {
@@ -1790,6 +1816,26 @@
           "items": {
             "$ref": "#/$defs/AgentModel"
           }
+        },
+        "assistantAgent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewerAgent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "notifyCards": {
           "type": "boolean"

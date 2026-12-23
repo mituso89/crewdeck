@@ -79,6 +79,24 @@ export const addProjectCopy: RowCopy = {
   sentence: "A folder on this computer that is a git repository.",
 };
 
+export const assistantAgentCopy: RowCopy = {
+  title: "Assistant",
+  sentence: "The agent you talk to. Its own file, shell and web tools are off. A change finishes the current turn first.",
+};
+
+export const limitedAgents: AgentKind[] = ["devin", "claude"];
+
+export function reviewerAgent(chosen: AgentKind | null, assistant: AgentKind | null): AgentKind {
+  return chosen ?? assistant ?? "devin";
+}
+
+export function reviewerAgentCopy(assistant: AgentKind | null): RowCopy {
+  return {
+    title: "Reviewer",
+    sentence: `Reads finished work and cannot change it. Automatic follows the assistant, now ${agentTitle(assistant ?? "devin")}.`,
+  };
+}
+
 export const directionsIntro =
   "Lasting rules for how the crew works, such as what you tell the assistant with \"from now on\". Each new crewmate gets the directions that apply; a change here reaches the next crewmate started, not one already working. Directions are guidance: they never land work, answer a permission card, or skip a review. Do not put passwords or keys in them, because they are sent to the agents and, for cloud workers, to Devin's cloud.";
 
@@ -167,9 +185,16 @@ export interface SettingRowsInput {
   anthropicKey: KeyState | null;
   statuses: AgentStatusView[] | null;
   checking: boolean;
+  assistantAgent: AgentKind | null;
 }
 
-export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: SettingRowsInput): SettingRowSpec[] {
+export function settingRowSpecs({
+  projects,
+  anthropicKey,
+  statuses,
+  checking,
+  assistantAgent,
+}: SettingRowsInput): SettingRowSpec[] {
   const specs: SettingRowSpec[] = [
     {
       id: "crew-actions",
@@ -221,6 +246,20 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
       ],
     });
   }
+  specs.push(
+    {
+      id: "assistant-agent",
+      section: "agents",
+      ...assistantAgentCopy,
+      keywords: ["agent", "devin", "claude"],
+    },
+    {
+      id: "reviewer-agent",
+      section: "agents",
+      ...reviewerAgentCopy(assistantAgent),
+      keywords: ["agent", "review", "automatic", "devin", "claude"],
+    },
+  );
   for (const agent of agentKinds) {
     const status = statusForAgent(statuses, agent);
     const keywords = ["agent", "model", "sign in", "install"];
@@ -335,7 +374,8 @@ export const careChoices: { value: CareLevel; label: string }[] = [
 
 export function reviewHelp(
   { care, workerLocation }: Pick<Project, "care" | "workerLocation">,
-  devin: AgentStatusView | null,
+  reviewer: AgentKind,
+  status: AgentStatusView | null,
   crewModel: string | null,
   checking: boolean,
 ): string {
@@ -343,8 +383,8 @@ export function reviewHelp(
     return "Finished work is offered without an independent review.";
   }
   const inCloud = workerLocation === "cloud";
-  if (!checking && devin && !devin.models.some((model) => inCloud || model.id !== crewModel)) {
-    return "No other reviewer model is available. Set Care to Quick to skip the review, or check Devin in Settings > Agents.";
+  if (!checking && status && !status.models.some((model) => inCloud || model.id !== crewModel)) {
+    return `No other reviewer model is available. Set Care to Quick to skip the review, or check ${agentTitle(reviewer)} in Settings > Agents.`;
   }
   if (inCloud) {
     return "Finished work is reviewed before it is offered. A cloud builder's model can be unknown, so crewdeck may not be able to prove that the reviewer uses a different one.";

@@ -1,5 +1,6 @@
 mod devin_auth;
 mod error;
+mod lockdown;
 mod node;
 mod permissions;
 mod profile;

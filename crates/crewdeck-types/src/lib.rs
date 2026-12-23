@@ -47,8 +47,8 @@ pub use remembered::{
 };
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
-    builder_session, latest_review, latest_review_at, latest_review_request,
-    reviewer_agent_for_builder, verified_review_at,
+    builder_session, can_run_limited, latest_review, latest_review_at, latest_review_request,
+    reports_model_each_turn, reviewer_agent, same_model, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
@@ -58,8 +58,9 @@ pub use secret_names::{is_env_file_name, is_package_credential_file_name};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetAssistantAgent,
+    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetWorkerLocation,
+    SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

@@ -22,6 +22,20 @@ struct State {
     saved: HashMap<String, Value>,
     log_path: String,
     session_cwd: PathBuf,
+    limited_tools: Option<Vec<Value>>,
+    reports_init: bool,
+    chosen_model: Option<Value>,
+    modes: HashMap<String, Value>,
+}
+
+impl State {
+    fn mode_of(&self, session_id: &str) -> Value {
+        self.modes
+            .get(session_id)
+            .or_else(|| self.script.get("startMode"))
+            .cloned()
+            .unwrap_or_else(|| json!("default"))
+    }
 }
 
 struct McpClientState {
@@ -120,6 +134,9 @@ async fn main() -> FakeResult<()> {
         if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
             script["turns"] = turns.clone();
         }
+        if let Some(error) = script.pointer(&format!("/modelErrors/{key}")).cloned() {
+            script["sessionNew"]["error"] = error;
+        }
         let resolved = script
             .pointer(&format!("/modelAliases/{key}"))
             .and_then(Value::as_str)
@@ -186,6 +203,10 @@ async fn main() -> FakeResult<()> {
         saved: HashMap::new(),
         log_path: log_path.clone(),
         session_cwd: PathBuf::from("."),
+        limited_tools: None,
+        reports_init: false,
+        chosen_model: None,
+        modes: HashMap::new(),
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -258,6 +279,22 @@ async fn main() -> FakeResult<()> {
                             .unwrap_or("unknown");
                         send(&outgoing, result_message(id, &json!({"state":state})));
                     }
+                }
+            }
+            "session/new" if is_start_check(&message) => {
+                if let Some(id) = message.get("id") {
+                    let response = match script.pointer("/sessionNew/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(
+                            id,
+                            &json!({
+                                "sessionId":START_CHECK_SESSION,
+                                "configOptions":script.get("configOptions").cloned().unwrap_or(Value::Null),
+                            }),
+                        ),
+                    };
+                    remember_session_request(&shared, &message).await;
+                    send(&outgoing, response);
                 }
             }
             "session/new" => {
@@ -342,14 +379,34 @@ async fn main() -> FakeResult<()> {
                 if let Some(id) = message.get("id")
                     && script.pointer("/setMode/unanswered") != Some(&Value::Bool(true))
                 {
+                    let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                    let ignored = script
+                        .pointer("/setMode/ignoredFor")
+                        .and_then(Value::as_array)
+                        .is_some_and(|sessions| sessions.iter().any(|id| id == session));
                     let response = match script.pointer("/setMode/error") {
                         Some(error) => error_message(id, error),
                         None => result_message(id, &json!({})),
                     };
+                    if response.get("error").is_none() && !ignored {
+                        shared
+                            .lock()
+                            .await
+                            .modes
+                            .insert(session.to_owned(), message["params"]["modeId"].clone());
+                    }
                     send(&outgoing, response);
                 }
             }
             "session/set_config_option" => {
+                if message["params"]["configId"] == "model" {
+                    let chosen = message["params"]["value"].clone();
+                    let resolved = chosen
+                        .as_str()
+                        .and_then(|model| script["resolvedModels"].get(model))
+                        .cloned();
+                    shared.lock().await.chosen_model = Some(resolved.unwrap_or(chosen));
+                }
                 if let Some(id) = message.get("id")
                     && let Some(error) = script.pointer("/setConfigOption/error")
                 {
@@ -357,12 +414,16 @@ async fn main() -> FakeResult<()> {
                 } else if let Some(id) = message.get("id")
                     && script.pointer("/setConfigOption/unanswered") != Some(&Value::Bool(true))
                 {
+                    let mut options = selected_config_options(&script, &message);
+                    if script.get("startMode").is_some()
+                        && let Some(options) = options.as_array_mut()
+                    {
+                        let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                        options.push(mode_option(&shared.lock().await.mode_of(session)));
+                    }
                     send(
                         &outgoing,
-                        result_message(
-                            id,
-                            &json!({"configOptions":selected_config_options(&script, &message)}),
-                        ),
+                        result_message(id, &json!({"configOptions":options})),
                     );
                 }
             }
@@ -394,7 +455,21 @@ async fn main() -> FakeResult<()> {
                     send(&outgoing, result_message(id, &json!({})));
                 }
             }
+            "session/prompt"
+                if message.pointer("/params/sessionId").and_then(Value::as_str)
+                    == Some(START_CHECK_SESSION) =>
+            {
+                send_init(&shared, &outgoing, START_CHECK_SESSION, "startCheckInit").await;
+                if let Some(id) = message.get("id") {
+                    send(
+                        &outgoing,
+                        result_message(id, &json!({"stopReason":"end_turn","usage":null})),
+                    );
+                }
+            }
             "session/prompt" => {
+                let prompted = shared.lock().await.session_id.clone();
+                send_init(&shared, &outgoing, &prompted, "turnInit").await;
                 if let Some(id) = message.get("id").cloned() {
                     start_prompt(
                         id,
@@ -508,8 +583,91 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     )
 }
 
+const START_CHECK_SESSION: &str = "start-check";
+
+fn mode_option(mode: &Value) -> Value {
+    json!({
+        "id":"mode",
+        "name":"Mode",
+        "type":"select",
+        "currentValue":mode,
+        "options":[
+            {"value":"default","name":"Manual"},
+            {"value":"auto","name":"Auto"}
+        ]
+    })
+}
+
+fn is_start_check(message: &Value) -> bool {
+    message
+        .pointer("/params/_meta/claudeCode/options")
+        .is_some_and(|options| {
+            options.get("tools").is_some() && options.get("verbatimPrompts").is_none()
+        })
+}
+
+async fn send_init(shared: &Shared, outgoing: &Outgoing, session_id: &str, override_key: &str) {
+    let state = shared.lock().await;
+    if !state.reports_init {
+        return;
+    }
+    let tools = match &state.limited_tools {
+        Some(tools) => json!(tools),
+        None => json!(["Bash", "Read", "Write"]),
+    };
+    let scripted = state.script.get(override_key);
+    if scripted == Some(&Value::Bool(false)) {
+        return;
+    }
+    let model = state
+        .script
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .and_then(|option| option.get("currentValue"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut init = json!({
+        "type":"system",
+        "subtype":"init",
+        "model":state.chosen_model.clone().unwrap_or(model),
+        "permissionMode":state.mode_of(session_id),
+        "tools":tools,
+        "mcp_servers":[],
+        "plugins":[],
+    });
+    if let Some(fields) = scripted.and_then(Value::as_object) {
+        for (name, value) in fields {
+            init[name] = value.clone();
+        }
+    }
+    send(
+        outgoing,
+        json!({
+            "jsonrpc":"2.0",
+            "method":"_claude/sdkMessage",
+            "params":{"sessionId":session_id,"message":init},
+        }),
+    );
+}
+
 async fn remember_session_request(shared: &Shared, message: &Value) {
     let mut state = shared.lock().await;
+    state.limited_tools = message
+        .pointer("/params/_meta/claudeCode/options/tools")
+        .and_then(Value::as_array)
+        .cloned();
+    state.reports_init = message
+        .pointer("/params/_meta/claudeCode/emitRawSDKMessages")
+        .is_some();
+    let limit = match &state.limited_tools {
+        Some(tools) if tools.is_empty() => Some("none"),
+        Some(_) => Some("readOnly"),
+        None => None,
+    };
+    if let Some(turns) = limit.and_then(|limit| state.script["limitedTurns"].get(limit).cloned()) {
+        state.script["turns"] = turns;
+    }
     if let Some(servers) = message
         .pointer("/params/mcpServers")
         .and_then(Value::as_array)

@@ -455,7 +455,7 @@ async fn reviewer_agent_case(
         .spawn_reviewer(ReviewSpawn {
             session_id,
             task_id: fixture.task.id,
-            builder_agent,
+            reviewer_agent: expected_agent,
             request: ReviewRequest {
                 head,
                 base: "main".to_owned(),
@@ -491,4 +491,15 @@ async fn a_claude_builders_reviewer_runs_on_devin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_builders_reviewer_runs_on_devin() {
     reviewer_agent_case(AgentKind::Codex, "gpt-6-luna", "swe-2", AgentKind::Devin).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_builders_reviewer_can_run_on_claude() {
+    for (agent, model) in [
+        (AgentKind::Claude, "opus"),
+        (AgentKind::Codex, "gpt-6-luna"),
+        (AgentKind::Devin, "swe-2"),
+    ] {
+        reviewer_agent_case(agent, model, "sonnet", AgentKind::Claude).await;
+    }
 }

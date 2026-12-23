@@ -25,6 +25,8 @@ pub struct SettingsView {
     pub projects: Vec<Project>,
     pub remembered_commands: Vec<RememberedCommand>,
     pub crew_models: Vec<AgentModel>,
+    pub assistant_agent: Option<AgentKind>,
+    pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,
     pub stay_awake: bool,
     pub notification_problem: Option<NotificationProblem>,
@@ -47,6 +49,18 @@ pub enum NotificationProblem {
 pub enum AppSwitch {
     NotifyCards,
     StayAwake,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAssistantAgent {
+    pub agent: AgentKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetReviewerAgent {
+    pub agent: Option<AgentKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

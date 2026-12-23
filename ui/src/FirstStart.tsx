@@ -3,49 +3,71 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import type { AgentKind, AgentStatus, AgentStatusView } from "@contract";
 
 import { AgentCommand } from "./SettingsAgents";
-import { checkAgent, errorText } from "./ipc";
-import { agentCopy, agentStatusChip, agentTitle, type SettingsSection, type StatusChipView } from "./settingsState";
-
-const FIRST_AGENT: AgentKind = "devin";
+import { checkAgent, errorText, settings } from "./ipc";
+import {
+  agentCopy,
+  agentStatusChip,
+  agentTitle,
+  limitedAgents,
+  type SettingsSection,
+  type StatusChipView,
+} from "./settingsState";
 
 const doneChip: StatusChipView = { label: "Done", tone: "accent" };
 const toDoChip: StatusChipView = { label: "To do", tone: "muted" };
 
-function useAgentCheck(agent: AgentKind) {
+async function assistantAgent(): Promise<AgentKind> {
+  return (await settings()).assistantAgent ?? "devin";
+}
+
+async function checkOne(agent: AgentKind): Promise<AgentStatusView> {
+  try {
+    return await checkAgent(agent);
+  } catch (cause: unknown) {
+    return { agent, status: "checkFailed", detail: errorText(cause), models: [] };
+  }
+}
+
+function useAssistantCheck() {
+  const [agent, setAgent] = useState<AgentKind | null>(null);
   const [status, setStatus] = useState<AgentStatusView | null>(null);
   const running = useRef(false);
   const live = useRef(false);
 
-  const check = useCallback(() => {
+  const check = useCallback(async () => {
     if (running.current) {
       return;
     }
     running.current = true;
     setStatus(null);
-    checkAgent(agent)
-      .catch((cause: unknown): AgentStatusView => ({
-        agent,
-        status: "checkFailed",
-        detail: errorText(cause),
-        models: [],
-      }))
-      .then((next) => {
-        running.current = false;
-        if (live.current) {
-          setStatus(next);
-        }
-      });
-  }, [agent]);
+    const show = (next: AgentKind) => {
+      if (live.current) {
+        setAgent(next);
+      }
+    };
+    const asked = await assistantAgent().catch((): AgentKind => "devin");
+    show(asked);
+    let checked = await checkOne(asked);
+    const settled = await assistantAgent().catch(() => asked);
+    if (settled !== asked) {
+      show(settled);
+      checked = await checkOne(settled);
+    }
+    running.current = false;
+    if (live.current) {
+      setStatus(checked);
+    }
+  }, []);
 
   useEffect(() => {
     live.current = true;
-    check();
+    void check();
     return () => {
       live.current = false;
     };
   }, [check]);
 
-  return { status, check };
+  return { agent, status, check };
 }
 
 function nextStepAdvice(status: AgentStatus): string | null {
@@ -113,11 +135,13 @@ interface FirstStartProps {
 }
 
 export function FirstStart({ projectName, onOpenSettings, onWriteTask }: FirstStartProps) {
-  const { status, check } = useAgentCheck(FIRST_AGENT);
+  const { agent, status, check } = useAssistantCheck();
   const heading = useRef<HTMLHeadingElement>(null);
   const checking = status === null;
   const signedIn = status?.status === "signedIn";
   const hasProject = projectName !== null;
+  const name = agent ? agentTitle(agent) : "your agent";
+  const others = limitedAgents.filter((other) => other !== agent).map(agentTitle).join(" or ");
 
   useEffect(() => {
     if (document.activeElement === document.body) {
@@ -136,21 +160,23 @@ export function FirstStart({ projectName, onOpenSettings, onWriteTask }: FirstSt
       <ol>
         <Step
           number={1}
-          title={`Sign in to ${agentTitle(FIRST_AGENT)}`}
-          chip={signedIn ? doneChip : agentStatusChip(FIRST_AGENT, status?.status ?? null, checking)}
+          title={`Sign in to ${name}`}
+          chip={signedIn ? doneChip : agentStatusChip(agent ?? "devin", status?.status ?? null, checking)}
           done={signedIn}
           sentence={
-            signedIn
-              ? agentCopy(FIRST_AGENT, status, checking).sentence
-              : `The assistant and new projects use ${agentTitle(FIRST_AGENT)}.`
+            !agent
+              ? "The assistant and new projects use one agent."
+              : signedIn
+                ? agentCopy(agent, status, checking).sentence
+                : `The assistant and new projects use ${name}. To use ${others} instead, choose it in Agent settings.`
           }
         >
-          {status && !signedIn && (
+          {agent && status && !signedIn && (
             <>
               <p>
                 {status.status === "unknown"
-                  ? `crewdeck cannot tell whether ${agentTitle(FIRST_AGENT)} is signed in.`
-                  : agentCopy(FIRST_AGENT, status, checking).sentence}
+                  ? `crewdeck cannot tell whether ${name} is signed in.`
+                  : agentCopy(agent, status, checking).sentence}
               </p>
               <AgentCommand status={status} onCopy={(command) => void navigator.clipboard.writeText(command)} />
               <p>{nextStepAdvice(status.status)}</p>
@@ -158,7 +184,7 @@ export function FirstStart({ projectName, onOpenSettings, onWriteTask }: FirstSt
           )}
           {!signedIn && (
             <div className="first-step-choices">
-              <button type="button" className="btn secondary small" aria-disabled={checking} onClick={check}>
+              <button type="button" className="btn secondary small" aria-disabled={checking} onClick={() => void check()}>
                 Check again
               </button>
               <button type="button" className="btn ghost small" onClick={() => onOpenSettings("agents")}>

@@ -10,9 +10,9 @@ use crewdeck_store::{
     Writer,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, DecisionOption, InboxMessageBody,
-    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict, SavedStart,
-    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, CareLevel, DecisionOption,
+    InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
+    ReviewVerdict, SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -4795,14 +4795,14 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     let project = writer.create_project("demo", "/repos/demo").await.unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.care, CareLevel::Default);
     assert_eq!(project.reviewer_model, None);
 
     let project = writer
-        .set_project_care(project.id, crewdeck_types::CareLevel::Quick)
+        .set_project_care(project.id, CareLevel::Quick)
         .await
         .unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Quick);
+    assert_eq!(project.care, CareLevel::Quick);
     let project = writer
         .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()))
         .await
@@ -4825,7 +4825,7 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
     assert_eq!(project.reviewer_model, None);
     let reader = fixture.store.reader().unwrap();
     let stored = reader.project(project.id).unwrap().unwrap();
-    assert_eq!(stored.care, crewdeck_types::CareLevel::Quick);
+    assert_eq!(stored.care, CareLevel::Quick);
     assert_eq!(stored.reviewer_model, None);
     assert_eq!(stored.crew_agent, AgentKind::Devin);
 
@@ -5205,25 +5205,93 @@ async fn only_a_cloud_builder_can_be_recorded_without_a_model() {
 }
 
 #[tokio::test]
+async fn a_restarted_session_keeps_the_exact_model_only_when_its_agent_reports_it_each_turn() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let (exact, reported) = ("claude-sonnet-5-5", "opus");
+    for (agent, after_report, after_silence) in [
+        (AgentKind::Claude, Some(exact), Some(exact)),
+        (AgentKind::Devin, Some(reported), None),
+        (AgentKind::Codex, Some(reported), None),
+    ] {
+        let task = fixture.task_in(TaskState::Running).await;
+        let mut builder = test_session(task.id, SessionRole::Builder, "builder");
+        builder.agent = agent;
+        let id = builder.id;
+        writer
+            .record_session(builder, "opening prompt".to_owned())
+            .await
+            .unwrap();
+        let identity = || {
+            fixture
+                .store
+                .reader()
+                .unwrap()
+                .session_model_identities(task.id)
+                .unwrap()
+                .remove(&id)
+        };
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .record_loaded_model_identity(id, reported)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} reload");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresh", Some(reported.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} fresh");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresher", None)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_silence, "{agent} no report");
+    }
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
-    let mut request = test_request("head");
-    request.builder_model = Some(request.reviewer_model.clone());
+    for (builder, reviewer_model) in [
+        ("opus", "opus"),
+        ("opus", "claude-opus-5-5"),
+        ("claude-opus-5-5", "opus"),
+        ("claude-opus-5-5", "claude-opus-5-5[1m]"),
+    ] {
+        let mut request = test_request("head");
+        request.builder_model = Some(builder.to_owned());
+        request.reviewer_model = reviewer_model.to_owned();
+        let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
+        reviewer.model = Some(reviewer_model.to_owned());
 
-    let error = writer
-        .record_review_session(
-            test_session(task.id, SessionRole::Reviewer, "reviewer"),
-            request,
-        )
-        .await
-        .unwrap_err();
+        let error = writer
+            .record_review_session(reviewer, request)
+            .await
+            .unwrap_err();
 
-    assert!(
-        matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
-        "{error}"
-    );
+        assert!(
+            matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
+            "{builder} {reviewer_model}: {error}"
+        );
+    }
     let reader = fixture.store.reader().unwrap();
     assert!(reader.sessions(task.id).unwrap().is_empty());
     assert!(
@@ -5547,7 +5615,7 @@ async fn migration_from_version_ten_keeps_project_and_session_review_defaults() 
     let project_id: ProjectId = "01960000-0000-7000-8000-000000000001".parse().unwrap();
     let task_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
     let project = reader.project(project_id).unwrap().unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.care, CareLevel::Default);
     assert_eq!(project.reviewer_model, None);
     let session = &reader.sessions(task_id).unwrap()[0];
     assert_eq!(session.role, SessionRole::Builder);
