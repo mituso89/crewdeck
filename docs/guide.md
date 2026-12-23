@@ -210,6 +210,58 @@ For example:
 Add a small command line utility that prints the project name, with tests.
 ```
 
+### Pictures, text files and long pastes
+
+You can send pictures and text files with a message.
+
+- Paste a picture, such as a screenshot, with Ctrl+V, or Cmd+V on macOS, while the cursor is in the pill.
+- Drop picture or text files from your file manager on the pill.
+- Paste a long text: more than 2,000 characters or more than 40 lines becomes a text file by itself.
+  `Put back as text` turns it into ordinary message text again.
+
+Each attachment appears in the pill with its name and size before you send.
+Choose it to see the picture larger or to read the text, and choose the cross to remove it.
+Tab reaches all of these, and Escape closes the larger view.
+You can send attachments without any text.
+
+crewdeck looks at the content of a file, not at its name.
+It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
+SVG and HTML files count as text; crewdeck never draws them.
+The limits are:
+
+| What | Limit |
+| --- | --- |
+| One picture | 3.5 MB |
+| One text file | 200 KB |
+| Files in one message | 8 |
+| All files in one message | 10 MB, of which at most 400 KB text |
+
+When a file is refused, the pill says why, and the other files stay.
+crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
+Like unsent text, unsent attachments are gone when you close crewdeck.
+
+#### What the crew gets
+
+crewdeck itself passes the files on to the crewmate that does the work, whole and unchanged.
+The assistant sees the list of files, the first 1,000 characters of each text, and the pictures if its agent accepts them; it can read more of a text when it needs to.
+When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
+The task record shows under `Attached` which files a task got, and you can open them there.
+A review crewmate gets the files of the task too.
+If its agent does not accept pictures, crewdeck tells it which ones it did not see.
+
+A crewmate gets a picture only when its agent says that it accepts pictures.
+crewdeck checks this for the project's crew agent when you attach a picture, and tells you in the pill if it does not.
+[Devin cloud workers](#devin-cloud-workers) do not get pictures: crewdeck refuses the picture in the pill and says so.
+Text files reach every crewmate, also in the cloud, so do not attach secrets.
+
+#### How long files are kept
+
+Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
+crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
+
+The `crewdeck-cli` command sends text only.
+
 ### Choosing the project
 
 The name beside the send button is the project your message goes to.
