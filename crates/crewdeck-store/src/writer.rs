@@ -123,7 +123,7 @@ impl Writer {
         }
     }
 
-    async fn write<T, F>(&self, op: F) -> Result<T>
+    pub(crate) async fn write<T, F>(&self, op: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,

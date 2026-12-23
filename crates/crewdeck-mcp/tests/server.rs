@@ -724,7 +724,7 @@ async fn assistant_client(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn assistant_route_lists_exactly_the_eight_tools() {
+async fn assistant_route_lists_exactly_the_nine_tools() {
     let rig = Rig::start(0).await;
     let backend = FakeAssistantBackend::new(false);
     let grant = rig
@@ -743,6 +743,7 @@ async fn assistant_route_lists_exactly_the_eight_tools() {
             "post_card",
             "read_state",
             "recover_crewmate",
+            "save_direction",
             "settle_task",
             "spawn_crewmate",
             "steer_crewmate",
@@ -826,6 +827,7 @@ async fn invalid_assistant_input_never_reaches_the_backend() {
         .register_assistant(backend_trait)
         .expect("assistant grant");
     let client = assistant_client(&grant).await;
+    let uuid_text = crewdeck_types::ProjectId::new().to_string();
     let calls = vec![
         (
             "create_task",
@@ -840,6 +842,16 @@ async fn invalid_assistant_input_never_reaches_the_backend() {
             "create_task",
             json!({"title":"x".repeat(crewdeck_mcp::TITLE_MAX_CHARS + 1),"brief":""}),
         ),
+        ("save_direction", json!({"text":"write tests"})),
+        (
+            "save_direction",
+            json!({"scope":"project","text":"write tests"}),
+        ),
+        (
+            "save_direction",
+            json!({"scope":"allProjects","projectId":uuid_text,"text":"write tests"}),
+        ),
+        ("save_direction", json!({"scope":"allProjects","text":"  "})),
     ];
     for (tool, arguments) in calls {
         let _ = client

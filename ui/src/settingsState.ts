@@ -1,6 +1,6 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, KeyState, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, KeyState, Project } from "@contract";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents";
 
 export interface SettingRowSpec {
   id: string;
@@ -15,7 +15,7 @@ export interface SettingGroup {
   rows: SettingRowSpec[];
 }
 
-export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "agents"];
+export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "directions", "agents"];
 
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
   const needle = query.trim().toLowerCase();
@@ -63,6 +63,39 @@ export const addProjectCopy: RowCopy = {
   title: "Add a project",
   sentence: "A folder on this computer that is a git repository.",
 };
+
+export const directionsIntro =
+  "Lasting rules for how the crew works, such as what you tell the assistant with \"from now on\". Each new crewmate gets the directions that apply; a change here reaches the next crewmate started, not one already working. Directions are guidance: they never land work, answer a permission card, or skip a review. Do not put passwords or keys in them, because they are sent to the agents and, for cloud workers, to Devin's cloud.";
+
+export const addDirectionCopy: RowCopy = {
+  title: "Add a direction",
+  sentence: "One rule in plain words, for one project or for all projects.",
+};
+
+export function directionScope(direction: Direction, projects: Project[]): string {
+  if (!direction.projectId) {
+    return "All projects";
+  }
+  return projects.find((project) => project.id === direction.projectId)?.name ?? "One project";
+}
+
+export function directionRowSpecs(directions: Direction[], projects: Project[]): SettingRowSpec[] {
+  return [
+    ...directions.map((direction) => ({
+      id: `direction-${direction.id}`,
+      section: "directions" as const,
+      title: direction.text,
+      sentence: directionScope(direction, projects),
+      keywords: ["direction", "rule", "from now on"],
+    })),
+    {
+      id: "add-direction",
+      section: "directions",
+      ...addDirectionCopy,
+      keywords: ["directions", "rule", "guidance", "from now on"],
+    },
+  ];
+}
 
 export const anthropicKeyCopy: RowCopy = {
   title: "Anthropic API key",

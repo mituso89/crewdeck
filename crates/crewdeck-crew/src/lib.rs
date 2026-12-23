@@ -1,4 +1,5 @@
 mod agent_config;
+mod briefing;
 mod cloud;
 mod driver;
 mod error;
@@ -328,7 +329,8 @@ where
             git,
             worktree: worktree.clone(),
         };
-        let mut prompt = request.prompt.clone();
+        let mut prompt =
+            briefing::with_directions(&self.inner.store, project.id, request.prompt).await?;
         if let Some(repo) = &cloud_repo {
             let start = sync.start(&self.inner.store, session_was_started).await?;
             prompt = format!("{}\n\n{prompt}", cloud_preamble(repo, &worktree, &start));
@@ -558,6 +560,13 @@ where
         };
         let (task, project) = match self.task_and_project(task_id).await {
             Ok(found) => found,
+            Err(error) => {
+                self.remove_review_diff(session_id).await;
+                return Err(error);
+            }
+        };
+        let prompt = match briefing::with_directions(&self.inner.store, project.id, prompt).await {
+            Ok(prompt) => prompt,
             Err(error) => {
                 self.remove_review_diff(session_id).await;
                 return Err(error);

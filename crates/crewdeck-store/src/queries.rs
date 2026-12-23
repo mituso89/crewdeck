@@ -20,7 +20,7 @@ const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, 
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
-fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(crate) fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -30,7 +30,7 @@ where
     })
 }
 
-fn parse_optional<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
+pub(crate) fn parse_optional<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -920,7 +920,7 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
         .collect()
 }
 
-fn collect<T, P: rusqlite::Params>(
+pub(crate) fn collect<T, P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
     params: P,

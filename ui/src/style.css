@@ -1138,6 +1138,29 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   cursor: not-allowed;
 }
 
+.direction-title { overflow-wrap: anywhere; }
+.direction-edit { padding: 13px 16px; }
+.settings-row-main .direction-form { margin-top: 10px; }
+.direction-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.settings-input.direction-text {
+  width: 100%;
+  height: auto;
+  min-height: 56px;
+  padding: 8px 11px;
+  line-height: 1.42;
+  resize: vertical;
+}
+.direction-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .project-path { width: 190px; }
 .key-state,
 .setting-value {

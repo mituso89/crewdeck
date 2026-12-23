@@ -5,6 +5,7 @@
 )]
 
 mod behavior;
+mod directions;
 mod finish;
 mod recovery;
 mod review;

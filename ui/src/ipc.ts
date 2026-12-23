@@ -2,12 +2,14 @@ import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
+  AddDirection,
   AddProject,
   AgentStatusView,
   AnswerCard,
   Card,
   Conversation,
   CreateSchedule,
+  Direction,
   InboxMessage,
   KeyboardView,
   NotificationsChanged,
@@ -29,6 +31,7 @@ import type {
   SubmitText,
   TaskRecord,
   TaskStartedAgain,
+  UpdateDirection,
 } from "@contract";
 
 export function errorText(cause: unknown): string {
@@ -104,6 +107,22 @@ export function setSchedulePaused(input: SetSchedulePaused): Promise<Schedule> {
 
 export function deleteSchedule(scheduleId: string): Promise<void> {
   return invoke<void>("delete_schedule", { scheduleId });
+}
+
+export function directions(): Promise<Direction[]> {
+  return invoke<Direction[]>("directions");
+}
+
+export function addDirection(input: AddDirection): Promise<Direction[]> {
+  return invoke<Direction[]>("add_direction", { input });
+}
+
+export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
+  return invoke<Direction[]>("update_direction", { input });
+}
+
+export function deleteDirection(directionId: string): Promise<Direction[]> {
+  return invoke<Direction[]>("delete_direction", { directionId });
 }
 
 export function settings(): Promise<SettingsView> {

@@ -122,6 +122,7 @@ A task keeps the agent of its first builder for every later builder, even if the
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
+Its [standing directions](#standing-directions) stop applying, and come back if you add the same repository again.
 
 The input pill has no project picker and does not show which project will receive the task.
 When you have more than one project, name the project in the task text so the assistant does not have to guess.
@@ -169,6 +170,8 @@ It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
 Any other rewritten task branch is left on `origin`, and the worker's report says so.
 crewdeck does not settle the task as done or start a new worker for it until that branch contains the local commits again.
 
+The task prompt sent to the cloud includes the [standing directions](#standing-directions) that apply to the project, so never put secrets in a direction.
+
 Cloud sessions bill your Devin organization.
 Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
 If crewdeck cannot load it, it never starts another cloud worker by itself, because the first one may still be running.
@@ -205,6 +208,39 @@ After a reply is handled, the line disappears after thirty minutes.
 You can send more direction as another message while work is running.
 Write plainly and include the project name when it matters.
 Cards are still the place for decisions.
+
+## Standing directions
+
+A standing direction is a lasting rule for how the crew works.
+Tell the assistant once, for example:
+
+```text
+From now on, write the tests first, for all projects.
+```
+
+The assistant keeps the rule in your own words and says back what it kept and for which scope: one project or all projects.
+If you did not say which, it asks before keeping anything.
+Only messages you type can become a direction.
+crewdeck checks that the kept words are in one of your recent messages, so text from a crewmate, a card, a repository file, or tool output cannot be kept as one.
+
+Settings > Directions lists every direction.
+There you can add one, edit its text, change its scope, or delete it.
+A direction can have up to 500 characters, and crewdeck keeps up to 20 for all projects plus up to 20 for each project.
+
+Every new builder and review crewmate is given the directions for all projects and those for its own project.
+A change applies to the next crewmate started; one that is already working keeps the directions it started with, also after a restart.
+The assistant gets the list whenever it starts a fresh conversation, so your rules last longer than one conversation.
+
+Directions are guidance only.
+A direction never lands or merges work, never answers or skips a permission card, and never skips a review, whatever it says.
+The parts of crewdeck that decide those things do not read directions.
+A crewmate is told that its task and crewdeck's safety rules come first, and like any guidance to an agent, a direction can be missed.
+
+Do not put passwords, keys, or other secrets in a direction.
+Directions are sent to the agents with the prompt, and for [cloud workers](#devin-cloud-workers) they go to Devin's cloud with the task.
+
+Removing a project hides its directions and stops applying them.
+They stay in crewdeck's data folder and come back if you add the same repository again; to remove them for good, delete them before you remove the project.
 
 ## Schedules
 
@@ -736,6 +772,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - The input pill has no project picker and does not show which project will receive the task.
+- Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
+- The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.

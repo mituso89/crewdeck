@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crewdeck_types::{
-    AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AnswerCard, Card,
-    CommandError, Conversation, CreateSchedule, InboxMessage, KeyBinding, KeyboardView,
-    NotificationsChanged, Project, RemoveProject, Schedule, SetAgentModel, SetAppSwitch,
-    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
-    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer,
+    AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
+    AnswerCard, Card, CommandError, Conversation, CreateSchedule, Direction, InboxMessage,
+    KeyBinding, KeyboardView, NotificationsChanged, Project, RemoveProject, Schedule,
+    SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
+    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
+    TaskStartedAgain, Timer, UpdateDirection,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -117,6 +118,9 @@ fn schema_document() -> Value {
     generator.subschema_for::<CreateSchedule>();
     generator.subschema_for::<SetSchedulePaused>();
     generator.subschema_for::<SetProjectAgent>();
+    generator.subschema_for::<Direction>();
+    generator.subschema_for::<AddDirection>();
+    generator.subschema_for::<UpdateDirection>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

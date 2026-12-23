@@ -1,4 +1,5 @@
 mod awake;
+mod directions;
 mod notices;
 mod secrets;
 mod window;
@@ -27,6 +28,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
+pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, notices_for,
 };
@@ -1114,6 +1116,10 @@ pub fn run() -> Result<(), StartupError> {
             create_schedule_command,
             set_schedule_paused_command,
             delete_schedule_command,
+            directions::directions_command,
+            directions::add_direction_command,
+            directions::update_direction_command,
+            directions::delete_direction_command,
             settings_command,
             set_app_switch_command,
             set_agent_model_command,

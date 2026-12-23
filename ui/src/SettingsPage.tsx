@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow } from "./SettingsAgents";
+import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
@@ -11,6 +12,7 @@ import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
+  directionRowSpecs,
   filterSettings,
   initialSettingsUiState,
   selectSection,
@@ -21,6 +23,7 @@ import {
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
+import { useDirections } from "./useDirections";
 import { useSettingsActions } from "./useSettingsActions";
 
 function sectionTitle(name: SettingsSection): string {
@@ -31,6 +34,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Keyboard";
     case "projects":
       return "Projects";
+    case "directions":
+      return "Directions";
     case "agents":
       return "Agents";
   }
@@ -82,6 +87,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
       });
   }, []);
 
+  const directions = useDirections();
   const {
     view,
     actionError,
@@ -123,14 +129,16 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   }, [onClose]);
 
   const rowSpecs = useMemo(
-    () =>
-      settingRowSpecs({
+    () => [
+      ...settingRowSpecs({
         projects: view?.projects ?? [],
         anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
       }),
-    [view, statuses, checking],
+      ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
+    ],
+    [view, statuses, checking, directions.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -199,6 +207,15 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
           onChoose={pickProjectFolder}
         />
       );
+    }
+    if (id === "add-direction") {
+      return <AddDirectionRow key={id} projects={view.projects} actions={directions} />;
+    }
+    if (id.startsWith("direction-")) {
+      const direction = directions.list?.find((candidate) => `direction-${candidate.id}` === id);
+      return direction ? (
+        <DirectionRow key={id} direction={direction} projects={view.projects} actions={directions} />
+      ) : null;
     }
     if (id === "anthropic-key") {
       if (!view.anthropicKey) {
@@ -321,6 +338,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
                   onWorkerLocationChange={changeWorkerLocation}
                 />
               )}
+              {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
             </div>
           )}
