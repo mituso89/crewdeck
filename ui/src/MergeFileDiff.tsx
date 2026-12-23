@@ -108,9 +108,16 @@ function DiffLines({ diff }: { diff: FileDiff }) {
 }
 
 function emptyWords(file: MergeFile): string {
-  return file.binary
-    ? "This is a binary file, so there is no text to show."
-    : "The content of this file did not change.";
+  if (file.binary) {
+    return "This is a binary file, so there is no text to show.";
+  }
+  if (file.change === "added") {
+    return "This file is empty.";
+  }
+  if (file.change === "deleted") {
+    return "This file was empty.";
+  }
+  return "The content of this file did not change.";
 }
 
 export function MergeFileDiff({

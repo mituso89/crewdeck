@@ -265,6 +265,24 @@ describe("the diff of one file", () => {
     expect(container.querySelector(".diff-cut")?.textContent).toContain("88,000 more characters cut");
   });
 
+  it("says that an added or deleted file without content is empty", async () => {
+    vi.mocked(mergeFiles).mockResolvedValue({
+      total: 2,
+      added: 0,
+      removed: 0,
+      secrets: 0,
+      files: [
+        file(0, "pkg/__init__.py", { change: "added", added: 0 }),
+        file(1, "logs/.gitkeep", { change: "deleted", added: 0 }),
+      ],
+    });
+    vi.mocked(mergeFileDiff).mockResolvedValue({ shownLines: 0, totalLines: 0, lines: [] });
+    await open(0);
+    expect(container.querySelector(".diff-body")?.textContent).toBe("This file is empty.");
+    await open(1);
+    expect(container.querySelector(".diff-body")?.textContent).toBe("This file was empty.");
+  });
+
   it("explains a binary file, an unchanged file and a failed read", async () => {
     vi.mocked(mergeFileDiff).mockResolvedValue({ shownLines: 0, totalLines: 0, lines: [] });
     await open(1);
