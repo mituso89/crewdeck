@@ -971,19 +971,106 @@ Some projects use a Git filter other than Git LFS, for example to clean notebook
 crewdeck does not run such a filter for a task, because a task can change what the filter does.
 
 If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard or start the task again, and to take over its cloud work.
-It says "this project uses a Git filter crewdeck will not run; finish this task by hand", changes nothing, and keeps all work in the task folder.
+Landing is also refused while the branch you land into still has such a file.
+crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
+The message also names the filter, the task, and the place where the work is.
 A filter that is only set up on your computer, but that no file of the task uses, does not matter.
 A new task folder from your target branch is still filled the way Git does it, with your filter.
 
-To finish such a task by hand:
+#### Finish such a task by hand
 
-1. In the task folder, look at the changes and commit what you want to keep.
-2. In the project folder, merge the branch `crewdeck/task/<task id>`, or skip this step if you do not want the work.
-3. In the project folder, run `git worktree remove --force <task folder>` and `git branch -D crewdeck/task/<task id>`.
-   This deletes everything in the task folder that you did not commit and merge.
-4. Tell the assistant that the task is done, or that it is cancelled.
+You need a terminal for this.
+Use the commands as they are written here, and do not open the task folder in a Git tool or in an editor with Git support before step 4.
+Even looking at a folder with Git can start programs that belong to the project, and a task can change those programs.
+The commands in steps 1 to 3 start no program that the task changed.
 
-These Git commands are your own and run your filters, also a filter program that the task changed, so look at the changes first.
+Replace `<task id>`, `<task folder>` and `<filter>` with what the message names, and `<target branch>` with the branch the task was meant for.
+
+**1. Stop the crewmate.**
+Ask the assistant to stop the crewmate of this task, then close crewdeck until step 7.
+If the task runs in Devin's cloud, stop its Devin session too.
+
+**2. Look at the committed work.**
+Do this in the project folder.
+`<work>` is the name of the work, and it depends on what the message says:
+
+- The work is in the task folder: `<work>` is `crewdeck/task/<task id>`.
+- The new work is only on origin: get it first with the next command, then `<work>` is `by-hand-<task id>`.
+  Do not skip this, because the task folder does not have that work.
+
+  ```sh
+  git fetch origin crewdeck/task/<task id>:by-hand-<task id>
+  ```
+
+- The message names saved work, `refs/crewdeck/kept/<task id>`: that is `<work>`.
+  There is no task folder, so do only steps 2 and 5.
+
+```sh
+git diff --no-ext-diff --no-textconv <target branch>...<work>
+```
+
+Look closely at files that a filter or a Git hook uses.
+
+**3. Look at the work that is not committed.**
+Do this in the task folder.
+First list the filters:
+
+```sh
+git --no-pager config --get-regexp "^filter[.]"
+```
+
+Every line starts with `filter.` and the name of a filter.
+The next two commands switch off one filter.
+If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
+
+```sh
+git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
+```
+
+```sh
+git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
+```
+
+New files appear only in the first list, so open them in a plain text editor.
+Because the filter is off, a file that uses it can look changed even if nobody changed it.
+
+**4. Commit what you want to keep.**
+Skip this step if there is nothing to commit.
+**This step runs the project's filters and Git hooks with the files as they are in the task folder now, including changes by the crewmate.**
+Go on only if you trust what you saw in steps 2 and 3.
+Otherwise, copy the files you want to keep to another place instead.
+In the task folder:
+
+```sh
+git add --all
+git commit -m "Finish the task by hand"
+```
+
+**5. Merge the work.**
+Skip this step if you do not want the work.
+From here on, your project uses the filters and hooks that are part of that work.
+Do this in the project folder, which must be on the target branch:
+
+```sh
+git switch <target branch>
+git merge <work>
+```
+
+If the work came from origin and you also committed something in step 4, merge `crewdeck/task/<task id>` in the same way.
+
+**6. Remove the task folder and its branch.**
+This deletes everything in the task folder that you did not commit and merge, and crewdeck keeps no copy of it.
+In the project folder:
+
+```sh
+git worktree remove --force "<task folder>"
+git branch -D crewdeck/task/<task id>
+```
+
+If you made the branch `by-hand-<task id>`, delete it with `git branch -D` too.
+
+**7. Tell the assistant.**
+Start crewdeck again and tell the assistant that the task is done, or that it is cancelled if you did not merge the work.
 
 ## What workers can read
 
