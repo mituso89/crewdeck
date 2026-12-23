@@ -247,7 +247,8 @@ The assistant sees the list of files, the first 1,000 characters of each text, a
 When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
 Files chosen for one task do not go to the crewmate of another task by themselves.
 When you attach files to a later message, crewdeck does not guess whether the crewmate of a task that already exists needs them: it sends that crewmate nothing until the assistant has said which of the files to send, or none.
-A file of the task that was left out at the start comes with the next message to its crewmate, unless the assistant leaves it out again, for example because you agreed to do without it.
+A file of the task that was left out at the start comes with the assistant's next message to its crewmate, unless it leaves it out again, for example because you agreed to do without it.
+A message you send yourself from the `Worker` tab of the task record is text only.
 The task record shows under `Attached` which files the crewmate got, and under `Not sent` which files of the task it did not get; you can open both there.
 A review crewmate gets the files that the crewmate got.
 If its agent does not accept pictures, crewdeck tells it which ones it did not see.
