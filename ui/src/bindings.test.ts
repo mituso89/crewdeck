@@ -17,7 +17,6 @@ describe("effectiveBindings", () => {
       "tasks.toggle",
       "activity.toggle",
       "settings.close",
-      "card.maximize",
     ]);
   });
 

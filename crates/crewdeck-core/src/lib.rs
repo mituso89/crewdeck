@@ -1,3 +1,5 @@
+mod merge_change;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use crewdeck_types::{
     SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord,
     TaskStartedAgain, TaskState,
 };
+pub use merge_change::{merge_file_diff, merge_files, merge_review};
 use tokio::sync::broadcast;
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";

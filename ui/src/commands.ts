@@ -106,7 +106,7 @@ export const commandSpecs: CommandSpec[] = [
     id: "card.maximize",
     title: "Maximize or restore the card",
     group: "cards",
-    defaultKeys: null,
+    defaultKeys: "Mod+I",
     whileTyping: false,
   },
   ...choiceKeys.map(
