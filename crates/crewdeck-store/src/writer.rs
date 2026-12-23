@@ -221,15 +221,18 @@ impl Writer {
                 care: CareLevel::Default,
                 worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
-                crew_agent: AgentKind::Devin,
+                crew_agent: queries::settings(tx)?
+                    .assistant_agent
+                    .unwrap_or(AgentKind::Devin),
                 created_at_ms: now,
             };
             tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, 'devin', ?4)",
+                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4, ?5)",
                 params![
                     project.id.to_string(),
                     project.name,
                     project.repo_path,
+                    project.crew_agent.as_str(),
                     project.created_at_ms
                 ],
             )?;
@@ -371,6 +374,44 @@ impl Writer {
                 kind: "project",
                 id: project_id.to_string(),
             })
+        })
+        .await
+    }
+
+    pub async fn set_assistant_agent(&self, agent: AgentKind) -> Result<()> {
+        require_limited_agent("assistant", agent)?;
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET assistant_agent = ?1 WHERE id = 1",
+                [agent.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn settle_assistant_agent(&self, agent: AgentKind) -> Result<AgentKind> {
+        require_limited_agent("assistant", agent)?;
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET assistant_agent = ?1 WHERE id = 1 AND assistant_agent IS NULL",
+                [agent.as_str()],
+            )?;
+            Ok(queries::settings(tx)?.assistant_agent.unwrap_or(agent))
+        })
+        .await
+    }
+
+    pub async fn set_reviewer_agent(&self, agent: Option<AgentKind>) -> Result<()> {
+        if let Some(agent) = agent {
+            require_limited_agent("reviewer", agent)?;
+        }
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET reviewer_agent = ?1 WHERE id = 1",
+                [agent.map(AgentKind::as_str)],
+            )?;
+            Ok(())
         })
         .await
     }
@@ -1473,7 +1514,11 @@ impl Writer {
                 "a review session must have the reviewer role".to_owned(),
             ));
         }
-        if Some(&request.reviewer_model) == request.builder_model.as_ref() {
+        if request
+            .builder_model
+            .as_deref()
+            .is_some_and(|builder| crewdeck_types::same_model(builder, &request.reviewer_model))
+        {
             return Err(Error::Invalid(
                 "review could not run: no different model available".to_owned(),
             ));
@@ -1924,9 +1969,10 @@ impl Writer {
                 return Err(Error::Invalid(format!("session {session_id} is closed")));
             }
             tx.execute(
-                "UPDATE agent_sessions SET acp_session_id = ?1, resolved_model = ?2 WHERE id = ?3",
-                params![acp_session_id, resolved_model, session_id.to_string()],
+                "UPDATE agent_sessions SET acp_session_id = ?1 WHERE id = ?2",
+                params![acp_session_id, session_id.to_string()],
             )?;
+            record_started_model(tx, &session, resolved_model.as_deref())?;
             session.acp_session_id = acp_session_id;
             queries::append_event(
                 tx,
@@ -1955,6 +2001,22 @@ impl Writer {
                 params![model, session_id.to_string()],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn record_loaded_model_identity(
+        &self,
+        session_id: AgentSessionId,
+        model: impl Into<String>,
+    ) -> Result<()> {
+        let model = required("resolved model", model.into())?;
+        self.write(move |tx, _now| {
+            let session = queries::require_agent_session(tx, session_id)?;
+            if session.state == SessionState::Closed {
+                return Err(Error::Invalid(format!("session {session_id} is closed")));
+            }
+            record_started_model(tx, &session, Some(&model))
         })
         .await
     }
@@ -3395,6 +3457,24 @@ fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<
     Ok(())
 }
 
+fn record_started_model(
+    tx: &Transaction<'_>,
+    session: &AgentSession,
+    reported: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE agent_sessions
+         SET resolved_model = CASE WHEN ?1 THEN COALESCE(resolved_model, ?2) ELSE ?2 END
+         WHERE id = ?3",
+        params![
+            crewdeck_types::reports_model_each_turn(session.agent),
+            reported,
+            session.id.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
 fn require_review_builder_model(
     tx: &Transaction<'_>,
     task_id: TaskId,
@@ -3453,6 +3533,16 @@ fn key_command(value: String) -> Result<String> {
 
 fn key_chord(value: String) -> Result<String> {
     key_text("key", value)
+}
+
+fn require_limited_agent(seat: &str, agent: AgentKind) -> Result<()> {
+    if crewdeck_types::can_run_limited(agent) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "the {seat} must be devin or claude; {agent} cannot turn off its own tools"
+        )))
+    }
 }
 
 fn required(what: &str, value: String) -> Result<String> {

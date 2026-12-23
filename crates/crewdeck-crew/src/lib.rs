@@ -25,8 +25,8 @@ use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
     InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole,
-    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, picture_refusal,
-    reviewer_agent_for_builder, saved_start,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, picture_refusal, same_model,
+    saved_start,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -128,7 +128,7 @@ pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
 pub struct ReviewSpawn {
     pub session_id: AgentSessionId,
     pub task_id: TaskId,
-    pub builder_agent: AgentKind,
+    pub reviewer_agent: AgentKind,
     pub request: ReviewRequest,
     pub prompt: String,
     pub diff_guard: ReviewDiffGuard,
@@ -368,14 +368,21 @@ where
             .register_session(task_id, session_id, SessionRole::Builder)
             .await?;
         let mode = request.mode.clone();
-        let mut start = self.start_request(
-            session_id,
-            worktree_path.clone(),
-            crew_runtime.builder_model.clone(),
-            request.mode,
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout,
+                crew_runtime.builder_model.clone(),
+                request.mode,
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -572,12 +579,11 @@ where
         let ReviewSpawn {
             session_id,
             task_id,
-            builder_agent,
+            reviewer_agent: agent,
             mut request,
             prompt,
             diff_guard,
         } = spawn;
-        let agent = reviewer_agent_for_builder(builder_agent);
         if cancellation.is_cancelled() {
             self.remove_review_diff(session_id).await;
             return Err(Error::ShuttingDown);
@@ -676,7 +682,7 @@ where
             }
         };
         let prompt = format!(
-            "{prompt}\n\nThe checkout path is `{}`. Read files with absolute paths inside that folder.",
+            "{prompt}\n\nThe checkout path is `{}`. Read and search files with absolute paths inside that folder.",
             checkout.display()
         );
         let start = self.reviewer_start_request(
@@ -747,7 +753,11 @@ where
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
-        if Some(&reviewer_model) == request.builder_model.as_ref() {
+        if request
+            .builder_model
+            .as_deref()
+            .is_some_and(|builder| same_model(builder, &reviewer_model))
+        {
             if let Err(close_error) = self
                 .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
                 .await
@@ -1222,14 +1232,21 @@ where
             },
             WorkerLocation::Local => (None, None),
         };
-        let mut start = self.start_request(
-            session_id,
-            worktree_path.clone(),
-            Some(row.model.clone()),
-            row.mode.clone(),
-            &grant,
-            crew_runtime,
-        );
+        let checkout = BuilderCheckout {
+            repo: PathBuf::from(&project.repo_path),
+            cwd: worktree_path.clone(),
+            branch: worktree.branch.clone(),
+        };
+        let mut start = self
+            .start_request(
+                session_id,
+                checkout.clone(),
+                Some(row.model.clone()),
+                row.mode.clone(),
+                &grant,
+                crew_runtime,
+            )
+            .await;
         if let Some(repo) = cloud_repo {
             start = in_cloud(start, repo);
         }
@@ -1245,7 +1262,7 @@ where
                 match self.finished_a_turn(session_id).await {
                     Ok(false) => {
                         fresh = true;
-                        self.start_fresh(session_id, &row, worktree_path, &grant, crew_runtime)
+                        self.start_fresh(session_id, &row, checkout, &grant, crew_runtime)
                             .await
                     }
                     Ok(true) => Err(Error::Agent { session_id, source }),
@@ -1287,7 +1304,7 @@ where
                     .inner
                     .store
                     .writer()
-                    .record_session_model_identity(session_id, model)
+                    .record_loaded_model_identity(session_id, model)
                     .await
             {
                 self.inner.mcp.revoke(grant.id);
@@ -1626,18 +1643,20 @@ where
         &self,
         session_id: AgentSessionId,
         row: &crewdeck_types::AgentSession,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> Result<crewdeck_acp::Started<R::Session>> {
-        let start = self.start_request(
-            session_id,
-            cwd,
-            Some(row.model.clone()),
-            row.mode.clone(),
-            grant,
-            crew_runtime,
-        );
+        let start = self
+            .start_request(
+                session_id,
+                checkout,
+                Some(row.model.clone()),
+                row.mode.clone(),
+                grant,
+                crew_runtime,
+            )
+            .await;
         let started = crew_runtime
             .runtime
             .new_session(start)
@@ -1803,17 +1822,31 @@ where
         }
     }
 
-    fn start_request(
+    async fn start_request(
         &self,
         session_id: AgentSessionId,
-        cwd: PathBuf,
+        checkout: BuilderCheckout,
         model: Option<String>,
         mode: Option<String>,
         grant: &SessionGrant,
         crew_runtime: &StoredCrewRuntime<R>,
     ) -> StartRequest {
+        let BuilderCheckout { repo, cwd, branch } = checkout;
+        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
+            let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
+            sandbox.read.extend(
+                read_scope
+                    .git_config_files(|key| std::env::var_os(key))
+                    .await,
+            );
+            sandbox.deny = read_scope.denied_paths();
+            sandbox
+        } else {
+            crewdeck_acp::SandboxPaths::default()
+        };
         let permissions = Arc::new(BuilderPermissions::new(
-            ReadScope::for_builder(&cwd, &self.inner.config.data_dir),
+            read_scope,
             CardPermissions::new(
                 Arc::clone(&self.inner.store),
                 session_id,
@@ -1853,6 +1886,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
+            sandbox,
         }
     }
 
@@ -1884,6 +1918,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }
 
@@ -2037,6 +2072,7 @@ where
             built_in_tools: BuiltInTools::Enabled,
             review_only: true,
             placement: Placement::Local,
+            sandbox: crewdeck_acp::SandboxPaths::default(),
         };
         let close = async {
             let started = match crew_runtime
@@ -2375,6 +2411,13 @@ fn cloud_preamble(repo: &str, worktree: &TaskWorktree, start: &RemoteStart) -> S
     format!(
         "You work in Devin's cloud on repo {repo}; {start}; commit your work there and push it to origin; do not rewrite pushed commits unless you are asked to rebase, and then push the rebased branch with --force-with-lease; do not open a pull request; crewdeck tools are not available here, so finish each turn with a short plain-text report of what you did."
     )
+}
+
+#[derive(Clone)]
+struct BuilderCheckout {
+    repo: PathBuf,
+    cwd: PathBuf,
+    branch: String,
 }
 
 fn canonical_worktree_path(path: &Path) -> PathBuf {

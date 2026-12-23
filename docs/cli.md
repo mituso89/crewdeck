@@ -26,7 +26,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant is Devin, the same as in the desktop app.
+The assistant is Devin or Claude, the same as in the desktop app; see [`assistant-agent`](#assistant-agent-devinclaude).
 Each project chooses the agent for its builder crewmates; see [`crew-agent`](#crew-agent-devinclaudecodex).
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
@@ -142,7 +142,8 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 ```
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
-For a Claude or Codex builder, the pin names a Devin model because Devin runs the review.
+The pin names a model of the agent that runs the review; see [`reviewer-agent`](#reviewer-agent-autodevinclaude).
+If Claude runs the review and does not offer the pinned model, crewdeck uses automatic selection and posts a note to the task.
 The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
 If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
 Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
@@ -161,14 +162,42 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 ```
 
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
-The assistant still uses Devin.
+It does not change the assistant.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
-Codex builder shell commands are not confined by crewdeck.
+On Linux and macOS, Codex builders run in a sandbox that crewdeck configures.
+On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
+On every platform, rules in your Codex configuration (`~/.codex/rules`) can still run commands without asking crewdeck.
 The user guide lists [the model each agent uses](guide.md#claude-and-codex) and [which agent reviews the work](guide.md#review).
 With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.
 The project is `--project` or the current directory, and an unregistered project is an error.
 The success outputs are `project <name> crew agent is now <agent>` and `project <name> crew agent is <agent>`.
+
+### `assistant-agent [devin|claude]`
+
+```sh
+crewdeck-cli --data-dir ./data assistant-agent claude
+crewdeck-cli --data-dir ./data assistant-agent
+```
+
+`assistant-agent` sets or shows the agent the assistant uses, for the whole app.
+A change while the core runs finishes the current turn first, for up to one minute, and then starts the other agent; waiting messages are kept.
+`run` prints `the assistant now runs on <agent>` when the change is done.
+With an agent value, a running `crewdeck-cli run` process is required.
+Without one, the CLI reads the store and does not need the core to run.
+The user guide explains [the first choice and the limits on Claude](guide.md#choosing-the-assistant-and-the-reviewer).
+
+### `reviewer-agent [auto|devin|claude]`
+
+```sh
+crewdeck-cli --data-dir ./data reviewer-agent claude
+crewdeck-cli --data-dir ./data reviewer-agent
+```
+
+`reviewer-agent` sets or shows the agent that runs reviews, for the whole app.
+`auto` is the default and uses the same agent as the assistant.
+With a value, a running `crewdeck-cli run` process is required.
+Without one, the CLI reads the store and does not need the core to run.
 
 ### `cards [--json]`
 
@@ -292,15 +321,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, and `crew-agent` without an agent value reports that no project is registered; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `crew-agent` without a value reports that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
 
 ## Exit codes
 
@@ -356,7 +385,7 @@ If crewdeck stops at the exact moment a merge is refused, the refusal note card 
 A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
-If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.
+If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
 Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run

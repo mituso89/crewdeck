@@ -1,4 +1,5 @@
 use crate::support::{Fixture, base_script, wait_for_turn};
+use crewdeck_crew::SpawnRequest;
 use crewdeck_types::{AgentKind, Card, CardPurpose, TaskEventKind};
 use serde_json::{Value, json};
 
@@ -200,7 +201,10 @@ async fn codex_still_asks_for_a_remembered_command_and_offers_no_remember_choice
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
-        .spawn(fixture.spawn_request("work"))
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request("work")
+        })
         .await
         .expect("spawn");
     let card = next_card(&fixture, 0).await;

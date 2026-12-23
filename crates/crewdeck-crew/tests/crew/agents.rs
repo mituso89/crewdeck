@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use crate::support::{base_script, immediate_turn, prepare_worktree, wait_for_turn};
-use crewdeck_crew::ReviewSpawn;
+use crewdeck_crew::{ReviewSpawn, SpawnRequest};
 use crewdeck_types::{
     AgentKind, AgentSessionId, InboxMessageBody, ReviewRequest, SessionRole, SessionState,
     TaskState, WorkerLocation,
@@ -132,7 +132,10 @@ async fn agent_permission_case(
     let mut events = supervisor.subscribe();
 
     let session = supervisor
-        .spawn(fixture.spawn_request("work"))
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request("work")
+        })
         .await
         .expect("spawn");
 
@@ -326,7 +329,10 @@ async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
 
     let new_task = fixture.extra_task("new work").await;
     let third = supervisor
-        .spawn(fixture.spawn_request_for(new_task.id, "new work"))
+        .spawn(SpawnRequest {
+            mode: None,
+            ..fixture.spawn_request_for(new_task.id, "new work")
+        })
         .await
         .expect("new task spawn");
     assert_eq!(third.agent, AgentKind::Codex);
@@ -455,7 +461,7 @@ async fn reviewer_agent_case(
         .spawn_reviewer(ReviewSpawn {
             session_id,
             task_id: fixture.task.id,
-            builder_agent,
+            reviewer_agent: expected_agent,
             request: ReviewRequest {
                 head,
                 base: "main".to_owned(),
@@ -491,4 +497,15 @@ async fn a_claude_builders_reviewer_runs_on_devin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_builders_reviewer_runs_on_devin() {
     reviewer_agent_case(AgentKind::Codex, "gpt-6-luna", "swe-2", AgentKind::Devin).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_builders_reviewer_can_run_on_claude() {
+    for (agent, model) in [
+        (AgentKind::Claude, "opus"),
+        (AgentKind::Codex, "gpt-6-luna"),
+        (AgentKind::Devin, "swe-2"),
+    ] {
+        reviewer_agent_case(agent, model, "sonnet", AgentKind::Claude).await;
+    }
 }

@@ -78,6 +78,25 @@ impl ReviewerPermissions {
     fn call_targets_confined(&self, call: &crewdeck_acp::ToolCallInfo) -> bool {
         explicit_target_paths(call, &["file_path", "path"])
             .is_some_and(|targets| self.locations_confined(&targets))
+            && self.name_pattern_confined(call)
+    }
+
+    fn name_pattern_confined(&self, call: &crewdeck_acp::ToolCallInfo) -> bool {
+        if search_content(call) != Some(false) {
+            return true;
+        }
+        let Some(pattern) = raw_input_string(call, "pattern") else {
+            return true;
+        };
+        let braces_hide_a_path = pattern
+            .split_once('{')
+            .is_some_and(|(_, rest)| rest.contains(['/', '\\']) || rest.contains(".."));
+        !explicit_glob_root(pattern)
+            && !braces_hide_a_path
+            && !glob_prefix_contains_backslash(pattern)
+            && !Path::new(pattern)
+                .components()
+                .any(|part| glob_component_can_match_parent(&part.as_os_str().to_string_lossy()))
     }
 
     fn locations_confined(&self, locations: &[PathBuf]) -> bool {
@@ -2269,6 +2288,32 @@ mod reviewer_tests {
             permissions.decide(request).await,
             PermissionDecision::RejectOnce
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_name_search_whose_pattern_can_leave_the_checkout_is_rejected() {
+        let fixture = checkout();
+        let permissions = reviewer(&fixture.root);
+        for (pattern, expected) in [
+            ("**/*.rs", PermissionDecision::AllowOnce),
+            ("src/*.{ts,tsx}", PermissionDecision::AllowOnce),
+            ("/etc/*", PermissionDecision::RejectOnce),
+            ("~/.ssh/*", PermissionDecision::RejectOnce),
+            ("../*", PermissionDecision::RejectOnce),
+            ("*/../../*", PermissionDecision::RejectOnce),
+            ("*/[.][.]/*", PermissionDecision::RejectOnce),
+            ("{/etc,src}/*", PermissionDecision::RejectOnce),
+            ("{..,src}/*", PermissionDecision::RejectOnce),
+        ] {
+            let mut request = request(ToolKind::Search, None);
+            let call = request.tool_call.as_mut().expect("tool call");
+            call.name = Some("Glob".to_owned());
+            call.raw_input = Some(serde_json::json!({
+                "pattern": pattern,
+                "path": fixture.root.to_string_lossy(),
+            }));
+            assert_eq!(permissions.decide(request).await, expected, "{pattern}");
+        }
     }
 
     #[cfg(unix)]

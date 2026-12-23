@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentStatusView, KeyState, Project } from "@contract";
 
@@ -22,7 +22,8 @@ const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", 
 
 const review: ProjectReviewProps = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
-  devin: null,
+  reviewer: "devin",
+  reviewerStatus: null,
   checking: false,
   settingError: null,
   onCareChange: noop,
@@ -76,6 +77,7 @@ function renderAll(keyState: KeyState | null): string {
         onChooseFolder={noop}
       />
       <AgentsSection
+        seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}
         statuses={statuses}
         checking={false}
         savedModels={{}}
@@ -90,7 +92,7 @@ function renderAll(keyState: KeyState | null): string {
 }
 
 function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false });
+  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {
@@ -145,6 +147,7 @@ describe("find a setting", () => {
       anthropicKey: "saved",
       statuses: [missingDevin],
       checking: false,
+      assistantAgent: "devin",
     });
     expect(matchingIds(devinSpecs, "curl -fsSL")).toContain("agent-devin");
   });
@@ -235,28 +238,48 @@ describe("agent row while checking", () => {
 });
 
 describe("agent shell confinement warning", () => {
-  it("shows the matching warning on the Claude and Codex rows and none on the Devin row", () => {
-    const shellWarning = "Shell commands run by Codex builders are not confined by crewdeck.";
-    const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
-    for (const agent of ["devin", "claude", "codex"] as const) {
-      const markup = renderToStaticMarkup(
-        <AgentRow
-          agent={agent}
-          status={statuses.find((status) => status.agent === agent) ?? null}
-          checking={false}
-          savedModel={null}
-          onModelChange={noop}
-          onCopyCommand={noop}
-        />,
-      );
-      expect(markup.includes(shellWarning)).toBe(agent === "codex");
+  const sandboxed = "Codex builders run in a sandbox.";
+  const notSandboxed = "Codex builders are not sandboxed on Windows by default.";
+  const rulesWarning = "rules in your Codex configuration can run shell commands";
+  const readsWarning = "Agent settings can approve reads or shell commands without asking crewdeck.";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function renderAgent(agent: "devin" | "claude" | "codex"): string {
+    return renderToStaticMarkup(
+      <AgentRow
+        agent={agent}
+        status={statuses.find((status) => status.agent === agent) ?? null}
+        checking={false}
+        savedModel={null}
+        onModelChange={noop}
+        onCopyCommand={noop}
+      />,
+    );
+  }
+
+  it.each([
+    ["Linux x86_64", false],
+    ["MacIntel", false],
+    ["Win32", true],
+  ])("says on %s whether Codex builders are sandboxed", (platform, windows) => {
+    vi.stubGlobal("navigator", { platform, userAgent: "" });
+    const codex = renderAgent("codex");
+    expect(codex.includes(notSandboxed)).toBe(windows);
+    expect(codex.includes(sandboxed)).toBe(!windows);
+    expect(codex.toLowerCase()).toContain(rulesWarning.toLowerCase());
+    for (const agent of ["devin", "claude"] as const) {
+      const markup = renderAgent(agent);
+      expect(markup).not.toContain("Codex builders");
       expect(markup.includes(readsWarning)).toBe(agent === "claude");
     }
   });
 });
 
 describe("project crew agent control", () => {
-  it("shows the select, the chosen agent status, and the Codex shell warning", () => {
+  it("shows the select, the chosen agent status, and no confinement warning", () => {
     const codexProject = { ...project, crewAgent: "codex" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -274,13 +297,12 @@ describe("project crew agent control", () => {
     expect(markup).toContain('aria-label="harbor crew agent"');
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
-    expect(markup).toContain("Shell commands run by Codex builders are not confined by crewdeck.");
-    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
   });
 
-  it("shows the review routing warning for a Claude project without the Codex shell warning", () => {
+  it("shows no confinement warning for a Claude project", () => {
     const claudeProject = { ...project, crewAgent: "claude" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -295,8 +317,7 @@ describe("project crew agent control", () => {
         review={review}
       />,
     );
-    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
-    expect(markup).not.toContain("Shell commands run by Codex builders are not confined by crewdeck.");
+    expect(markup).not.toContain("not confined by crewdeck");
   });
 });
 
@@ -362,7 +383,7 @@ describe("worker location control", () => {
   });
 
   it("finds project rows by worker location keywords", () => {
-    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false });
+    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false, assistantAgent: null });
     const row = specs.find((spec) => spec.id === "project-p1");
     expect(row?.keywords).toContain("cloud");
     expect(filterSettings(specs, "cloud").some((group) => group.rows.some((match) => match.id === "project-p1"))).toBe(true);

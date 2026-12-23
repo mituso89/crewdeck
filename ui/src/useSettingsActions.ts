@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, AppSwitch, CareLevel, NotificationsChanged, Project, SettingsView, WorkerLocation } from "@contract";
 
@@ -13,10 +13,12 @@ import {
   removeProject,
   setAgentModel,
   setAppSwitch,
+  setAssistantAgent,
   setProjectAgent,
   setProjectCare,
   setProjectReviewerModel,
   setProjectWorkerLocation,
+  setReviewerAgent,
   settings,
 } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
@@ -31,6 +33,22 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
 
+  const applied = useRef(0);
+
+  const reload = useCallback(async () => {
+    try {
+      let before: number;
+      let next: SettingsView;
+      do {
+        before = applied.current;
+        next = await settings();
+      } while (before !== applied.current);
+      setView(next);
+    } catch (cause: unknown) {
+      setActionError(errorText(cause));
+    }
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -44,14 +62,12 @@ export function useSettingsActions(onProjectAdded?: () => void) {
         }
       })
       .catch(reportError)
-      .then(settings)
-      .then(setView)
-      .catch(reportError);
+      .then(reload);
     return () => {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [reload]);
 
   const view = useMemo(
     () =>
@@ -60,6 +76,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   );
 
   const applyView = useCallback((next: SettingsView) => {
+    applied.current += 1;
     setView(next);
     setActionError(null);
   }, []);
@@ -71,6 +88,20 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   const changeModel = useCallback(
     (agent: AgentKind, value: string) => {
       setAgentModel({ agent, model: value || null }).then(applyView).catch(reportActionError);
+    },
+    [applyView, reportActionError],
+  );
+
+  const changeAssistantAgent = useCallback(
+    (agent: AgentKind) => {
+      setAssistantAgent({ agent }).then(applyView).catch(reportActionError);
+    },
+    [applyView, reportActionError],
+  );
+
+  const changeReviewerAgent = useCallback(
+    (agent: AgentKind | null) => {
+      setReviewerAgent({ agent }).then(applyView).catch(reportActionError);
     },
     [applyView, reportActionError],
   );
@@ -95,9 +126,12 @@ export function useSettingsActions(onProjectAdded?: () => void) {
           setAddProjectError(null);
           onProjectAdded?.();
         })
-        .catch((cause: unknown) => setAddProjectError(errorText(cause)));
+        .catch((cause: unknown) => {
+          setAddProjectError(errorText(cause));
+          void reload();
+        });
     },
-    [applyView, onProjectAdded],
+    [applyView, onProjectAdded, reload],
   );
 
   const pickProjectFolder = useCallback(() => {
@@ -222,7 +256,10 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     projectSettingError,
     keyError,
     savedModels,
+    reload,
     changeModel,
+    changeAssistantAgent,
+    changeReviewerAgent,
     changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,

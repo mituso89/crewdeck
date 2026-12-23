@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
-import { AgentRow, AgentsSection, AnthropicKeyRow } from "./SettingsAgents";
+import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
 import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
@@ -20,6 +20,7 @@ import {
   settingRowSpecs,
   settingsSections,
   shouldRunAgentChecks,
+  reviewerAgent,
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
@@ -55,6 +56,37 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
   const checkSeq = useRef(0);
   const { clicked } = useShortcuts();
 
+  const directions = useDirections();
+  const {
+    view,
+    actionError,
+    newProjectPath,
+    addProjectError,
+    removeState,
+    projectSettingError,
+    keyError,
+    savedModels,
+    reload,
+    changeModel,
+    changeSwitch,
+    changeProjectAgent,
+    changeWorkerLocation,
+    addProjectPath,
+    pickProjectFolder,
+    confirmRemoveProject,
+    changeAssistantAgent,
+    changeReviewerAgent,
+    changeCare,
+    changeReviewerModel,
+    rememberProjectCommand,
+    forgetProjectCommand,
+    startRemoveProject,
+    cancelRemoveProject,
+    removeKey,
+    copySignInCommand,
+    setNewProjectPath,
+  } = useSettingsActions(onProjectAdded);
+
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
     const seq = checkSeq.current;
@@ -84,37 +116,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
       .finally(() => {
         if (latest()) {
           setChecking(false);
+          void reload();
         }
       });
-  }, []);
-
-  const directions = useDirections();
-  const {
-    view,
-    actionError,
-    newProjectPath,
-    addProjectError,
-    removeState,
-    projectSettingError,
-    keyError,
-    savedModels,
-    changeModel,
-    changeSwitch,
-    changeProjectAgent,
-    changeWorkerLocation,
-    addProjectPath,
-    pickProjectFolder,
-    confirmRemoveProject,
-    changeCare,
-    changeReviewerModel,
-    rememberProjectCommand,
-    forgetProjectCommand,
-    startRemoveProject,
-    cancelRemoveProject,
-    removeKey,
-    copySignInCommand,
-    setNewProjectPath,
-  } = useSettingsActions(onProjectAdded);
+  }, [reload]);
 
   const section = ui.section;
   const query = ui.query;
@@ -138,6 +143,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
         anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
+        assistantAgent: view?.assistantAgent ?? null,
       }),
       ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
     ],
@@ -156,9 +162,18 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     }
   }, [modelsVisible, checksStarted, checking, runChecks]);
 
+  const reviewer = reviewerAgent(view?.reviewerAgent ?? null, view?.assistantAgent ?? null);
+  const seats = {
+    assistantAgent: view?.assistantAgent ?? null,
+    reviewerAgent: view?.reviewerAgent ?? null,
+    onAssistantChange: changeAssistantAgent,
+    onReviewerChange: changeReviewerAgent,
+  };
+
   const review = {
     crewModels: view?.crewModels ?? [],
-    devin: statusForAgent(statuses, "devin"),
+    reviewer,
+    reviewerStatus: statusForAgent(statuses, reviewer),
     checking,
     settingError: projectSettingError,
     onCareChange: changeCare,
@@ -183,6 +198,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
   };
 
   const agentsProps = {
+    seats,
     statuses,
     checking,
     savedModels,
@@ -199,6 +215,12 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     }
     if (id === "crew-actions") {
       return <CrewActionsRow key={id} />;
+    }
+    if (id === "assistant-agent") {
+      return <AssistantAgentRow key={id} {...seats} />;
+    }
+    if (id === "reviewer-agent") {
+      return <ReviewerAgentRow key={id} {...seats} />;
     }
     if (id === "notify-cards") {
       return <NotifyCardsRow key={id} view={view} onSwitch={changeSwitch} />;

@@ -34,6 +34,8 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 pub struct StoredSettings {
     pub claude_api_key_was_chosen: bool,
     pub agent_models: Vec<AgentModel>,
+    pub assistant_agent: Option<AgentKind>,
+    pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,
     pub stay_awake: bool,
 }
