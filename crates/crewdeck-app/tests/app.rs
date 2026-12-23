@@ -101,12 +101,16 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_tas
         SubmitText {
             project_id: project,
             text: "  please fix the build\nwith care  ".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
     .unwrap();
     assert_eq!(message.recipient, InboxRecipient::Assistant);
-    let InboxMessageBody::UserMessage { project_id, text } = message.body else {
+    let InboxMessageBody::UserMessage {
+        project_id, text, ..
+    } = message.body
+    else {
         panic!("submit_text must post a user message");
     };
     assert_eq!(project_id, project);
@@ -132,6 +136,7 @@ async fn submit_text_refuses_empty_text() {
         SubmitText {
             project_id: snap.projects[0].id,
             text: "   \n  ".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -147,6 +152,7 @@ async fn submit_text_refuses_an_unknown_project() {
         SubmitText {
             project_id: ProjectId::new(),
             text: "hello".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -316,7 +322,8 @@ async fn steer_task_sends_trimmed_text_to_the_latest_open_worker() {
     assert_eq!(
         message.body,
         InboxMessageBody::UserText {
-            text: "try the other approach".to_owned()
+            text: "try the other approach".to_owned(),
+            attachments: Vec::new(),
         }
     );
     let snap = snapshot(&fixture).await.unwrap();
@@ -401,6 +408,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
         SubmitText {
             project_id: project.id,
             text: "fix the login page".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -702,6 +710,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
         SubmitText {
             project_id: project.id,
             text: "please build the feature".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -1090,6 +1099,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
         SubmitText {
             project_id: project.id,
             text: "fix the login page".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -1170,6 +1180,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
         SubmitText {
             project_id: project.id,
             text: "please build the feature".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await

@@ -33,7 +33,8 @@ const view: SettingsView = {
   crewModels: [],
   notifyCards: true,
   stayAwake: true,
-  notificationsUnavailable: false,
+  notificationProblem: null,
+  insideWsl: false,
 };
 
 interface Args {

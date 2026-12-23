@@ -1,4 +1,6 @@
+mod change;
 mod error;
+mod file_diff;
 mod process;
 
 use std::collections::HashMap;
@@ -11,8 +13,10 @@ use crewdeck_types::{SavedStart, TaskId};
 use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use crewdeck_types::{is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
+pub use file_diff::DiffLimits;
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
@@ -67,6 +71,11 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
+#[must_use]
+pub fn is_secret_file_name(path: &Path) -> bool {
+    is_env_file_name(path) || is_package_credential_file_name(path)
+}
+
 pub fn has_stream_suffix(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().contains(':'))
@@ -90,7 +99,7 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
         while let Some(entry) = entries.next_entry().await? {
             entries_seen += 1;
             let path = entry.path();
-            if is_env_file_name(&path) || is_package_credential_file_name(&path) {
+            if is_secret_file_name(&path) {
                 files.push(path.clone());
             }
             if entry.file_type().await?.is_dir() {
@@ -738,23 +747,25 @@ impl Git {
         head: &str,
     ) -> Result<ChangeSummary> {
         self.verify(worktree).await?;
-        let numstat = process::run(
-            &worktree.path,
-            argv![
-                "diff",
-                "--numstat",
+        let changed = self.changed_files(base_head, head).await?;
+        let sum = |of: fn(&LineCounts) -> u64| {
+            changed
+                .iter()
+                .filter_map(|file| file.counts.as_ref().map(of))
+                .fold(0, u64::saturating_add)
+        };
+        let (insertions, deletions) = (sum(|counts| counts.added), sum(|counts| counts.removed));
+        let files = changed.into_iter().map(|file| file.path).collect();
+        let log = self
+            .guarded([base_head, head])
+            .await?
+            .run(argv![
+                "log",
+                "--format=%s",
                 "-z",
-                "--no-renames",
-                format!("{base_head}...{head}"),
-            ],
-        )
-        .await?;
-        let (files, insertions, deletions) = parse_numstat(&numstat.stdout)?;
-        let log = process::run(
-            &worktree.path,
-            argv!["log", "--format=%s", "-z", format!("{base_head}..{head}")],
-        )
-        .await?;
+                format!("{base_head}..{head}")
+            ])
+            .await?;
         let mut subjects = log
             .stdout
             .split(|byte| *byte == 0)
@@ -2624,44 +2635,6 @@ fn git_path(field: &[u8]) -> PathBuf {
 #[cfg(not(unix))]
 fn git_path(field: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(field).into_owned())
-}
-
-fn parse_numstat(bytes: &[u8]) -> Result<(Vec<String>, u64, u64)> {
-    let mut files = Vec::new();
-    let mut insertions = 0_u64;
-    let mut deletions = 0_u64;
-    for field in bytes.split(|byte| *byte == 0) {
-        if field.is_empty() {
-            continue;
-        }
-        let first_tab = field
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
-        let second_offset = field[first_tab + 1..]
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .ok_or_else(|| Error::MalformedOutput("unexpected git numstat record".to_owned()))?;
-        let second_tab = first_tab + 1 + second_offset;
-        let added = parse_numstat_count(&field[..first_tab])?;
-        let removed = parse_numstat_count(&field[first_tab + 1..second_tab])?;
-        insertions = insertions.saturating_add(added);
-        deletions = deletions.saturating_add(removed);
-        files.push(String::from_utf8_lossy(&field[second_tab + 1..]).into_owned());
-    }
-    Ok((files, insertions, deletions))
-}
-
-fn parse_numstat_count(field: &[u8]) -> Result<u64> {
-    if field == b"-" {
-        return Ok(0);
-    }
-    let text = std::str::from_utf8(field).map_err(|error| {
-        Error::MalformedOutput(format!("git numstat count was not UTF-8: {error}"))
-    })?;
-    text.parse::<u64>().map_err(|error| {
-        Error::MalformedOutput(format!("invalid git numstat count `{text}`: {error}"))
-    })
 }
 
 fn parse_dirty_files(bytes: &[u8]) -> Result<Vec<DirtyFile>> {

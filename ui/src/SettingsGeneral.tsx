@@ -1,7 +1,7 @@
 import type { AppSwitch, SettingsView } from "@contract";
 
 import { SettingsRow, SwitchControl } from "./SettingsControls";
-import { crewActionsCopy, notificationsUnavailableNote, notifyCardsCopy, stayAwakeCopy } from "./settingsState";
+import { crewActionsCopy, notificationProblemNotes, notifyCardsCopy, stayAwakeCopy, stayAwakeInWslNote } from "./settingsState";
 
 export function CrewActionsRow() {
   return (
@@ -15,7 +15,7 @@ export function CrewActionsRow() {
 }
 
 export interface SwitchRowProps {
-  view: Pick<SettingsView, "notifyCards" | "stayAwake" | "notificationsUnavailable">;
+  view: Pick<SettingsView, "notifyCards" | "stayAwake" | "notificationProblem" | "insideWsl">;
   onSwitch: (name: AppSwitch, on: boolean) => void;
 }
 
@@ -32,8 +32,8 @@ export function NotifyCardsRow({ view, onSwitch }: SwitchRowProps) {
         />
       }
     >
-      {view.notifyCards && view.notificationsUnavailable && (
-        <div className="settings-note">{notificationsUnavailableNote}</div>
+      {view.notifyCards && view.notificationProblem && (
+        <div className="settings-note">{notificationProblemNotes[view.notificationProblem]}</div>
       )}
     </SettingsRow>
   );
@@ -47,7 +47,9 @@ export function StayAwakeRow({ view, onSwitch }: SwitchRowProps) {
       control={
         <SwitchControl label={stayAwakeCopy.title} on={view.stayAwake} onChange={(on) => onSwitch("stayAwake", on)} />
       }
-    />
+    >
+      {view.stayAwake && view.insideWsl && <div className="settings-note">{stayAwakeInWslNote}</div>}
+    </SettingsRow>
   );
 }
 

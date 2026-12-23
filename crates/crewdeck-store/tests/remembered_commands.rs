@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use std::path::Path;
+
 use crewdeck_store::{Error, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardShape, DecisionOption, ProjectId,
@@ -403,7 +405,7 @@ async fn a_saved_command_that_no_longer_passes_the_check_is_not_allowed() {
     assert!(recorded(&store, &task).is_empty());
 }
 
-const BEFORE_REMEMBERED_COMMANDS: [&str; 24] = [
+const BEFORE_REMEMBERED_COMMANDS: [&str; 25] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_inbox.sql"),
     include_str!("../migrations/0003_ui.sql"),
@@ -428,47 +430,87 @@ const BEFORE_REMEMBERED_COMMANDS: [&str; 24] = [
     include_str!("../migrations/0022_project_crew_agent.sql"),
     include_str!("../migrations/0023_notify_and_stay_awake.sql"),
     include_str!("../migrations/0024_directions.sql"),
+    include_str!("../migrations/0025_attachments.sql"),
 ];
+
+const V0_2_0_MIGRATIONS: usize = 21;
+
+const OLD_ROWS: &str = r#"INSERT INTO projects (id, name, repo_path, created_at_ms)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000001', 'harbor', '/repos/harbor', 1);
+    INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000002', '018f3f3c-7f42-7000-8000-000000000001', 'work', '', 'waiting', 1, 1, 1);
+    INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms, posted_by, purpose)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000003', '018f3f3c-7f42-7000-8000-000000000002', 'Run a shell command', '<p>body</p>', 'decision', '[{"id":"allow","label":"Allow once"},{"id":"reject","label":"Reject"}]', 1, 'crewmate', 'permission');"#;
+
+fn old_database(path: &Path, migrations: usize, rows: &str) {
+    let conn = Connection::open(path).unwrap();
+    for migration in &BEFORE_REMEMBERED_COMMANDS[..migrations] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", i64::try_from(migrations).unwrap())
+        .unwrap();
+    conn.execute_batch(OLD_ROWS).unwrap();
+    conn.execute_batch(rows).unwrap();
+}
+
+async fn assert_old_rows_work(store: &Store) {
+    let reader = store.reader().unwrap();
+    let project = reader.projects().unwrap().remove(0);
+    assert_eq!(project.name, "harbor");
+    let cards = reader.open_cards().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].title, "Run a shell command");
+    assert_eq!(cards[0].remember_command, None);
+    assert!(commands(store).is_empty());
+    let writer = store.writer();
+    assert!(writer.allow_and_remember(cards[0].id).await.is_err());
+    writer
+        .answer_decision(cards[0].id, "allow", None)
+        .await
+        .unwrap();
+    writer
+        .remember_command(project.id, "cargo test".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(commands(store), [(project.id, "cargo test".to_owned())]);
+}
 
 #[tokio::test]
 async fn a_database_from_before_remembered_commands_opens_unchanged_with_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("crewdeck.db");
-    let conn = Connection::open(&path).unwrap();
-    for migration in BEFORE_REMEMBERED_COMMANDS {
-        conn.execute_batch(migration).unwrap();
-    }
-    conn.pragma_update(None, "user_version", 24).unwrap();
-    conn.execute_batch(
-        r#"INSERT INTO projects (id, name, repo_path, created_at_ms)
-        VALUES ('018f3f3c-7f42-7000-8000-000000000001', 'harbor', '/repos/harbor', 1);
-        INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
-        VALUES ('018f3f3c-7f42-7000-8000-000000000002', '018f3f3c-7f42-7000-8000-000000000001', 'work', '', 'waiting', 1, 1, 1);
-        INSERT INTO cards (id, task_id, title, body_html, kind, options, created_at_ms, posted_by, purpose)
-        VALUES ('018f3f3c-7f42-7000-8000-000000000003', '018f3f3c-7f42-7000-8000-000000000002', 'Run a shell command', '<p>body</p>', 'decision', '[{"id":"allow","label":"Allow once"},{"id":"reject","label":"Reject"}]', 1, 'crewmate', 'permission');"#,
-    )
-    .unwrap();
-    drop(conn);
+    old_database(
+        &path,
+        BEFORE_REMEMBERED_COMMANDS.len(),
+        r#"INSERT INTO inbox_messages (id, recipient_kind, body, created_at_ms)
+        VALUES ('018f3f3c-7f42-7000-8000-000000000004', 'assistant', '{"type":"userText","text":"look"}', 1);
+        INSERT INTO attachments (id, message_id, position, name, media_type, size_bytes, created_at_ms, content)
+        VALUES ('018f3f3c-7f42-7000-8000-000000000005', '018f3f3c-7f42-7000-8000-000000000004', 0, 'notes.txt', 'text/plain', 5, 1, CAST('hello' AS BLOB));
+        INSERT INTO task_attachments (task_id, attachment_id)
+        VALUES ('018f3f3c-7f42-7000-8000-000000000002', '018f3f3c-7f42-7000-8000-000000000005');"#,
+    );
 
     let store = Store::open(&path).unwrap();
     let reader = store.reader().unwrap();
-    assert_eq!(reader.projects().unwrap()[0].name, "harbor");
-    let cards = reader.open_cards().unwrap();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(cards[0].title, "Run a shell command");
-    assert_eq!(cards[0].remember_command, None);
-    assert!(commands(&store).is_empty());
-    assert!(
-        store
-            .writer()
-            .allow_and_remember(cards[0].id)
-            .await
-            .is_err()
+    let task = "018f3f3c-7f42-7000-8000-000000000002".parse().unwrap();
+    let attached = reader.task_attachments(task).unwrap();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].name, "notes.txt");
+    assert_eq!(
+        reader.attachment_content(attached[0].id).unwrap().unwrap(),
+        b"hello"
     );
-    store
-        .writer()
-        .answer_decision(cards[0].id, "allow", None)
-        .await
-        .unwrap();
+    assert_old_rows_work(&store).await;
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_database_from_v0_2_0_opens_with_its_rows_and_no_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    old_database(&path, V0_2_0_MIGRATIONS, "");
+
+    let store = Store::open(&path).unwrap();
+    assert_old_rows_work(&store).await;
     store.close().await;
 }

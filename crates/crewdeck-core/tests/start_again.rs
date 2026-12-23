@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crewdeck_git::{DiscardUncommitted, Git};
-use crewdeck_store::{LocalMergeDetails, Store};
+use crewdeck_store::{AttachmentFile, LocalMergeDetails, Store};
 use crewdeck_types::{CardShape, ProjectId, TaskId, TaskState};
 
 struct Fixture {
@@ -177,4 +177,34 @@ async fn a_removed_project_and_a_missing_folder_are_refused() {
         .unwrap();
     let message = fixture.refusal().await;
     assert!(message.contains("was removed from crewdeck"), "{message}");
+}
+
+#[tokio::test]
+async fn a_task_started_again_keeps_the_files_of_the_first_one() {
+    let mut fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message_with_files(
+            fixture.project,
+            "look".to_owned(),
+            vec![AttachmentFile {
+                name: "notes.md".to_owned(),
+                content: b"notes".to_vec(),
+            }],
+        )
+        .await
+        .unwrap();
+    let (task, _) = writer
+        .create_task_from_message(fixture.project, "Fix it", "brief", message.id, None)
+        .await
+        .unwrap();
+    fixture.task = task.id;
+    fixture.discard().await;
+    let (again, _) = crewdeck_core::start_task_again(&fixture.store, fixture.task)
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let files = reader.task_attachments(again.task.id).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files, reader.task_attachments(fixture.task).unwrap());
 }

@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use crewdeck_acp::{
     AgentRuntime, AgentSession, BuiltInTools, McpServerSpec, PermissionDecision, PermissionRequest,
-    StartRequest,
+    Prompt, PromptPart, StartRequest,
 };
-use crewdeck_crew::CloudReloadAnswer;
+use crewdeck_crew::{AttachmentReader, CloudReloadAnswer, attachment_parts};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
@@ -52,6 +52,19 @@ struct RunningSession<S: AgentSession> {
     turn_text: mpsc::UnboundedSender<oneshot::Sender<String>>,
     used: bool,
     resumed: bool,
+}
+
+struct LaunchGrant<'a> {
+    mcp: &'a McpServer,
+    id: Option<GrantId>,
+}
+
+impl Drop for LaunchGrant<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.mcp.revoke(id);
+        }
+    }
 }
 
 pub(crate) async fn start_seat<M, C>(
@@ -146,6 +159,10 @@ where
         Ok(grant) => grant,
         Err(error) => return Err(error.into()),
     };
+    let mut launch = LaunchGrant {
+        mcp,
+        id: Some(grant.id),
+    };
     let request = StartRequest {
         cwd: config.cwd.clone(),
         state_dir: config.state_dir.clone(),
@@ -200,7 +217,6 @@ where
                 Err(error) => {
                     let error = Error::from(error);
                     if is_lasting(&error) {
-                        mcp.revoke(grant.id);
                         return Err(error);
                     }
                     if transient_session_load_error(&error) && attempt < SESSION_LOAD_ATTEMPTS {
@@ -217,13 +233,7 @@ where
     }
     let mut started = match started {
         Some(started) => started,
-        None => match runtime.new_session(request).await {
-            Ok(started) => started,
-            Err(error) => {
-                mcp.revoke(grant.id);
-                return Err(error.into());
-            }
-        },
+        None => runtime.new_session(request).await?,
     };
     if !resumed
         && let Err(error) = store
@@ -241,6 +251,7 @@ where
     let (turn_text, control) = mpsc::unbounded_channel();
     let forward = forward_events(started.events, control, events.clone());
     let _ = events.send(AssistantEvent::SessionOpened { resumed });
+    launch.id = None;
     Ok(RunningSession {
         session: started.session,
         grant: grant.id,
@@ -638,9 +649,13 @@ where
             };
         }
 
-        let project_id = match &message.body {
-            InboxMessageBody::UserMessage { project_id, .. } => Some(*project_id),
-            _ => None,
+        let (project_id, attached) = match &message.body {
+            InboxMessageBody::UserMessage {
+                project_id,
+                attachments,
+                ..
+            } => (Some(*project_id), attachments.clone()),
+            _ => (None, Vec::new()),
         };
         *lock(&current_turn) = Some(CurrentTurn {
             message_id: message.id,
@@ -698,12 +713,22 @@ where
                 }
             }
         };
+        let reader = AttachmentReader::Assistant {
+            accepts_pictures: running.session.accepts_pictures(),
+        };
+        let mut parts = vec![PromptPart::Text(text)];
+        match attachment_parts(&store, attached, reader).await {
+            Ok(attached) => parts.extend(attached),
+            Err(error) => {
+                return Some(fatal_stop(running, &mcp, &events, Error::Attachments(error)).await);
+            }
+        }
         let _ = events.send(AssistantEvent::TurnStarted {
             message_id: message.id,
         });
         let _ = take_turn_text(&running).await;
         let race = {
-            let prompting = running.session.prompt(text);
+            let prompting = running.session.prompt(Prompt(parts));
             tokio::select! {
                 result = prompting => TurnRace::Finished(result),
                 _ = &mut running.death => TurnRace::Death,
@@ -908,7 +933,18 @@ where
             }
         }
         *backoff = next_backoff(delay);
-        match open_session(store, runtime, config, mcp, backend, events).await {
+        let opened = tokio::select! {
+            opened = open_session(store, runtime, config, mcp, backend, events) => Some(opened),
+            changed = shutdown.changed() => {
+                let _ = changed;
+                None
+            }
+        };
+        let Some(opened) = opened else {
+            runtime.dropped_agents().ended().await;
+            return Restart::Shutdown;
+        };
+        match opened {
             Ok(running) => return Restart::Running(running),
             Err(error) if is_lasting(&error) => return Restart::Failed(error),
             Err(error) => reason = error.to_string(),
@@ -1028,9 +1064,11 @@ async fn gather_context(
         let mut local_merge_refusal = None;
         let mut saved = None;
         let mut saved_from = None;
+        let mut unplaced_attachments = Vec::new();
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
+                unplaced_attachments = reader.unplaced_attachments(*project_id, message.seq)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
             | InboxMessageBody::ReviewReported { session_id, .. }
@@ -1129,6 +1167,7 @@ async fn gather_context(
             }
         }
         Ok(RenderContext {
+            unplaced_attachments,
             message,
             project,
             task,

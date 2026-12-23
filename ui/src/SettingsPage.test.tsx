@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentKind, AgentStatusView, AppSwitch, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, AppSwitch, NotificationProblem, Project, SettingsView } from "@contract";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
-import { notificationsUnavailableNote } from "./settingsState";
+import { notificationProblemNotes, stayAwakeInWslNote } from "./settingsState";
 
 const refusal = "project p1 not found";
 
@@ -141,7 +141,8 @@ beforeEach(async () => {
     ],
     notifyCards: true,
     stayAwake: true,
-    notificationsUnavailable: false,
+    notificationProblem: null,
+    insideWsl: false,
   };
   refuse = false;
   offered = devin.models;
@@ -211,21 +212,30 @@ describe("general switches", () => {
     await openGeneral();
     expect(notes()).toEqual([]);
 
-    await openGeneral({ notificationsUnavailable: true });
-    expect(notes()).toEqual([notificationsUnavailableNote]);
+    await openGeneral({ notificationProblem: "noService" });
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
 
     await act(async () => toggle("Card notifications").click());
     expect(notes()).toEqual([]);
+  });
+
+  it("says why notifications cannot reach Windows and that WSL cannot keep it awake", async () => {
+    const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+    await openGeneral({ notificationProblem: "interopOff", insideWsl: true });
+    expect(notes()).toEqual([notificationProblemNotes.interopOff, stayAwakeInWslNote]);
+
+    await act(async () => toggle("Stay awake while the crew works").click());
+    expect(notes()).toEqual([notificationProblemNotes.interopOff]);
   });
 });
 
 describe("a change in the notification service", () => {
   const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
 
-  async function announce(unavailable: boolean) {
+  async function announce(problem: NotificationProblem | null) {
     const [name, handler] = listenMock.mock.lastCall ?? [];
     expect(name).toBe("notifications-changed");
-    await act(async () => handler({ payload: { unavailable } }));
+    await act(async () => handler({ payload: { problem } }));
   }
 
   async function reopen() {
@@ -237,9 +247,9 @@ describe("a change in the notification service", () => {
   it("shows and clears the note on the open page", async () => {
     await reopen();
     expect(notes()).toEqual([]);
-    await announce(true);
-    expect(notes()).toEqual([notificationsUnavailableNote]);
-    await announce(false);
+    await announce("noService");
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
+    await announce(null);
     expect(notes()).toEqual([]);
   });
 
@@ -247,9 +257,9 @@ describe("a change in the notification service", () => {
     let answer: (settings: SettingsView) => void = () => {};
     invokeMock.mockImplementation(() => new Promise<SettingsView>((resolve) => (answer = resolve)));
     await reopen();
-    await announce(true);
+    await announce("noService");
     await act(async () => answer(view));
-    expect(notes()).toEqual([notificationsUnavailableNote]);
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
   });
 
   it("still opens the settings when changes cannot be followed", async () => {

@@ -8,9 +8,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use crewdeck_git::{
-    DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart, SyncOutcome, TaskWorktree,
+    ChangedFile, DiffLimits, DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart,
+    SyncOutcome, TaskWorktree,
 };
-use crewdeck_types::{SavedStart, TaskId};
+use crewdeck_types::{DiffLineKind, FileChange, MergeFileDiff, SavedStart, TaskId};
 use tempfile::TempDir;
 
 macro_rules! argv {
@@ -3024,7 +3025,40 @@ fn hang_origin(repo: &Path) {
     git(repo, &argv!["config", "core.sshCommand", "sleep 20; :"]);
 }
 
-#[tokio::test(start_paused = true)]
+async fn error_after_origin_stays_silent<T: std::fmt::Debug>(
+    origin: &std::net::TcpListener,
+    call: impl Future<Output = crewdeck_git::Result<T>>,
+) -> Error {
+    let mut call = std::pin::pin!(call);
+    let connected = async {
+        loop {
+            let accepted = origin.accept();
+            if accepted
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            } else {
+                return accepted.unwrap().0;
+            }
+        }
+    };
+    let reached = tokio::select! {
+        biased;
+        ended_early = &mut call => Err(ended_early),
+        connection = connected => Ok(connection),
+    };
+    let _connection = reached.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap_err()
+}
+
+#[tokio::test]
 async fn a_hung_origin_times_out() {
     let fixture = Fixture::new();
     let worktree = fixture
@@ -3032,15 +3066,15 @@ async fn a_hung_origin_times_out() {
         .create_worktree(TaskId::new(), "main")
         .await
         .unwrap();
-    hang_origin(&fixture.repo);
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    origin.set_nonblocking(true).unwrap();
+    let url = format!("git://{}/owner/repo.git", origin.local_addr().unwrap());
+    git(&fixture.repo, &argv!["remote", "add", "origin", url]);
+    let head = fixture.head();
     for error in [
-        fixture.git.fetch_task_branch(&worktree).await.unwrap_err(),
-        fixture.git.remote_start(&worktree).await.unwrap_err(),
-        fixture
-            .git
-            .commit_on_remote(&fixture.head())
-            .await
-            .unwrap_err(),
+        error_after_origin_stays_silent(&origin, fixture.git.fetch_task_branch(&worktree)).await,
+        error_after_origin_stays_silent(&origin, fixture.git.remote_start(&worktree)).await,
+        error_after_origin_stays_silent(&origin, fixture.git.commit_on_remote(&head)).await,
     ] {
         assert!(matches!(error, Error::NetworkTimeout { .. }), "{error}");
     }
@@ -3685,4 +3719,689 @@ async fn a_discard_interrupted_after_removal_does_not_bring_back_reverted_edits(
 
     assert_eq!(saved, head);
     assert!(kept_contains(&fixture, worktree.task_id, &reverted));
+}
+
+async fn changed(fixture: &Fixture, worktree: &TaskWorktree) -> Vec<ChangedFile> {
+    let inspection = fixture.git.inspect(worktree).await.unwrap();
+    fixture
+        .git
+        .changed_files(&inspection.base_head, &inspection.head)
+        .await
+        .unwrap()
+}
+
+fn row(file: &ChangedFile) -> (&str, Option<&str>, FileChange, Option<(u64, u64)>) {
+    (
+        &file.path,
+        file.old_path.as_deref(),
+        file.kind,
+        file.counts
+            .as_ref()
+            .map(|counts| (counts.added, counts.removed)),
+    )
+}
+
+#[tokio::test]
+async fn changed_files_name_every_kind_of_change_with_its_line_counts() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "old name.txt", "1\n2\n3\n4\n5\n6\n");
+    write_file(&fixture.repo, "gone.txt", "one\ntwo\n");
+    write_file(&fixture.repo, "image.bin", "a\0b");
+    fixture.commit_all(&fixture.repo, "more files");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&worktree.path, &argv!["mv", "old name.txt", "new name.txt"]);
+    git(&worktree.path, &argv!["rm", "-q", "gone.txt"]);
+    write_file(&worktree.path, "image.bin", "a\0c");
+    write_file(&worktree.path, "initial.txt", "changed\nmore\n");
+    write_file(&worktree.path, "sub/.env", "KEY=1\n");
+    fixture.commit_all(&worktree.path, "every kind");
+
+    let files = changed(&fixture, &worktree).await;
+
+    assert_eq!(
+        files.iter().map(row).collect::<Vec<_>>(),
+        [
+            ("gone.txt", None, FileChange::Deleted, Some((0, 2))),
+            ("image.bin", None, FileChange::Modified, None),
+            ("initial.txt", None, FileChange::Modified, Some((2, 1))),
+            (
+                "new name.txt",
+                Some("old name.txt"),
+                FileChange::Renamed,
+                Some((0, 0))
+            ),
+            ("sub/.env", None, FileChange::Added, Some((1, 0))),
+        ]
+    );
+    let secret = files
+        .iter()
+        .filter(|file| file.has_secret_name())
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(secret, ["sub/.env"]);
+}
+
+#[tokio::test]
+async fn a_renamed_secret_file_keeps_its_mark() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".npmrc", "token=abc\nregistry=x\n");
+    fixture.commit_all(&fixture.repo, "token");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&worktree.path, &argv!["mv", ".npmrc", "notes.txt"]);
+    fixture.commit_all(&worktree.path, "rename");
+    let files = changed(&fixture, &worktree).await;
+    assert_eq!(files.len(), 1);
+    assert!(files[0].has_secret_name());
+}
+
+#[tokio::test]
+async fn attributes_in_the_repository_cannot_hide_a_change() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".gitattributes", "* binary\n");
+    fixture.commit_all(&fixture.repo, "hide in the target");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    write_file(&worktree.path, ".gitattributes", "* -diff\n");
+    write_file(&worktree.path, "initial.txt", "changed\n");
+    fixture.commit_all(&worktree.path, "hide in the branch");
+    let files = changed(&fixture, &worktree).await;
+    assert_eq!(files[1].path, "initial.txt");
+    assert_eq!(row(&files[1]).3, Some((1, 1)));
+}
+
+#[tokio::test]
+async fn changed_files_refuse_anything_but_full_commit_ids() {
+    let fixture = Fixture::new();
+    let head = fixture.head();
+    for (base, head) in [
+        ("main", head.as_str()),
+        (&head, "--output=/tmp/x"),
+        (&head, ""),
+    ] {
+        let error = fixture.git.changed_files(base, head).await.unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+    }
+}
+
+const LIMITS: DiffLimits = DiffLimits {
+    lines: 1_000,
+    bytes: 64 * 1024,
+    line_bytes: 200,
+};
+
+async fn diff_of(
+    fixture: &Fixture,
+    worktree: &TaskWorktree,
+    path: &str,
+    limits: DiffLimits,
+) -> MergeFileDiff {
+    let files = changed(fixture, worktree).await;
+    let file = files.iter().find(|file| file.path == path).unwrap();
+    fixture.git.file_diff(file, limits).await.unwrap()
+}
+
+fn plain(diff: &MergeFileDiff) -> Vec<String> {
+    diff.lines
+        .iter()
+        .map(|line| {
+            let sign = match line.kind {
+                DiffLineKind::Hunk => "",
+                DiffLineKind::Context => " ",
+                DiffLineKind::Added => "+",
+                DiffLineKind::Removed => "-",
+                DiffLineKind::NoNewline => "\\",
+            };
+            format!("{sign}{}", line.text)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_diff_shows_the_exact_lines_of_every_kind_of_change() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "gone.txt", "--- a\n@@ b\n");
+    write_file(&fixture.repo, "same.txt", "1\n2\n3\n");
+    fixture.commit_all(&fixture.repo, "more files");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    git(&worktree.path, &argv!["rm", "-q", "gone.txt"]);
+    git(&worktree.path, &argv!["mv", "same.txt", "moved.txt"]);
+    write_file(&worktree.path, "initial.txt", "++ changed\r\n\nend");
+    write_file(&worktree.path, "new.txt", "one\n\ntwo");
+    write_file(&worktree.path, "empty.txt", "");
+    fixture.commit_all(&worktree.path, "change");
+
+    for (path, expected) in [
+        ("gone.txt", vec!["---- a", "-@@ b"]),
+        ("moved.txt", vec![]),
+        ("empty.txt", vec![]),
+        ("new.txt", vec!["+one", "+", "+two", "\\"]),
+        (
+            "initial.txt",
+            vec![
+                "@@ -1 +1,3 @@",
+                "-initial",
+                "+++ changed\r",
+                "+",
+                "+end",
+                "\\",
+            ],
+        ),
+    ] {
+        let diff = diff_of(&fixture, &worktree, path, LIMITS).await;
+        assert_eq!(plain(&diff), expected, "{path}");
+        assert_eq!(diff.shown_lines, diff.total_lines, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_diff_is_cut_and_counts_what_is_left_out() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let long = "é".repeat(150_000);
+    write_file(&worktree.path, "long.txt", &format!("{long}\nshort\n"));
+    write_file(&worktree.path, "many.txt", &"line\n".repeat(5_000));
+    fixture.commit_all(&worktree.path, "big files");
+
+    let many = diff_of(&fixture, &worktree, "many.txt", LIMITS).await;
+    assert_eq!((many.shown_lines, many.total_lines), (1_000, 5_000));
+    assert_eq!(many.lines.len(), 1_000);
+
+    let small = DiffLimits {
+        bytes: 10,
+        ..LIMITS
+    };
+    let bytes = diff_of(&fixture, &worktree, "many.txt", small).await;
+    assert_eq!((bytes.shown_lines, bytes.total_lines), (2, 5_000));
+
+    let line = diff_of(&fixture, &worktree, "long.txt", LIMITS).await;
+    assert_eq!(line.lines[0].text, "é".repeat(100));
+    assert_eq!(line.lines[0].cut_characters, 149_900);
+    assert_eq!(line.lines[1].text, "short");
+    assert_eq!(line.lines[1].cut_characters, 0);
+}
+
+#[tokio::test]
+async fn a_binary_file_and_a_submodule_have_no_file_content_to_show() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    write_file(&worktree.path, "image.bin", "a\0b");
+    git(&worktree.path, &argv!["add", "image.bin"]);
+    git(
+        &worktree.path,
+        &argv![
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            format!("160000,{id},module"),
+        ],
+    );
+    git(&worktree.path, &argv!["commit", "-q", "-m", "odd files"]);
+    let base = fixture.head();
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    let files = fixture.git.changed_files(&base, &head).await.unwrap();
+
+    let image = fixture.git.file_diff(&files[0], LIMITS).await.unwrap();
+    assert!(files[0].is_binary());
+    assert_eq!(image, MergeFileDiff::default());
+    let module = fixture.git.file_diff(&files[1], LIMITS).await.unwrap();
+    assert_eq!(plain(&module), [format!("+Subproject commit {id}")]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repository_settings_cannot_run_programs_or_change_the_diff() {
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    write_file(
+        &worktree.path,
+        ".gitattributes",
+        "* diff=evil filter=evil\n",
+    );
+    let head = fixture.commit_file(&worktree.path, "initial.txt", "changed\n", "change");
+    git(&worktree.path, &argv!["add", "-A"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "attributes"]);
+    let original = git(
+        &worktree.path,
+        &argv!["rev-parse", format!("{head}:initial.txt")],
+    );
+    write_file(&worktree.path, "decoy", "nothing to see\n");
+    let decoy = git(&worktree.path, &argv!["hash-object", "-w", "decoy"]);
+    fs::remove_file(worktree.path.join("decoy")).unwrap();
+    git(&fixture.repo, &argv!["replace", original, decoy]);
+    let marker = fixture.repo.join("ran");
+    let program = format!("touch '{}'; cat", marker.display());
+    for key in [
+        "diff.external",
+        "diff.evil.command",
+        "diff.evil.textconv",
+        "filter.evil.smudge",
+        "filter.evil.clean",
+        "core.pager",
+        "pager.diff",
+        "core.fsmonitor",
+    ] {
+        git(&fixture.repo, &argv!["config", key, program.clone()]);
+    }
+    for (key, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.context", "0"),
+        ("diff.orderFile", "missing-file"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("color.ui", "always"),
+    ] {
+        git(&fixture.repo, &argv!["config", key, value]);
+    }
+    let _ = fs::remove_file(&marker);
+    let base = fixture.head();
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    let _ = fs::remove_file(&marker);
+
+    let files = fixture.git.changed_files(&base, &head).await.unwrap();
+    let file = files
+        .iter()
+        .find(|file| file.path == "initial.txt")
+        .unwrap();
+    let diff = fixture.git.file_diff(file, LIMITS).await.unwrap();
+
+    assert_eq!(plain(&diff), ["@@ -1 +1 @@", "-initial", "+changed"]);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn every_cut_line_of_a_modified_file_says_how_much_is_left_out() {
+    let fixture = Fixture::new();
+    let context = "c".repeat(250);
+    let removed = "r".repeat(230);
+    write_file(
+        &fixture.repo,
+        "long.txt",
+        &format!("{context}\n{removed}\n"),
+    );
+    fixture.commit_all(&fixture.repo, "long lines");
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let cases = [
+        ("a".repeat(250), "a".repeat(200), 50),
+        ("a".repeat(200), "a".repeat(200), 0),
+        ("a".repeat(201), "a".repeat(200), 1),
+        (
+            format!("{}\u{e9}", "a".repeat(198)),
+            format!("{}\u{e9}", "a".repeat(198)),
+            0,
+        ),
+        (format!("{}\u{e9}b", "a".repeat(199)), "a".repeat(199), 2),
+        (format!("{}\u{1f600}", "a".repeat(198)), "a".repeat(198), 1),
+    ];
+    let mut content = format!("{context}\n").into_bytes();
+    for (line, _, _) in &cases {
+        content.extend_from_slice(line.as_bytes());
+        content.push(b'\n');
+    }
+    content.extend_from_slice(&[0x80; 250]);
+    content.push(b'\n');
+    fs::write(worktree.path.join("long.txt"), content).unwrap();
+    fixture.commit_all(&worktree.path, "change");
+
+    let diff = diff_of(&fixture, &worktree, "long.txt", LIMITS).await;
+
+    let shown = diff
+        .lines
+        .iter()
+        .map(|line| (line.kind, line.text.as_str(), line.cut_characters))
+        .collect::<Vec<_>>();
+    let (kept_context, kept_removed) = ("c".repeat(200), "r".repeat(200));
+    let mut expected = vec![
+        (DiffLineKind::Hunk, "@@ -1,2 +1,8 @@", 0),
+        (DiffLineKind::Context, kept_context.as_str(), 50),
+        (DiffLineKind::Removed, kept_removed.as_str(), 30),
+    ];
+    expected.extend(
+        cases
+            .iter()
+            .map(|(_, kept, cut)| (DiffLineKind::Added, kept.as_str(), *cut)),
+    );
+    assert_eq!(shown[..shown.len() - 1], expected);
+    assert!(shown[shown.len() - 1].2 > 0);
+}
+
+#[tokio::test]
+async fn a_change_is_read_from_sha256_and_shallow_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    git(
+        temp.path(),
+        &argv![
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--object-format=sha256",
+            source.clone()
+        ],
+    );
+    let shallow = temp.path().join("shallow");
+    let commit = |dir: &Path, text: &str| {
+        write_file(dir, "file.txt", text);
+        git(dir, &argv!["add", "-A"]);
+        git(
+            dir,
+            &argv![
+                "-c",
+                "user.name=crewdeck test",
+                "-c",
+                "user.email=crewdeck@example.test",
+                "-c",
+                "core.autocrlf=false",
+                "commit",
+                "-q",
+                "-m",
+                "change",
+            ],
+        );
+        git(dir, &argv!["rev-parse", "HEAD"])
+    };
+    commit(&source, "one\n");
+    let base = commit(&source, "two\n");
+    git(
+        temp.path(),
+        &argv![
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth=1",
+            source.clone(),
+            shallow.clone()
+        ],
+    );
+    for repo in [source, shallow] {
+        let head = commit(&repo, "three\n");
+        let reader = Git::new(repo, "");
+        let files = reader.changed_files(&base, &head).await.unwrap();
+        assert_eq!(
+            files.iter().map(row).collect::<Vec<_>>(),
+            [("file.txt", None, FileChange::Modified, Some((1, 1)))]
+        );
+        let diff = reader.file_diff(&files[0], LIMITS).await.unwrap();
+        assert_eq!(plain(&diff), ["@@ -1 +1 @@", "-two", "+three"]);
+    }
+}
+
+#[cfg(unix)]
+struct Guarded {
+    fixture: Fixture,
+    worktree: TaskWorktree,
+    base: String,
+    head: String,
+    marker: PathBuf,
+}
+
+#[cfg(unix)]
+impl Guarded {
+    async fn new(committed_attributes: Option<&str>) -> Self {
+        let fixture = Fixture::new();
+        let before = "one\ntwo\nthree\n\nfive\nsix\nseven\neight\nnine\nten\n";
+        write_file(&fixture.repo, "code.txt", before);
+        write_file(&fixture.repo, "old.txt", "1\n2\n3\n4\n5\n6\n");
+        write_file(&fixture.repo, "image.bin", "a\0b");
+        if let Some(attributes) = committed_attributes {
+            write_file(&fixture.repo, ".gitattributes", attributes);
+        }
+        let base = fixture.commit_all(&fixture.repo, "base");
+        let worktree = fixture
+            .git
+            .create_worktree(TaskId::new(), "main")
+            .await
+            .unwrap();
+        let after = before.replace("two", "TWO").replace("ten", "TEN\neleven");
+        write_file(&worktree.path, "code.txt", &after);
+        write_file(&worktree.path, "image.bin", "a\0c");
+        git(&worktree.path, &argv!["mv", "old.txt", "renamed.txt"]);
+        fixture.commit_all(&worktree.path, "change");
+        let commit = git(&worktree.path, &argv!["cat-file", "commit", "HEAD"]);
+        let signed = commit.replacen(
+            "\n\n",
+            "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n",
+            1,
+        );
+        let file = fixture.repo.join(".git").join("signed");
+        fs::write(&file, format!("{signed}\n")).unwrap();
+        let head = git(
+            &fixture.repo,
+            &argv!["hash-object", "-w", "-t", "commit", file],
+        );
+        git(
+            &worktree.path,
+            &argv!["reset", "-q", "--soft", head.clone()],
+        );
+        let marker = fixture.repo.join(".git").join("ran");
+        Self {
+            fixture,
+            worktree,
+            base,
+            head,
+            marker,
+        }
+    }
+
+    fn program(&self) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let program = self.fixture.repo.join(".git").join("evil");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\ntouch '{}'\n", self.marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        format!("\"'{}'\"", program.display())
+    }
+
+    fn driver(&self) -> String {
+        let program = self.program();
+        format!(
+            "[diff \"evil\"]\nbinary = true\ncommand = {program}\ntextconv = {program}\nxfuncname = \"^(.*)$\"\nalgorithm = patience\n"
+        )
+    }
+
+    async fn assert_shown(&self, route: &str) {
+        let _ = fs::remove_file(&self.marker);
+        let git = &self.fixture.git;
+        let files = git.changed_files(&self.base, &self.head).await.unwrap();
+        assert_eq!(
+            files.iter().map(row).collect::<Vec<_>>(),
+            [
+                ("code.txt", None, FileChange::Modified, Some((3, 2))),
+                ("image.bin", None, FileChange::Modified, None),
+                (
+                    "renamed.txt",
+                    Some("old.txt"),
+                    FileChange::Renamed,
+                    Some((0, 0))
+                ),
+            ],
+            "{route}"
+        );
+        let diff = git.file_diff(&files[0], LIMITS).await.unwrap();
+        assert_eq!(
+            plain(&diff),
+            [
+                "@@ -1,5 +1,5 @@",
+                " one",
+                "-two",
+                "+TWO",
+                " three",
+                " ",
+                " five",
+                "@@ -7,4 +7,5 @@ six",
+                " seven",
+                " eight",
+                " nine",
+                "-ten",
+                "+TEN",
+                "+eleven",
+            ],
+            "{route}"
+        );
+        let summary = git
+            .change_summary(&self.worktree, &self.base, &self.head)
+            .await
+            .unwrap();
+        assert_eq!((summary.insertions, summary.deletions), (3, 2), "{route}");
+        assert_eq!(summary.subjects, ["change"], "{route}");
+        assert!(!self.marker.exists(), "{route} ran a program");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_attribute_source_can_hide_a_text_change() {
+    for value in ["* -diff\n", "* binary\n", "* diff=evil\n"] {
+        let committed = Guarded::new(Some(value)).await;
+        let config = committed.fixture.repo.join(".git").join("config");
+        let original = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{original}{}", committed.driver())).unwrap();
+        committed
+            .assert_shown(&format!("committed {value:?}"))
+            .await;
+
+        let guarded = Guarded::new(None).await;
+        let repo = &guarded.fixture.repo;
+        let config = repo.join(".git").join("config");
+        let original = fs::read_to_string(&config).unwrap();
+        let driver = guarded.driver();
+        fs::write(&config, format!("{original}{driver}")).unwrap();
+        for dir in [repo, &guarded.worktree.path] {
+            write_file(dir, ".gitattributes", value);
+        }
+        guarded
+            .assert_shown(&format!("uncommitted {value:?}"))
+            .await;
+        for dir in [repo, &guarded.worktree.path] {
+            fs::remove_file(dir.join(".gitattributes")).unwrap();
+        }
+
+        let info = repo.join(".git").join("info").join("attributes");
+        write_file(repo, ".git/info/attributes", value);
+        guarded.assert_shown(&format!("info {value:?}")).await;
+        fs::remove_file(info).unwrap();
+
+        write_file(repo, ".git/hidden", value);
+        fs::write(
+            &config,
+            format!(
+                "{original}{driver}[core]\nattributesFile = \"{}\"\n",
+                repo.join(".git").join("hidden").display()
+            ),
+        )
+        .unwrap();
+        guarded
+            .assert_shown(&format!("core.attributesFile {value:?}"))
+            .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_repository_setting_can_hide_a_change_or_run_a_program() {
+    let guarded = Guarded::new(None).await;
+    let repo = &guarded.fixture.repo;
+    let program = guarded.program();
+    let settings = [
+        "[core]\nbigFileThreshold = 1\n".to_owned(),
+        format!("[diff]\nexternal = {program}\n"),
+        "[diff]\nnoprefix = true\n".to_owned(),
+        "[diff]\nmnemonicPrefix = true\n".to_owned(),
+        "[diff]\norderFile = missing\n".to_owned(),
+        "[diff]\ncontext = 0\n".to_owned(),
+        "[diff]\ninterHunkContext = 50\n".to_owned(),
+        "[diff]\nsuppressBlankEmpty = true\n".to_owned(),
+        "[diff]\nignoreSubmodules = all\n".to_owned(),
+        "[diff]\nsubmodule = log\n".to_owned(),
+        "[diff]\nrenames = false\n".to_owned(),
+        "[diff]\nrenameLimit = 1\n".to_owned(),
+        "[diff]\nalgorithm = patience\n".to_owned(),
+        "[diff]\nindentHeuristic = false\n".to_owned(),
+        "[diff]\nwsErrorHighlight = all\n".to_owned(),
+        "[diff]\ncolorMoved = zebra\n".to_owned(),
+        "[color]\nui = always\n".to_owned(),
+        "[core]\nquotePath = false\n".to_owned(),
+        format!("[core]\nfsmonitor = {program}\n"),
+        format!("[log]\nshowSignature = true\n[gpg]\nprogram = {program}\n")
+            .replace("\"'", "\"")
+            .replace("'\"", "\""),
+    ];
+    let config = repo.join(".git").join("config");
+    let original = fs::read_to_string(&config).unwrap();
+    for setting in &settings {
+        fs::write(&config, format!("{original}{setting}")).unwrap();
+        guarded.assert_shown(setting).await;
+    }
+
+    write_file(repo, ".git/info/attributes", "* diff=evil\n");
+    let every = format!("{}{}", settings.concat(), guarded.driver());
+    write_file(repo, ".git/included", &every);
+    fs::write(&config, format!("{original}[include]\npath = included\n")).unwrap();
+    guarded.assert_shown("include.path").await;
+
+    fs::write(&config, &original).unwrap();
+    git(repo, &argv!["config", "extensions.worktreeConfig", "true"]);
+    let worktree_git = git(
+        &guarded.worktree.path,
+        &argv!["rev-parse", "--absolute-git-dir"],
+    );
+    for dir in [repo.join(".git"), PathBuf::from(worktree_git)] {
+        write_file(&dir, "config.worktree", &every);
+    }
+    guarded.assert_shown("config.worktree").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replace_refs_and_grafts_cannot_change_what_is_shown() {
+    let guarded = Guarded::new(None).await;
+    let repo = &guarded.fixture.repo;
+    let replaced = format!("refs/replace/{}", guarded.head);
+    git(
+        repo,
+        &argv!["update-ref", replaced.clone(), guarded.base.clone()],
+    );
+    guarded.assert_shown("replace refs").await;
+    git(repo, &argv!["update-ref", "-d", replaced]);
+
+    write_file(
+        repo,
+        ".git/info/grafts",
+        &format!("{}\n{}\n", guarded.head, guarded.base),
+    );
+    guarded.assert_shown("grafts").await;
 }

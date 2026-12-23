@@ -4,16 +4,25 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AddDirection,
   AddProject,
+  AgentKind,
   AgentStatusView,
   AllowAndRemember,
   AnswerCard,
+  AttachmentContent,
   Card,
+  ClipboardPicture,
+  DroppedFiles,
+  FileDrag,
   Conversation,
   CreateSchedule,
   Direction,
   InboxMessage,
   KeyboardView,
+  MergeFileDiff,
+  MergeFiles,
+  MergeReview,
   NotificationsChanged,
+  PictureSupport,
   ProjectCommand,
   RemoveProject,
   Schedule,
@@ -71,12 +80,36 @@ export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
 }
 
+export function firstStart(): Promise<boolean> {
+  return invoke<boolean>("first_start");
+}
+
 export function conversation(): Promise<Conversation> {
   return invoke<Conversation>("conversation");
 }
 
 export function submitText(input: SubmitText): Promise<InboxMessage> {
   return invoke<InboxMessage>("submit_text", { input });
+}
+
+export function attachmentContent(attachmentId: string): Promise<AttachmentContent> {
+  return invoke<AttachmentContent>("attachment_content", { attachmentId });
+}
+
+export function pictureSupport(projectId: string): Promise<PictureSupport> {
+  return invoke<PictureSupport>("picture_support", { projectId });
+}
+
+export function clipboardPicture(): Promise<ClipboardPicture> {
+  return invoke<ClipboardPicture>("clipboard_picture");
+}
+
+export function droppedFiles(): Promise<DroppedFiles> {
+  return invoke<DroppedFiles>("dropped_files");
+}
+
+export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => void> {
+  return listen<FileDrag>("file-drag", (event) => handler(event.payload));
 }
 
 export function answerCard(input: AnswerCard): Promise<Card> {
@@ -93,6 +126,18 @@ export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
 
 export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
   return invoke<SettingsView>("forget_command", { input });
+}
+
+export function mergeReview(cardId: string): Promise<MergeReview | null> {
+  return invoke<MergeReview | null>("merge_review", { cardId });
+}
+
+export function mergeFiles(cardId: string): Promise<MergeFiles | null> {
+  return invoke<MergeFiles | null>("merge_files", { cardId });
+}
+
+export function mergeFileDiff(cardId: string, index: number): Promise<MergeFileDiff> {
+  return invoke<MergeFileDiff>("merge_file_diff", { input: { cardId, index } });
 }
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {
@@ -201,6 +246,10 @@ export function chooseProjectFolder(): Promise<string | null> {
 
 export function checkAgents(): Promise<AgentStatusView[]> {
   return invoke<AgentStatusView[]>("check_agents");
+}
+
+export function checkAgent(agent: AgentKind): Promise<AgentStatusView> {
+  return invoke<AgentStatusView>("check_agent", { agent });
 }
 
 export function onStoreChanged(

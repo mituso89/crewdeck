@@ -641,6 +641,14 @@ pub fn require_schedule(conn: &Connection, id: ScheduleId) -> Result<Schedule> {
     })
 }
 
+pub fn no_project_yet(conn: &Connection) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM projects)", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
 pub fn schedules(conn: &Connection) -> Result<Vec<Schedule>> {
     let sql = format!(
         "{SCHEDULE_SELECT}
@@ -927,7 +935,12 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
         .map(|(id, body, created_at_ms, acknowledged_at_ms, reply)| {
             let body: InboxMessageBody =
                 serde_json::from_str(&body).map_err(|e| Error::Corrupt(e.to_string()))?;
-            let InboxMessageBody::UserMessage { project_id, text } = body else {
+            let InboxMessageBody::UserMessage {
+                project_id,
+                text,
+                attachments,
+            } = body
+            else {
                 return Err(Error::Corrupt(
                     "inbox body type does not match its tag".to_owned(),
                 ));
@@ -938,6 +951,7 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
                     .map_err(|e| Error::Corrupt(e.to_string()))?,
                 project_id,
                 text,
+                attachments,
                 sent_at_ms: created_at_ms,
                 handled_at_ms: acknowledged_at_ms,
                 reply: reply.as_deref().and_then(reply_line),

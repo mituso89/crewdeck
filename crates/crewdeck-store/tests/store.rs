@@ -126,11 +126,13 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
     assert_eq!(
         tables,
         [
+            "agent_picture_support",
             "agent_sessions",
             "agent_settings",
             "app_settings",
             "assistant_actions",
             "assistant_session",
+            "attachments",
             "cards",
             "directions",
             "inbox_messages",
@@ -139,6 +141,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "projects",
             "remembered_commands",
             "schedules",
+            "task_attachments",
             "task_events",
             "tasks",
             "timers"
@@ -2286,7 +2289,8 @@ async fn steering_a_waiting_task_with_no_open_decision_resumes_it() {
     assert_eq!(
         message.body,
         InboxMessageBody::UserText {
-            text: "use sqlite".to_owned()
+            text: "use sqlite".to_owned(),
+            attachments: Vec::new(),
         }
     );
     assert_eq!(
@@ -2976,6 +2980,7 @@ async fn post_user_message_writes_an_assistant_message_and_validates_input() {
         InboxMessageBody::UserMessage {
             project_id: project,
             text: "  build the thing  ".to_owned(),
+            attachments: Vec::new(),
         }
     );
     let reader = fixture.store.reader().unwrap();
@@ -3014,12 +3019,12 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
         .unwrap();
 
     let (task, created) = writer
-        .create_task_from_message(project, "Build it", "brief", message.id)
+        .create_task_from_message(project, "Build it", "brief", message.id, None)
         .await
         .unwrap();
     assert!(created);
     let (again, created_again) = writer
-        .create_task_from_message(project, "Build it", "another brief", message.id)
+        .create_task_from_message(project, "Build it", "another brief", message.id, None)
         .await
         .unwrap();
     assert!(!created_again);
@@ -3044,6 +3049,7 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
             "Other",
             "brief",
             crewdeck_types::InboxMessageId::new(),
+            None,
         )
         .await
         .unwrap_err();
@@ -4268,7 +4274,7 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
         .unwrap();
     assert_eq!(messages.len(), 1);
     assert!(
-        matches!(&messages[0].body, InboxMessageBody::UserText { text } if text == "do the work"),
+        matches!(&messages[0].body, InboxMessageBody::UserText { text, .. } if text == "do the work"),
         "{:?}",
         messages[0].body
     );
@@ -5802,7 +5808,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
         bodies,
         vec![
             InboxMessageBody::UserText {
-                text: "opening prompt".to_owned()
+                text: "opening prompt".to_owned(),
+                attachments: Vec::new(),
             },
             InboxMessageBody::CrewReport {
                 session_id: session.id,
@@ -5818,7 +5825,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
                 reason: "need a choice".to_owned()
             },
             InboxMessageBody::UserText {
-                text: "use sqlite".to_owned()
+                text: "use sqlite".to_owned(),
+                attachments: Vec::new(),
             },
         ]
     );

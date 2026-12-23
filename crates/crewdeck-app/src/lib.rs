@@ -1,5 +1,7 @@
+mod attachments;
 mod awake;
 mod directions;
+mod merge_change;
 mod notices;
 mod secrets;
 mod window;
@@ -17,20 +19,25 @@ use crewdeck_core::{DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
-    AnswerCard, AppSwitch, Card, CommandError, Conversation, CreateSchedule, InboxMessage,
-    KeyState, KeyboardView, NotificationsChanged, ProjectCommand, RemoveProject, Schedule,
-    ScheduleId, SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot,
-    StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    AnswerCard, AppSwitch, AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError,
+    Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
+    NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
+    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetKeyBindings,
+    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation,
+    SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
+pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
+pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use notices::{
-    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, notices_for,
+    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WindowsProgram,
+    WslNotices, inside_wsl, notices_for, system_notices,
 };
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
@@ -44,6 +51,7 @@ pub struct AppState {
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
+    pub inside_wsl: bool,
 }
 
 impl AppState {
@@ -63,12 +71,14 @@ impl AppState {
         agent_profiles: HashMap<AgentKind, AgentProfile>,
         check_root: PathBuf,
     ) -> Result<Self, StoreError> {
+        let inside_wsl = inside_wsl();
         Ok(Self {
             store: Arc::new(Store::open(path)?),
             secrets,
             agent_profiles,
             check_root,
-            notices: Arc::new(Notices::new(Arc::<SystemNotices>::default())),
+            notices: Arc::new(Notices::new(system_notices(inside_wsl))),
+            inside_wsl,
         })
     }
 }
@@ -85,6 +95,10 @@ pub use crewdeck_core::{AssistantSeat, TimerDriver, start_assistant, start_timer
 
 pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
+}
+
+pub async fn first_start(state: &AppState) -> Result<bool, CommandError> {
+    read(&state.store, Reader::no_project_yet).await
 }
 
 pub async fn conversation(state: &AppState) -> Result<Conversation, CommandError> {
@@ -186,7 +200,8 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         crew_models: crewdeck_core::crew_models(),
         notify_cards: stored.notify_cards,
         stay_awake: stored.stay_awake,
-        notifications_unavailable: state.notices.unavailable(),
+        notification_problem: state.notices.problem(),
+        inside_wsl: state.inside_wsl,
     })
 }
 
@@ -492,7 +507,7 @@ fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
     )
 }
 
-async fn check_one_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
+pub async fn check_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
     let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
         return status_view(
             agent,
@@ -561,6 +576,7 @@ async fn check_resolved_agent(
             None,
         ),
         Ok(Ok(report)) => {
+            attachments::remember_picture_support(state, agent, report.accepts_pictures).await;
             let models = report
                 .models
                 .into_iter()
@@ -629,9 +645,9 @@ async fn check_resolved_agent(
 
 pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
     let (devin, claude, codex) = tokio::join!(
-        check_one_agent(state, AgentKind::Devin),
-        check_one_agent(state, AgentKind::Claude),
-        check_one_agent(state, AgentKind::Codex),
+        check_agent(state, AgentKind::Devin),
+        check_agent(state, AgentKind::Claude),
+        check_agent(state, AgentKind::Codex),
     );
     vec![devin, claude, codex]
 }
@@ -642,14 +658,15 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     }
 }
 
-fn forward_notification_changes(app: AppHandle, mut changes: watch::Receiver<bool>) {
+fn forward_notification_changes(
+    app: AppHandle,
+    mut changes: watch::Receiver<Option<NotificationProblem>>,
+) {
     tauri::async_runtime::spawn(async move {
         while changes.changed().await.is_ok() {
-            let unavailable = *changes.borrow_and_update();
-            if let Err(error) = app.emit(
-                "notifications-changed",
-                NotificationsChanged { unavailable },
-            ) {
+            let problem = *changes.borrow_and_update();
+            if let Err(error) = app.emit("notifications-changed", NotificationsChanged { problem })
+            {
                 eprintln!("failed to emit notifications-changed: {error}");
             }
         }
@@ -686,6 +703,8 @@ struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
+struct AssistantQuit(watch::Sender<bool>);
+
 struct AssistantProfiles {
     assistant: AgentProfile,
     crew: Vec<AgentProfile>,
@@ -694,6 +713,11 @@ struct AssistantProfiles {
 #[tauri::command(rename = "snapshot")]
 async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot, CommandError> {
     snapshot(&state).await
+}
+
+#[tauri::command(rename = "first_start")]
+async fn first_start_command(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
+    first_start(&state).await
 }
 
 #[tauri::command(rename = "conversation")]
@@ -712,6 +736,36 @@ async fn submit_text_command(
     let (message, last_seq) = submit_text(&state, input).await?;
     emit_changed(&app, last_seq);
     Ok(message)
+}
+
+#[tauri::command(rename = "attachment_content")]
+async fn attachment_content_command(
+    state: tauri::State<'_, AppState>,
+    attachment_id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    attachment_content(&state, attachment_id).await
+}
+
+#[tauri::command(rename = "picture_support")]
+async fn picture_support_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    project_id: ProjectId,
+) -> Result<PictureSupport, CommandError> {
+    let crew = app.state::<AssistantProfiles>().crew.clone();
+    picture_support(&state, &crew, project_id).await
+}
+
+#[tauri::command(rename = "clipboard_picture")]
+async fn clipboard_picture_command(app: AppHandle) -> Result<ClipboardPicture, CommandError> {
+    attachments::clipboard_picture(&app).await
+}
+
+#[tauri::command(rename = "dropped_files")]
+async fn dropped_files_command(
+    dropped: tauri::State<'_, attachments::DroppedPaths>,
+) -> Result<DroppedFiles, CommandError> {
+    Ok(dropped.read().await)
 }
 
 #[tauri::command(rename = "answer_card")]
@@ -926,24 +980,41 @@ async fn check_agents_command(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
-    let store = Arc::clone(&state.store);
+    retry_assistant_if_down(app.clone(), Arc::clone(&state.store));
+    Ok(views)
+}
+
+#[tauri::command(rename = "check_agent")]
+async fn check_agent_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: AgentKind,
+) -> Result<AgentStatusView, CommandError> {
+    let view = check_agent(&state, agent).await;
+    retry_assistant_if_down(app.clone(), Arc::clone(&state.store));
+    Ok(view)
+}
+
+fn retry_assistant_if_down(app: AppHandle, store: Arc<Store>) {
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
+    let mut quit = app.state::<AssistantQuit>().0.subscribe();
     tauri::async_runtime::spawn(async move {
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
-            *slot = Some(
-                seat.retry_if_down(
+            *slot = seat
+                .retry_if_down_unless_quit(
                     store,
                     AcpRuntime::new(assistant),
                     crewdeck_core::crew_runtimes(crew),
+                    async {
+                        let _ = quit.wait_for(|quit| *quit).await;
+                    },
                 )
-                .await,
-            );
+                .await;
         }
     });
-    Ok(views)
 }
 
 pub enum StartupAttempt {
@@ -1151,10 +1222,12 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(StartupLockSlot::default());
             app.manage(StartupRetrySlot::default());
             app.manage(SeatSlot::default());
+            app.manage(AssistantQuit(watch::Sender::new(false)));
             app.manage(TimerSlot::default());
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
             app.manage(window::FocusSlot::default());
+            app.manage(attachments::DroppedPaths::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1173,8 +1246,13 @@ pub fn run() -> Result<(), StartupError> {
             startup_command,
             retry_startup_command,
             snapshot_command,
+            first_start_command,
             conversation_command,
             submit_text_command,
+            attachment_content_command,
+            picture_support_command,
+            clipboard_picture_command,
+            dropped_files_command,
             answer_card_command,
             task_record_command,
             start_task_again_command,
@@ -1187,6 +1265,9 @@ pub fn run() -> Result<(), StartupError> {
             directions::add_direction_command,
             directions::update_direction_command,
             directions::delete_direction_command,
+            merge_change::merge_review_command,
+            merge_change::merge_files_command,
+            merge_change::merge_file_diff_command,
             settings_command,
             set_app_switch_command,
             set_agent_model_command,
@@ -1205,7 +1286,8 @@ pub fn run() -> Result<(), StartupError> {
             remember_command_command,
             forget_command_command,
             choose_project_folder_command,
-            check_agents_command
+            check_agents_command,
+            check_agent_command
         ])
         .build(tauri::generate_context!())
         .map_err(|error| StartupError::App(error.to_string()))?
@@ -1217,6 +1299,7 @@ pub fn run() -> Result<(), StartupError> {
                         window::remember_once_settled(app);
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    tauri::WindowEvent::DragDrop(event) => attachments::file_drag(app, &event),
                     tauri::WindowEvent::Focused(focused) if cfg!(windows) => {
                         app.state::<window::FocusSlot>().record(focused);
                     }
@@ -1227,6 +1310,9 @@ pub fn run() -> Result<(), StartupError> {
                 save_window(app);
                 if let Some(keeper) = app.try_state::<AwakeKeeper>() {
                     keeper.stop();
+                }
+                if let Some(quit) = app.try_state::<AssistantQuit>() {
+                    quit.0.send_replace(true);
                 }
                 tauri::async_runtime::block_on(async {
                     if let Some(startups) = app.try_state::<StartupTaskSlot>()

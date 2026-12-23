@@ -237,6 +237,61 @@
         "stayAwake"
       ]
     },
+    "Attachment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mediaType": {
+          "$ref": "#/$defs/AttachmentType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "mediaType",
+        "sizeBytes"
+      ]
+    },
+    "AttachmentContent": {
+      "type": "object",
+      "properties": {
+        "attachment": {
+          "$ref": "#/$defs/Attachment"
+        },
+        "base64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attachment"
+      ]
+    },
+    "AttachmentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "AttachmentType": {
+      "type": "string",
+      "enum": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "text/plain"
+      ]
+    },
     "Card": {
       "type": "object",
       "properties": {
@@ -354,6 +409,17 @@
         "default"
       ]
     },
+    "ClipboardPicture": {
+      "type": "object",
+      "properties": {
+        "base64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "CommandError": {
       "type": "object",
       "properties": {
@@ -428,6 +494,37 @@
         "label"
       ]
     },
+    "DiffLine": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DiffLineKind"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cutCharacters": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "cutCharacters"
+      ]
+    },
+    "DiffLineKind": {
+      "type": "string",
+      "enum": [
+        "hunk",
+        "context",
+        "added",
+        "removed",
+        "noNewline"
+      ]
+    },
     "Direction": {
       "type": "object",
       "properties": {
@@ -467,6 +564,27 @@
       "type": "string",
       "format": "uuid"
     },
+    "DroppedFiles": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewAttachment"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "files",
+        "problems"
+      ]
+    },
     "Exchange": {
       "type": "object",
       "properties": {
@@ -478,6 +596,12 @@
         },
         "text": {
           "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
         },
         "sentAtMs": {
           "type": "integer",
@@ -502,6 +626,65 @@
         "projectId",
         "text",
         "sentAtMs"
+      ]
+    },
+    "FileChange": {
+      "type": "string",
+      "enum": [
+        "added",
+        "modified",
+        "deleted",
+        "renamed",
+        "typeChanged"
+      ]
+    },
+    "FileDrag": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "over"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "left"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dropped"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "FileNote": {
+      "type": "string",
+      "enum": [
+        "nowExecutable",
+        "noLongerExecutable",
+        "symbolicLink",
+        "submodule"
       ]
     },
     "InboxMessage": {
@@ -560,6 +743,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              }
             }
           },
           "required": [
@@ -577,6 +766,12 @@
             },
             "text": {
               "type": "string"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Attachment"
+              }
             }
           },
           "required": [
@@ -875,15 +1070,253 @@
         "discard"
       ]
     },
-    "NotificationsChanged": {
+    "MergeFile": {
       "type": "object",
       "properties": {
-        "unavailable": {
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "oldPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change": {
+          "$ref": "#/$defs/FileChange"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "secret": {
           "type": "boolean"
         }
       },
       "required": [
-        "unavailable"
+        "index",
+        "path",
+        "change",
+        "binary",
+        "added",
+        "removed",
+        "secret"
+      ]
+    },
+    "MergeFileDiff": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          }
+        },
+        "shownLines": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "totalLines": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "lines",
+        "shownLines",
+        "totalLines"
+      ]
+    },
+    "MergeFileRequest": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "cardId",
+        "index"
+      ]
+    },
+    "MergeFiles": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "secrets": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeFile"
+          }
+        }
+      },
+      "required": [
+        "total",
+        "added",
+        "removed",
+        "secrets",
+        "files"
+      ]
+    },
+    "MergeReview": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "reviewed": {
+          "type": "boolean"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          }
+        }
+      },
+      "required": [
+        "head",
+        "reviewed",
+        "findings"
+      ]
+    },
+    "NewAttachment": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "base64": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "base64"
+      ]
+    },
+    "NotificationProblem": {
+      "type": "string",
+      "enum": [
+        "noService",
+        "interopOff",
+        "windowsDriveMissing",
+        "noWindowsDesktop",
+        "turnedOffInWindows",
+        "windowsFailed"
+      ]
+    },
+    "NotificationsChanged": {
+      "type": "object",
+      "properties": {
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "PictureSupport": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "accepted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        }
       ]
     },
     "Project": {
@@ -1364,7 +1797,17 @@
         "stayAwake": {
           "type": "boolean"
         },
-        "notificationsUnavailable": {
+        "notificationProblem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "insideWsl": {
           "type": "boolean"
         }
       },
@@ -1375,7 +1818,7 @@
         "crewModels",
         "notifyCards",
         "stayAwake",
-        "notificationsUnavailable"
+        "insideWsl"
       ]
     },
     "Snapshot": {
@@ -1502,6 +1945,12 @@
         },
         "text": {
           "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewAttachment"
+          }
         }
       },
       "required": [
@@ -2275,6 +2724,18 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/TaskId"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          }
+        },
+        "sentAttachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentId"
           }
         }
       },

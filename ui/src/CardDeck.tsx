@@ -5,6 +5,7 @@ import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400
 
 import { cardAcceptsNote } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
+import { MergeChange } from "./MergeChange";
 import { decisionOptions } from "./options";
 import { RememberChoice } from "./RememberChoice";
 import { ariaKeys, KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
@@ -161,6 +162,17 @@ export function CardDeck({
     classes.push("enter", "slide-prev");
   }
 
+  const frame = (
+    <iframe
+      ref={frameRef}
+      className="card-frame"
+      title={card.title}
+      sandbox=""
+      referrerPolicy="no-referrer"
+      srcDoc={doc}
+    />
+  );
+
   return (
     <>
       {!maximized && stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
@@ -204,14 +216,13 @@ export function CardDeck({
           </div>
         </div>
         <h3 title={card.title}>{card.title}</h3>
-        <iframe
-          ref={frameRef}
-          className="card-frame"
-          title={card.title}
-          sandbox=""
-          referrerPolicy="no-referrer"
-          srcDoc={doc}
-        />
+        {card.purpose === "merge" ? (
+          <MergeChange cardId={card.id} maximized={maximized} confirming={confirming} onOpen={onToggleMaximize}>
+            {frame}
+          </MergeChange>
+        ) : (
+          frame
+        )}
         {cardAcceptsNote(card) && (
           <div className="reply">
             <input

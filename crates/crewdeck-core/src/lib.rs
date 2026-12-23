@@ -1,9 +1,13 @@
+mod merge_change;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, DroppedAgents};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
@@ -11,13 +15,14 @@ pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
-use crewdeck_store::{Error as StoreError, Reader, Store};
+use crewdeck_store::{AttachmentFile, Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
-    InboxMessage, ProjectId, SavedStart, Schedule, ScheduleId, SessionRole, SessionState,
-    SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord,
-    TaskStartedAgain, TaskState,
+    AgentKind, AgentModel, AnswerCard, AttachmentContent, AttachmentId, Card, CardShape,
+    CommandError, Conversation, CreateSchedule, InboxMessage, NewAttachment, ProjectId, SavedStart,
+    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
+    SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
+pub use merge_change::{merge_file_diff, merge_files, merge_review};
 use tokio::sync::broadcast;
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
@@ -169,6 +174,40 @@ impl AssistantSeat {
         assistant_runtime: AcpRuntime,
         crew_runtimes: CrewRuntimes<AcpRuntime>,
     ) -> AssistantSeat {
+        self.relaunch(store, assistant_runtime, crew_runtimes, &mut None)
+            .await
+    }
+
+    pub async fn retry_if_down_unless_quit(
+        self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        quit: impl Future<Output = ()>,
+    ) -> Option<AssistantSeat> {
+        if !self.is_down() {
+            return Some(self);
+        }
+        let agents = assistant_runtime.dropped_agents();
+        let mut running_crew = self.crew.clone();
+        tokio::select! {
+            biased;
+            () = quit => {}
+            seat = self.relaunch(store, assistant_runtime, crew_runtimes, &mut running_crew) => {
+                return Some(seat);
+            }
+        }
+        stop_cancelled_launch(running_crew, &agents).await;
+        None
+    }
+
+    async fn relaunch(
+        self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
+    ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
         };
@@ -180,7 +219,7 @@ impl AssistantSeat {
         } = self
         else {
             self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtimes).await;
+            return start_seat(store, &dir, assistant_runtime, crew_runtimes, running_crew).await;
         };
         stop_assistant(assistant).await;
         let (assistant, down_reason) = launch_assistant(
@@ -241,6 +280,7 @@ where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
+    let agents = assistant_runtime.dropped_agents();
     let mut running_crew = None;
     tokio::select! {
         biased;
@@ -249,10 +289,21 @@ where
             return Some(seat);
         }
     }
-    if let Some(crew) = running_crew {
+    stop_cancelled_launch(running_crew, &agents).await;
+    None
+}
+
+async fn stop_cancelled_launch(
+    crew: Option<CrewSupervisor<AcpRuntime>>,
+    assistant_agents: &DroppedAgents,
+) {
+    if let Some(crew) = &crew {
+        crew.stop_deliveries();
+    }
+    assistant_agents.ended().await;
+    if let Some(crew) = crew {
         crew.shutdown().await;
     }
-    None
 }
 
 async fn start_seat<M>(
@@ -533,18 +584,56 @@ pub async fn submit_text(
     input: SubmitText,
 ) -> Result<(InboxMessage, i64), CommandError> {
     let text = input.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && input.attachments.is_empty() {
         return Err(CommandError {
             message: "text must not be empty".to_owned(),
         });
     }
+    let files = input
+        .attachments
+        .into_iter()
+        .map(attachment_file)
+        .collect::<Result<Vec<_>, _>>()?;
     let message = store
         .writer()
-        .post_user_message(input.project_id, text)
+        .post_user_message_with_files(input.project_id, text.to_owned(), files)
         .await
         .map_err(|error| command_error(&error))?;
     let last_seq = read(store, Reader::last_seq).await?;
     Ok((message, last_seq))
+}
+
+fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
+    let content = BASE64
+        .decode(&attachment.base64)
+        .map_err(|error| CommandError {
+            message: format!(
+                "\"{}\" could not be read: {error}",
+                attachment_name(&attachment.name)
+            ),
+        })?;
+    Ok(AttachmentFile {
+        name: attachment.name,
+        content,
+    })
+}
+
+pub async fn attachment_content(
+    store: &Arc<Store>,
+    id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    let (attachment, content) = read(store, move |reader| {
+        let attachment = reader.attachments(&[id])?.pop();
+        Ok((attachment, reader.attachment_content(id)?))
+    })
+    .await?;
+    let attachment = attachment.ok_or_else(|| CommandError {
+        message: format!("attachment {id} not found"),
+    })?;
+    Ok(AttachmentContent {
+        attachment,
+        base64: content.map(|content| BASE64.encode(content)),
+    })
 }
 
 pub async fn answer_card(

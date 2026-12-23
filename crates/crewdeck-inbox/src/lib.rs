@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crewdeck_store::{AssistantAction, Store};
+use crewdeck_store::{AssistantAction, MessageContent, Store};
 use crewdeck_types::{
     AgentSessionId, Clock, FiredTimer, InboxMessage, InboxMessageId, InboxRecipient, Timer,
 };
@@ -38,29 +38,37 @@ impl Inbox {
     pub async fn post_user_text(
         &self,
         recipient: InboxRecipient,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
-        Ok(self.store.writer().post_user_text(recipient, text).await?)
+        Ok(self
+            .store
+            .writer()
+            .post_user_text(recipient, content)
+            .await?)
     }
 
     pub async fn steer_crew_session(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
-        Ok(self.store.writer().steer_session(session_id, text).await?)
+        Ok(self
+            .store
+            .writer()
+            .steer_session(session_id, content)
+            .await?)
     }
 
     pub async fn steer_crew_session_with_action(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
         action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
         Ok(self
             .store
             .writer()
-            .steer_session_with_action(session_id, text, action)
+            .steer_session_with_action(session_id, content, action)
             .await?)
     }
 

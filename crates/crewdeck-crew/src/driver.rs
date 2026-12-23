@@ -4,20 +4,24 @@ use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::Poll;
+use std::task::{Context, Poll};
 
-use crewdeck_acp::{AgentSession, Error as AcpError, SessionEvent, SteerMode, StopReason};
+use crewdeck_acp::{
+    AgentSession, Error as AcpError, Prompt, PromptPart, SessionEvent, SteerMode, StopReason,
+};
 use crewdeck_git::SyncOutcome;
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentSessionId, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, SessionRole,
+    AgentSessionId, Attachment, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
+    SessionRole,
 };
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::attachments::{AttachmentReader, attachment_parts, has_picture, with_list};
 use crate::cloud::CloudSync;
 use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason, error_chain};
 
@@ -406,7 +410,24 @@ where
     if !stopped {
         return Vec::new();
     }
-    interrupted.extend(ready.into_iter().map(|item| item.message_id));
+    while let Some(completion) = match ready.pop_front() {
+        Some(completion) => Some(completion),
+        None => finished_prompt(&mut in_flight).await,
+    } {
+        drain_events(&mut events, &context, &mut reply);
+        if let ControlFlow::Break(false) = handle_completion(
+            completion,
+            &context,
+            &mut in_flight,
+            &mut interrupted,
+            &reply,
+            &mut control_rx,
+        )
+        .await
+        {
+            return Vec::new();
+        }
+    }
     interrupted.extend(in_flight.into_iter().map(|item| item.message_id));
     interrupted
 }
@@ -468,9 +489,13 @@ where
             let acknowledged = if in_flight.is_empty() {
                 let mut report = report_text(reply.as_str(), outcome.stop_reason);
                 if let Some(sync) = &context.cloud_sync {
-                    let fetched = tokio::select! {
-                        fetched = sync.fetch() => Some(fetched),
-                        _ = control.recv() => None,
+                    let fetched = if context.stop.load(Ordering::SeqCst) {
+                        None
+                    } else {
+                        tokio::select! {
+                            fetched = sync.fetch() => Some(fetched),
+                            _ = control.recv() => None,
+                        }
                     };
                     if fetched.is_none() {
                         flow = ControlFlow::Break(true);
@@ -671,8 +696,20 @@ where
             stop_after_delivery_attempts(context, &message).await;
             return true;
         }
-        match message_text(&message) {
-            Some(text) => deliverable.push((message.id, text, message.delivery_attempts > 0)),
+        match message_content(&message) {
+            Some((_, attachments))
+                if has_picture(&attachments) && !context.session.accepts_pictures() =>
+            {
+                let reason = "a message for this crewmate has a picture, and its agent does not accept pictures; crewdeck did not send the message without it".to_owned();
+                stop_session(context, reason).await;
+                return true;
+            }
+            Some((text, attachments)) => deliverable.push(Delivery {
+                message_id: message.id,
+                text,
+                attachments,
+                redelivered: message.delivery_attempts > 0,
+            }),
             None => {
                 tracing::warn!(session_id = %context.session_id, message_id = %message.id, "unsupported crew inbox message");
                 if let Err(error) = context.inbox.acknowledge(message.id).await {
@@ -686,18 +723,8 @@ where
     }
     if in_flight.is_empty() {
         reply.clear();
-        let (message_id, text, redelivered) = deliverable.remove(0);
-        if !send_prompt(
-            context,
-            message_id,
-            text,
-            redelivered,
-            false,
-            in_flight,
-            ready,
-        )
-        .await
-        {
+        let delivery = deliverable.remove(0);
+        if !send_prompt(context, delivery, false, in_flight, ready).await {
             return true;
         }
         if context.steer != SteerMode::Merge {
@@ -705,18 +732,8 @@ where
         }
     }
     if context.steer == SteerMode::Merge {
-        for (message_id, text, redelivered) in deliverable {
-            if !send_prompt(
-                context,
-                message_id,
-                text,
-                redelivered,
-                true,
-                in_flight,
-                ready,
-            )
-            .await
-            {
+        for delivery in deliverable {
+            if !send_prompt(context, delivery, true, in_flight, ready).await {
                 return true;
             }
         }
@@ -728,11 +745,17 @@ async fn stop_after_delivery_attempts<S>(context: &DriverContext<S>, message: &I
 where
     S: AgentSession + Clone + 'static,
 {
+    stop_session(context, delivery_limit_reason(message)).await;
+}
+
+async fn stop_session<S>(context: &DriverContext<S>, reason: String)
+where
+    S: AgentSession + Clone + 'static,
+{
     context.stop.store(true, Ordering::SeqCst);
-    let reason = delivery_limit_reason(message);
     mark_dead(context, reason).await;
     if let Err(error) = context.session.clone().detach().await {
-        tracing::warn!(%error, session_id = %context.session_id, "delivery-limited session detach failed");
+        tracing::warn!(%error, session_id = %context.session_id, "stopped session detach failed");
     }
 }
 
@@ -750,9 +773,7 @@ where
 
 async fn send_prompt<S>(
     context: &DriverContext<S>,
-    message_id: InboxMessageId,
-    text: String,
-    redelivered: bool,
+    delivery: Delivery,
     steer: bool,
     in_flight: &mut Vec<InFlight>,
     ready: &mut VecDeque<Completion>,
@@ -760,9 +781,30 @@ async fn send_prompt<S>(
 where
     S: AgentSession + Clone + 'static,
 {
+    let Delivery {
+        message_id,
+        text,
+        attachments,
+        redelivered,
+    } = delivery;
     if context.deliveries_blocked() {
         return true;
     }
+    let text = with_list(text, &attachments);
+    let attached = match attachment_parts(&context.store, attachments, AttachmentReader::Crewmate)
+        .await
+    {
+        Ok(attached) => attached,
+        Err(error) => {
+            tracing::warn!(%error, session_id = %context.session_id, message_id = %message_id, "attachments could not be read");
+            stop_session(
+                context,
+                format!("crewdeck could not read the attachments of a message: {error}"),
+            )
+            .await;
+            return false;
+        }
+    };
     if let Err(error) = context
         .store
         .writer()
@@ -791,12 +833,15 @@ where
     } else {
         text
     };
+    let mut parts = vec![PromptPart::Text(text)];
+    parts.extend(attached);
+    let prompt = Prompt(parts);
     let session = context.session.clone();
     let future = Box::pin(async move {
         if steer {
-            session.steer(text).await
+            session.steer(prompt).await
         } else {
-            session.prompt(text).await
+            session.prompt(prompt).await
         }
     });
     let mut item = InFlight { message_id, future };
@@ -814,29 +859,47 @@ where
     true
 }
 
-async fn poll_in_flight(in_flight: &mut Vec<InFlight>) -> Completion {
-    std::future::poll_fn(|task_context| {
-        let mut index = 0;
-        while index < in_flight.len() {
-            if let Poll::Ready(result) = in_flight[index].future.as_mut().poll(task_context) {
-                let item = in_flight.remove(index);
-                return Poll::Ready(Completion {
-                    message_id: item.message_id,
-                    result,
-                });
-            }
-            index += 1;
+fn poll_prompts(in_flight: &mut Vec<InFlight>, task_context: &mut Context<'_>) -> Poll<Completion> {
+    let mut index = 0;
+    while index < in_flight.len() {
+        if let Poll::Ready(result) = in_flight[index].future.as_mut().poll(task_context) {
+            let item = in_flight.remove(index);
+            return Poll::Ready(Completion {
+                message_id: item.message_id,
+                result,
+            });
         }
-        Poll::Pending
+        index += 1;
+    }
+    Poll::Pending
+}
+
+async fn poll_in_flight(in_flight: &mut Vec<InFlight>) -> Completion {
+    std::future::poll_fn(|task_context| poll_prompts(in_flight, task_context)).await
+}
+
+async fn finished_prompt(in_flight: &mut Vec<InFlight>) -> Option<Completion> {
+    std::future::poll_fn(|task_context| match poll_prompts(in_flight, task_context) {
+        Poll::Ready(completion) => Poll::Ready(Some(completion)),
+        Poll::Pending => Poll::Ready(None),
     })
     .await
 }
 
-fn message_text(message: &InboxMessage) -> Option<String> {
+struct Delivery {
+    message_id: InboxMessageId,
+    text: String,
+    attachments: Vec<Attachment>,
+    redelivered: bool,
+}
+
+fn message_content(message: &InboxMessage) -> Option<(String, Vec<Attachment>)> {
     match &message.body {
-        InboxMessageBody::UserText { text } => Some(text.clone()),
-        InboxMessageBody::TimerFired { payload, .. } => Some(payload.clone()),
-        InboxMessageBody::CrewReport { report, .. } => Some(report.clone()),
+        InboxMessageBody::UserText { text, attachments } => {
+            Some((text.clone(), attachments.clone()))
+        }
+        InboxMessageBody::TimerFired { payload, .. } => Some((payload.clone(), Vec::new())),
+        InboxMessageBody::CrewReport { report, .. } => Some((report.clone(), Vec::new())),
         _ => None,
     }
 }
@@ -888,11 +951,21 @@ mod tests {
     use super::*;
     use crate::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor, DriverSetup, Refusal};
 
+    fn work(message_id: InboxMessageId) -> Delivery {
+        Delivery {
+            message_id,
+            text: "work".to_owned(),
+            attachments: Vec::new(),
+            redelivered: false,
+        }
+    }
+
     #[derive(Clone)]
     struct FakeSession {
         prompts: Arc<AtomicUsize>,
         prompt_ended: Arc<Notify>,
         connection_closed: watch::Sender<bool>,
+        turn_finished: watch::Sender<bool>,
         agent_exited: bool,
     }
 
@@ -902,6 +975,7 @@ mod tests {
                 prompts: Arc::new(AtomicUsize::new(0)),
                 prompt_ended: Arc::new(Notify::new()),
                 connection_closed: watch::Sender::new(false),
+                turn_finished: watch::Sender::new(false),
                 agent_exited,
             }
         }
@@ -912,19 +986,39 @@ mod tests {
             "fake-session"
         }
 
-        async fn prompt(&self, _text: String) -> crewdeck_acp::Result<TurnOutcome> {
+        fn accepts_pictures(&self) -> bool {
+            false
+        }
+
+        async fn prompt(
+            &self,
+            _prompt: impl Into<Prompt> + Send,
+        ) -> crewdeck_acp::Result<TurnOutcome> {
             self.prompts.fetch_add(1, Ordering::SeqCst);
-            self.connection_closed
-                .subscribe()
-                .wait_for(|closed| *closed)
-                .await
-                .expect("connection watch");
+            let mut finished = self.turn_finished.subscribe();
+            let mut closed = self.connection_closed.subscribe();
+            tokio::select! {
+                biased;
+                finished = finished.wait_for(|finished| *finished) => {
+                    finished.expect("turn watch");
+                    return Ok(TurnOutcome {
+                        stop_reason: StopReason::EndTurn,
+                        usage: None,
+                    });
+                }
+                closed = closed.wait_for(|closed| *closed) => {
+                    closed.expect("connection watch");
+                }
+            }
             self.prompt_ended.notify_one();
             Err(AcpError::Closed)
         }
 
-        async fn steer(&self, text: String) -> crewdeck_acp::Result<TurnOutcome> {
-            self.prompt(text).await
+        async fn steer(
+            &self,
+            prompt: impl Into<Prompt> + Send,
+        ) -> crewdeck_acp::Result<TurnOutcome> {
+            self.prompt(prompt).await
         }
 
         async fn cancel(&self) -> crewdeck_acp::Result<()> {
@@ -1095,7 +1189,7 @@ mod tests {
             fixture
         }
 
-        fn message(&self) -> InboxMessage {
+        fn pending(&self) -> Vec<InboxMessage> {
             self.store
                 .reader()
                 .expect("reader")
@@ -1103,7 +1197,10 @@ mod tests {
                     session_id: self.session_id,
                 })
                 .expect("crew inbox")
-                .remove(0)
+        }
+
+        fn message(&self) -> InboxMessage {
+            self.pending().remove(0)
         }
 
         fn driver_context(&self, session: &FakeSession) -> DriverContext<FakeSession> {
@@ -1158,9 +1255,7 @@ mod tests {
             {
                 let mut sending = std::pin::pin!(send_prompt(
                     &context,
-                    message_id,
-                    "work".to_owned(),
-                    false,
+                    work(message_id),
                     steer,
                     &mut in_flight,
                     &mut ready,
@@ -1221,9 +1316,7 @@ mod tests {
             assert!(
                 send_prompt(
                     &context,
-                    fixture.message().id,
-                    "work".to_owned(),
-                    false,
+                    work(fixture.message().id),
                     steer,
                     &mut in_flight,
                     &mut ready,
@@ -1295,6 +1388,19 @@ mod tests {
         fixture.supervisor.shutdown().await;
 
         assert_eq!(fixture.message().delivery_attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_finished_just_before_the_stop_is_not_delivered_again() {
+        for run in 0..20 {
+            let session = FakeSession::new(false);
+            let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+
+            session.turn_finished.send_replace(true);
+            fixture.supervisor.shutdown().await;
+
+            assert!(fixture.pending().is_empty(), "run {run}");
+        }
     }
 
     #[tokio::test]

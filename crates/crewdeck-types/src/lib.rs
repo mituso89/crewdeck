@@ -1,4 +1,6 @@
+mod attachment;
 mod card;
+mod change;
 mod clock;
 mod direction;
 mod event;
@@ -15,12 +17,22 @@ mod session;
 mod settings;
 mod task;
 
+pub use attachment::{
+    Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
+    MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
+    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
+};
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
+pub use change::{
+    DiffLine, DiffLineKind, FileChange, FileNote, MergeFile, MergeFileDiff, MergeFileRequest,
+    MergeFiles, MergeReview,
+};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
 pub use ids::{
-    AgentSessionId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
+    TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -35,8 +47,8 @@ pub use remembered::{
 };
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
-    builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,
-    verified_review_at,
+    builder_session, latest_review, latest_review_at, latest_review_request,
+    reviewer_agent_for_builder, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
@@ -46,8 +58,8 @@ pub use secret_names::{is_env_file_name, is_package_credential_file_name};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    RemoveProject, SetAgentModel, SetAppSwitch, SetProjectAgent, SetProjectCare,
-    SetProjectReviewerModel, SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetProjectAgent,
+    SetProjectCare, SetProjectReviewerModel, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

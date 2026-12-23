@@ -189,6 +189,20 @@ afterEach(() => {
 });
 
 describe("RecordCard", () => {
+  it("tells the files the worker got from those it did not get", () => {
+    const file = (id: string, name: string) => ({ id, name, mediaType: "text/plain" as const, sizeBytes: 5 });
+    const { container } = render({
+      ...sample(),
+      attachments: [file("a", "a.txt"), file("b", "b.txt")],
+      sentAttachments: ["a"],
+    });
+    const row = (label: string) =>
+      [...container.querySelectorAll("dt")].find((term) => term.textContent === label)?.nextElementSibling?.textContent;
+    expect(row("Attached")).toContain("a.txt");
+    expect(row("Attached")).not.toContain("b.txt");
+    expect(row("Not sent")).toContain("b.txt");
+  });
+
   it("shows the status chip, title, tabs and the info grid", () => {
     const { container } = render(sample("waiting"));
     expect(container.querySelector(".kind.state")?.textContent).toBe("WAITING ON YOU");

@@ -223,8 +223,6 @@ pub fn start_core_with_crew_models(
 ) -> CoreRun {
     let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
-    let assistant_log = dir.join("assistant.jsonl");
-    let crew_log = dir.join("crew.jsonl");
     write_script(
         &assistant_script,
         "assistant-session",
@@ -232,6 +230,16 @@ pub fn start_core_with_crew_models(
         assistant_turns,
     );
     write_script(&crew_script, "crew-session", crew_models, crew_turns);
+    let core = launch_core(dir, data_dir);
+    wait_for_ready(&core);
+    core
+}
+
+pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
+    let assistant_script = dir.join("assistant-script.json");
+    let crew_script = dir.join("crew-script.json");
+    let assistant_log = dir.join("assistant.jsonl");
+    let crew_log = dir.join("crew.jsonl");
     let fake = fake_agent_path();
     let assistant_command = serde_json::to_string(&json!([
         fake.to_string_lossy(),
@@ -262,13 +270,11 @@ pub fn start_core_with_crew_models(
         .stderr(stderr)
         .spawn()
         .expect("start core");
-    let core = CoreRun {
+    CoreRun {
         child,
         stdout_path,
         stderr_path,
-    };
-    wait_for_ready(&core);
-    core
+    }
 }
 
 pub fn wait_for_ready(core: &CoreRun) {

@@ -3,18 +3,18 @@ use std::sync::Arc;
 use std::thread;
 
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel,
-    Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody, InboxMessageId,
-    InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review, ReviewFinding,
-    ReviewRequest, ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole,
-    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Attachment, AttachmentId, Card, CardId, CardPurpose,
+    CardShape, CareLevel, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
+    InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId, Review,
+    ReviewFinding, ReviewRequest, ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule,
+    SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
     check_rememberable,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::queries::CardOrigin;
-use crate::{AssistantAction, Error, Result, WaitingCard, queries};
+use crate::{AssistantAction, Error, MessageContent, Result, WaitingCard, attachments, queries};
 
 const QUEUE_DEPTH: usize = 256;
 const PERMISSION_ALLOW: &str = "allow";
@@ -533,15 +533,22 @@ impl Writer {
         title: impl Into<String>,
         brief: impl Into<String>,
         origin: InboxMessageId,
+        chosen: Option<Vec<AttachmentId>>,
     ) -> Result<(Task, bool)> {
         let title = required("task title", title.into())?;
         let brief = brief.into();
         self.write(move |tx, now| {
             queries::require_inbox_message(tx, origin)?;
+            let attached = match chosen {
+                Some(chosen) => attachments::resolve(tx, &chosen)?,
+                None => attachments::of_message(tx, origin)?,
+            };
             if let Some(existing) = queries::task_from_message_title(tx, origin, &title)? {
+                attachments::link_to_task(tx, existing.id, &attached)?;
                 return Ok((existing, false));
             }
             let task = insert_task_in_tx(tx, project_id, title, brief, Some(origin), now)?;
+            attachments::link_to_task(tx, task.id, &attached)?;
             Ok((task, true))
         })
         .await
@@ -566,6 +573,7 @@ impl Writer {
                 }
                 let task =
                     insert_task_in_tx(tx, from.project_id, from.title, from.brief, None, now)?;
+                attachments::link_to_task(tx, task.id, &attachments::of_task(tx, from.id)?)?;
                 queries::append_event(tx, task.id, now, TaskEventKind::StartedAgain { saved })?;
                 queries::insert_inbox_message(
                     tx,
@@ -1437,7 +1445,7 @@ impl Writer {
     pub async fn record_session(
         &self,
         new: NewAgentSession,
-        opening_prompt: String,
+        opening_prompt: impl Into<MessageContent>,
     ) -> Result<AgentSession> {
         self.record_session_with_action(new, opening_prompt, None)
             .await
@@ -1446,10 +1454,11 @@ impl Writer {
     pub async fn record_session_with_action(
         &self,
         new: NewAgentSession,
-        opening_prompt: String,
+        opening_prompt: impl Into<MessageContent>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
-        let opening_prompt = required("opening prompt", opening_prompt)?;
+        let opening_prompt = opening_prompt.into();
+        check_required("opening prompt", &opening_prompt.text)?;
         self.record_session_inner(new, Some(opening_prompt), None, assistant_action)
             .await
     }
@@ -1476,7 +1485,7 @@ impl Writer {
     async fn record_session_inner(
         &self,
         new: NewAgentSession,
-        opening_prompt: Option<String>,
+        opening_prompt: Option<MessageContent>,
         review_request: Option<ReviewRequest>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
@@ -1602,16 +1611,7 @@ impl Writer {
                 )?;
             }
             if let Some(opening_prompt) = opening_prompt {
-                queries::insert_inbox_message(
-                    tx,
-                    &InboxRecipient::CrewSession {
-                        session_id: session.id,
-                    },
-                    InboxMessageBody::UserText {
-                        text: opening_prompt,
-                    },
-                    now,
-                )?;
+                insert_crew_message_in_tx(tx, &session, opening_prompt, now)?;
             }
             insert_assistant_action_in_tx(tx, assistant_action.as_ref(), session.task_id, now)?;
             Ok(session)
@@ -2123,65 +2123,67 @@ impl Writer {
         project_id: ProjectId,
         text: impl Into<String>,
     ) -> Result<InboxMessage> {
-        let text = required("user message", text.into())?;
+        self.post_user_message_with_files(project_id, text.into(), Vec::new())
+            .await
+    }
+
+    pub(crate) async fn write_to_inbox<T, F>(&self, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+    {
         let inbox_version = self.inbox_version.clone();
-        self.write_with_hook(
-            move |tx, now| {
-                if queries::project(tx, project_id)?.is_none() {
-                    return Err(Error::NotFound {
-                        kind: "project",
-                        id: project_id.to_string(),
-                    });
-                }
-                queries::insert_inbox_message(
-                    tx,
-                    &InboxRecipient::Assistant,
-                    InboxMessageBody::UserMessage { project_id, text },
-                    now,
-                )
-            },
-            move |_| {
-                inbox_version.send_modify(|version| *version += 1);
-            },
-        )
+        self.write_with_hook(op, move |_| {
+            inbox_version.send_modify(|version| *version += 1);
+        })
         .await
     }
 
     pub async fn post_user_text(
         &self,
         recipient: InboxRecipient,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
-        let text = required("user message", text.into())?;
-        self.post_inbox_message(recipient, InboxMessageBody::UserText { text })
-            .await
+        let content = content.into();
+        check_required("user message", &content.text)?;
+        self.write_to_inbox(move |tx, now| {
+            validate_recipient(tx, &recipient)?;
+            let attachments = attachments::resolve(tx, &content.attachments)?;
+            queries::insert_inbox_message(
+                tx,
+                &recipient,
+                InboxMessageBody::UserText {
+                    text: content.text,
+                    attachments,
+                },
+                now,
+            )
+        })
+        .await
     }
 
     pub async fn steer_session(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
-        self.steer_session_with_action(session_id, text, None).await
+        self.steer_session_with_action(session_id, content, None)
+            .await
     }
 
     pub async fn steer_session_with_action(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
-        let text = required("steer text", text.into())?;
+        let content = content.into();
+        check_required("steer text", &content.text)?;
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
                 let session = require_live_session(tx, session_id)?;
-                let message = queries::insert_inbox_message(
-                    tx,
-                    &InboxRecipient::CrewSession { session_id },
-                    InboxMessageBody::UserText { text },
-                    now,
-                )?;
+                let message = insert_crew_message_in_tx(tx, &session, content, now)?;
                 let task = queries::require_task(tx, session.task_id)?;
                 if task.state == TaskState::Waiting
                     && !holds_waiting(tx, &task, TaskState::Running)?
@@ -2641,6 +2643,7 @@ fn run_schedule_in_tx(
             InboxMessageBody::UserMessage {
                 project_id: schedule.project_id,
                 text: schedule.text,
+                attachments: Vec::new(),
             },
             now,
         )?)
@@ -3178,7 +3181,11 @@ fn unhandled_failure_tasks_in_tx(
     now: i64,
 ) -> Result<Vec<TaskId>> {
     match &message.body {
-        InboxMessageBody::UserMessage { project_id, text } => {
+        InboxMessageBody::UserMessage {
+            project_id,
+            text,
+            attachments: attached,
+        } => {
             let existing = queries::tasks_from_message(tx, message.id)?
                 .into_iter()
                 .map(|task| task.id)
@@ -3190,11 +3197,12 @@ fn unhandled_failure_tasks_in_tx(
             let task = insert_task_in_tx(
                 tx,
                 *project_id,
-                failure_task_title(text),
+                failure_task_title(text, attached),
                 text.clone(),
                 Some(message.id),
                 now,
             )?;
+            attachments::link_to_task(tx, task.id, attached)?;
             if task.state == TaskState::Queued {
                 transition_task_in_tx(
                     tx,
@@ -3270,17 +3278,39 @@ fn insert_failure_notes_in_tx(
     Ok(cards)
 }
 
-fn failure_task_title(text: &str) -> String {
+fn failure_task_title(text: &str, attached: &[Attachment]) -> String {
     let line = text
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
+        .or_else(|| attached.first().map(|attachment| attachment.name.as_str()))
         .unwrap_or("A request");
     let mut title: String = line.chars().take(80).collect();
     if line.chars().count() > 80 {
         title.push_str("...");
     }
     title
+}
+
+fn insert_crew_message_in_tx(
+    tx: &Transaction<'_>,
+    session: &AgentSession,
+    content: MessageContent,
+    now: i64,
+) -> Result<InboxMessage> {
+    let attached = attachments::resolve(tx, &content.attachments)?;
+    attachments::link_to_task(tx, session.task_id, &attached)?;
+    queries::insert_inbox_message(
+        tx,
+        &InboxRecipient::CrewSession {
+            session_id: session.id,
+        },
+        InboxMessageBody::UserText {
+            text: content.text,
+            attachments: attached,
+        },
+        now,
+    )
 }
 
 fn insert_assistant_action_in_tx(
