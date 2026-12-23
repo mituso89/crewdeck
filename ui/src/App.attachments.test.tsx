@@ -278,6 +278,14 @@ describe("attachments in the message box", () => {
     expect(problems()).toEqual([]);
   });
 
+  it("says first what stops sending, before the files that were refused", async () => {
+    vi.mocked(pictureSupport).mockResolvedValue({ type: "refused", reason: "Claude does not accept pictures." });
+    await paste({ files: [png(), new File([Uint8Array.from([0, 255])], "tool.exe")] });
+    expect(problems()).toHaveLength(2);
+    expect(problems()[0]).toBe("Claude does not accept pictures.");
+    expect(problems()[1]).toContain("tool.exe");
+  });
+
   it("says so and still sends when the agent could not be asked", async () => {
     vi.mocked(pictureSupport).mockResolvedValue({ type: "unknown", reason: "Could not check." });
     await paste({ files: [png()] });

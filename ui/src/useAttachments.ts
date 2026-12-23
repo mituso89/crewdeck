@@ -198,7 +198,7 @@ export function useAttachments(project: Project | null): AttachmentDraft {
   const refused = support?.type === "refused" ? support.reason : null;
   return {
     items,
-    problems: refused === null ? problems : [...problems, refused],
+    problems: refused === null ? problems : [refused, ...problems],
     notice: support?.type === "unknown" ? support.reason : null,
     spoken,
     blocked: reading > 0 ? READING : checking ? CHECKING : refused === null ? null : REFUSED,

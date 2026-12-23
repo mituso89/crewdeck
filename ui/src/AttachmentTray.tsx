@@ -80,14 +80,16 @@ export function AttachmentTray({ items, problems, notice, onRemove, onPutBack }:
           ))}
         </ul>
       )}
-      <div role="alert">
-        {problems.map((problem) => (
-          <div className="attachment-problem" key={problem}>
-            {problem}
-          </div>
-        ))}
+      <div className="attachment-messages">
+        <div role="alert">
+          {problems.map((problem) => (
+            <div className="attachment-problem" key={problem}>
+              {problem}
+            </div>
+          ))}
+        </div>
+        {notice !== null && <div className="attachment-notice">{notice}</div>}
       </div>
-      {notice !== null && <div className="attachment-notice">{notice}</div>}
       {open && (
         <AttachmentViewer
           attachment={{ name: open.name, mediaType: open.mediaType, sizeBytes: open.bytes.length }}
