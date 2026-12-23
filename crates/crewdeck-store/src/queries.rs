@@ -640,6 +640,14 @@ pub fn require_schedule(conn: &Connection, id: ScheduleId) -> Result<Schedule> {
     })
 }
 
+pub fn no_project_yet(conn: &Connection) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM projects)", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
 pub fn schedules(conn: &Connection) -> Result<Vec<Schedule>> {
     let sql = format!(
         "{SCHEDULE_SELECT}

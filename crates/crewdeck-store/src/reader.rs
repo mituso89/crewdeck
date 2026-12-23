@@ -156,6 +156,10 @@ impl Reader {
         queries::next_timer_wake_at_ms(&self.conn)
     }
 
+    pub fn no_project_yet(&self) -> Result<bool> {
+        queries::no_project_yet(&self.conn)
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         queries::last_event_seq(&self.conn)
     }
