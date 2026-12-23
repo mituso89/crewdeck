@@ -257,6 +257,18 @@ describe("attachments in the message box", () => {
     expect(names()).toEqual(["shot.png"]);
   });
 
+  it("attaches a file dropped while a picture is open and keeps the focus in the viewer", async () => {
+    await paste({ files: [png()] });
+    await click(button("Open shot.png"));
+    vi.mocked(droppedFiles).mockResolvedValue({ files: [{ name: "notes.md", base64: "bm90ZXM=" }], problems: [] });
+    await drag({ type: "over" }, { type: "dropped" });
+    expect(names()).toEqual(["shot.png", "notes.md"]);
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+    await press("Escape");
+    expect(dialog()).toBeNull();
+    expect(names()).toEqual(["shot.png", "notes.md"]);
+  });
+
   it("keeps what was said about the first of two quick drops", async () => {
     const answers: ((read: DroppedFiles) => void)[] = [];
     vi.mocked(droppedFiles).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));

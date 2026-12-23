@@ -92,7 +92,9 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     if (drag.type === "dropped") {
       onAttach();
       attachments.addDropped();
-      field.current?.focus();
+      if (!document.querySelector('[aria-modal="true"]')) {
+        field.current?.focus();
+      }
     }
   });
   useEffect(() => {
