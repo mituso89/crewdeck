@@ -28,7 +28,9 @@ use tokio::task::JoinHandle;
 use crewdeck_types::AgentKind;
 
 use crate::devin_auth::reports_signed_out;
-use crate::lockdown::{ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, ToolGuard, claude_meta};
+use crate::lockdown::{
+    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, ToolGuard, claude_meta, mode_must_ask,
+};
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
@@ -1650,6 +1652,16 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
     .await?;
     let session_id = response.session_id.to_string();
     *mutex_lock(&shared.start_check) = Some(session_id.clone());
+    if let Some(mode) = profile.ask_mode.clone() {
+        session_startup_response(
+            connection,
+            deadline,
+            cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
+                .block_task(),
+            |error| startup_error("session/set_mode", error, profile, false, auth_methods),
+        )
+        .await?;
+    }
     if let Some(model) = req.model.clone() {
         session_startup_response(
             connection,
@@ -1711,6 +1723,7 @@ async fn configure_session(
     mut config_options: Vec<SessionConfigOption>,
 ) -> Result<Option<String>> {
     let profile = &session.profile;
+    let mode = mode.filter(|_| session.shared.guard.is_none());
     if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
         let request = SetSessionModeRequest::new(session.session_id.clone(), mode);
         startup_response(
@@ -1733,6 +1746,11 @@ async fn configure_session(
                 .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
                 .await?;
             current = current_model(&config_options).or(Some(chosen));
+            if profile.ask_mode.is_some()
+                && let Some(mode) = config_select_value(&config_options, MODE_CONFIG_ID)
+            {
+                mode_must_ask(&mode).map_err(|reason| session.shared.stop_unlimited(reason))?;
+            }
         }
     }
     if let Some(repo) = cloud_repo {
@@ -1757,6 +1775,7 @@ async fn configure_session(
 }
 
 const MODEL_CONFIG_ID: &str = "model";
+const MODE_CONFIG_ID: &str = "mode";
 const REPOS_CONFIG_ID: &str = "repos";
 
 fn config_select_value(options: &[SessionConfigOption], id: &str) -> Option<String> {

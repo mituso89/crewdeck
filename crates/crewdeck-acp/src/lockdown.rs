@@ -56,6 +56,16 @@ impl ClaudeInit {
     }
 }
 
+pub(crate) fn mode_must_ask(mode: &str) -> Result<(), String> {
+    if MODES_THAT_DO_NOT_ASK.contains(&mode) {
+        Err(format!(
+            "it runs without asking for permission, in the mode {mode}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolGuard {
     built_in: &'static [&'static str],
@@ -121,12 +131,9 @@ impl ToolGuard {
             init.outside_plugins.iter().collect(),
             "plugins that must be off",
         )?;
-        match init.permission_mode.as_deref() {
-            Some(mode) if MODES_THAT_DO_NOT_ASK.contains(&mode) => Err(format!(
-                "it runs without asking for permission, in the mode {mode}"
-            )),
-            _ => Ok(()),
-        }
+        init.permission_mode
+            .as_deref()
+            .map_or(Ok(()), mode_must_ask)
     }
 
     fn options(&self, start_check: bool) -> Value {

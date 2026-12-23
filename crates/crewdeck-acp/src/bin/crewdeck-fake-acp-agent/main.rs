@@ -25,6 +25,17 @@ struct State {
     limited_tools: Option<Vec<Value>>,
     reports_init: bool,
     chosen_model: Option<Value>,
+    modes: HashMap<String, Value>,
+}
+
+impl State {
+    fn mode_of(&self, session_id: &str) -> Value {
+        self.modes
+            .get(session_id)
+            .or_else(|| self.script.get("startMode"))
+            .cloned()
+            .unwrap_or_else(|| json!("default"))
+    }
 }
 
 struct McpClientState {
@@ -195,6 +206,7 @@ async fn main() -> FakeResult<()> {
         limited_tools: None,
         reports_init: false,
         chosen_model: None,
+        modes: HashMap::new(),
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -367,10 +379,22 @@ async fn main() -> FakeResult<()> {
                 if let Some(id) = message.get("id")
                     && script.pointer("/setMode/unanswered") != Some(&Value::Bool(true))
                 {
+                    let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                    let ignored = script
+                        .pointer("/setMode/ignoredFor")
+                        .and_then(Value::as_array)
+                        .is_some_and(|sessions| sessions.iter().any(|id| id == session));
                     let response = match script.pointer("/setMode/error") {
                         Some(error) => error_message(id, error),
                         None => result_message(id, &json!({})),
                     };
+                    if response.get("error").is_none() && !ignored {
+                        shared
+                            .lock()
+                            .await
+                            .modes
+                            .insert(session.to_owned(), message["params"]["modeId"].clone());
+                    }
                     send(&outgoing, response);
                 }
             }
@@ -390,12 +414,16 @@ async fn main() -> FakeResult<()> {
                 } else if let Some(id) = message.get("id")
                     && script.pointer("/setConfigOption/unanswered") != Some(&Value::Bool(true))
                 {
+                    let mut options = selected_config_options(&script, &message);
+                    if script.get("startMode").is_some()
+                        && let Some(options) = options.as_array_mut()
+                    {
+                        let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                        options.push(mode_option(&shared.lock().await.mode_of(session)));
+                    }
                     send(
                         &outgoing,
-                        result_message(
-                            id,
-                            &json!({"configOptions":selected_config_options(&script, &message)}),
-                        ),
+                        result_message(id, &json!({"configOptions":options})),
                     );
                 }
             }
@@ -557,6 +585,19 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
 
 const START_CHECK_SESSION: &str = "start-check";
 
+fn mode_option(mode: &Value) -> Value {
+    json!({
+        "id":"mode",
+        "name":"Mode",
+        "type":"select",
+        "currentValue":mode,
+        "options":[
+            {"value":"default","name":"Manual"},
+            {"value":"auto","name":"Auto"}
+        ]
+    })
+}
+
 fn is_start_check(message: &Value) -> bool {
     message
         .pointer("/params/_meta/claudeCode/options")
@@ -590,7 +631,7 @@ async fn send_init(shared: &Shared, outgoing: &Outgoing, session_id: &str, overr
         "type":"system",
         "subtype":"init",
         "model":state.chosen_model.clone().unwrap_or(model),
-        "permissionMode":"default",
+        "permissionMode":state.mode_of(session_id),
         "tools":tools,
         "mcp_servers":[],
         "plugins":[],
