@@ -1,6 +1,7 @@
 import type { AgentKind, AgentModel, AgentStatusView, CareLevel, Project } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
+import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import {
   addProjectCopy,
   agentCopy,
@@ -81,6 +82,7 @@ export function ProjectRow({
   onCancel,
   onRemove,
   review,
+  remembered,
   onWorkerLocationChange,
 }: {
   project: Project;
@@ -91,6 +93,7 @@ export function ProjectRow({
   onCancel: () => void;
   onRemove: (project: Project) => void;
   review: ProjectReviewProps;
+  remembered?: RememberedCommandsProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
@@ -164,6 +167,7 @@ export function ProjectRow({
         </div>
       )}
       <ProjectReview project={project} {...reviewProps} />
+      {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
   );
 }
@@ -217,6 +221,7 @@ export interface ProjectsSectionProps {
   projects: Project[];
   removeState: ProjectRemoveState;
   review: ProjectReviewProps;
+  remembered?: RememberedCommandsProps;
   newProjectPath: string;
   addProjectError: string | null;
   statuses: AgentStatusView[] | null;
@@ -234,6 +239,7 @@ export function ProjectsSection({
   projects,
   removeState,
   review,
+  remembered,
   newProjectPath,
   addProjectError,
   statuses,
@@ -253,6 +259,7 @@ export function ProjectsSection({
     onCancel: onCancelRemove,
     onRemove: onRemoveProject,
     review,
+    remembered,
     onWorkerLocationChange,
   };
   return (

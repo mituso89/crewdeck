@@ -55,6 +55,8 @@ interface ProjectInput {
   workerLocation?: Project["workerLocation"];
   switch?: AppSwitch;
   on?: boolean;
+  projectId?: string;
+  command?: string;
 }
 
 async function backend(command: string, args?: { input: ProjectInput }) {
@@ -86,6 +88,24 @@ async function backend(command: string, args?: { input: ProjectInput }) {
         throw { message: "project not found" };
       }
       return withProject({ workerLocation: args?.input.workerLocation });
+    case "remember_command":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = {
+        ...view,
+        rememberedCommands: [
+          ...view.rememberedCommands,
+          { projectId: args?.input.projectId ?? "", command: args?.input.command ?? "", createdAtMs: 1 },
+        ],
+      };
+      return view;
+    case "forget_command":
+      view = {
+        ...view,
+        rememberedCommands: view.rememberedCommands.filter((entry) => entry.command !== args?.input.command),
+      };
+      return view;
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -113,6 +133,7 @@ beforeEach(async () => {
     anthropicKey: null,
     agentModels: [],
     projects: [project],
+    rememberedCommands: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
       { agent: "claude", model: "opus" },
@@ -345,5 +366,74 @@ describe("project worker location", () => {
 
     await choose("harbor crew agent", "devin");
     expect(offersLocation()).toBe(true);
+  });
+});
+
+describe("remembered commands", () => {
+  const input = () => {
+    const found = container.querySelector<HTMLInputElement>('input[aria-label="harbor command to remember"]');
+    if (!found) {
+      throw new Error("no command input");
+    }
+    return found;
+  };
+  const button = (label: string) => {
+    const found = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!found) {
+      throw new Error(`no button ${label}`);
+    }
+    return found;
+  };
+  const listed = () => [...container.querySelectorAll(".remembered-list code")].map((entry) => entry.textContent);
+
+  async function type(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input(), text);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("starts empty, suggests nothing and says how powerful a remembered command is", () => {
+    expect(listed()).toEqual([]);
+    expect(input().value).toBe("");
+    expect(input().placeholder).toBe("Exact command");
+    expect(button("Remember this command for harbor").disabled).toBe(true);
+    expect(container.querySelector(".remembered-commands")?.textContent).toContain(
+      "also runs code the crewmate has just written",
+    );
+  });
+
+  it("adds the exact text, lists it for its own project only and deletes it", async () => {
+    view = {
+      ...view,
+      rememberedCommands: [{ projectId: "p2", command: "make other", createdAtMs: 1 }],
+    };
+    await type("cargo test  --locked ");
+    await act(async () => button("Remember this command for harbor").click());
+    expect(invokeMock).toHaveBeenLastCalledWith("remember_command", {
+      input: { projectId: "p1", command: "cargo test  --locked " },
+    });
+    expect(listed()).toEqual(["cargo test  --locked "]);
+    expect(input().value).toBe("");
+
+    await act(async () => button("Delete cargo test  --locked  from harbor").click());
+    expect(invokeMock).toHaveBeenLastCalledWith("forget_command", {
+      input: { projectId: "p1", command: "cargo test  --locked " },
+    });
+    expect(listed()).toEqual([]);
+  });
+
+  it("keeps the text and shows the reason when a command is refused", async () => {
+    refuse = true;
+    await type("npm test; id");
+    await act(async () => button("Remember this command for harbor").click());
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(input().value).toBe("npm test; id");
+    expect(listed()).toEqual([]);
+  });
+
+  it("says that Codex does not use them", async () => {
+    await choose("harbor crew agent", "codex");
+    expect(container.querySelector(".remembered-commands")?.textContent).toContain("Codex always asks");
   });
 });

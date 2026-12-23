@@ -45,13 +45,14 @@ interface Rendered {
   answers: Array<string | null>;
   toggles: number;
   asides: number;
+  remembered: string[];
 }
 
 function renderCard(shown: Card, maximized = false): Rendered {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const rendered: Rendered = { container, root, answers: [], toggles: 0, asides: 0 };
+  const rendered: Rendered = { container, root, answers: [], toggles: 0, asides: 0, remembered: [] };
   act(() => {
     root.render(
       <CardDeck
@@ -67,6 +68,7 @@ function renderCard(shown: Card, maximized = false): Rendered {
         onKeep={() => {}}
         onNoteChange={() => {}}
         onAnswer={(_card, optionId) => rendered.answers.push(optionId)}
+        onAllowAndRemember={(shownCard) => rendered.remembered.push(shownCard.id)}
         onToggleMaximize={() => {
           rendered.toggles += 1;
         }}
@@ -298,5 +300,48 @@ describe("cardAnswerForKey", () => {
     expect(cardAnswerForKey(discardOnly, 2)).toEqual({ optionId: "discard" });
     expect(cardAnswerForKey(note, 1)).toEqual({ optionId: null });
     expect(cardAnswerForKey(note, 2)).toBeNull();
+  });
+});
+
+describe("remember choice", () => {
+  const permission = (rememberCommand: string | null): Card => ({
+    ...card("permission", decision(["allow", "reject"], ["Allow once", "Reject"])),
+    rememberCommand,
+  });
+  const choice = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>(".remember-choice button");
+
+  it("shows the exact command apart from the two answers and is never highlighted", () => {
+    const rendered = originalRender(permission("cargo test --locked"));
+    const button = choice(rendered.container);
+    expect(rendered.container.querySelector(".remember-choice code")?.textContent).toBe("cargo test --locked");
+    expect(rendered.container.querySelector(".remember-choice")?.textContent).toContain(
+      "also runs code the crewmate has just written",
+    );
+    expect(button?.className).toBe("btn ghost small");
+    expect(button?.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(button?.querySelector(".choice")).toBeNull();
+    expect(document.activeElement).not.toBe(button);
+    expect(rendered.container.querySelectorAll(".acts button")).toHaveLength(2);
+    expect(rendered.container.querySelector(".btn.primary")).toBeNull();
+    act(() => button?.click());
+    expect(rendered.remembered).toEqual(["card-permission"]);
+    expect(rendered.answers).toEqual([]);
+    act(() => rendered.root.unmount());
+  });
+
+  it("gives no number key to the remember choice", () => {
+    const shown = permission("npm test");
+    const answers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((key) => cardAnswerForKey(shown, key)?.optionId ?? null);
+    expect(answers).toEqual([null, "allow", "reject", null, null, null, null, null, null, null]);
+  });
+
+  it("is missing when the command cannot be remembered or the card is not a permission", () => {
+    const plain = originalRender(permission(null));
+    expect(choice(plain.container)).toBeNull();
+    act(() => plain.root.unmount());
+    const merge = originalRender({ ...card("merge", decision(["land"], ["Land"])), rememberCommand: "npm test" });
+    expect(choice(merge.container)).toBeNull();
+    act(() => merge.root.unmount());
   });
 });

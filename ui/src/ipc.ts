@@ -5,6 +5,7 @@ import type {
   AddDirection,
   AddProject,
   AgentStatusView,
+  AllowAndRemember,
   AnswerCard,
   Card,
   Conversation,
@@ -13,6 +14,7 @@ import type {
   InboxMessage,
   KeyboardView,
   NotificationsChanged,
+  ProjectCommand,
   RemoveProject,
   Schedule,
   SetAgentModel,
@@ -79,6 +81,18 @@ export function submitText(input: SubmitText): Promise<InboxMessage> {
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function allowAndRemember(input: AllowAndRemember): Promise<Card> {
+  return invoke<Card>("allow_and_remember", { input });
+}
+
+export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("remember_command", { input });
+}
+
+export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("forget_command", { input });
 }
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {

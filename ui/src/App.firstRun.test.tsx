@@ -42,6 +42,7 @@ const settingsView: SettingsView = {
   anthropicKey: null,
   agentModels: [],
   projects: [],
+  rememberedCommands: [],
   crewModels: [{ agent: "devin", model: "swe-2" }],
   notifyCards: true,
   stayAwake: true,
