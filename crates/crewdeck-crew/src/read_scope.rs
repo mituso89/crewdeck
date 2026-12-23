@@ -78,6 +78,7 @@ impl ReadScope {
                 ".aws",
                 ".config/gh",
                 ".config/gcloud",
+                ".config/git/credentials",
                 ".azure",
                 ".docker/config.json",
                 ".netrc",
@@ -118,6 +119,7 @@ impl ReadScope {
         if let Some(path) = env_path("XDG_CONFIG_HOME") {
             push_secret(&mut secrets, path.join("gh"));
             push_secret(&mut secrets, path.join("gcloud"));
+            push_secret(&mut secrets, path.join("git/credentials"));
         }
         if let Some(path) = env_path("CODEX_HOME") {
             push_secret(&mut secrets, path.join("auth.json"));
@@ -150,6 +152,69 @@ impl ReadScope {
             secrets,
             credential_files,
         }
+    }
+
+    pub(crate) fn denied_paths(&self) -> Vec<PathBuf> {
+        let mut denied: Vec<PathBuf> = Vec::new();
+        for path in self
+            .secrets
+            .iter()
+            .flat_map(|secret| [&secret.path, &secret.registered])
+            .chain(&self.data_dir)
+            .chain(&self.credential_files)
+        {
+            let target = deny_target(path);
+            if !denied.contains(&target) {
+                denied.push(target);
+            }
+        }
+        denied
+    }
+
+    pub(crate) async fn git_config_files(
+        &self,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Vec<PathBuf> {
+        let config_root = env_configured_path(&env, "XDG_CONFIG_HOME", &self.worktree)
+            .or_else(|| self.home.as_ref().map(|home| home.join(".config")));
+        let shared = config_root.iter().flat_map(|root| {
+            ["config", "ignore", "attributes"].map(|name| root.join("git").join(name))
+        });
+        let mut files = self
+            .home
+            .iter()
+            .map(|home| home.join(".gitconfig"))
+            .chain(shared)
+            .collect::<Vec<_>>();
+        let values = ["HOME", "XDG_CONFIG_HOME"].map(|key| (key, env(key)));
+        let environment = values
+            .iter()
+            .filter_map(|(key, value)| Some((*key, value.as_deref()?)))
+            .collect::<Vec<_>>();
+        match crewdeck_git::config_sources(&self.worktree, &environment).await {
+            Ok(sources) => {
+                if !sources.loaded.iter().any(|path| self.in_worktree(path)) {
+                    files.extend(sources.loaded);
+                    files.extend(sources.named);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "reading the Git configuration sources failed; using the default files");
+            }
+        }
+        files.retain(|path| {
+            path.is_file()
+                && !self.in_worktree(path)
+                && !matches!(self.classify(path), (Access::Secret, _))
+        });
+        files
+    }
+
+    fn in_worktree(&self, path: &Path) -> bool {
+        path.starts_with(&self.worktree)
+            || path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved.starts_with(&self.worktree))
     }
 
     pub(crate) fn for_builder(worktree: &Path, data_dir: &Path) -> Self {
@@ -851,6 +916,16 @@ fn is_automount_path(path: &str) -> bool {
     false
 }
 
+fn deny_target(path: &Path) -> PathBuf {
+    let mut target = canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf());
+    if cfg!(target_os = "linux") {
+        while target.parent().is_some_and(|parent| !parent.exists()) {
+            target.pop();
+        }
+    }
+    target
+}
+
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut missing = Vec::new();
@@ -1044,6 +1119,12 @@ mod tests {
         for name in [".env", "sub/.env.local", ".ENV"] {
             assert!(
                 matches!(scope.classify(Path::new(name)), (Access::Secret, _)),
+                "{name}"
+            );
+        }
+        for name in [".env.example", "sub/.env.sample", ".env.template"] {
+            assert!(
+                matches!(scope.classify(Path::new(name)), (Access::Inside, _)),
                 "{name}"
             );
         }
@@ -1393,6 +1474,273 @@ mod tests {
             scope.classify(Path::new("xdg/gh/hosts.yml")),
             (Access::Secret, _)
         ));
+    }
+
+    #[test]
+    fn the_git_credential_store_is_secret_under_both_config_roots() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        let scope = fixture.scope_with_env("XDG_CONFIG_HOME", &xdg);
+        for store in [
+            fixture.home.join(".config/git/credentials"),
+            xdg.join("git/credentials"),
+        ] {
+            std::fs::create_dir_all(store.parent().expect("parent")).expect("git config dir");
+            std::fs::write(&store, "https://user:token@example.com\n").expect("credentials");
+            assert!(
+                matches!(scope.classify(&store), (Access::Secret, _)),
+                "{}",
+                store.display()
+            );
+            let resolved = store.canonicalize().expect("resolved store");
+            assert!(
+                scope.denied_paths().contains(&resolved),
+                "{}",
+                store.display()
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secrets_below_a_missing_folder_are_denied_once_at_that_folder() {
+        let fixture = Fixture::new();
+        let home = fixture.home.canonicalize().expect("home");
+        std::fs::create_dir_all(home.join(".local")).expect("local");
+
+        let denied = fixture.scope().denied_paths();
+
+        for (missing, parent) in [
+            (home.join(".config"), home.join(".config")),
+            (home.join(".local/share"), home.join(".local")),
+        ] {
+            let below = denied
+                .iter()
+                .filter(|path| path.starts_with(&parent))
+                .collect::<Vec<_>>();
+            assert_eq!(below, vec![&missing]);
+        }
+
+        std::fs::create_dir_all(home.join(".config")).expect("config");
+        let denied = fixture.scope().denied_paths();
+        assert!(!denied.contains(&home.join(".config")), "{denied:?}");
+        assert!(denied.contains(&home.join(".config/gh")), "{denied:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_behind_a_symlink_are_denied_only_at_their_real_path() {
+        let fixture = Fixture::new();
+        let real = fixture.root.canonicalize().expect("root").join("real");
+        std::fs::create_dir_all(real.join("ssh")).expect("real ssh");
+        std::os::unix::fs::symlink(real.join("ssh"), fixture.home.join(".ssh")).expect("symlink");
+
+        let denied = fixture.scope().denied_paths();
+
+        assert!(denied.contains(&real.join("ssh")), "{denied:?}");
+        assert!(!denied.contains(&fixture.home.join(".ssh")), "{denied:?}");
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        std::fs::write(path, text).expect("file");
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    fn link_task_worktree(fixture: &Fixture) -> PathBuf {
+        let repo = fixture.root.join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        run_git(&repo, &["init", "-q"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "seed",
+            ],
+        );
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "crewdeck/task/x",
+                &fixture.worktree.to_string_lossy(),
+            ],
+        );
+        repo
+    }
+
+    async fn git_config_grants(fixture: &Fixture, xdg: &Path) -> Vec<PathBuf> {
+        fixture
+            .scope()
+            .git_config_files(|key| match key {
+                "HOME" => Some(fixture.home.clone().into_os_string()),
+                "XDG_CONFIG_HOME" => Some(xdg.as_os_str().to_owned()),
+                _ => None,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_follow_includes_and_named_files_but_not_secrets() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        link_task_worktree(&fixture);
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[includeIf \"gitdir:repo/\"]\n\tpath = ~/work.gitconfig\n[includeIf \"gitdir:elsewhere/\"]\n\tpath = ~/unused.gitconfig\n[include]\n\tpath = ~/.aws/config\n[core]\n\texcludesFile = ~/ignored-names\n\tattributesFile = ~/.ssh/attributes\n",
+        );
+        write(
+            &fixture.home.join("work.gitconfig"),
+            "[user]\n\temail = work@example.com\n",
+        );
+        write(
+            &fixture.home.join("unused.gitconfig"),
+            "[user]\n\temail = other@example.com\n",
+        );
+        write(
+            &fixture.home.join(".aws/config"),
+            "[default]\n\tregion = here\n",
+        );
+        write(&fixture.home.join("ignored-names"), "secret-notes.txt\n");
+        write(&fixture.home.join(".ssh/attributes"), "* text\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+        write(&xdg.join("git/ignore"), "*.log\n");
+        write(&xdg.join("git/attributes"), "* text\n");
+        write(&xdg.join("git/credentials"), "https://u:t@example.com\n");
+
+        let grants = git_config_grants(&fixture, &xdg).await;
+
+        for granted in [
+            fixture.home.join(".gitconfig"),
+            fixture.home.join("work.gitconfig"),
+            fixture.home.join("ignored-names"),
+            xdg.join("git/config"),
+            xdg.join("git/ignore"),
+            xdg.join("git/attributes"),
+        ] {
+            assert!(grants.contains(&granted), "{granted:?} not in {grants:?}");
+        }
+        for refused in [
+            fixture.home.join("unused.gitconfig"),
+            fixture.home.join(".aws/config"),
+            fixture.home.join(".ssh/attributes"),
+            xdg.join("git/credentials"),
+        ] {
+            assert!(!grants.contains(&refused), "{refused:?} in {grants:?}");
+        }
+        let denied = fixture.scope().denied_paths();
+        let home = fixture.home.canonicalize().expect("home");
+        assert!(denied.contains(&home.join(".aws")));
+        assert!(denied.contains(&home.join(".ssh")));
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_use_the_home_config_folder_when_xdg_is_empty() {
+        let fixture = Fixture::new();
+        let git = fixture.home.join(".config/git");
+        write(&git.join("config"), "[user]\n\tname = someone\n");
+        write(&git.join("ignore"), "*.log\n");
+
+        let grants = git_config_grants(&fixture, Path::new("")).await;
+
+        assert!(grants.contains(&git.join("config")), "{grants:?}");
+        assert!(grants.contains(&git.join("ignore")), "{grants:?}");
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_keep_a_user_config_file_without_entries() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        write(&fixture.home.join(".gitconfig"), "# nothing set yet\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+
+        let grants = git_config_grants(&fixture, &xdg).await;
+
+        assert!(
+            grants.contains(&fixture.home.join(".gitconfig")),
+            "{grants:?}"
+        );
+        assert!(grants.contains(&xdg.join("git/config")), "{grants:?}");
+    }
+
+    #[tokio::test]
+    async fn git_config_grants_fall_back_to_the_default_files_when_git_fails() {
+        let fixture = Fixture::new();
+        let xdg = fixture.root.join("xdg");
+        write(&fixture.home.join(".gitconfig"), "[broken\n");
+        write(&xdg.join("git/config"), "[user]\n\tname = someone\n");
+
+        assert_eq!(
+            git_config_grants(&fixture, &xdg).await,
+            vec![fixture.home.join(".gitconfig"), xdg.join("git/config")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_config_file_in_the_worktree_cannot_add_git_config_grants() {
+        let fixture = Fixture::new();
+        let repo = link_task_worktree(&fixture);
+        let included = fixture.worktree.join(".gitconfig");
+        run_git(
+            &repo,
+            &["config", "include.path", &included.to_string_lossy()],
+        );
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[user]\n\tname = someone\n",
+        );
+        write(&fixture.home.join("private.txt"), "[private]\n\tkey = 1\n");
+        write(&fixture.home.join("private-names"), "private\n");
+        write(
+            &included,
+            "[include]\n\tpath = ~/private.txt\n[core]\n\texcludesFile = ~/private-names\n",
+        );
+
+        assert_eq!(
+            git_config_grants(&fixture, &fixture.root.join("xdg")).await,
+            vec![fixture.home.join(".gitconfig")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_named_file_that_a_builder_can_replace_is_not_granted() {
+        let fixture = Fixture::new();
+        write(
+            &fixture.home.join(".gitconfig"),
+            "[core]\n\texcludesFile = names\n",
+        );
+        write(&fixture.home.join("private-names"), "private\n");
+        std::os::unix::fs::symlink(
+            fixture.home.join("private-names"),
+            fixture.worktree.join("names"),
+        )
+        .expect("symlink");
+
+        let grants = git_config_grants(&fixture, &fixture.root.join("xdg")).await;
+
+        assert!(
+            grants.iter().all(|path| !path.ends_with("names")),
+            "{grants:?}"
+        );
     }
 
     #[test]

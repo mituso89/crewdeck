@@ -159,7 +159,7 @@ async fn main() -> FakeResult<()> {
     {
         substitute_env_marker(&mut script, "$ANTHROPIC_API_KEY", &key);
     }
-    let mut log_file = std::fs::OpenOptions::new()
+    let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)?;
@@ -168,10 +168,10 @@ async fn main() -> FakeResult<()> {
         .find(|pair| pair[0] == "--config")
         .map(|pair| std::fs::read_to_string(&pair[1]))
         .transpose()?;
-    writeln!(
-        &mut log_file,
-        "{}",
-        json!({
+    let log = Arc::new(Mutex::new(log_file));
+    append_log(
+        &log,
+        &json!({
             "type":"start",
             "pid":std::process::id(),
             "argv":argv,
@@ -182,12 +182,15 @@ async fn main() -> FakeResult<()> {
                 "PATH":std::env::var("PATH").ok(),
                 "CREWDECK_AGENT_SESSION":std::env::var("CREWDECK_AGENT_SESSION").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),
+                "CODEX_PATH":std::env::var("CODEX_PATH").ok(),
+                "TMPDIR":std::env::var("TMPDIR").ok(),
+                "TMP":std::env::var("TMP").ok(),
+                "TEMP":std::env::var("TEMP").ok(),
+                "TMPPREFIX":std::env::var("TMPPREFIX").ok(),
                 "DEVIN_PERMISSION_MODE":std::env::var("DEVIN_PERMISSION_MODE").ok(),
             }
         }),
     )?;
-    log_file.flush()?;
-    let log = Arc::new(Mutex::new(log_file));
     let session_id = script
         .pointer("/sessionNew/sessionId")
         .and_then(Value::as_str)
@@ -396,6 +399,15 @@ async fn main() -> FakeResult<()> {
                             .modes
                             .insert(session.to_owned(), message["params"]["modeId"].clone());
                     }
+                    send(&outgoing, response);
+                }
+            }
+            "session/set_title" => {
+                if let Some(id) = message.get("id") {
+                    let response = match script.pointer("/setTitle/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(id, &json!({"title":message["params"]["title"]})),
+                    };
                     send(&outgoing, response);
                 }
             }
@@ -1571,6 +1583,6 @@ fn append_log(log: &Log, value: &Value) -> std::io::Result<()> {
     let mut file = log
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    writeln!(file, "{value}")?;
+    file.write_all(format!("{value}\n").as_bytes())?;
     file.flush()
 }
