@@ -275,8 +275,8 @@ With two or more it is a picker: click it, or press Tab from the text and then a
 The arrow keys move through the list, Enter picks a project and returns to the text, and Escape closes the list without a change.
 
 The picker starts on the project you last sent a message to, also after a restart, and otherwise on the first project.
-It never changes by itself while there is text in the pill, unless that project is removed.
-Then crewdeck picks another one, says so above the pill, and keeps your text.
+It never changes by itself while there is text or an attachment in the pill, unless that project is removed.
+Then crewdeck picks another one, says so above the pill, and keeps your text and attachments.
 
 A long name is shortened; rest the pointer on it to read it in full.
 Projects with the same name also show the part of their folder path that differs, such as `api (work)`.
@@ -623,7 +623,7 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
+- `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
@@ -713,6 +713,7 @@ See [the CLI guide](cli.md) for the full process model.
 ### What the reviewer can see
 
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
+It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
 
 The reviewer can read files in that checkout and read the diff file.
@@ -753,7 +754,7 @@ They are deleted with the worktree.
 ### Starting a discarded task again
 
 Open the discarded task's record and press `Start again`.
-crewdeck opens a new task with its own key, the same title and brief, and a new worktree that starts from the saved work.
+crewdeck opens a new task with its own key, the same title, brief and attached files, and a new worktree that starts from the saved work.
 The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
 The old task and its saved work stay as they are, and each record links to the other task.
 
