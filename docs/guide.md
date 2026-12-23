@@ -347,6 +347,9 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+`Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
+Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
+The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
 `Land` has the bright button because the assistant offers the card only when it considers the work finished.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
@@ -396,7 +399,7 @@ These are the default keys:
 | Alt+3 | View the conversation |
 | Ctrl+B | Open or close the task board |
 | Ctrl+, | Open Settings |
-| Escape | Close an overlay or Settings, or remove focus from an input |
+| Escape | Go back from the Discard question, close an overlay or Settings, or remove focus from an input |
 
 Folding the docks, maximizing a card, opening schedules and closing Settings have no key by default; run them from command search.
 
@@ -454,13 +457,14 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed.
+- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
+`Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
 Worker dots fade out while a card is shown, so open the record from the board or the Tasks dock then.
@@ -572,6 +576,7 @@ The landed commits are also kept at `refs/crewdeck/kept/<task-id>`.
 
 `Discard` removes the task worktree and task branch without merging them.
 The task is then done as discarded.
+crewdeck asks you to confirm first; see [Merge cards](#merge-cards).
 
 The work is not lost.
 crewdeck keeps it at `refs/crewdeck/kept/<task-id>`.
@@ -579,8 +584,33 @@ For Discard, tracked changes and new non-ignored files are saved there as a snap
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
 
-### Recovering a discarded task with git
+### Starting a discarded task again
 
+Open the discarded task's record and press `Start again`.
+crewdeck opens a new task with its own key, the same title and brief, and a new worktree that starts from the saved work.
+The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
+The old task and its saved work stay as they are, and each record links to the other task.
+
+If the old task had edits that were never committed, they are part of the saved work.
+The records of both tasks say so, and the new crewmate is told that nobody reviewed them.
+If the target branch moved since then, the crewmate is asked to rebase before it reports that it is done.
+
+Pressing `Start again` twice does not open two tasks: while the new task is open, the old record links to it instead.
+Once that task is finished, landed or not, you can start the old one again from the same saved work.
+If crewdeck stops in the middle, the new task carries on when it is back.
+If the assistant cannot start the new task at all, the task is cancelled with a card, and you can press `Start again` once more.
+
+A task that starts from saved work always runs on this computer, also when the project uses Devin's cloud, because the saved work exists only here.
+
+`Start again` explains why and changes nothing when:
+
+- the project was removed from crewdeck or its folder is gone
+- the target branch no longer exists
+- the saved work at `refs/crewdeck/kept/<task-id>` is missing or is no longer what Discard kept
+
+### Reaching saved work with git
+
+You need git only when `Start again` cannot help: the target branch is gone, the project was removed, someone changed the kept ref, or you want the work outside crewdeck.
 Open a terminal in the project repository.
 First inspect the kept ref:
 

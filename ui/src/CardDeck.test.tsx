@@ -62,6 +62,9 @@ function renderCard(shown: Card, maximized = false): Rendered {
         leaving={false}
         enterMotion={null}
         note=""
+        confirming={false}
+        onConfirm={() => {}}
+        onKeep={() => {}}
         onNoteChange={() => {}}
         onAnswer={(_card, optionId) => rendered.answers.push(optionId)}
         onToggleMaximize={() => {

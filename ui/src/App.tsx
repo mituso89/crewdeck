@@ -17,7 +17,7 @@ import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
 import { commandForChord } from "./bindings";
-import { cardAcceptsNote, cardAnswerForKey } from "./cardKeys";
+import { cardAcceptsNote, cardAnswerForKey, needsConfirm } from "./cardKeys";
 import { buildCommands, type Command, commandSpec } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
@@ -32,14 +32,15 @@ import {
   schedules as loadSchedules,
   setSchedulePaused,
   snapshot,
+  startTaskAgain,
   steerTask,
   submitText,
   taskRecord,
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
-import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
-import { type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
+import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
+import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
 
 export function App() {
@@ -64,6 +65,7 @@ export function App() {
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
   const [scheduleList, setScheduleList] = useState<Schedule[] | null>(null);
@@ -170,6 +172,11 @@ export function App() {
     ? (cardsById.get(shownId) ?? (leavingCard?.id === shownId ? leavingCard : null))
     : null;
   const note = reply !== null && reply.cardId === shownId ? reply.text : "";
+
+  const confirming = confirmingId !== null && confirmingId === shownId && view === "stack" && !coversDeck(overlay);
+  if (confirmingId !== null && !confirming) {
+    setConfirmingId(null);
+  }
 
   const prevShown = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -331,6 +338,55 @@ export function App() {
     [tasksById, keyOfTask, reply, refresh],
   );
 
+  const choose = useCallback(
+    (card: Card, optionId: string | null) => {
+      if (needsConfirm(card, optionId)) {
+        if (!answering.current) {
+          setConfirmingId(card.id);
+        }
+        return;
+      }
+      answer(card, optionId);
+    },
+    [answer],
+  );
+
+  const confirmDiscard = useCallback(
+    (card: Card) => {
+      setConfirmingId(null);
+      answer(card, "discard");
+    },
+    [answer],
+  );
+
+  const linkedTask = useCallback(
+    (taskId: string): LinkedTask => {
+      const task = tasksById.get(taskId);
+      return { id: taskId, key: keyOfTaskId(taskId), finished: task === undefined || isFinished(task.state) };
+    },
+    [tasksById, keyOfTaskId],
+  );
+
+  const startAgain = useCallback(
+    (from: Task): Promise<void> =>
+      startTaskAgain(from.id)
+        .then(({ task, created }) =>
+          snapshot().then((next) => {
+            setSnap(next);
+            const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
+            setReceipt({ text: startAgainReceipt(keyOfTask(from), key, created), error: false, atMs: Date.now() });
+          }),
+        )
+        .catch((cause: unknown) => {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        }),
+    [keyOfTask],
+  );
+
   const requestTask = useCallback(
     (request: TaskRequest, task: Task) => {
       const key = keyOfTask(task);
@@ -365,15 +421,15 @@ export function App() {
 
   const answerByKey = useCallback(
     (key: number) => {
-      if (!shownCard) {
+      if (!shownCard || confirming) {
         return;
       }
       const chosen = cardAnswerForKey(shownCard, key);
       if (chosen) {
-        answer(shownCard, chosen.optionId);
+        choose(shownCard, chosen.optionId);
       }
     },
-    [shownCard, answer],
+    [shownCard, confirming, choose],
   );
 
   const page = useCallback((direction: 1 | -1) => {
@@ -450,6 +506,7 @@ export function App() {
         overlay,
         view,
         shownCard,
+        confirming,
         index: deck.index,
         total: deck.order.length,
         tasks: snap?.tasks ?? [],
@@ -525,7 +582,9 @@ export function App() {
         return;
       }
       if (event.key === "Escape") {
-        if (overlay !== "none") {
+        if (confirming) {
+          setConfirmingId(null);
+        } else if (overlay !== "none") {
           setOverlay("none");
         } else if (
           document.activeElement instanceof HTMLInputElement ||
@@ -537,7 +596,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bindings, platform, learn, overlay, settingsOpen, searchOpen, openSearch, closeSearch]);
+  }, [bindings, platform, learn, overlay, confirming, settingsOpen, searchOpen, openSearch, closeSearch]);
 
   const submit = useCallback(() => {
     const text = input.trim();
@@ -732,6 +791,9 @@ export function App() {
           onShowCard={showCard}
           onRequest={(request) => requestTask(request, record.task)}
           onSteer={(text) => steer(record.task.id, text)}
+          linkedTask={linkedTask}
+          onOpenTask={openRecord}
+          onStartAgain={() => startAgain(record.task)}
         />
       )}
       {deckVisible && (
@@ -748,7 +810,10 @@ export function App() {
               note={note}
               replyRef={replyRef}
               onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
-              onAnswer={answer}
+              confirming={confirming}
+              onAnswer={choose}
+              onConfirm={confirmDiscard}
+              onKeep={() => setConfirmingId(null)}
               onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
               onPutAside={() => putAside(shownCard.id)}
             />

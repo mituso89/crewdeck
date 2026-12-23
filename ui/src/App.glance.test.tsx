@@ -69,6 +69,7 @@ const record: TaskRecord = {
     },
   ],
   messages: [],
+  startedAgainAs: [],
 };
 
 let root: Root | null = null;

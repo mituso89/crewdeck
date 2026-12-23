@@ -11,7 +11,7 @@ use crewdeck_store::{
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, DecisionOption, InboxMessageBody,
-    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
+    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict, SavedStart,
     SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
@@ -5876,4 +5876,127 @@ async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
     let project = store.reader().unwrap().projects().unwrap().remove(0);
     assert_eq!(project.crew_agent, AgentKind::Devin);
     store.close().await;
+}
+
+fn saved_from(task: TaskId) -> SavedStart {
+    SavedStart {
+        from_task_id: task,
+        base: "main".to_owned(),
+        head: "aaa".to_owned(),
+        start: "bbb".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn starting_again_opens_one_linked_task_until_it_finishes() {
+    let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let old_events = reader.events(old.id).unwrap();
+
+    let (first, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_eq!(first.state, TaskState::Queued);
+    assert_eq!((&first.title, &first.brief), (&old.title, &old.brief));
+    assert!(first.number > old.number);
+    assert!(
+        reader
+            .events(first.id)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind
+                == TaskEventKind::StartedAgain {
+                    saved: saved_from(old.id)
+                })
+    );
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.body,
+        InboxMessageBody::TaskStartedAgain { task_id: first.id }
+    );
+
+    let (again, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert_eq!((again.id, created), (first.id, false));
+
+    let cards = writer
+        .report_unhandled_assistant_message(message.id, "Not handled", "<p>failed</p>", "failed")
+        .await
+        .unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        reader.task(first.id).unwrap().unwrap().state,
+        TaskState::Cancelled
+    );
+    let (second, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_ne!(second.id, first.id);
+
+    assert_eq!(
+        reader
+            .task_record(old.id)
+            .unwrap()
+            .unwrap()
+            .started_again_as,
+        [first.id, second.id]
+    );
+    assert_eq!(reader.events(old.id).unwrap(), old_events);
+    assert_eq!(reader.task(old.id).unwrap().unwrap(), old);
+}
+
+#[tokio::test]
+async fn a_record_lists_only_the_tasks_started_from_that_task() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let mut started = Vec::new();
+    for project in ["one", "two"] {
+        let project = writer
+            .create_project(project, format!("/repos/{project}"))
+            .await
+            .unwrap();
+        let mut old = Vec::new();
+        for title in ["First", "Second"] {
+            old.push(writer.create_task(project.id, title, "").await.unwrap().id);
+        }
+        for id in old.into_iter().rev() {
+            let (task, _) = writer.start_task_again(saved_from(id)).await.unwrap();
+            started.push((id, vec![task.id]));
+            started.push((task.id, Vec::new()));
+        }
+    }
+
+    let reader = fixture.store.reader().unwrap();
+    for (id, expected) in started {
+        assert_eq!(
+            reader.task_record(id).unwrap().unwrap().started_again_as,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_of_a_removed_project_does_not_start_again() {
+    let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
+    let writer = fixture.store.writer();
+    writer.remove_project(old.project_id).await.unwrap();
+
+    let err = writer
+        .start_task_again(saved_from(old.id))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::NotFound {
+                kind: "project",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }

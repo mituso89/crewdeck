@@ -51,6 +51,37 @@ export function latestReport(record: TaskRecord): { text: string; atMs: number }
   return null;
 }
 
+export interface LinkedTask {
+  id: string;
+  key: string;
+  finished: boolean;
+}
+
+export type SavedWork = { unfinished: boolean | null };
+
+export function savedWork(record: TaskRecord): SavedWork | null {
+  if (record.task.state !== "done") {
+    return null;
+  }
+  for (let index = record.events.length - 1; index >= 0; index -= 1) {
+    const kind = record.events[index].kind;
+    if (kind.type === "localDiscarded") {
+      return { unfinished: kind.savedHead == null ? null : kind.savedHead !== kind.head };
+    }
+  }
+  return null;
+}
+
+export function savedStart(record: TaskRecord): { fromTaskId: string; base: string; unfinished: boolean } | null {
+  for (const { kind } of record.events) {
+    if (kind.type === "startedAgain") {
+      const { fromTaskId, base, head, start } = kind.saved;
+      return { fromTaskId, base, unfinished: head !== start };
+    }
+  }
+  return null;
+}
+
 export function cardState(card: Card): string {
   if (card.shape.kind === "decision") {
     if (card.shape.expiredAtMs != null) {

@@ -4,7 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, AgentSession, ProjectId, UnknownVariant, builder_session};
+use crate::{AgentKind, AgentSession, ProjectId, SavedStart, UnknownVariant, builder_session};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -40,9 +40,13 @@ impl Project {
     }
 
     #[must_use]
-    pub fn next_builder(&self, sessions: &[AgentSession]) -> (AgentKind, WorkerLocation) {
+    pub fn next_builder(
+        &self,
+        sessions: &[AgentSession],
+        saved: Option<&SavedStart>,
+    ) -> (AgentKind, WorkerLocation) {
         let agent = builder_session(sessions).map_or(self.crew_agent, |builder| builder.agent);
-        let location = if agent == AgentKind::Devin {
+        let location = if agent == AgentKind::Devin && saved.is_none() {
             self.worker_location
         } else {
             WorkerLocation::Local
@@ -126,7 +130,7 @@ impl FromStr for CareLevel {
 #[cfg(test)]
 mod tests {
     use super::{CareLevel, Project, WorkerLocation};
-    use crate::{AgentKind, ProjectId};
+    use crate::{AgentKind, ProjectId, SavedStart, TaskId};
 
     fn project(name: &str) -> Project {
         Project {
@@ -154,6 +158,26 @@ mod tests {
         ] {
             assert_eq!(project(name).task_key(5), key, "{name}");
         }
+    }
+
+    #[test]
+    fn work_that_starts_from_saved_commits_stays_on_this_computer() {
+        let project = Project {
+            worker_location: WorkerLocation::Cloud,
+            ..project("crewdeck")
+        };
+        let saved = SavedStart {
+            from_task_id: TaskId::new(),
+            base: "main".to_owned(),
+            head: "a".to_owned(),
+            start: "a".to_owned(),
+        };
+
+        assert_eq!(project.next_builder(&[], None).1, WorkerLocation::Cloud);
+        assert_eq!(
+            project.next_builder(&[], Some(&saved)).1,
+            WorkerLocation::Local
+        );
     }
 
     #[test]

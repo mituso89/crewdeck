@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
-use crewdeck_types::TaskId;
+use crewdeck_types::{SavedStart, TaskId};
 use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -16,6 +16,7 @@ pub use error::{Error, Result};
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
+const REMOVING_PREFIX: &str = "refs/crewdeck/removing/";
 const REMOTE_HEADS_PREFIX: &str = "refs/crewdeck/origin/";
 const INCOMING_PREFIX: &str = "refs/crewdeck/incoming/";
 const KEPT_AUTHOR: &str = "crewdeck";
@@ -158,11 +159,112 @@ impl Git {
         base: impl AsRef<str>,
     ) -> Result<TaskWorktree> {
         let _writing = self.lock_writes().await?;
-        let base = base.as_ref().to_owned();
-        self.validate_base(&base).await?;
+        let base = base.as_ref();
+        self.validate_base(base).await?;
+        let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
+        self.create_worktree_at(task_id, base, start).await
+    }
+
+    pub async fn create_worktree_from_saved(
+        &self,
+        task_id: TaskId,
+        saved: &SavedStart,
+    ) -> Result<TaskWorktree> {
+        let _writing = self.lock_writes().await?;
+        self.validate_base(&saved.base).await?;
+        let start = self
+            .saved_work(saved.from_task_id, &saved.head, Some(&saved.start))
+            .await?;
+        self.create_worktree_at(task_id, &saved.base, start).await
+    }
+
+    pub async fn saved_work(
+        &self,
+        task_id: TaskId,
+        head: &str,
+        saved_head: Option<&str>,
+    ) -> Result<String> {
+        let reference = Self::kept_ref(task_id);
+        let Some(kept) = self.commit_of(&reference).await? else {
+            return Err(Error::SavedWorkMissing { reference });
+        };
+        let saved = match saved_head {
+            Some(saved) => self
+                .contains_commit(&kept, saved)
+                .await?
+                .then(|| saved.to_owned()),
+            None => self.saved_on(&kept, head).await?,
+        };
+        saved.ok_or(Error::SavedWorkChanged { reference })
+    }
+
+    async fn contains_commit(&self, kept: &str, commit: &str) -> Result<bool> {
+        let output = process::run(
+            &self.repo,
+            argv![
+                "rev-list",
+                "--no-walk",
+                "--ignore-missing",
+                commit.to_owned()
+            ],
+        )
+        .await?;
+        if output.stdout.is_empty() {
+            return Ok(false);
+        }
+        self.is_ancestor(&self.repo, commit, kept).await
+    }
+
+    async fn saved_at(&self, reference: &str, head: &str) -> Result<Option<String>> {
+        match self.commit_of(reference).await? {
+            Some(commit) => self.saved_on(&commit, head).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn saved_on(&self, kept: &str, head: &str) -> Result<Option<String>> {
+        if kept == head {
+            return Ok(Some(head.to_owned()));
+        }
+        let (parents, subject) = self.parents_and_subject(kept).await?;
+        let (saved, parents, subject) = match parents.as_slice() {
+            [_, joined] if subject == JOIN_MESSAGE => {
+                if joined == head {
+                    return Ok(Some(head.to_owned()));
+                }
+                let (parents, subject) = self.parents_and_subject(joined).await?;
+                (joined.clone(), parents, subject)
+            }
+            _ => (kept.to_owned(), parents, subject),
+        };
+        Ok((parents == [head] && subject == SNAPSHOT_MESSAGE).then_some(saved))
+    }
+
+    async fn parents_and_subject(&self, commit: &str) -> Result<(Vec<String>, String)> {
+        let output = process::run(
+            &self.repo,
+            argv!["show", "-s", "--format=%P%x00%s", commit.to_owned()],
+        )
+        .await?;
+        let line = stdout_line(output)?;
+        let (parents, subject) = line.split_once('\0').ok_or_else(|| {
+            Error::MalformedOutput(format!("git show gave no parents for commit {commit}"))
+        })?;
+        Ok((
+            parents.split_whitespace().map(str::to_owned).collect(),
+            subject.to_owned(),
+        ))
+    }
+
+    async fn create_worktree_at(
+        &self,
+        task_id: TaskId,
+        base: &str,
+        base_commit: String,
+    ) -> Result<TaskWorktree> {
+        let base = base.to_owned();
         let path = self.worktree_path(task_id);
         let branch = Self::branch_name(task_id);
-        let base_commit = self.rev_parse(&self.repo, &Self::base_ref(&base)).await?;
         if self.open_worktree(task_id).await.is_ok() {
             return Err(Error::AlreadyExists(task_id));
         }
@@ -813,12 +915,26 @@ impl Git {
                 files: dirty_files,
             });
         }
-        let kept_head = if dirty_files.is_empty() {
-            head.to_owned()
-        } else {
-            self.snapshot(&worktree.path, head).await?
+        let removing = Self::removing_ref(worktree.task_id);
+        let mut earlier = self.saved_at(&removing, head).await?;
+        if earlier.is_none() && !artifacts.worktree_exists {
+            earlier = self
+                .saved_at(&Self::kept_ref(worktree.task_id), head)
+                .await?;
+        }
+        let saved_head = match earlier {
+            Some(saved)
+                if !artifacts.worktree_exists
+                    || (uncommitted == DiscardUncommitted::Yes
+                        && self.saved_difference(&worktree.path, &saved).await?
+                            != SavedDifference::Content) =>
+            {
+                saved
+            }
+            _ if dirty_files.is_empty() => head.to_owned(),
+            _ => self.snapshot(&worktree.path, head).await?,
         };
-        let kept = self.keep_head(worktree.task_id, &kept_head).await?;
+        let kept = self.keep_head(worktree.task_id, &saved_head).await?;
         if artifacts.worktree_exists {
             let mut remove = argv!["worktree", "remove"];
             if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
@@ -826,7 +942,23 @@ impl Git {
                 remove.push("--force".into());
             }
             remove.push(worktree.path.clone().into());
-            process::run(&self.repo, remove).await?;
+            if uncommitted == DiscardUncommitted::Yes {
+                process::run(
+                    &self.repo,
+                    argv!["update-ref", removing.clone(), saved_head.clone()],
+                )
+                .await?;
+                crewdeck_types::crash_point("git.discard.before-remove");
+            }
+            if let Err(error) = process::run(&self.repo, remove).await {
+                if uncommitted == DiscardUncommitted::Yes
+                    && let Ok(SavedDifference::Nothing) =
+                        self.saved_difference(&worktree.path, &saved_head).await
+                {
+                    process::run(&self.repo, argv!["update-ref", "-d", removing]).await?;
+                }
+                return Err(error);
+            }
         }
         if let Err(source) = self.remove_task_artifacts(worktree, head, artifacts).await {
             return Err(Error::CleanupIncomplete {
@@ -839,6 +971,8 @@ impl Git {
             task_id: worktree.task_id,
             removed_path: worktree.path.clone(),
             kept,
+            saved_head,
+            base: (!worktree.base.is_empty()).then(|| worktree.base.clone()),
         })
     }
 
@@ -870,6 +1004,11 @@ impl Git {
         if artifacts.base_recorded {
             self.remove_base_record(&worktree.branch).await?;
         }
+        process::run(
+            &self.repo,
+            argv!["update-ref", "-d", Self::removing_ref(worktree.task_id)],
+        )
+        .await?;
         self.clear_creation_record(worktree.task_id).await?;
         Ok(())
     }
@@ -1536,6 +1675,55 @@ impl Git {
         commit_tree(path, tree, &[head], SNAPSHOT_MESSAGE).await
     }
 
+    async fn saved_difference(&self, path: &Path, saved: &str) -> Result<SavedDifference> {
+        let temporary = tempfile::Builder::new()
+            .prefix("crewdeck-index-")
+            .tempdir()?;
+        let temporary_index = temporary.path().join("index");
+        let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        process::run_with_env(path, argv!["read-tree", saved.to_owned()], &environment).await?;
+        let missing_ignore_files = process::run_with_env(
+            path,
+            argv!["ls-files", "--deleted", "-z", "--", ":(glob)**/.gitignore"],
+            &environment,
+        )
+        .await?;
+        let mut use_saved_ignore_files = argv!["update-index", "--skip-worktree", "--"];
+        use_saved_ignore_files.extend(
+            missing_ignore_files
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|field| !field.is_empty())
+                .map(|field| git_path(field).into_os_string()),
+        );
+        process::run_with_env(path, use_saved_ignore_files, &environment).await?;
+        let status = process::run_with_env(
+            path,
+            argv![
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--no-renames",
+                "-z"
+            ],
+            &environment,
+        )
+        .await?;
+        let files = parse_dirty_files(&status.stdout)?;
+        if files
+            .iter()
+            .any(|file| !matches!(file.worktree_status, ' ' | 'D'))
+        {
+            return Ok(SavedDifference::Content);
+        }
+        if !missing_ignore_files.stdout.is_empty()
+            || files.iter().any(|file| file.worktree_status == 'D')
+        {
+            return Ok(SavedDifference::MissingFiles);
+        }
+        Ok(SavedDifference::Nothing)
+    }
+
     async fn keep_head(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
         let reference = Self::kept_ref(task_id);
         let Some(old) = self.commit_of(&reference).await? else {
@@ -1994,6 +2182,10 @@ impl Git {
         format!("{KEPT_PREFIX}{task_id}")
     }
 
+    fn removing_ref(task_id: TaskId) -> String {
+        format!("{REMOVING_PREFIX}{task_id}")
+    }
+
     fn base_key(branch: &str) -> String {
         format!("branch.{branch}.crewdeck-base")
     }
@@ -2008,6 +2200,13 @@ struct WorktreeCreationRecord {
     path: String,
     branch: String,
     base_commit: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedDifference {
+    Nothing,
+    MissingFiles,
+    Content,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2141,6 +2340,8 @@ pub struct DiscardReport {
     pub task_id: TaskId,
     pub removed_path: PathBuf,
     pub kept: KeptRef,
+    pub saved_head: String,
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

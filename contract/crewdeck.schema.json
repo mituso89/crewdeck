@@ -684,6 +684,22 @@
             "optionId",
             "label"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskStartedAgain"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "type",
+            "taskId"
+          ]
         }
       ]
     },
@@ -937,6 +953,29 @@
       "enum": [
         "looksGood",
         "needsChanges"
+      ]
+    },
+    "SavedStart": {
+      "type": "object",
+      "properties": {
+        "fromTaskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "base": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromTaskId",
+        "base",
+        "head",
+        "start"
       ]
     },
     "Schedule": {
@@ -1832,6 +1871,13 @@
             },
             "keptRef": {
               "type": "string"
+            },
+            "savedHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
             }
           },
           "required": [
@@ -1841,6 +1887,22 @@
             "base",
             "head",
             "keptRef"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "startedAgain"
+            },
+            "saved": {
+              "$ref": "#/$defs/SavedStart"
+            }
+          },
+          "required": [
+            "type",
+            "saved"
           ]
         },
         {
@@ -2069,6 +2131,12 @@
           "items": {
             "$ref": "#/$defs/InboxMessage"
           }
+        },
+        "startedAgainAs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskId"
+          }
         }
       },
       "required": [
@@ -2076,7 +2144,23 @@
         "cards",
         "events",
         "sessions",
-        "messages"
+        "messages",
+        "startedAgainAs"
+      ]
+    },
+    "TaskStartedAgain": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Task"
+        },
+        "created": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "task",
+        "created"
       ]
     },
     "TaskState": {

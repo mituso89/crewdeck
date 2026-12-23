@@ -80,7 +80,7 @@ function message(
 }
 
 function record(extra: Partial<TaskRecord>): TaskRecord {
-  return { task: task("running"), cards: [], events: [], sessions: [], messages: [], ...extra };
+  return { task: task("running"), cards: [], events: [], sessions: [], messages: [], startedAgainAs: [], ...extra };
 }
 
 describe("recordStatus", () => {

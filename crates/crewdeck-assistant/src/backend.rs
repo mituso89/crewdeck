@@ -8,8 +8,8 @@ use crewdeck_git::Git;
 use crewdeck_mcp::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
 use crewdeck_store::{AssistantAction, Reader, Store};
 use crewdeck_types::{
-    AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskId,
-    TaskState, WorkerLocation,
+    AgentSession, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task, TaskEvent,
+    TaskId, TaskState, WorkerLocation, saved_start,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -348,14 +348,23 @@ where
                 "the crewmate on this task stopped; use recover_crewmate".to_owned(),
             ));
         }
-        let base = match base {
-            Some(base) => base,
-            None => Git::new(project.repo_path.clone(), "")
+        let events = read_store(&self.store, move |reader| reader.events(task_id)).await?;
+        let saved = saved_start(&events);
+        let base = match (saved, base) {
+            (Some(saved), Some(base)) if base != saved.base => {
+                return Err(AssistantToolError::Refused(format!(
+                    "task {task_id} starts from saved work and lands on `{}`, so it cannot use `{base}`; leave base out",
+                    saved.base
+                )));
+            }
+            (Some(saved), _) => saved.base.clone(),
+            (None, Some(base)) => base,
+            (None, None) => Git::new(project.repo_path.clone(), "")
                 .current_branch()
                 .await
                 .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?,
         };
-        let (_, worker_location) = project.next_builder(&sessions);
+        let (_, worker_location) = project.next_builder(&sessions, saved);
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -364,7 +373,7 @@ where
                     task_id,
                     base,
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, worker_location, &prompt),
+                    prompt: crewmate_brief(&task, worker_location, saved, &prompt),
                 },
                 assistant_action,
             )
@@ -578,7 +587,7 @@ where
                         "posted": posted,
                     });
                     if rebase_needed {
-                        let how = if works_in_cloud(&project, &sessions) {
+                        let how = if works_in_cloud(&project, &sessions, &events) {
                             self.cloud_rebase_steps(&project, task_id).await?
                         } else {
                             "have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again".to_owned()
@@ -775,9 +784,13 @@ pub(crate) fn open_session(sessions: &[AgentSession]) -> Option<&AgentSession> {
     })
 }
 
-pub(crate) fn works_in_cloud(project: &Project, sessions: &[AgentSession]) -> bool {
+pub(crate) fn works_in_cloud(
+    project: &Project,
+    sessions: &[AgentSession],
+    events: &[TaskEvent],
+) -> bool {
     let location = open_session(sessions).map_or_else(
-        || project.next_builder(sessions).1,
+        || project.next_builder(sessions, saved_start(events)).1,
         |session| session.worker_location,
     );
     location == WorkerLocation::Cloud

@@ -32,7 +32,7 @@ function event(seq: number, kind: TaskEvent["kind"], taskId = "t1"): TaskEvent {
 }
 
 function record(events: TaskEvent[], sessions: AgentSession[] = [session], state = task.state): TaskRecord {
-  return { task: { ...task, state }, cards: [], events, sessions, messages: [] };
+  return { task: { ...task, state }, cards: [], events, sessions, messages: [], startedAgainAs: [] };
 }
 
 describe("glanceLatest", () => {

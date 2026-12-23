@@ -125,7 +125,8 @@ export type InboxMessageBody =
   | { type: "reviewReported"; sessionId: AgentSessionId; review: Review }
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
-  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null };
+  | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null }
+  | { type: "taskStartedAgain"; taskId: TaskId };
 
 export type InboxMessageId = string;
 
@@ -192,6 +193,13 @@ export interface ReviewRequest {
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";
+
+export interface SavedStart {
+  fromTaskId: TaskId;
+  base: string;
+  head: string;
+  start: string;
+}
 
 export interface Schedule {
   id: ScheduleId;
@@ -330,7 +338,8 @@ export type TaskEventKind =
   | { type: "localMergeCardPosted"; cardId: CardId; branch: string; base: string; baseHead?: string | null; head: string }
   | { type: "localMerged"; cardId: CardId; branch: string; base: string; head: string }
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
-  | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string }
+  | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string; savedHead?: string | null }
+  | { type: "startedAgain"; saved: SavedStart }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "agentSelfApprovalConfigured" }
   | { type: "sessionResumed"; sessionId: AgentSessionId }
@@ -354,6 +363,12 @@ export interface TaskRecord {
   events: TaskEvent[];
   sessions: AgentSession[];
   messages: InboxMessage[];
+  startedAgainAs: TaskId[];
+}
+
+export interface TaskStartedAgain {
+  task: Task;
+  created: boolean;
 }
 
 export type TaskState = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled";

@@ -594,6 +594,17 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   gap: 8px;
   margin-top: 12px;
 }
+.acts[hidden] { display: none; }
+.confirm {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.confirm p {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.confirm b { color: var(--text); font-weight: 500; }
 .btn {
   font: 500 13.5px "IBM Plex Sans", sans-serif;
   height: 34px;
@@ -1637,6 +1648,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.unfinished { color: var(--hot); }
+.record-links { display: flex; flex-wrap: wrap; gap: 6px; }
 .record-age {
   margin-left: 10px;
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;

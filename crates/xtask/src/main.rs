@@ -10,7 +10,7 @@ use crewdeck_types::{
     NotificationsChanged, Project, RemoveProject, Schedule, SetAgentModel, SetAppSwitch,
     SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
     SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    Task, TaskEvent, TaskRecord, Timer,
+    Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -94,6 +94,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<AnswerCard>();
     generator.subschema_for::<TaskRecord>();
     generator.subschema_for::<SteerTask>();
+    generator.subschema_for::<TaskStartedAgain>();
     generator.subschema_for::<StartupView>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<NotificationsChanged>();

@@ -65,6 +65,8 @@ export function eventWords(event: TaskEvent): string {
       return kind.action === "discard" ? "Discard refused" : "Merge refused";
     case "localDiscarded":
       return "Discarded";
+    case "startedAgain":
+      return "Started from the saved work of a discarded task";
     case "sessionRecorded":
       return "Crewmate joined";
     case "agentSelfApprovalConfigured":
