@@ -249,6 +249,54 @@ async fn quitting_during_a_change_stops_quickly_and_keeps_the_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_while_the_new_assistant_starts_ends_it_and_keeps_the_message() {
+    let studio = Studio::new(
+        &json!([]),
+        &json!([create_task_turn("After the restart", 0)]),
+    )
+    .await;
+    let script = studio.dir.path().join("claude.json");
+    let normal = std::fs::read(&script).expect("script");
+    crate::hang_at_startup(&script);
+    let mut seat = studio.start(AgentKind::Devin).await;
+    studio.choose(AgentKind::Claude).await;
+    let log = studio.dir.path().join("claude.jsonl");
+    let (quit, quitting) = watch::channel(false);
+    let follow = async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            seat.follow_setting(&studio.store, &studio.profiles, quitting),
+        )
+        .await
+        .expect("a quit does not wait for the new assistant")
+        .expect("follow")
+    };
+    let quit_once_it_starts = async {
+        while crate::processes::agent_pids(&log).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        studio.say("while it starts").await;
+        quit.send(true).expect("quit");
+    };
+    let (changed, ()) = tokio::join!(follow, quit_once_it_starts);
+    assert!(!changed);
+    for pid in crate::processes::agent_pids(&log) {
+        wait_for(
+            || !crate::processes::process_running(pid),
+            "the starting assistant to end",
+        );
+    }
+    seat.shutdown().await;
+    assert_eq!(studio.waiting_messages(), 1);
+
+    std::fs::write(&script, normal).expect("script");
+    let seat = studio.start(AgentKind::Claude).await;
+    wait_for(|| studio.waiting_messages() == 0, "the kept message");
+    assert_eq!(studio.task_titles(), ["After the restart"]);
+    studio.stop(seat).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_assistant_resumes_its_session_after_a_restart() {
     let state = json!({
         "steps":[{"type":"mcpCall","tool":"read_state","arguments":{}}],
