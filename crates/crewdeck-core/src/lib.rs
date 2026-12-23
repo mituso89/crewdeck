@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
+use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, DroppedAgents};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
@@ -172,6 +172,40 @@ impl AssistantSeat {
         assistant_runtime: AcpRuntime,
         crew_runtimes: CrewRuntimes<AcpRuntime>,
     ) -> AssistantSeat {
+        self.relaunch(store, assistant_runtime, crew_runtimes, &mut None)
+            .await
+    }
+
+    pub async fn retry_if_down_unless_quit(
+        self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        quit: impl Future<Output = ()>,
+    ) -> Option<AssistantSeat> {
+        if !self.is_down() {
+            return Some(self);
+        }
+        let agents = assistant_runtime.dropped_agents();
+        let mut running_crew = self.crew.clone();
+        tokio::select! {
+            biased;
+            () = quit => {}
+            seat = self.relaunch(store, assistant_runtime, crew_runtimes, &mut running_crew) => {
+                return Some(seat);
+            }
+        }
+        stop_cancelled_launch(running_crew, &agents).await;
+        None
+    }
+
+    async fn relaunch(
+        self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
+    ) -> AssistantSeat {
         let Some(dir) = self.dir.clone().filter(|_| self.is_down()) else {
             return self;
         };
@@ -183,7 +217,7 @@ impl AssistantSeat {
         } = self
         else {
             self.shutdown().await;
-            return start_assistant(store, &dir, assistant_runtime, crew_runtimes).await;
+            return start_seat(store, &dir, assistant_runtime, crew_runtimes, running_crew).await;
         };
         stop_assistant(assistant).await;
         let (assistant, down_reason) = launch_assistant(
@@ -244,6 +278,7 @@ where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
+    let agents = assistant_runtime.dropped_agents();
     let mut running_crew = None;
     tokio::select! {
         biased;
@@ -252,10 +287,21 @@ where
             return Some(seat);
         }
     }
-    if let Some(crew) = running_crew {
+    stop_cancelled_launch(running_crew, &agents).await;
+    None
+}
+
+async fn stop_cancelled_launch(
+    crew: Option<CrewSupervisor<AcpRuntime>>,
+    assistant_agents: &DroppedAgents,
+) {
+    if let Some(crew) = &crew {
+        crew.stop_deliveries();
+    }
+    assistant_agents.ended().await;
+    if let Some(crew) = crew {
         crew.shutdown().await;
     }
-    None
 }
 
 async fn start_seat<M>(
