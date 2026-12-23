@@ -399,7 +399,7 @@ These are the default keys:
 | Alt+3 | View the conversation |
 | Ctrl+B | Open or close the task board |
 | Ctrl+, | Open Settings |
-| Escape | Close an overlay or Settings, or remove focus from an input |
+| Escape | Go back from the Discard question, close an overlay or Settings, or remove focus from an input |
 
 Folding the docks, maximizing a card, opening schedules and closing Settings have no key by default; run them from command search.
 
@@ -457,13 +457,14 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed.
+- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
+`Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
 Worker dots fade out while a card is shown, so open the record from the board or the Tasks dock then.
