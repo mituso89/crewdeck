@@ -1,14 +1,15 @@
 use agent_client_protocol::JsonRpcNotification;
 use crewdeck_types::AgentKind;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::{BuiltInTools, StartRequest};
+use crate::{BuiltInTools, ShellReportSpec, StartRequest};
 
 pub(crate) const START_CHECK_COMMAND: &str = "/effort";
 const REVIEW_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 const MODES_THAT_DO_NOT_ASK: &[&str] = &["auto", "bypassPermissions"];
 const SDK_TOOL_OUTSIDE_THE_LIST: &str = "EndConversation";
+const SHELL_REPORT_TIMEOUT_SECS: u64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
 #[notification(method = "_claude/sdkMessage")]
@@ -164,16 +165,14 @@ impl ToolGuard {
     }
 }
 
-pub(crate) fn claude_meta(guard: Option<&ToolGuard>, start_check: bool) -> Value {
+pub(crate) fn claude_meta(
+    guard: Option<&ToolGuard>,
+    start_check: bool,
+    shell_report: Option<&ShellReportSpec>,
+) -> Value {
     let options = match guard {
         Some(guard) => guard.options(start_check),
-        None => json!({
-            "settings": {
-                "permissions": {
-                    "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                }
-            }
-        }),
+        None => json!({"settings": builder_settings(shell_report)}),
     };
     json!({
         "claudeCode": {
@@ -183,11 +182,44 @@ pub(crate) fn claude_meta(guard: Option<&ToolGuard>, start_check: bool) -> Value
     })
 }
 
+fn builder_settings(shell_report: Option<&ShellReportSpec>) -> Value {
+    let mut settings = json!({
+        "permissions": {
+            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+        }
+    });
+    if let Some(report) = shell_report {
+        settings["hooks"] = shell_report_hooks(report);
+    }
+    settings
+}
+
+fn shell_report_hooks(report: &ShellReportSpec) -> Value {
+    let headers = report
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+        .collect::<Map<String, Value>>();
+    json!({
+        "PreToolUse": [{
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "http",
+                "url": report.url,
+                "headers": headers,
+                "timeout": SHELL_REPORT_TIMEOUT_SECS,
+                "onFailure": "continue"
+            }]
+        }]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::{ClaudeInit, REVIEW_TOOLS, ToolGuard, claude_meta};
+    use crate::ShellReportSpec;
 
     fn guard(built_in: &'static [&'static str]) -> ToolGuard {
         ToolGuard {
@@ -292,11 +324,36 @@ mod tests {
     #[test]
     fn prompts_are_verbatim_except_in_the_start_check() {
         let guard = guard(&[]);
-        let session = claude_meta(Some(&guard), false);
-        let check = claude_meta(Some(&guard), true);
+        let session = claude_meta(Some(&guard), false, None);
+        let check = claude_meta(Some(&guard), true, None);
         let verbatim = "/claudeCode/options/verbatimPrompts";
         assert_eq!(session.pointer(verbatim), Some(&json!(true)));
         assert_eq!(check.pointer(verbatim), None);
         assert_eq!(check.pointer("/claudeCode/options/tools"), Some(&json!([])));
+    }
+
+    #[test]
+    fn a_limited_session_never_gets_the_shell_report_hook() {
+        let report = ShellReportSpec {
+            url: "http://127.0.0.1:1/hooks/shell".to_owned(),
+            headers: vec![("Authorization".to_owned(), "Bearer key".to_owned())],
+        };
+        let hooks = "/claudeCode/options/settings/hooks";
+        assert!(
+            claude_meta(None, false, Some(&report))
+                .pointer(hooks)
+                .is_some()
+        );
+        for built_in in [&[], REVIEW_TOOLS] {
+            for start_check in [false, true] {
+                let meta = claude_meta(Some(&guard(built_in)), start_check, Some(&report));
+                assert_eq!(meta.pointer(hooks), None);
+                assert_eq!(
+                    meta.pointer("/claudeCode/options/settings/disableAllHooks"),
+                    Some(&json!(true))
+                );
+                assert!(!meta.to_string().contains("Bearer key"));
+            }
+        }
     }
 }

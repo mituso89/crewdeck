@@ -36,9 +36,9 @@ use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, SignInState,
-    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
-    TurnOutcome, TurnUsage, UsageSnapshot,
+    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, ShellReportSpec,
+    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -56,11 +56,12 @@ fn session_meta(
     profile: &AgentProfile,
     guard: Option<&ToolGuard>,
     start_check: bool,
+    shell_report: Option<&ShellReportSpec>,
 ) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
-    match claude_meta(guard, start_check) {
+    match claude_meta(guard, start_check, shell_report) {
         Value::Object(meta) => Some(meta),
         _ => None,
     }
@@ -549,7 +550,9 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None, false)))
+            .send_request(
+                NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None, false, None)),
+            )
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1556,7 +1559,12 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
+                        .meta(session_meta(
+                            &profile,
+                            shared.guard.as_ref(),
+                            false,
+                            req.shell_report.as_ref(),
+                        )),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1574,7 +1582,12 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
+                        .meta(session_meta(
+                            &profile,
+                            shared.guard.as_ref(),
+                            false,
+                            req.shell_report.as_ref(),
+                        )),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
@@ -1659,7 +1672,7 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
         cx.send_request(
             NewSessionRequest::new(req.cwd.clone())
                 .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                .meta(session_meta(profile, Some(guard), true)),
+                .meta(session_meta(profile, Some(guard), true, None)),
         )
         .block_task(),
         |error| startup_error("session/new", error, profile, true, auth_methods),
