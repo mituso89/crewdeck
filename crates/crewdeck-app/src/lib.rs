@@ -659,6 +659,8 @@ struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
+struct AssistantQuit(watch::Sender<bool>);
+
 struct AssistantProfiles {
     assistant: AgentProfile,
     crew: Vec<AgentProfile>,
@@ -928,18 +930,21 @@ async fn check_agent_command(
 fn retry_assistant_if_down(app: AppHandle, store: Arc<Store>) {
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
+    let mut quit = app.state::<AssistantQuit>().0.subscribe();
     tauri::async_runtime::spawn(async move {
         let seats = app.state::<SeatSlot>();
         let mut slot = seats.0.lock().await;
         if let Some(seat) = slot.take() {
-            *slot = Some(
-                seat.retry_if_down(
+            *slot = seat
+                .retry_if_down_unless_quit(
                     store,
                     AcpRuntime::new(assistant),
                     crewdeck_core::crew_runtimes(crew),
+                    async {
+                        let _ = quit.wait_for(|quit| *quit).await;
+                    },
                 )
-                .await,
-            );
+                .await;
         }
     });
 }
@@ -1149,6 +1154,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(StartupLockSlot::default());
             app.manage(StartupRetrySlot::default());
             app.manage(SeatSlot::default());
+            app.manage(AssistantQuit(watch::Sender::new(false)));
             app.manage(TimerSlot::default());
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
@@ -1233,6 +1239,9 @@ pub fn run() -> Result<(), StartupError> {
                 save_window(app);
                 if let Some(keeper) = app.try_state::<AwakeKeeper>() {
                     keeper.stop();
+                }
+                if let Some(quit) = app.try_state::<AssistantQuit>() {
+                    quit.0.send_replace(true);
                 }
                 tauri::async_runtime::block_on(async {
                     if let Some(startups) = app.try_state::<StartupTaskSlot>()

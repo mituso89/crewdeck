@@ -922,10 +922,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Shell command path checking is best effort, so command permission cards need careful review.
 - Land and Discard are carried out by the assistant.
   If it is down, the stored answer waits until it is back.
-- If an agent ends its turn at the exact moment crewdeck quits, the message it was working on can count as finished, and crewdeck does not send it again.
-- Quitting the app while it is starting the assistant again after an agent check in Settings can wait for that start, up to about 2 minutes for each try.
-  Pressing Ctrl-C while `crewdeck-cli run` is still starting waits for the assistant in the same way.
-  Closing crewdeck by force during that wait counts as a crash.
+- If a crewmate finishes its work at the exact moment crewdeck quits, crewdeck can miss the answer and send the message again when it reopens.
+  The crewmate is then told that an earlier attempt did not finish.
 - Rare partial cleanup of a task worktree can leave files behind.
   The kept ref still preserves the work, but the leftover files can need manual git cleanup.
 - If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing.

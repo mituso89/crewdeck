@@ -21,7 +21,7 @@ pub use profile::{
     SteerMode,
 };
 pub use programs::{LaunchResolution, resolve_launch};
-pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
+pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents};
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     McpServerSpec, MessageText, ModelOption, Placement, Prompt, PromptPart, SessionEvent,

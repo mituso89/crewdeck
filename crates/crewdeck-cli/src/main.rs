@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
 use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_core::{AssistantEvent, DataDirLock};
+use crewdeck_core::{AssistantEvent, AssistantSeat, DataDirLock};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
     AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
@@ -252,7 +252,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
 }
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
-    let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let mut ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
     let assistant_profile = crewdeck_core::profile_from_env(
         AgentProfile::devin(),
         crewdeck_core::ASSISTANT_COMMAND_VAR,
@@ -315,13 +315,55 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
-    let seat = crewdeck_core::start_assistant(
+    let mut interrupted = None;
+    let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
         data_dir,
         assistant_runtime,
         crewdeck_core::crew_runtimes(crew_profiles),
+        async { interrupted = Some((&mut ctrl_c).await) },
     )
     .await;
+    let mut event_printer = None;
+    if let Some(seat) = &seat {
+        event_printer = Some(report_startup(seat));
+        println!(
+            "crewdeck core running with data folder {}; press Ctrl-C to stop",
+            data_dir.display()
+        );
+        std::io::stdout()
+            .flush()
+            .map_err(|error| error.to_string())?;
+    }
+    let interrupted = match interrupted {
+        Some(interrupted) => interrupted,
+        None => ctrl_c.await,
+    };
+    interrupted
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    drop(control_file);
+    let _ = stop_tx.send(());
+    let _ = server.await;
+    if let Err(error) = timers.shutdown().await {
+        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+    }
+    if let Some(seat) = seat {
+        seat.shutdown().await;
+    }
+    store.close().await;
+    drop(lock);
+    println!("crewdeck core stopped");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    if let Some(event_printer) = event_printer {
+        event_printer.abort();
+    }
+    Ok(())
+}
+
+fn report_startup(seat: &AssistantSeat) -> tokio::task::JoinHandle<()> {
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
@@ -353,7 +395,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         }
     }
     let mut events = seat.subscribe();
-    let event_printer = tokio::spawn(async move {
+    tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(AssistantEvent::TurnStarted { message_id }) => {
@@ -390,35 +432,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
                 }
             }
         }
-    });
-    let ready = format!(
-        "crewdeck core running with data folder {}; press Ctrl-C to stop",
-        data_dir.display()
-    );
-    println!("{ready}");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-
-    ctrl_c
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    drop(control_file);
-    let _ = stop_tx.send(());
-    let _ = server.await;
-    if let Err(error) = timers.shutdown().await {
-        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
-    }
-    seat.shutdown().await;
-    store.close().await;
-    drop(lock);
-    println!("crewdeck core stopped");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    event_printer.abort();
-    Ok(())
+    })
 }
 
 fn random_token() -> Result<String, String> {
