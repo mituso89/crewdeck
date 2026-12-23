@@ -219,3 +219,77 @@ async fn a_steer_with_files_survives_a_crash_and_arrives_once() {
     assert_whole(&with_picture[0]);
     fixture.stop(supervisor).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quit_sends_a_cut_off_message_again_with_its_files_and_a_finished_one_not() {
+    let waiting = json!({
+        "steps":[{
+            "type":"permission",
+            "toolCall":{"toolCallId":"call-1","title":"touch gate.txt","kind":"execute"},
+            "options":[
+                {"optionId":"allow_once","name":"allow_once","kind":"allow_once"},
+                {"optionId":"reject_once","name":"reject_once","kind":"reject_once"}
+            ]
+        }],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(&json!([])).await;
+    fixture.rewrite_script(&script(&json!([immediate_turn(), waiting]), true));
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let finished = post(&fixture, true).await;
+    let session = supervisor
+        .spawn(request(&fixture, &finished))
+        .await
+        .expect("spawn");
+    wait_for_turn(&mut events, session.id).await;
+    let cut_off = post(&fixture, true).await;
+    supervisor
+        .steer(
+            session.id,
+            MessageContent {
+                text: "see this".to_owned(),
+                attachments: ids(&cut_off),
+            },
+        )
+        .await
+        .expect("steer");
+    fixture
+        .wait_for_assistant(|message| {
+            matches!(message.body, InboxMessageBody::PermissionRequested { .. })
+        })
+        .await;
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    let waiting = fixture.crew_messages(session.id);
+    assert_eq!(waiting.len(), 1);
+    let InboxMessageBody::UserText { attachments, .. } = &waiting[0].body else {
+        panic!("not a crew message")
+    };
+    assert_eq!(*attachments, cut_off);
+    fixture.rewrite_script(&script(&json!([immediate_turn(), immediate_turn()]), true));
+    let mut events = supervisor.subscribe();
+    let outcomes = supervisor.resume_all().await.expect("resume");
+    assert_eq!(outcomes.len(), 1);
+    wait_for_turn(&mut events, session.id).await;
+    fixture.wait_for_crew_empty(session.id).await;
+
+    let sent = prompts(&fixture.log_lines());
+    assert_eq!(sent.len(), 3);
+    for prompt in &sent {
+        assert_whole(prompt);
+    }
+    let texts = sent
+        .iter()
+        .map(|prompt| prompt[0]["text"].as_str().expect("text"))
+        .collect::<Vec<_>>();
+    assert!(texts[0].contains("fix it"), "{}", texts[0]);
+    assert!(texts[1].starts_with("see this"), "{}", texts[1]);
+    assert!(
+        texts[2].starts_with("An earlier attempt to deliver this message did not finish.")
+            && texts[2].ends_with(texts[1]),
+        "{}",
+        texts[2]
+    );
+    fixture.stop(supervisor).await;
+}
