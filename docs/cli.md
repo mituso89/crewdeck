@@ -31,6 +31,9 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
+The assistant and crewmates can only use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value.
+Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
+
 ## Commands
 
 ### `run`

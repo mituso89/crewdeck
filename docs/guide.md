@@ -463,6 +463,14 @@ Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
 
+A crewmate cannot answer your cards or change your settings with `crewdeck-cli`.
+crewdeck refuses such a command without a card, and `crewdeck-cli` itself refuses every command that acts as you when it was started by the assistant or a crewmate.
+This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and every `schedule` command except `list`.
+
+**A command that you allow still runs as you.**
+It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.
+The rule above stops `crewdeck-cli` from being used by the crew; it is not a wall around a program that you allowed.
+
 ### Remembered commands
 
 A remembered command runs without a card, for one project, every time a crewmate asks for exactly that command.
@@ -890,6 +898,28 @@ The running product does not create or answer its own GitHub merge cards.
 A crewmate can still use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
 That kind of pull request is then managed outside crewdeck's built-in merge flow.
 
+## Git in task folders
+
+crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, and to discard.
+Programs that a crewmate puts into a task folder never run because of that:
+
+- No Git hooks run when crewdeck uses Git in a task folder or in a review checkout.
+- Your project's own hooks still run when crewdeck prepares a new task folder and when it lands work in your checkout.
+  A new task folder is prepared from the target branch with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
+- Git filters, such as Git LFS, keep working.
+  A filter that starts a program from the project uses the one in your project folder, never the one in the task folder.
+  If the program is missing in your project folder, Git stops with an error that names the file, instead of treating the file as changed.
+- File monitors, automatic Git maintenance and signature checks are off for these calls.
+- The same holds for a Git setting of the project that names a program inside a task folder.
+  Hooks and file monitors from there are ignored; for a filter, a sign-in helper or an SSH command, crewdeck stops and names the setting to correct.
+
+If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
+Your work stays in the folder.
+To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair <task folder>` in the project folder, and try again.
+
+These rules are for the Git commands that crewdeck starts.
+They do not limit what a crewmate's own commands do after you allow them, and your project's own hooks and filters can start any program they name.
+
 ## What workers can read
 
 The assistant does not read or edit project files itself.
@@ -1013,6 +1043,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing.
   The assistant is still told.
 - A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
+- A shell command that you allow runs as you and is not confined by crewdeck; see [Permission cards](#permission-cards).
 - Project agent configuration, hooks, or skills can approve or run some builder tools without a crewdeck permission card.
 - Only one app or CLI core can own a data folder at a time.
 
