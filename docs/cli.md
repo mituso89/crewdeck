@@ -50,6 +50,7 @@ crewdeck core running with data folder ./data; press Ctrl-C to stop
 Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
+Ctrl-C also works before the ready line: `run` gives up the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
@@ -344,8 +345,10 @@ When the stop came before its confirmation, the redelivered prompt says that it 
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
-A quit during `crewdeck-cli run` startup, or while the desktop app is starting the assistant again after an agent check in Settings, can wait for that start to finish first; until then a crewmate can still get its next message.
-Ending crewdeck by force during that wait counts as a crash, so the unfinished attempt is not given back.
+A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
+A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
+A crewmate answer that crewdeck had already received when it stopped that crewmate counts as finished and is not delivered again.
+When a crewmate finishes by itself during the quit and its answer arrives too late, crewdeck cannot tell the two apart and delivers the message again with the note.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.
