@@ -1439,66 +1439,118 @@ async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearl
     stop_started(started).await;
 }
 
-fn filter_the_readme(repo: &Path, clean: &str) {
-    git_output(repo, &["config", "filter.f.clean", clean]);
-    let info = repo.join(".git").join("info");
-    std::fs::create_dir_all(&info).expect("git info folder");
-    std::fs::write(info.join("attributes"), "README.md filter=f\n").expect("write attributes");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_unfinished_edit_of_the_same_length_is_seen_through_a_filter_that_opens_its_file() {
+async fn a_filter_refuses_the_answer(choice: &str) {
     let started = start_settle_race().await;
     let fixture = &started.fixture;
     let repo = fixture.dir.path().join("repo");
     let worktree = session_worktree(&started);
-    filter_the_readme(&repo, "cat %f");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    std::fs::write(worktree.join("README.md"), "edit\n").unwrap();
+    let ran = fixture.dir.path().join("ran.log");
+    let program = format!("touch '{}'; cat", ran.display());
+    git_output(&repo, &["config", "filter.f.clean", &program]);
+    std::fs::write(worktree.join(".gitattributes"), "README.md filter=f\n").expect("rule");
+    std::fs::write(worktree.join("README.md"), "edit\n").expect("edit");
 
-    let settled = &answer_while_the_assistant_settles(&started, "land").await;
+    let settled = &answer_while_the_assistant_settles(&started, choice).await;
 
     assert_eq!(settled["isError"], true, "{settled}");
     let text = settled.to_string();
-    assert!(text.contains("uncommitted changes: README.md"), "{text}");
+    assert!(
+        text.contains("this project uses a Git filter crewdeck will not run"),
+        "{text}"
+    );
+    assert!(text.contains("finish this task by hand"), "{text}");
+    assert!(!ran.exists());
     assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
     assert_eq!(
         git_output(&repo, &["rev-parse", "refs/heads/main"]),
         started.base_head
     );
     assert_eq!(
-        std::fs::read_to_string(worktree.join("README.md")).unwrap(),
+        std::fs::read_to_string(worktree.join("README.md")).expect("kept edit"),
         "edit\n"
     );
+    assert_eq!(
+        fixture.sessions(started.task.id)[0].state,
+        SessionState::Active
+    );
+    assert!(!ref_exists(&repo, &kept_ref(started.task.id)));
 
     stop_started(started).await;
 }
 
 #[tokio::test]
-async fn settling_names_the_file_of_a_filter_that_differs_from_the_project_folder() {
-    let started = start_settle_race().await;
-    let fixture = &started.fixture;
-    let repo = fixture.dir.path().join("repo");
-    let worktree = session_worktree(&started);
-    filter_the_readme(&repo, "sed -f rules");
-    std::fs::write(worktree.join("rules"), "s/x/y/\n").unwrap();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    std::fs::write(worktree.join("README.md"), "edit\n").unwrap();
+async fn landing_a_task_that_uses_a_git_filter_is_refused_with_a_plain_message() {
+    a_filter_refuses_the_answer("land").await;
+}
 
-    let settled = &answer_while_the_assistant_settles(&started, "land").await;
+#[tokio::test]
+async fn discarding_a_task_that_uses_a_git_filter_is_refused_with_a_plain_message() {
+    a_filter_refuses_the_answer("discard").await;
+}
+
+#[tokio::test]
+async fn settling_a_task_that_uses_a_git_filter_offers_no_card_until_it_is_finished_by_hand() {
+    let settle_later = json!({
+        "steps":[{"type":"mcpCall","tool":"settle_task","arguments":{
+            "taskId":"{{created.task.id}}",
+            "outcome":"done",
+            "reason":"hello.txt was committed"
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            settle_later.clone(),
+            settle_later,
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    git_output(&repo, &["config", "filter.f.clean", "cat"]);
+    let created = fixture
+        .tasks()
+        .into_iter()
+        .find(|task| task.title == "Add hello.txt")
+        .expect("hello task");
+    let session = fixture.sessions(created.id)[0].clone();
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree path"));
+    std::fs::write(repo.join(".git/info/attributes"), "*.md filter=f\n").unwrap();
+
+    fixture.post_user("finish the hello task").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
 
     assert_eq!(settled["isError"], true, "{settled}");
     let text = settled.to_string();
-    assert!(text.contains("different versions of `rules`"), "{text}");
-    assert!(text.contains("`README.md`"), "{text}");
-    assert!(
-        text.contains("run `git status` in the task folder"),
-        "{text}"
-    );
+    assert!(text.contains("finish this task by hand"), "{text}");
+    assert!(cards(&fixture, created.id).is_empty());
     assert!(worktree.is_dir());
 
-    stop_started(started).await;
+    let branch = format!("crewdeck/task/{}", created.id);
+    git_output(&repo, &["merge", "--ff-only", &branch]);
+    let folder = worktree.to_string_lossy().into_owned();
+    git_output(&repo, &["worktree", "remove", "--force", &folder]);
+    git_output(&repo, &["branch", "-D", &branch]);
+    fixture.post_user("it is merged now").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert_ne!(settled["isError"], true, "{settled}");
+    assert_eq!(task(&fixture, created.id).state, TaskState::Done);
+
+    fixture.stop(assistant, crew).await;
 }
 
 #[tokio::test]

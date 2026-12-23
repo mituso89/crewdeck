@@ -62,24 +62,9 @@ pub enum Error {
     )]
     ProgramInTaskFolder { setting: String },
     #[error(
-        "crewdeck cannot use the Git filter `{filter}` for this task folder: {reason}; so it cannot tell whether {} still has work that is not committed; nothing was changed; ask the crewmate to run `git status` in the task folder, to commit what it lists, and then try again",
-        file_list(.files)
+        "this project uses a Git filter crewdeck will not run; finish this task by hand (the filter is `{filter}`; the work is still in the task folder)"
     )]
-    FilterStopped {
-        filter: String,
-        reason: String,
-        files: Vec<String>,
-    },
-    #[error(
-        "crewdeck cannot use the Git filter `{filter}` for this task folder: {reason}; so it did not bring commit {commit} into the folder, because that writes {}; nothing was changed; bring that commit into the task folder with Git itself, or land the change of the filter first, and then try again",
-        file_list(.files)
-    )]
-    FilterBlocksUpdate {
-        filter: String,
-        reason: String,
-        files: Vec<String>,
-        commit: String,
-    },
+    FilterNotRun { filter: String },
     #[error("worktree for task {task_id} has uncommitted changes")]
     WorktreeDirty {
         task_id: TaskId,
@@ -162,19 +147,4 @@ pub enum Error {
     UnsupportedOrigin { url: String },
     #[error("HEAD is detached")]
     DetachedHead,
-}
-
-const LISTED_FILES: usize = 10;
-
-fn file_list(files: &[String]) -> String {
-    let listed = files
-        .iter()
-        .take(LISTED_FILES)
-        .map(|file| format!("`{file}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    match files.len().saturating_sub(LISTED_FILES) {
-        0 => listed,
-        more => format!("{listed} and {more} more"),
-    }
 }

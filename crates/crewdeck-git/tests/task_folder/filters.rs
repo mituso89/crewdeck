@@ -1,619 +1,516 @@
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use crewdeck_git::{DiscardUncommitted, Error, Git, SyncOutcome, TaskWorktree};
 use crewdeck_types::{SavedStart, TaskId};
 
 use crate::support::*;
 
-fn use_filter(fixture: &Fixture, files: &str, clean: &str, smudge: &str) {
-    write(
-        &fixture.repo,
-        ".gitattributes",
-        &format!("{files} filter=f\n"),
-    );
-    git(&fixture.repo, &["config", "filter.f.clean", clean]);
-    git(&fixture.repo, &["config", "filter.f.smudge", smudge]);
-    commit(&fixture.repo, "filter");
-}
-
-fn edit_later(dir: &Path, relative: &str, content: &str) {
-    assert_eq!(read(dir, relative).len(), content.len());
-    std::thread::sleep(Duration::from_millis(1100));
-    write(dir, relative, content);
-}
-
-fn stored(repo: &Path, commit: &str, relative: &str) -> String {
-    git(repo, &["show", &format!("{commit}:{relative}")])
-}
-
-async fn dirty(fixture: &Fixture, worktree: &TaskWorktree) -> Vec<String> {
-    let inspection = fixture.git.inspect(worktree).await.unwrap();
-    let files = inspection.dirty_files.into_iter();
-    files.map(|file| file.path).collect()
-}
-
-async fn stopped(fixture: &Fixture, worktree: &TaskWorktree) -> (String, Vec<String>) {
-    match fixture.git.inspect(worktree).await.unwrap_err() {
-        Error::FilterStopped { reason, files, .. } => (reason, files),
-        other => (other.to_string(), Vec::new()),
+fn use_filter(fixture: &Fixture, command: &str) {
+    write(&fixture.repo, ".gitattributes", "*.txt filter=f\n");
+    commit(&fixture.repo, "rule");
+    for key in ["clean", "smudge"] {
+        let key = format!("filter.f.{key}");
+        git(&fixture.repo, &["config", &key, command]);
     }
 }
 
-#[tokio::test]
-async fn a_filter_uses_the_project_folder_and_never_the_task_folder() {
-    let fixture = Fixture::new();
-    upper_case_filter(&fixture, "sh tools/clean", "sh tools/smudge");
-    let worktree = fixture.task().await;
-    assert_eq!(read(&worktree.path, "work.txt"), "start\n");
-    write(&worktree.path, "work.txt", "work\n");
-    let task_head = commit(&worktree.path, "work");
-    assert_eq!(stored(&fixture.repo, &task_head, "work.txt"), "WORK");
-
-    let again = fixture.use_every_call(&worktree).await;
-
-    let kept = Git::kept_ref(worktree.task_id);
-    assert_eq!(stored(&fixture.repo, &kept, "unfinished.txt"), "UNFINISHED");
-    assert!(!again.path.exists());
+fn state(worktree: &TaskWorktree, names: &[&str]) -> (String, String, Vec<Option<String>>) {
+    let contents = names
+        .iter()
+        .map(|name| fs::read_to_string(worktree.path.join(name)).ok())
+        .collect();
+    (
+        head(&worktree.path),
+        git(
+            &worktree.path,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        ),
+        contents,
+    )
 }
 
-#[tokio::test]
-async fn a_changed_filter_program_in_a_task_folder_never_runs() {
-    let fixture = Fixture::new();
-    upper_case_filter(&fixture, "sh tools/clean", "sh tools/smudge");
-    let worktree = fixture.task().await;
+#[track_caller]
+fn assert_refused<T: std::fmt::Debug>(step: &str, result: Result<T, Error>) {
+    let error = result.err();
+    assert!(
+        matches!(error, Some(Error::FilterNotRun { .. })),
+        "{step}: {error:?}"
+    );
+    let message = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "this project uses a Git filter crewdeck will not run; finish this task by hand"
+        ),
+        "{step}: {message}"
+    );
+}
+
+async fn every_step_is_refused(fixture: &Fixture, worktree: &TaskWorktree, case: &str) {
+    const FILES: [&str; 4] = ["work.txt", "unfinished.txt", ".gitattributes", "cloud.txt"];
     let path = &worktree.path;
-    write(path, "work.txt", "work\n");
-    commit(path, "work");
-    for tool in ["tools/clean", "tools/smudge"] {
-        fixture.script(path, tool, "filter", "cat");
-        git(path, &["update-index", "--assume-unchanged", tool]);
-    }
+    let task = worktree.task_id;
+    let task_head = head(path);
+    let next = child_commit(&fixture.repo, &task_head);
     rewrite_later(path, "work.txt");
-    let head = head(path);
-    let next = child_commit(&fixture.repo, &head);
     fixture.ran();
+    let before = state(worktree, &FILES);
+    let project = head(&fixture.repo);
+    let git = &fixture.git;
 
-    let (reason, files) = stopped(&fixture, &worktree).await;
-
-    fixture.assert_quiet("inspect");
-    assert!(reason.contains("`tools/clean`"), "{reason}");
-    assert_eq!(files, ["work.txt"]);
-    let blocked = fixture.git.apply_task_branch(&worktree, &next, &[]).await;
-    fixture.assert_quiet("cloud work");
-    assert!(
-        matches!(&blocked, Err(Error::FilterBlocksUpdate { files, .. }) if files == &["cloud.txt"]),
-        "{blocked:?}"
-    );
-    write(path, "unfinished.txt", "unfinished\n");
-    let report = fixture
-        .git
-        .discard(&worktree, DiscardUncommitted::Yes)
-        .await
-        .unwrap();
-    fixture.assert_quiet("discard");
-    assert_eq!(
-        stored(&fixture.repo, &report.saved_head, "unfinished.txt"),
-        "unfinished"
-    );
-    assert!(!worktree.path.exists());
+    assert_refused(case, git.inspect(worktree).await);
+    assert_refused(case, git.land(worktree).await);
+    assert_refused(case, git.land_at(worktree, &task_head, &project).await);
+    assert_refused(case, git.validate_discard(task, &task_head).await);
+    for uncommitted in [DiscardUncommitted::No, DiscardUncommitted::Yes] {
+        assert_refused(case, git.discard(worktree, uncommitted).await);
+        assert_refused(case, git.discard_task(task, &task_head, uncommitted).await);
+    }
+    assert_refused(case, git.apply_task_branch(worktree, &next, &[]).await);
+    if task_head != project {
+        assert_refused(case, git.move_unstarted_worktree(worktree, "main").await);
+    }
+    fixture.assert_quiet(case);
+    assert_eq!(state(worktree, &FILES), before, "{case}");
+    assert_eq!(head(&fixture.repo), project, "{case}");
 }
 
-#[tokio::test]
-async fn a_filter_program_on_the_search_path_keeps_working() {
-    let fixture = Fixture::new();
-    upper_case_filter(&fixture, "tr a-z A-Z", "tr A-Z a-z");
-    git(&fixture.repo, &["config", "filter.a=b.required", "true"]);
-    let worktree = fixture.task().await;
-    write(&worktree.path, "work.txt", "work\n");
-    commit(&worktree.path, "work");
-    rewrite_later(&worktree.path, "work.txt");
-
-    assert!(dirty(&fixture, &worktree).await.is_empty());
-
-    fixture.use_every_call(&worktree).await;
-    let kept = Git::kept_ref(worktree.task_id);
-    assert_eq!(stored(&fixture.repo, &kept, "unfinished.txt"), "UNFINISHED");
-}
-
-#[tokio::test]
-async fn a_filter_program_missing_from_the_project_folder_stops_the_work() {
-    let fixture = Fixture::new();
-    upper_case_filter(&fixture, "sh tools/clean", "sh tools/smudge");
-    let worktree = fixture.task().await;
-    write(&worktree.path, "work.txt", "work\n");
-    let task_head = commit(&worktree.path, "work");
-    edit_later(&worktree.path, "work.txt", "more\n");
-    fs::remove_file(fixture.repo.join("tools/clean")).unwrap();
-
-    let (reason, files) = stopped(&fixture, &worktree).await;
-    fixture
-        .git
-        .discard(&worktree, DiscardUncommitted::No)
-        .await
-        .unwrap_err();
-
-    assert!(reason.contains("`tools/clean`"), "{reason}");
-    assert_eq!(files, ["work.txt"]);
-    assert_eq!(read(&worktree.path, "work.txt"), "more\n");
-    assert_eq!(head(&worktree.path), task_head);
-    let report = fixture
-        .git
-        .discard(&worktree, DiscardUncommitted::Yes)
-        .await
-        .unwrap();
-    assert_eq!(
-        stored(&fixture.repo, &report.saved_head, "work.txt"),
-        "more"
-    );
-}
-
-#[cfg(unix)]
-async fn the_task_file_is_used(clean: &str, name: &str) {
-    let fixture = Fixture::new();
-    write(&fixture.repo, "tools/clean", "sed -f rules \"$1\"\n");
-    write(&fixture.repo, "rules", "s/limit/LIMIT/\n");
-    write(&fixture.repo, name, "limit = 10\n");
-    use_filter(&fixture, "*.txt", clean, "cat");
-    let worktree = fixture.task().await;
-    let nothing = Vec::<String>::new();
-    assert_eq!(dirty(&fixture, &worktree).await, nothing, "{clean}");
-    write(&worktree.path, name, "limit = 50\n");
-    let done = commit(&worktree.path, "work");
-    rewrite_later(&worktree.path, name);
-    assert_eq!(dirty(&fixture, &worktree).await, nothing, "{clean}");
-
-    edit_later(&worktree.path, name, "limit = 99\n");
-
-    assert_eq!(dirty(&fixture, &worktree).await, [name], "{clean}");
-    let refused = fixture.git.discard(&worktree, DiscardUncommitted::No).await;
-    assert!(
-        matches!(refused, Err(Error::WorktreeDirty { .. })),
-        "{clean}: {refused:?}"
-    );
-    let report = fixture
-        .git
-        .discard(&worktree, DiscardUncommitted::Yes)
-        .await
-        .unwrap();
-    let kept = |commit: &str| stored(&fixture.repo, commit, name).to_lowercase();
-    assert_eq!(kept(&report.saved_head), "limit = 99", "{clean}");
-    assert_eq!(kept(&done), "limit = 50", "{clean}");
-    assert_eq!(read(&fixture.repo, name), "limit = 10\n");
-    let left = fs::read_dir(fixture.repo.join(".git"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("crewdeck"))
-        .collect::<Vec<_>>();
-    assert_eq!(left, nothing, "{clean}");
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_filter_that_opens_its_file_gets_the_file_of_the_task() {
-    const ODD: &str = "a dir/it's \"100%f\" $x/li mits.txt";
+async fn a_task_that_uses_a_filter_is_refused_and_starts_no_program() {
     let mut cases = tokio::task::JoinSet::new();
-    for (clean, name) in [
-        ("cat %f", "limits.txt"),
-        ("sh tools/clean %f", "limits.txt"),
-        ("cat %f", ODD),
-        ("cat ./%f", ODD),
-        ("sh -c \"cat %f\"", "a dir/limits.txt"),
-        ("cat \"$PWD\"/%f", ODD),
-        ("cat \"$(git rev-parse --show-toplevel)\"/%f", ODD),
-        ("tr a-z A-Z < %f", ODD),
-        ("sh tools/clean %f", ODD),
-        ("sed -f rules -- %f", ODD),
-        ("if [ -f %f ]; then cat %f; else echo missing; fi", ODD),
+    for command in [
+        "sh tools/clean",
+        "sh tools/clean %f",
+        "sh \"$(git rev-parse --show-toplevel)/tools/clean\" %f",
+        "sh tools/indirect %f",
+        "tr a-z A-Z",
+        "git-lfs clean -- %f; sh tools/clean",
     ] {
-        cases.spawn(the_task_file_is_used(clean, name));
+        cases.spawn(async move {
+            let fixture = Fixture::new();
+            write(&fixture.repo, "tools/clean", "cat\n");
+            write(
+                &fixture.repo,
+                "tools/indirect",
+                ". \"$(dirname \"$0\")/clean\"\n",
+            );
+            use_filter(&fixture, command);
+            let worktree = fixture.task().await;
+            fixture.script(&worktree.path, "tools/clean", "task", "cat");
+            write(&worktree.path, "work.txt", "work\n");
+            commit(&worktree.path, "work");
+            write(&worktree.path, "unfinished.txt", "unfinished\n");
+            every_step_is_refused(&fixture, &worktree, command).await;
+        });
     }
     while let Some(case) = cases.join_next().await {
         case.unwrap();
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn a_filter_that_would_read_the_project_folders_file_stops_the_work() {
-    for clean in [
-        "cat %f.txt".to_owned(),
-        "cat \"$HOME\"/%f".to_owned(),
-        "sh -c 'cd / && cat '%f".to_owned(),
-        "cat tools/../%f".to_owned(),
-        "sh tools/beside %f".to_owned(),
-        "cat PROJECT/%f".to_owned(),
-        "cd PROJECT && cat %f".to_owned(),
-    ] {
-        let fixture = Fixture::new();
-        let project = fixture.repo.to_string_lossy().replace('%', "%%");
-        let project = format!("'{}'", project.replace('\'', r"'\''"));
-        let clean = clean.replace("PROJECT", &project);
-        write(
-            &fixture.repo,
-            "tools/beside",
-            "cat \"$(dirname \"$0\")/../$1\"\n",
-        );
-        write(&fixture.repo, "limits.txt", "limit = 10\n");
-        commit(&fixture.repo, "limits");
-        let worktree = fixture.task().await;
-        write(
-            &fixture.repo,
-            ".git/info/attributes",
-            "limits.txt filter=f\n",
-        );
-        git(&fixture.repo, &["config", "filter.f.clean", &clean]);
-        edit_later(&worktree.path, "limits.txt", "limit = 99\n");
-
-        let error = match fixture.git.inspect(&worktree).await {
-            Err(error) => error,
-            Ok(seen) => panic!("{clean}: {:?}", seen.dirty_files),
-        };
-        fixture
-            .git
-            .discard(&worktree, DiscardUncommitted::No)
-            .await
-            .unwrap_err();
-
-        let error = error.to_string();
-        assert!(error.contains("limits.txt"), "{clean}: {error}");
-        assert_eq!(read(&worktree.path, "limits.txt"), "limit = 99\n");
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_filter_that_is_not_required_may_fail_as_before() {
+async fn a_long_running_filter_is_refused() {
     let fixture = Fixture::new();
-    write(&fixture.repo, "limits.txt", "limit = 10\n");
-    use_filter(
-        &fixture,
-        "limits.txt",
-        "grep -q 99 %f && cat %f",
-        "false %f",
+    let worktree = fixture.task().await;
+    fixture.script(&worktree.path, "tools/filter", "filter", "cat");
+    git(
+        &fixture.repo,
+        &["config", "filter.f.process", "sh tools/filter"],
     );
-    let worktree = fixture.task().await;
-    assert_eq!(read(&worktree.path, "limits.txt"), "limit = 10\n");
-    rewrite_later(&worktree.path, "limits.txt");
-    assert!(dirty(&fixture, &worktree).await.is_empty());
+    write(
+        &fixture.repo,
+        ".git/info/attributes",
+        "unfinished.txt filter=f\n",
+    );
+    write(&worktree.path, "unfinished.txt", "unfinished\n");
 
-    edit_later(&worktree.path, "limits.txt", "limit = 88\n");
-
-    assert_eq!(dirty(&fixture, &worktree).await, ["limits.txt"]);
+    every_step_is_refused(&fixture, &worktree, "process").await;
 }
 
 #[tokio::test]
-async fn a_task_that_changes_its_own_filter_can_be_finished() {
-    for (file, clean) in [
-        ("tools/clean", "sh tools/clean"),
-        ("rules", "sed -f rules"),
-        ("rules", "sh tools/indirect"),
+async fn a_filter_is_found_wherever_a_task_can_ask_for_it() {
+    for case in [
+        "attributes not committed",
+        "attributes in a folder",
+        "a macro",
+        "attributes removed after the commit",
+        "a new file only",
+        "an unusual file name",
     ] {
         let fixture = Fixture::new();
-        let text = |word: &str| match file {
-            "rules" => format!("s/x/{word}/\n"),
-            _ => format!("sed s/x/{word}/\n"),
-        };
-        write(&fixture.repo, "tools/indirect", "sed -f rules\n");
-        write(&fixture.repo, file, &text("OLD"));
-        write(&fixture.repo, "limits.txt", "a x\n");
-        use_filter(&fixture, "limits.txt", clean, "cat");
+        write(&fixture.repo, "tools/clean", "cat\n");
+        commit(&fixture.repo, "tool");
         let worktree = fixture.task().await;
-        write(&worktree.path, file, &text("NEW"));
-        write(&worktree.path, "limits.txt", "b x\n");
-        let done = commit(&worktree.path, "work");
-        rewrite_later(&worktree.path, "limits.txt");
+        let path = &worktree.path;
+        let rule = "*.txt filter=f\n";
+        match case {
+            "attributes not committed" => write(path, ".gitattributes", rule),
+            "attributes in a folder" => {
+                write(path, "a/b/.gitattributes", rule);
+                write(path, "a/b/c.txt", "c\n");
+            }
+            "a macro" => write(path, ".gitattributes", "[attr]own filter=f\nwork.txt own\n"),
+            "attributes removed after the commit" => {
+                write(path, ".gitattributes", rule);
+                commit(path, "rule");
+                write(path, ".gitattributes", "\n");
+            }
+            "a new file only" => {
+                write(path, ".gitattributes", "new.bin filter=f\n");
+                commit(path, "rule");
+                write(path, "new.bin", "new\n");
+            }
+            _ => {
+                write(path, ".gitattributes", "it* filter=f\n");
+                write(path, "it's \u{e9}, 100%f.bin", "odd\n");
+                commit(path, "rule");
+            }
+        }
+        fixture.script(path, "tools/clean", "task", "cat");
+        git(
+            &fixture.repo,
+            &["config", "filter.f.clean", "sh tools/clean"],
+        );
 
-        let (reason, files) = stopped(&fixture, &worktree).await;
-
-        assert!(reason.contains(&format!("`{file}`")), "{clean}: {reason}");
-        assert_eq!(files, ["limits.txt"], "{clean}");
-        std::thread::sleep(Duration::from_millis(1100));
-        assert_eq!(quiet_git(&worktree.path, &["status", "--porcelain"]), "");
-        assert!(dirty(&fixture, &worktree).await.is_empty(), "{clean}");
-        fixture.git.land(&worktree).await.unwrap();
-        assert_eq!(head(&fixture.repo), done);
-        fixture
-            .git
-            .discard(&worktree, DiscardUncommitted::No)
-            .await
-            .unwrap();
-        assert!(!worktree.path.exists());
+        every_step_is_refused(&fixture, &worktree, case).await;
     }
 }
 
 #[tokio::test]
-async fn discarding_work_whose_filter_changed_keeps_every_byte() {
+async fn a_filter_that_no_file_uses_changes_nothing() {
     let fixture = Fixture::new();
-    write(&fixture.repo, "rules", "/secret/d\n");
-    write(&fixture.repo, "limits.txt", "limit = 10\n");
-    write(&fixture.repo, "other.txt", "other\n");
-    use_filter(&fixture, "*.txt", "sed -f rules", "cat");
+    for key in ["clean", "smudge", "process"] {
+        let key = format!("filter.f.{key}");
+        git(&fixture.repo, &["config", &key, "false"]);
+    }
+    git(&fixture.repo, &["config", "filter.empty.clean", ""]);
+    write(
+        &fixture.repo,
+        ".gitattributes",
+        "*.md filter=f\n*.txt filter=missing\n.gitignore filter=empty\nwork.txt -filter\n",
+    );
+    commit(&fixture.repo, "rules");
     let worktree = fixture.task().await;
-    write(&worktree.path, "rules", "/nothing/d\n");
-    write(&worktree.path, "limits.txt", "limit = 50\n");
+    write(&worktree.path, "work.txt", "work\n");
     commit(&worktree.path, "work");
-    rewrite_later(&worktree.path, "other.txt");
-    write(&worktree.path, "limits.txt", "limit = 50\nsecret\n");
 
-    stopped(&fixture, &worktree).await;
-    fixture
+    fixture.use_every_call(&worktree).await;
+
+    let worktree = fixture.task().await;
+    write(&worktree.path, "work.txt", "again\n");
+    let done = commit(&worktree.path, "again");
+    fixture.git.land(&worktree).await.unwrap();
+    assert_eq!(head(&fixture.repo), done);
+}
+
+#[tokio::test]
+async fn cloud_work_that_brings_a_filter_rule_with_its_file_is_refused_before_any_change() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "filter.f.smudge", "cat"]);
+    let worktree = fixture.task().await;
+    let start = head(&worktree.path);
+    let other = fixture.task().await;
+    write(&other.path, ".gitattributes", "cloud.txt filter=f\n");
+    write(&other.path, "cloud.txt", "cloud\n");
+    let fetched = commit(&other.path, "rule and file");
+
+    let applied = fixture
+        .git
+        .apply_task_branch(&worktree, &fetched, &[])
+        .await;
+
+    assert_refused("cloud work", applied);
+    assert_eq!(head(&worktree.path), start);
+    assert!(!worktree.path.join(".gitattributes").exists());
+    assert_eq!(git(&worktree.path, &["status", "--porcelain"]), "");
+    let unchanged = fixture.git.apply_task_branch(&worktree, &start, &[]).await;
+    assert_eq!(unchanged.unwrap(), SyncOutcome::Unchanged);
+}
+
+#[tokio::test]
+async fn landing_into_a_project_folder_whose_own_rules_need_a_filter_changes_nothing() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "filter.f.smudge", "cat"]);
+    let worktree = fixture.task().await;
+    write(&worktree.path, "a.txt", "a\n");
+    write(&worktree.path, "work.txt", "work\n");
+    commit(&worktree.path, "work");
+    write(&fixture.repo, ".gitattributes", "work.txt filter=f\n");
+    let before = head(&fixture.repo);
+
+    let landed = fixture.git.land(&worktree).await;
+
+    assert_refused("land", landed);
+    assert_eq!(head(&fixture.repo), before);
+    assert!(!fixture.repo.join("a.txt").exists());
+    assert_eq!(read(&fixture.repo, "work.txt"), "start\n");
+}
+
+#[tokio::test]
+async fn starting_again_from_work_that_uses_a_filter_is_refused_before_any_change() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    write(&worktree.path, ".gitattributes", "*.txt filter=f\n");
+    write(&worktree.path, "work.txt", "work\n");
+    let task_head = commit(&worktree.path, "work");
+    let report = fixture
         .git
         .discard(&worktree, DiscardUncommitted::No)
         .await
-        .unwrap_err();
-    let report = fixture
-        .git
-        .discard(&worktree, DiscardUncommitted::Yes)
-        .await
         .unwrap();
-
-    let kept = |name: &str| stored(&fixture.repo, &report.saved_head, name);
-    assert_eq!(kept("limits.txt"), "limit = 50\nsecret");
-    assert_eq!(kept("other.txt"), "other");
+    git(&fixture.repo, &["config", "filter.f.smudge", "cat"]);
     let saved = SavedStart {
         from_task_id: worktree.task_id,
         base: "main".to_owned(),
-        head: head(&fixture.repo),
-        start: report.saved_head.clone(),
+        head: task_head,
+        start: report.saved_head,
     };
-    let again = fixture
-        .git
-        .create_worktree_from_saved(TaskId::new(), &saved)
-        .await
-        .unwrap();
-    assert_eq!(read(&again.path, "limits.txt"), "limit = 50\nsecret\n");
+    let refs = git(&fixture.repo, &["for-each-ref"]);
+    let task = TaskId::new();
+
+    let again = fixture.git.create_worktree_from_saved(task, &saved).await;
+
+    assert_refused("start again", again);
+    assert_eq!(git(&fixture.repo, &["for-each-ref"]), refs);
+    assert!(!fixture.git.worktrees().join(task.to_string()).exists());
 }
 
 #[tokio::test]
-async fn cloud_work_is_not_written_with_another_version_of_the_filter() {
+async fn hidden_content_is_never_stored() {
     let fixture = Fixture::new();
-    write(&fixture.repo, "rules", "s/a/b/\n");
-    use_filter(&fixture, "cloud.txt", "cat", "sed -f rules");
+    write(&fixture.repo, "tools/mask", "sed 's/key=.*/key=HIDDEN/'\n");
+    use_filter(&fixture, "sh tools/mask");
+    git(&fixture.repo, &["config", "filter.f.required", "true"]);
     let worktree = fixture.task().await;
-    write(&worktree.path, "rules", "s/a/c/\n");
-    let task_head = commit(&worktree.path, "work");
-    let next = child_commit(&fixture.repo, &task_head);
-
-    let error = fixture
-        .git
-        .apply_task_branch(&worktree, &next, &[])
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(&error, Error::FilterBlocksUpdate { reason, files, .. }
-            if reason.contains("`rules`") && files == &["cloud.txt"]),
-        "{error}"
+    write(
+        &worktree.path,
+        "tools/mask",
+        "# changed\nsed 's/key=.*/key=HIDDEN/'\n",
     );
-    assert_eq!(head(&worktree.path), task_head);
-    quiet_git(&worktree.path, &["merge", "-q", "--ff-only", &next]);
-    let synced = fixture.git.apply_task_branch(&worktree, &next, &[]).await;
-    assert_eq!(synced.unwrap(), SyncOutcome::Unchanged);
+    write(&worktree.path, "work.txt", "key=visible\n");
+    commit(&worktree.path, "work");
+    rewrite_later(&worktree.path, "work.txt");
+
+    let discarded = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await;
+
+    assert_refused("discard", discarded);
+    let kept = Git::kept_ref(worktree.task_id);
+    assert!(git(&fixture.repo, &["for-each-ref", &kept]).is_empty());
+    let open = fixture.temp.path().join("open.txt");
+    fs::write(&open, "key=visible\n").unwrap();
+    let open = git(
+        &fixture.repo,
+        &["hash-object", "--no-filters", &open.to_string_lossy()],
+    );
+    let stored = git_output(&fixture.repo, &["cat-file", "-e", &open]);
+    assert!(!stored.status.success());
+}
+
+#[tokio::test]
+async fn a_new_task_folder_uses_the_projects_filter_as_git_does() {
+    for smudge in [
+        "tr A-Z a-z",
+        "sh tools/smudge",
+        "if [ -e %f ]; then exit 1; else tr A-Z a-z; fi",
+    ] {
+        let fixture = Fixture::new();
+        write(&fixture.repo, "tools/smudge", "tr A-Z a-z\n");
+        write(&fixture.repo, "work.txt", "START\n");
+        write(&fixture.repo, ".gitattributes", "work.txt filter=f\n");
+        commit(&fixture.repo, "rule");
+        git(&fixture.repo, &["config", "filter.f.smudge", smudge]);
+        git(&fixture.repo, &["config", "filter.f.required", "true"]);
+
+        let worktree = fixture.task().await;
+
+        assert_eq!(read(&worktree.path, "work.txt"), "start\n", "{smudge}");
+        assert_refused(smudge, fixture.git.inspect(&worktree).await);
+    }
+}
+
+#[tokio::test]
+async fn a_new_task_folder_from_another_tasks_branch_starts_no_filter() {
+    let fixture = Fixture::new();
+    write(&fixture.repo, "tools/clean", "cat\n");
+    use_filter(&fixture, "sh tools/clean");
+    let first = fixture.task().await;
+    fixture.script(&first.path, "tools/clean", "task", "cat");
+    commit(&first.path, "own filter");
+    fixture.ran();
+
+    let second = fixture
+        .git
+        .create_worktree(TaskId::new(), &first.branch)
+        .await;
+
+    assert_refused("task branch", second);
+    fixture.assert_quiet("task branch");
 }
 
 #[tokio::test]
 async fn programs_in_the_tasks_own_git_settings_never_run() {
     for (key, value) in [
-        ("filter.f.clean", "sh tools/own"),
-        ("filter.f.smudge", "sh tools/own"),
-        ("filter.f.process", "sh tools/own"),
-        ("filter.other.clean", "sh tools/own"),
-        ("credential.helper", "!sh tools/own"),
-        ("core.sshCommand", "sh tools/own"),
+        ("filter.f.clean", "sh ignored/own"),
+        ("filter.f.process", "sh ignored/own"),
+        ("filter.f.clean", "git-lfs clean -- %f; sh ignored/own"),
+        ("credential.helper", "!sh ignored/own"),
+        ("core.sshCommand", "sh ignored/own"),
     ] {
         let fixture = Fixture::new();
         git(
             &fixture.repo,
             &["config", "extensions.worktreeConfig", "true"],
         );
-        use_filter(&fixture, "work.txt", "tr a-z A-Z", "tr A-Z a-z");
+        write(&fixture.repo, ".gitattributes", "work.txt filter=f\n");
+        commit(&fixture.repo, "rule");
         fixture.script(&fixture.repo, "ignored/own", "own settings", "cat");
         let worktree = fixture.task().await;
         write(&worktree.path, "work.txt", "work\n");
         commit(&worktree.path, "work");
-        let value = value.replace("tools/own", "ignored/own");
-        git(&worktree.path, &["config", "--worktree", key, &value]);
-        if key == "filter.other.clean" {
-            write(
-                &fixture.repo,
-                ".git/info/attributes",
-                "work.txt filter=other\n",
-            );
-        }
-        rewrite_later(&worktree.path, "work.txt");
-        fixture.ran();
+        git(&worktree.path, &["config", "--worktree", key, value]);
 
-        let inspected = fixture.git.inspect(&worktree).await;
-
-        fixture.assert_quiet(key);
         if key.starts_with("filter.") {
-            let error = inspected.unwrap_err();
-            assert!(
-                matches!(&error, Error::FilterStopped { reason, .. }
-                    if reason.contains("the task's own Git settings")),
-                "{key}: {error}"
-            );
+            every_step_is_refused(&fixture, &worktree, value).await;
         } else {
-            assert_eq!(inspected.unwrap().dirty_files, []);
+            fixture.use_every_call(&worktree).await;
         }
-        let _ = fixture.git.has_ignored_files(&worktree.path).await;
-        let next = child_commit(&fixture.repo, &head(&worktree.path));
-        let _ = fixture.git.apply_task_branch(&worktree, &next, &[]).await;
-        let _ = fixture.git.move_unstarted_worktree(&worktree, "main").await;
-        fixture.assert_quiet(key);
-        write(&worktree.path, "work.txt", "unfinished\n");
-        let report = fixture
-            .git
-            .discard(&worktree, DiscardUncommitted::Yes)
-            .await
-            .unwrap();
-        fixture.assert_quiet(key);
-        let kept = stored(&fixture.repo, &report.saved_head, "work.txt");
-        assert_eq!(kept.to_lowercase(), "unfinished", "{key}");
     }
 }
 
 #[tokio::test]
-async fn the_same_filter_repeated_in_the_tasks_own_settings_keeps_working() {
+async fn git_stops_at_a_file_whose_filter_is_switched_off() {
     let fixture = Fixture::new();
-    git(
-        &fixture.repo,
-        &["config", "extensions.worktreeConfig", "true"],
-    );
-    use_filter(&fixture, "work.txt", "tr a-z A-Z", "tr A-Z a-z");
+    write(&fixture.repo, "tools/clean", "cat\n");
+    use_filter(&fixture, "sh tools/clean");
     let worktree = fixture.task().await;
-    git(
-        &worktree.path,
-        &["config", "--worktree", "filter.f.clean", "tr a-z A-Z"],
-    );
-    write(&worktree.path, "work.txt", "work\n");
-    commit(&worktree.path, "work");
-    rewrite_later(&worktree.path, "work.txt");
-
-    assert!(dirty(&fixture, &worktree).await.is_empty());
-}
-
-#[tokio::test]
-async fn a_filter_that_looks_for_the_top_folder_finds_the_project() {
-    let fixture = Fixture::new();
-    fixture.script(&fixture.repo, "tools/clean", "project", "tr a-z A-Z");
-    use_filter(
-        &fixture,
-        "work.txt",
-        "sh \"$(git rev-parse --show-toplevel)\"/tools/clean",
-        "tr A-Z a-z",
-    );
-    let worktree = fixture.task().await;
-    write(&worktree.path, "work.txt", "work\n");
-    commit(&worktree.path, "work");
-    fixture.script(&worktree.path, "tools/clean", "task", "tr a-z A-Z");
+    fixture.script(&worktree.path, "tools/clean", "task", "cat");
     rewrite_later(&worktree.path, "work.txt");
     fixture.ran();
 
-    let _ = fixture.git.inspect(&worktree).await;
+    let looked = fixture.git.has_ignored_files(&worktree.path).await;
 
-    assert!(!fixture.ran().contains("task"));
+    assert_refused("without the check before it", looked);
+    fixture.assert_quiet("without the check before it");
 }
 
-#[tokio::test]
-async fn a_filter_that_only_needs_the_name_uses_the_projects_rules() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filter_rule_that_appears_during_a_step_starts_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+
     let fixture = Fixture::new();
-    fixture.script(
-        &fixture.repo,
-        "tools/format",
-        "format",
-        "test \"$1\" = --stdin-filepath && test \"${2%.txt}\" = work && tr a-z A-Z",
-    );
-    use_filter(
-        &fixture,
-        "work.txt",
-        "sh tools/format --stdin-filepath %f",
-        "tr A-Z a-z",
-    );
-    git(&fixture.repo, &["config", "filter.f.required", "true"]);
+    write(&fixture.repo, "tools/clean", "cat\n");
+    commit(&fixture.repo, "tool");
     let worktree = fixture.task().await;
-    write(&worktree.path, "work.txt", "work\n");
-    commit(&worktree.path, "work");
-    rewrite_later(&worktree.path, "work.txt");
-    assert!(dirty(&fixture, &worktree).await.is_empty());
-
-    edit_later(&worktree.path, "work.txt", "more\n");
-
-    assert_eq!(dirty(&fixture, &worktree).await, ["work.txt"]);
-}
-
-const LONG_RUNNING: &str = r#"use strict;
-binmode STDIN; binmode STDOUT; $| = 1;
-sub packet {
-    my $size;
-    return undef unless read(STDIN, $size, 4) == 4;
-    return '' if hex($size) == 0;
-    read(STDIN, my $data, hex($size) - 4);
-    return $data;
-}
-sub list { my @all; while (length(my $one = packet() // exit 0)) { push @all, $one } return @all }
-sub answer { print sprintf('%04x', length($_) + 4) . $_ for @_; print '0000' }
-list(); answer("git-filter-server\n", "version=2\n");
-list(); answer("capability=clean\n", "capability=smudge\n");
-while (1) {
-    my %asked = map { chomp; split /=/, $_, 2 } list();
-    my $text = join '', list();
-    if (@ARGV) {
-        open my $file, '<', $asked{pathname} or die 'cannot open the file';
-        local $/; $text = <$file>;
-    }
-    $text = $asked{command} eq 'clean' ? uc $text : lc $text;
-    answer("status=success\n"); answer($text); print '0000';
-}
-"#;
-
-#[tokio::test]
-async fn a_long_running_filter_works_on_what_git_sends_and_never_on_the_project_folders_file() {
-    let fixture = Fixture::new();
-    write(&fixture.repo, "tools/filter.pl", LONG_RUNNING);
+    fixture.script(&worktree.path, "tools/clean", "task", "cat");
+    commit(&worktree.path, "own tool");
     git(
         &fixture.repo,
-        &["config", "filter.f.process", "perl tools/filter.pl"],
+        &["config", "filter.f.clean", "sh tools/clean"],
     );
-    use_filter(&fixture, "work.txt", "false", "false");
-    git(&fixture.repo, &["config", "filter.f.required", "true"]);
+    let path = worktree.path.clone();
+    let swap = std::thread::spawn(move || {
+        while !DONE.load(Ordering::Relaxed) {
+            write(&path, ".gitattributes", "*.txt filter=f\n");
+            write(&path, "work.txt", "one\n");
+            fs::remove_file(path.join(".gitattributes")).unwrap();
+            write(&path, "work.txt", "two\n");
+        }
+    });
+
+    for _ in 0..40 {
+        let _ = fixture.git.inspect(&worktree).await;
+        let _ = fixture.git.has_ignored_files(&worktree.path).await;
+    }
+
+    DONE.store(true, Ordering::Relaxed);
+    swap.join().unwrap();
+    fixture.assert_quiet("swapped rule");
+}
+
+#[tokio::test]
+async fn an_edit_of_the_same_length_is_kept() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    write(&worktree.path, "work.txt", "limit = 10\n");
+    commit(&worktree.path, "work");
+    write(&worktree.path, "work.txt", "limit = 99\n");
+
+    let report = fixture
+        .git
+        .discard(&worktree, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+
+    let kept = format!("{}:work.txt", report.saved_head);
+    assert_eq!(git(&fixture.repo, &["show", &kept]), "limit = 99");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_lfs_keeps_working() {
+    const INSIDE: &str = "CREWDECK_TEST_WITH_LFS";
+    if std::env::var_os(INSIDE).is_none() {
+        let tools = tempfile::tempdir().unwrap();
+        let script = "case $1 in\nclean) printf 'pointer %s\\n' \"$(od -An -tx1 | tr -d ' \\n')\" ;;\nsmudge) printf \"$(sed 's/pointer //; s/../\\\\x&/g')\" ;;\n*) exit 1 ;;\nesac\n";
+        executable(tools.path(), "git-lfs", &format!("#!/bin/bash\n{script}"));
+        let mut path = vec![tools.path().to_path_buf()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "filters::git_lfs_keeps_working", "--nocapture"])
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env(INSIDE, "yes")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let fixture = Fixture::new();
+    for (key, command) in [
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.required", "true"),
+    ] {
+        git(&fixture.repo, &["config", key, command]);
+    }
+    write(&fixture.repo, ".gitattributes", "*.txt filter=lfs\n");
+    write(&fixture.repo, "work.txt", "start\n");
+    git(&fixture.repo, &["rm", "-q", "--cached", "work.txt"]);
+    commit(&fixture.repo, "lfs");
     let worktree = fixture.task().await;
     assert_eq!(read(&worktree.path, "work.txt"), "start\n");
-    write(&worktree.path, "work.txt", "ready\n");
-    let done = commit(&worktree.path, "work");
-    assert_eq!(stored(&fixture.repo, &done, "work.txt"), "READY");
+    write(&worktree.path, "work.txt", "limit = 10\n");
+    commit(&worktree.path, "work");
     rewrite_later(&worktree.path, "work.txt");
-    assert!(dirty(&fixture, &worktree).await.is_empty());
-    edit_later(&worktree.path, "work.txt", "later\n");
-    assert_eq!(dirty(&fixture, &worktree).await, ["work.txt"]);
+    let seen = fixture.git.inspect(&worktree).await.unwrap();
+    assert_eq!(seen.dirty_files, []);
+    write(&worktree.path, "work.txt", "limit = 99\n");
+    let seen = fixture.git.inspect(&worktree).await.unwrap();
+    assert_eq!(seen.dirty_files.len(), 1);
+    commit(&worktree.path, "more");
 
-    git(
-        &fixture.repo,
-        &["config", "filter.f.process", "perl tools/filter.pl by-name"],
-    );
-    let error = fixture.git.inspect(&worktree).await.unwrap_err();
+    fixture.use_every_call(&worktree).await;
 
-    assert!(error.to_string().contains("Git filter f failed"), "{error}");
-    assert_eq!(read(&worktree.path, "work.txt"), "later\n");
+    let worktree = fixture.task().await;
+    write(&worktree.path, "work.txt", "landed\n");
+    commit(&worktree.path, "landed");
+    fixture.git.land(&worktree).await.unwrap();
+    assert_eq!(read(&fixture.repo, "work.txt"), "landed\n");
+    let stored = git(&fixture.repo, &["show", "HEAD:work.txt"]);
+    assert!(stored.starts_with("pointer "), "{stored}");
 }
 
-#[tokio::test]
-async fn a_changed_settings_file_of_a_formatter_is_named() {
-    let fixture = Fixture::new();
-    write(&fixture.repo, ".catrc", "one\n");
-    write(&fixture.repo, ".catalog", "one\n");
-    use_filter(&fixture, "work.txt", "cat", "cat");
-    let worktree = fixture.task().await;
-    write(&worktree.path, ".catalog", "two\n");
-    commit(&worktree.path, "unrelated");
-    rewrite_later(&worktree.path, "work.txt");
-    assert!(dirty(&fixture, &worktree).await.is_empty());
-
-    write(&worktree.path, ".catrc", "two\n");
-    commit(&worktree.path, "settings");
-    rewrite_later(&worktree.path, "work.txt");
-
-    let (reason, files) = stopped(&fixture, &worktree).await;
-    assert!(reason.contains("`.catrc`"), "{reason}");
-    assert_eq!(files, ["work.txt"]);
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn a_filter_that_opens_its_file_stops_the_work_on_windows() {
-    let fixture = Fixture::new();
-    let worktree = fixture.task().await;
-    write(&fixture.repo, ".git/info/attributes", "work.txt filter=f\n");
-    git(&fixture.repo, &["config", "filter.f.clean", "cat %f"]);
-    edit_later(&worktree.path, "work.txt", "other\n");
-
-    let (reason, files) = stopped(&fixture, &worktree).await;
-
-    assert!(
-        reason.contains("reads the file of the task folder"),
-        "{reason}"
-    );
-    assert_eq!(files, ["work.txt"]);
+#[cfg(unix)]
+fn executable(dir: &Path, name: &str, content: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    write(dir, name, content);
+    fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
 }

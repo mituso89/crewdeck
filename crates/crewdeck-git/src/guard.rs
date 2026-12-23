@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::filters::{Filter, Folders, Use};
+use crate::filters::{Driver, refused_filter};
 use crate::process::{self, Executed, Place, argv};
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
@@ -15,7 +15,7 @@ const TASK_FOLDER_SETTINGS: [(&str, &str); 7] = [
     ("merge.verifySignatures", "false"),
     ("log.showSignature", "false"),
 ];
-const PROGRAM_SETTINGS: &str = r"^(filter\..*\.(clean|smudge|process|required)|lfs\.(extension|customtransfer)\..*|hook\..*\.(command|event)|credential\.(.*\.)?helper|core\.sshcommand)$";
+const PROGRAM_SETTINGS: &str = r"^(filter\..*\.(clean|smudge|process)|lfs\.(standalonetransferagent|(extension|customtransfer|.*\.standalonetransferagent)(\..*)?)|hook\..*\.(command|event)|credential\.(.*\.)?helper|core\.sshcommand)$";
 const PROJECT_PROGRAM_SETTINGS: &str = r"^(core\.(hookspath|fsmonitor|sshcommand)|filter\..*\.(clean|smudge|process)|hook\..*\.command|credential\.(.*\.)?helper)$";
 const STARTS_NOTHING: [&str; 5] = [
     "check-ref-format",
@@ -34,51 +34,32 @@ pub(crate) struct Setting {
     pub(crate) of_task: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Filters {
-    Use,
-    UseOrSwitchOff,
-    SwitchOff,
-}
-
 impl Git {
     pub(crate) async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args, Filters::Use).await?;
-        process::execute(&place, args, &[]).await
+        self.execute_with_env(dir, args, &[]).await
     }
 
-    pub(crate) async fn execute_limited(
-        &self,
-        dir: &Path,
-        args: Vec<OsString>,
-        limit: usize,
-    ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args, Filters::Use).await?;
-        process::execute_limited(&place, args, limit).await
-    }
-
-    pub(crate) async fn execute_to_file(
-        &self,
-        dir: &Path,
-        args: Vec<OsString>,
-        stdout: std::fs::File,
-    ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args, Filters::Use).await?;
-        process::execute_to_file(&place, args, stdout).await
-    }
-
-    pub(crate) async fn run(&self, dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-        self.execute(dir, args).await?.require_success()
-    }
-
-    pub(crate) async fn run_keeping_content(
+    pub(crate) async fn execute_with_env(
         &self,
         dir: &Path,
         args: Vec<OsString>,
         environment: &[(&str, &OsStr)],
     ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args, Filters::UseOrSwitchOff).await?;
-        process::execute(&place, args, environment)
+        let (place, args) = self.guard(dir, args).await?;
+        let output = process::execute(&place, args, environment).await?;
+        refused_filter(&output, &place.refused_filters).map_or(Ok(output), Err)
+    }
+
+    pub(crate) async fn run_with_input(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        input: &Path,
+        environment: &[(&str, &OsStr)],
+    ) -> Result<Executed> {
+        let (place, args) = self.guard(dir, args).await?;
+        let input = std::fs::File::open(input)?;
+        process::execute_with_input(&place, args, environment, input.into())
             .await?
             .require_success()
     }
@@ -88,8 +69,73 @@ impl Git {
         dir: &Path,
         args: Vec<OsString>,
     ) -> Result<Executed> {
-        let (place, args) = self.guard(dir, args, Filters::SwitchOff).await?;
-        process::execute(&place, args, &[]).await?.require_success()
+        let folder = self
+            .crew_folder(dir)
+            .ok_or_else(|| Error::Invalid(format!("{} is not a task folder", dir.display())))?;
+        let place = self.linked_place(&folder)?;
+        let mut settings = self.task_settings(&place, &folder).await?.0;
+        let configured = configured(&place, PROGRAM_SETTINGS, true).await?;
+        for driver in self.drivers(&configured).await? {
+            settings.extend(driver.switched_off());
+            settings.push((
+                format!("filter.{}.required", driver.name),
+                "false".to_owned(),
+            ));
+        }
+        process::execute(&place.with_settings(settings), args, &[])
+            .await?
+            .require_success()
+    }
+
+    pub(crate) async fn refused_drivers(&self, dir: &Path) -> Result<Vec<String>> {
+        let configured = match self.crew_folder(dir) {
+            Some(folder) if dir != self.repo() => {
+                configured(&self.linked_place(&folder)?, PROGRAM_SETTINGS, true).await?
+            }
+            _ => configured(&Place::trusted(dir), PROGRAM_SETTINGS, false).await?,
+        };
+        Ok(self
+            .drivers(&configured)
+            .await?
+            .into_iter()
+            .filter(Driver::is_refused)
+            .map(|driver| driver.name)
+            .collect())
+    }
+
+    pub(crate) async fn execute_limited(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        limit: usize,
+    ) -> Result<Executed> {
+        let (place, args) = self.guard(dir, args).await?;
+        process::execute_limited(&place, args, limit).await
+    }
+
+    pub(crate) async fn execute_to_file(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        stdout: std::fs::File,
+    ) -> Result<Executed> {
+        let (place, args) = self.guard(dir, args).await?;
+        process::execute_to_file(&place, args, stdout).await
+    }
+
+    pub(crate) async fn run(&self, dir: &Path, args: Vec<OsString>) -> Result<Executed> {
+        self.execute(dir, args).await?.require_success()
+    }
+
+    pub(crate) async fn run_with_env(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        environment: &[(&str, &OsStr)],
+    ) -> Result<Executed> {
+        self.execute_with_env(dir, args, environment)
+            .await?
+            .require_success()
     }
 
     pub(crate) async fn run_network(&self, args: Vec<OsString>) -> Result<Executed> {
@@ -102,9 +148,8 @@ impl Git {
             .await?
             .require_success()?;
         let hooks = resolve_git_path(self.repo(), &crate::stdout_line(hooks)?);
-        let mut settings = self
-            .program_settings(&place, self.repo(), Filters::Use)
-            .await?;
+        let configured = configured(&place, PROGRAM_SETTINGS, false).await?;
+        let mut settings = self.project_folder_settings(&configured, self.repo())?;
         settings.retain(|(key, _)| !key.starts_with("hook."));
         settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
         settings.push(("core.fsmonitor".to_owned(), "false".to_owned()));
@@ -114,12 +159,7 @@ impl Git {
             .require_success()
     }
 
-    async fn guard(
-        &self,
-        dir: &Path,
-        mut args: Vec<OsString>,
-        wanted: Filters,
-    ) -> Result<(Place, Vec<OsString>)> {
+    async fn guard(&self, dir: &Path, mut args: Vec<OsString>) -> Result<(Place, Vec<OsString>)> {
         let command = args.first().cloned().unwrap_or_default();
         if dir != self.repo()
             && let Some(folder) = self.crew_folder(dir)
@@ -128,8 +168,21 @@ impl Git {
                 args.insert(1, "--ignore-submodules=dirty".into());
             }
             let place = self.linked_place(&folder)?;
-            let settings = self.task_settings(&place, &folder, wanted).await?;
-            return Ok((place.with_settings(settings), args));
+            let (settings, refused) = self.task_settings(&place, &folder).await?;
+            return Ok((with_refused(place.with_settings(settings), refused), args));
+        }
+        if command == "merge" {
+            let place = Place::trusted(dir);
+            let mut settings = self.project_settings(&place).await?;
+            let mut refused = Vec::new();
+            let configured = configured(&place, PROGRAM_SETTINGS, false).await?;
+            for driver in self.drivers(&configured).await? {
+                if driver.is_refused() {
+                    settings.extend(driver.settings(self.repo()));
+                    refused.push(driver.name);
+                }
+            }
+            return Ok((with_refused(place.with_settings(settings), refused), args));
         }
         if command != "worktree" {
             let place = if STARTS_NOTHING.iter().any(|name| command == *name) {
@@ -144,17 +197,17 @@ impl Git {
             .last()
             .and_then(|target| self.crew_folder(Path::new(target)))
             .filter(|folder| folder.is_dir());
-        let settings = match folder {
+        let (settings, refused) = match folder {
             Some(folder) => {
-                self.task_settings(&self.linked_place(&folder)?, &folder, wanted)
+                self.task_settings(&self.linked_place(&folder)?, &folder)
                     .await?
             }
-            None => self.task_settings(&place, dir, wanted).await?,
+            None => self.task_settings(&place, dir).await?,
         };
-        Ok((place.with_settings(settings), args))
+        Ok((with_refused(place.with_settings(settings), refused), args))
     }
 
-    fn crew_folder(&self, dir: &Path) -> Option<PathBuf> {
+    pub(crate) fn crew_folder(&self, dir: &Path) -> Option<PathBuf> {
         if !dir.is_absolute() || self.worktrees().as_os_str().is_empty() {
             return None;
         }
@@ -231,77 +284,19 @@ impl Git {
         Ok(Place::linked(folder, git_dir))
     }
 
-    async fn task_settings(
-        &self,
-        place: &Place,
-        folder: &Path,
-        wanted: Filters,
-    ) -> Result<Settings> {
-        let mut settings = self.program_settings(place, folder, wanted).await?;
-        settings
-            .extend(TASK_FOLDER_SETTINGS.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        Ok(settings)
-    }
-
-    async fn program_settings(
-        &self,
-        place: &Place,
-        folder: &Path,
-        wanted: Filters,
-    ) -> Result<Settings> {
+    async fn task_settings(&self, place: &Place, folder: &Path) -> Result<(Settings, Vec<String>)> {
         let configured = configured(place, PROGRAM_SETTINGS, folder != self.repo()).await?;
         let mut settings = self.project_folder_settings(&configured, folder)?;
-        let filters = Filter::all(&configured);
-        if filters.is_empty() {
-            return Ok(settings);
-        }
-        let private = self.common_dir()?;
-        let folders = Folders {
-            project: self.repo(),
-            task: folder,
-            private: &private,
-        };
-        for filter in filters {
-            let switch_off = match wanted {
-                Filters::Use => false,
-                Filters::UseOrSwitchOff => filter.problem(&folders, Use::Compare)?.is_some(),
-                Filters::SwitchOff => true,
-            };
-            settings.extend(if switch_off {
-                filter.switched_off()
-            } else {
-                filter.settings(&folders)?
-            });
-        }
-        Ok(settings)
-    }
-
-    pub(crate) async fn filter_problems(
-        &self,
-        path: &Path,
-        wanted: Use,
-    ) -> Result<Vec<(String, String)>> {
-        let Some(folder) = self.crew_folder(path) else {
-            return Ok(Vec::new());
-        };
-        let configured = configured(&self.linked_place(&folder)?, PROGRAM_SETTINGS, true).await?;
-        let private = self.common_dir()?;
-        let folders = Folders {
-            project: self.repo(),
-            task: &folder,
-            private: &private,
-        };
-        let mut problems = Vec::new();
-        for filter in Filter::all(&configured) {
-            if let Some(reason) = filter.problem(&folders, wanted)? {
-                problems.push((filter.name, reason));
+        let mut refused = Vec::new();
+        for driver in self.drivers(&configured).await? {
+            settings.extend(driver.settings(self.repo()));
+            if driver.is_refused() {
+                refused.push(driver.name);
             }
         }
-        Ok(problems)
-    }
-
-    fn common_dir(&self) -> Result<PathBuf> {
-        common_git_dir(self.repo())?.ok_or_else(|| Error::NotARepository(self.repo().to_path_buf()))
+        settings
+            .extend(TASK_FOLDER_SETTINGS.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        Ok((settings, refused))
     }
 
     fn project_folder_settings(&self, configured: &[Setting], folder: &Path) -> Result<Settings> {
@@ -321,6 +316,9 @@ impl Git {
                 key.rsplit('.').next().unwrap_or_default(),
             );
             let owned = |value: String| (key.clone(), value);
+            if section == "filter" {
+                continue;
+            }
             if *of_task && section != "hook" {
                 helper_of_task |= section == "credential";
                 ssh_of_task |= last == "sshcommand";
@@ -366,6 +364,11 @@ impl Git {
     }
 }
 
+fn with_refused(mut place: Place, refused: Vec<String>) -> Place {
+    place.refused_filters = refused;
+    place
+}
+
 async fn configured(place: &Place, names: &str, in_task: bool) -> Result<Vec<Setting>> {
     let output = process::execute(
         place,
@@ -385,18 +388,18 @@ async fn configured(place: &Place, names: &str, in_task: bool) -> Result<Vec<Set
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|entry| {
-            let (key, value) = entry[1].split_once('\n').unwrap_or((entry[1], "true"));
+        .map(|[scope, entry]| {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
             Setting {
                 key: key.to_owned(),
                 value: value.to_owned(),
-                of_task: in_task && entry[0] == "worktree",
+                of_task: in_task && *scope == "worktree",
             }
         })
         .collect())
 }
 
-pub(crate) fn plain(value: &str) -> String {
+fn plain(value: &str) -> String {
     let value = if cfg!(windows) {
         value.replace('\\', "/")
     } else {
@@ -414,20 +417,20 @@ pub(crate) fn started_in(project: &str, command: &str) -> String {
     format!("cd {project} || exit 1\n{command}")
 }
 
-pub(crate) fn started_as_project(project: &str, command: &str) -> String {
+fn started_as_project(project: &str, command: &str) -> String {
     started_in(
         project,
         &format!("GIT_WORK_TREE={project}\nexport GIT_WORK_TREE\n{command}"),
     )
 }
 
-pub(crate) fn relative_words(command: &str) -> impl Iterator<Item = &str> {
+fn relative_words(command: &str) -> impl Iterator<Item = &str> {
     command
         .split(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | ';' | '&' | '|' | '='))
         .filter(|word| !word.is_empty() && !Path::new(word).has_root())
 }
 
-pub(crate) fn shown(path: &Path) -> String {
+fn shown(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")

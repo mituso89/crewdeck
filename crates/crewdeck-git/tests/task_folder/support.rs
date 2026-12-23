@@ -245,12 +245,3 @@ pub(crate) fn rewrite_later(dir: &Path, relative: &str) {
     std::thread::sleep(Duration::from_millis(1100));
     fs::write(dir.join(relative), content).unwrap();
 }
-
-pub(crate) fn upper_case_filter(fixture: &Fixture, clean: &str, smudge: &str) {
-    write(&fixture.repo, "tools/clean", "tr a-z A-Z\n");
-    write(&fixture.repo, "tools/smudge", "tr A-Z a-z\n");
-    write(&fixture.repo, ".gitattributes", "*.txt filter=a=b\n");
-    git(&fixture.repo, &["config", "filter.a=b.clean", clean]);
-    git(&fixture.repo, &["config", "filter.a=b.smudge", smudge]);
-    commit(&fixture.repo, "filter");
-}

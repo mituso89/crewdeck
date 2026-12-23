@@ -65,6 +65,7 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) struct Place {
     dir: PathBuf,
     environment: Vec<(String, OsString)>,
+    pub(crate) refused_filters: Vec<String>,
 }
 
 impl Place {
@@ -72,6 +73,7 @@ impl Place {
         Self {
             dir: dir.to_path_buf(),
             environment: Vec::new(),
+            refused_filters: Vec::new(),
         }
     }
 
@@ -82,6 +84,7 @@ impl Place {
                 ("GIT_DIR".to_owned(), git_dir.into_os_string()),
                 ("GIT_WORK_TREE".to_owned(), dir.as_os_str().to_owned()),
             ],
+            refused_filters: Vec::new(),
         }
     }
 
@@ -129,6 +132,26 @@ fn command_with_env(
     git
 }
 
+pub(crate) async fn program_folders() -> Result<Vec<PathBuf>> {
+    static FOLDERS: tokio::sync::OnceCell<Vec<PathBuf>> = tokio::sync::OnceCell::const_new();
+    FOLDERS
+        .get_or_try_init(|| async {
+            let place = Place::trusted(&std::env::temp_dir());
+            let output = execute(&place, argv!["--exec-path"], &[])
+                .await?
+                .require_success()?;
+            let own = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end());
+            let beside = own
+                .ancestors()
+                .nth(2)
+                .filter(|_| cfg!(windows))
+                .map(|root| root.join("bin"));
+            Ok(std::iter::once(own).chain(beside).collect())
+        })
+        .await
+        .cloned()
+}
+
 fn absolute_search_path(path: Option<OsString>) -> Option<OsString> {
     let path = path?;
     let entries = std::env::split_paths(&path).collect::<Vec<_>>();
@@ -143,8 +166,18 @@ pub(crate) async fn execute(
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Executed> {
+    execute_with_input(place, args, environment, Stdio::null()).await
+}
+
+pub(crate) async fn execute_with_input(
+    place: &Place,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+    input: Stdio,
+) -> Result<Executed> {
     let command_text = display_command(&args);
     let output = command_with_env(place, &args, environment)
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
