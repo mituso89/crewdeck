@@ -4,7 +4,7 @@ use crate::support::{
     wait_for_process_exit, wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
-use crewdeck_store::AttachmentFile;
+use crewdeck_store::{AttachmentFile, MessageContent};
 use crewdeck_types::{
     AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
     SessionRole, SessionState, TaskEventKind, TaskState,
@@ -684,6 +684,10 @@ fn aliased_model_script() -> serde_json::Value {
 }
 
 async fn record_builder(fixture: &crate::support::Fixture) {
+    record_builder_with(fixture, "opening prompt".into()).await;
+}
+
+async fn record_builder_with(fixture: &crate::support::Fixture, opening_prompt: MessageContent) {
     fixture
         .store
         .writer()
@@ -699,7 +703,7 @@ async fn record_builder(fixture: &crate::support::Fixture) {
                 role: SessionRole::Builder,
                 worker_location: crewdeck_types::WorkerLocation::Local,
             },
-            "opening prompt".to_owned(),
+            opening_prompt,
         )
         .await
         .expect("builder session");
@@ -1871,6 +1875,14 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
                     name: "notes.md".to_owned(),
                     content: b"notes".to_vec(),
                 },
+                AttachmentFile {
+                    name: "left-out.png".to_owned(),
+                    content: b"\x89PNG\r\n\x1a\nleft out".to_vec(),
+                },
+                AttachmentFile {
+                    name: "left-out.md".to_owned(),
+                    content: b"left out".to_vec(),
+                },
             ],
         )
         .await
@@ -1879,6 +1891,9 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
         .create_task_from_message(fixture.task.project_id, "job", "brief", message.id, None)
         .await
         .expect("task");
+    let InboxMessageBody::UserMessage { attachments, .. } = message.body else {
+        panic!("not a user message")
+    };
     let mut fixture = fixture;
     fixture.task = task;
     fixture
@@ -1887,7 +1902,14 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
         .transition_task(fixture.task.id, TaskState::Running, None)
         .await
         .expect("run task");
-    record_builder(&fixture).await;
+    record_builder_with(
+        &fixture,
+        MessageContent {
+            text: "opening prompt".to_owned(),
+            attachments: attachments[..2].iter().map(|file| file.id).collect(),
+        },
+    )
+    .await;
     let supervisor = fixture.supervisor();
     let mut events = supervisor.subscribe();
     let session = supervisor
@@ -1907,10 +1929,18 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reviewer_gets_the_files_of_the_task() {
+async fn a_reviewer_gets_the_files_that_the_crewmate_got() {
     let prompt = reviewer_prompt(true).await;
-    assert!(prompt.iter().any(|part| part["type"] == "image"));
+    let pictures = prompt
+        .iter()
+        .filter(|part| part["type"] == "image")
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), 1, "{prompt:?}");
     assert!(prompt.iter().any(|part| part["text"] == "notes"));
+    assert!(
+        !json!(prompt).to_string().contains("left-out"),
+        "{prompt:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1923,4 +1953,5 @@ async fn a_reviewer_that_cannot_see_a_picture_is_told_which_one() {
         text.contains("pictures that you cannot see") && text.contains("\"shot.png\""),
         "{text}"
     );
+    assert!(!text.contains("left-out"), "{text}");
 }

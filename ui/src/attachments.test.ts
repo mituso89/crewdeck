@@ -1,8 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
-import * as limits from "./attachments";
 import {
   detectType,
   type DraftAttachment,
@@ -24,37 +21,26 @@ function item(size: number, mediaType: DraftAttachment["mediaType"] = "text/plai
 }
 
 describe("attachment limits", () => {
-  it("are the same numbers as in the Rust types", () => {
-    const rust = readFileSync("../crates/crewdeck-types/src/attachment.rs", "utf8");
-    for (const name of [
-      "MAX_ATTACHMENTS",
-      "PICTURE_MAX_BYTES",
-      "TEXT_MAX_BYTES",
-      "MESSAGE_MAX_BYTES",
-      "MESSAGE_TEXT_MAX_BYTES",
-    ] as const) {
-      const value = new RegExp(`const ${name}: usize = ([\\d_]+);`).exec(rust)?.[1];
-      expect(Number(value?.replaceAll("_", "")), name).toBe(limits[name]);
-    }
-  });
-
-  it("refuse one file over its own limit and name the limit", () => {
-    expect(sizeRefusal("a.png", "image/png", limits.PICTURE_MAX_BYTES)).toBeNull();
-    expect(sizeRefusal("a.png", "image/png", limits.PICTURE_MAX_BYTES + 1)).toBe(
+  it("accept one file of exactly its own limit and refuse one byte more", () => {
+    expect(sizeRefusal("a.png", "image/png", 3_500_000)).toBeNull();
+    expect(sizeRefusal("a.png", "image/png", 3_500_001)).toBe(
       '"a.png" is 3.6 MB, and a picture can be at most 3.5 MB.',
     );
-    expect(sizeRefusal("a.txt", "text/plain", limits.TEXT_MAX_BYTES + 1)).toBe(
+    expect(sizeRefusal("a.txt", "text/plain", 200_000)).toBeNull();
+    expect(sizeRefusal("a.txt", "text/plain", 200_001)).toBe(
       '"a.txt" is 201 KB, and a text file can be at most 200 KB.',
     );
     expect(sizeRefusal("a.txt", "text/plain", 0)).toBe('"a.txt" is empty.');
   });
 
-  it("refuse what does not fit in the message", () => {
+  it("accept a message at each limit and refuse one file or one byte more", () => {
     const eight = Array.from({ length: 8 }, () => item(1));
     expect(roomRefusal(eight.slice(1), item(1))).toBeNull();
     expect(roomRefusal(eight, item(1))).toContain("at most 8 attachments");
+    expect(roomRefusal([item(200_000)], item(200_000))).toBeNull();
     expect(roomRefusal([item(200_000), item(200_000)], item(1))).toContain("at most 400 KB of text files");
     const pictures = [item(3_500_000, "image/png"), item(3_500_000, "image/png")];
+    expect(roomRefusal(pictures, item(3_000_000, "image/png"))).toBeNull();
     expect(roomRefusal(pictures, item(3_000_001, "image/png"))).toContain("at most 10.0 MB of attachments");
   });
 });

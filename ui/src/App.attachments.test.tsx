@@ -96,6 +96,21 @@ async function press(key: string) {
   await flush();
 }
 
+async function pressMouseOn(target: Element) {
+  await act(async () => {
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    if (target.dispatchEvent(event)) {
+      const focusable = target.closest<HTMLElement>("button, textarea, input, [tabindex]");
+      if (focusable) {
+        focusable.focus();
+      } else {
+        (document.activeElement as HTMLElement | null)?.blur();
+      }
+    }
+  });
+  await flush();
+}
+
 async function send() {
   field().focus();
   await press("Enter");
@@ -197,6 +212,26 @@ describe("attachments in the message box", () => {
     await press("Escape");
     expect(document.activeElement).toBe(open);
     expect(names()).toEqual(["shot.png"]);
+  });
+
+  it.each(["img", ".viewer-name", ".viewer"])("still closes with Escape after a click on %s", async (part) => {
+    await paste({ files: [png()] });
+    await click(button("Open shot.png"));
+    await pressMouseOn(dialog()!.parentElement!.querySelector(part)!);
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+    await press("Escape");
+    expect(dialog()).toBeNull();
+    expect(names()).toEqual(["shot.png"]);
+  });
+
+  it("leaves a click on the shown text to the browser, so it can be selected", async () => {
+    await paste({ text: LONG });
+    await click(button("Open Pasted text 1.txt"));
+    const text = dialog()!.querySelector("pre")!;
+    await pressMouseOn(text);
+    expect(document.activeElement).toBe(text);
+    await press("Escape");
+    expect(dialog()).toBeNull();
   });
 
   it("takes dropped files, says why one is refused, and keeps the others", async () => {

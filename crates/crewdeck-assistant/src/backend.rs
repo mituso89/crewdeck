@@ -10,8 +10,8 @@ use crewdeck_mcp::{
 };
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
-    AgentSession, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId, SessionState, Task,
-    TaskEvent, TaskId, TaskState, WorkerLocation, saved_start,
+    AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, saved_start,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -411,18 +411,7 @@ where
         let (_, worker_location) = project.next_builder(&sessions, saved);
         let attachments = match attachments {
             Some(attachments) => attachments,
-            None => {
-                let of_message = self.message_attachments().await?;
-                let mut attached = self.task_attachments(task_id).await?;
-                attached.extend(
-                    of_message
-                        .into_iter()
-                        .filter(|id| !attached.contains(id))
-                        .collect::<Vec<_>>(),
-                );
-                self.require_stored(Some(&attached)).await?;
-                attached
-            }
+            None => self.default_attachments(task_id, None).await?,
         };
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
@@ -456,21 +445,7 @@ where
         let session = self.required_open_session(task_id).await?;
         let attachments = match attachments {
             Some(attachments) => attachments,
-            None => {
-                let session_id = session.id;
-                let sent = read_store(&self.store, move |reader| {
-                    reader.sent_session_attachments(session_id)
-                })
-                .await?;
-                let unsent = self
-                    .message_attachments()
-                    .await?
-                    .into_iter()
-                    .filter(|id| !sent.contains(id))
-                    .collect::<Vec<_>>();
-                self.require_stored(Some(&unsent)).await?;
-                unsent
-            }
+            None => self.default_attachments(task_id, Some(session.id)).await?,
         };
         let assistant_action =
             self.journal_action(task_id, &ActionKind::SteeredCrewmate { text: text.clone() });
@@ -518,26 +493,34 @@ where
         Ok(())
     }
 
-    async fn message_attachments(&self) -> Result<Vec<AttachmentId>, AssistantToolError> {
-        let Some(message_id) = lock(&self.current_turn)
-            .as_ref()
-            .map(|turn| turn.message_id)
-        else {
-            return Ok(Vec::new());
-        };
-        let found = read_store(&self.store, move |reader| {
-            reader.message_attachments(message_id)
-        })
-        .await?;
-        Ok(found.into_iter().map(|attachment| attachment.id).collect())
-    }
-
-    async fn task_attachments(
+    async fn default_attachments(
         &self,
         task_id: TaskId,
+        session_id: Option<AgentSessionId>,
     ) -> Result<Vec<AttachmentId>, AssistantToolError> {
-        let found = read_store(&self.store, move |reader| reader.task_attachments(task_id)).await?;
-        Ok(found.into_iter().map(|attachment| attachment.id).collect())
+        let message_id = lock(&self.current_turn)
+            .as_ref()
+            .map(|turn| turn.message_id);
+        read_store(&self.store, move |reader| {
+            let mut files = reader.task_attachments(task_id)?;
+            if let Some(message_id) = message_id
+                && reader.task_is_older(task_id, message_id)?
+            {
+                for file in reader.message_attachments(message_id)? {
+                    if !files.contains(&file) {
+                        files.push(file);
+                    }
+                }
+            }
+            if let Some(session_id) = session_id {
+                let sent = reader.sent_session_attachments(session_id)?;
+                files.retain(|file| !sent.contains(&file.id));
+            }
+            let ids = files.into_iter().map(|file| file.id).collect::<Vec<_>>();
+            reader.stored_attachments(&ids)?;
+            Ok(ids)
+        })
+        .await
     }
 
     async fn interrupt_crewmate(&self, task_id: TaskId) -> Result<Value, AssistantToolError> {

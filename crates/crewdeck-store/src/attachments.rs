@@ -194,7 +194,24 @@ pub(crate) fn sent_of_task(conn: &Connection, task_id: TaskId) -> Result<Vec<Att
         .collect())
 }
 
-fn unplaced(conn: &Connection, project_id: ProjectId) -> Result<Vec<Attachment>> {
+fn task_is_older(conn: &Connection, task_id: TaskId, message_id: InboxMessageId) -> Result<bool> {
+    let task = queries::require_task(conn, task_id)?;
+    let message = queries::require_inbox_message(conn, message_id)?;
+    let origin = conn.query_row(
+        "SELECT inbox_messages.seq FROM tasks
+         LEFT JOIN inbox_messages ON inbox_messages.id = tasks.origin_message_id
+         WHERE tasks.id = ?1",
+        [task_id.to_string()],
+        |row| row.get::<_, Option<i64>>(0),
+    )?;
+    Ok(
+        origin.map_or(task.created_at_ms < message.created_at_ms, |seq| {
+            seq < message.seq
+        }),
+    )
+}
+
+fn unplaced(conn: &Connection, project_id: ProjectId, before_seq: i64) -> Result<Vec<Attachment>> {
     let mut found = collect(
         conn,
         &format!(
@@ -202,10 +219,11 @@ fn unplaced(conn: &Connection, project_id: ProjectId) -> Result<Vec<Attachment>>
              JOIN inbox_messages ON inbox_messages.id = attachments.message_id
              WHERE attachments.content_removed_at_ms IS NULL
                AND json_extract(inbox_messages.body, '$.projectId') = ?1
+               AND inbox_messages.seq < ?2
                AND NOT EXISTS (SELECT 1 FROM task_attachments WHERE attachment_id = attachments.id)
-             ORDER BY inbox_messages.seq DESC, attachments.position DESC LIMIT ?2"
+             ORDER BY inbox_messages.seq DESC, attachments.position DESC LIMIT ?3"
         ),
-        params![project_id.to_string(), UNPLACED_LISTED],
+        params![project_id.to_string(), before_seq, UNPLACED_LISTED],
         attachment_row,
     )?;
     found.reverse();
@@ -386,8 +404,16 @@ impl Reader {
         sent_to(&self.conn, "?1", session_id.to_string())
     }
 
-    pub fn unplaced_attachments(&self, project_id: ProjectId) -> Result<Vec<Attachment>> {
-        unplaced(&self.conn, project_id)
+    pub fn task_is_older(&self, task_id: TaskId, message_id: InboxMessageId) -> Result<bool> {
+        task_is_older(&self.conn, task_id, message_id)
+    }
+
+    pub fn unplaced_attachments(
+        &self,
+        project_id: ProjectId,
+        before_seq: i64,
+    ) -> Result<Vec<Attachment>> {
+        unplaced(&self.conn, project_id, before_seq)
     }
 
     pub fn stored_attachments(&self, ids: &[AttachmentId]) -> Result<Vec<Attachment>> {

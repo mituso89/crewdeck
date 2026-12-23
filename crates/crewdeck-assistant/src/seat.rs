@@ -1044,14 +1044,9 @@ async fn gather_context(
         let mut saved_from = None;
         let mut unplaced_attachments = Vec::new();
         match &message.body {
-            InboxMessageBody::UserMessage {
-                project_id,
-                attachments,
-                ..
-            } => {
+            InboxMessageBody::UserMessage { project_id, .. } => {
                 project = reader.project(*project_id)?;
-                unplaced_attachments = reader.unplaced_attachments(*project_id)?;
-                unplaced_attachments.retain(|attachment| !attachments.contains(attachment));
+                unplaced_attachments = reader.unplaced_attachments(*project_id, message.seq)?;
             }
             InboxMessageBody::CrewReport { session_id, .. }
             | InboxMessageBody::ReviewReported { session_id, .. }

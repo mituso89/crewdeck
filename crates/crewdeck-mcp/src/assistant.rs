@@ -314,7 +314,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Start a crewmate on a task. The prompt is the crewmate's whole assignment. Leave attachments out and crewdeck sends the files of the task and of the user's message itself; pass ids to choose, or an empty list for none. When a file of the task is no longer stored, ask the user to attach it again, then pass the ids of the files to send. filesNotSent in the result lists files of the task that no crewmate has got yet."
+        description = "Start a crewmate on a task. The prompt is the crewmate's whole assignment. Leave attachments out and crewdeck sends the files of the task itself, and also the files of the user's message when the task is older than that message; pass ids to choose, or an empty list for none. When a file of the task is no longer stored, ask the user to attach it again, then pass the ids of the files to send. When the user agreed to do without a file, pass the ids of the others, or an empty list to go on without any. filesNotSent in the result lists files of the task that no crewmate has got yet."
     )]
     async fn spawn_crewmate(
         &self,
@@ -334,7 +334,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Send a message to the crewmate working on a task. Leave attachments out and crewdeck sends the files of the user's message that this crewmate has not got yet; pass ids to choose, or an empty list for none. filesNotSent in the result lists files of the task that no crewmate has got yet; send one by its id when the work needs it."
+        description = "Send a message to the crewmate working on a task. Leave attachments out and crewdeck sends the files of the task that this crewmate has not got yet, and also the files of the user's message when the task is older than that message; pass ids to choose, or an empty list for none. When the user agreed to do without a file, pass an empty list to go on. filesNotSent in the result lists files of the task that no crewmate has got yet."
     )]
     async fn steer_crewmate(
         &self,

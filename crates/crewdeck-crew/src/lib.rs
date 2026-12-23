@@ -755,7 +755,7 @@ where
             });
         }
         request.reviewer_model = reviewer_model.clone();
-        let content = match self.task_attachments(task_id).await {
+        let content = match self.sent_task_attachments(task_id).await {
             Ok(attachments) => {
                 review_content(prompt, attachments, started.session.accepts_pictures())
             }
@@ -1578,12 +1578,13 @@ where
         Ok(tokio::task::spawn_blocking(move || store.reader()?.attachments(&ids)).await??)
     }
 
-    async fn task_attachments(&self, task_id: TaskId) -> Result<Vec<Attachment>> {
+    async fn sent_task_attachments(&self, task_id: TaskId) -> Result<Vec<Attachment>> {
         let store = Arc::clone(&self.inner.store);
-        Ok(
-            tokio::task::spawn_blocking(move || store.reader()?.task_attachments(task_id))
-                .await??,
-        )
+        Ok(tokio::task::spawn_blocking(move || {
+            let reader = store.reader()?;
+            reader.attachments(&reader.sent_task_attachments(task_id)?)
+        })
+        .await??)
     }
 
     async fn picture_support(&self, agent: AgentKind) -> Result<Option<bool>> {

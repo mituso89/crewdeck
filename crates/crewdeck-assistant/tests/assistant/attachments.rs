@@ -325,3 +325,222 @@ async fn a_file_left_out_at_the_start_comes_with_a_later_steer() {
     );
     fixture.stop(assistant, crew).await;
 }
+
+fn create(title: &str, attachments: &Value, save_as: &str) -> Value {
+    let mut step = call(
+        "create_task",
+        &json!({"title":title,"brief":"b","attachments":attachments}),
+    );
+    step["saveAs"] = json!(save_as);
+    step
+}
+
+fn spawn(task: &str, prompt: &str) -> Value {
+    call("spawn_crewmate", &json!({"taskId":task,"prompt":prompt}))
+}
+
+fn steer(task: &str, text: &str) -> Value {
+    call("steer_crewmate", &json!({"taskId":task,"text":text}))
+}
+
+async fn files_with(
+    fixture: &Fixture,
+    words: &[&'static str],
+    contents: &[&str],
+) -> Vec<Vec<String>> {
+    let awaited = words.to_vec();
+    let lines = fixture
+        .wait_for_crew_log(move |lines| {
+            let prompts = received_prompts(lines);
+            awaited
+                .iter()
+                .all(|words| prompts.iter().any(|prompt| prompt.contains(words)))
+        })
+        .await;
+    let prompts = prompt_parts(&lines);
+    words
+        .iter()
+        .map(|words| {
+            let prompt = prompts
+                .iter()
+                .find(|parts| {
+                    parts[0]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(words))
+                })
+                .expect("prompt");
+            contents
+                .iter()
+                .filter(|content| prompt.iter().any(|part| part["text"] == **content))
+                .map(|content| (*content).to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_chosen_for_one_task_never_reach_another() {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    fixture.replace_crew_script(&base_script(
+        "crew-session-{pid}",
+        &json!([immediate_turn(), immediate_turn()]),
+    ));
+    let files = post(
+        &fixture,
+        vec![("a.txt", b"alpha".to_vec()), ("b.txt", b"beta".to_vec())],
+    )
+    .await;
+    let (one, two) = ("{{one.task.id}}", "{{two.task.id}}");
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[
+                create("One", &json!([files[0].id]), "one"),
+                create("Two", &json!([files[1].id]), "two"),
+                spawn(one, "start the first"),
+                spawn(two, "start the second"),
+                steer(one, "more for the first"),
+                steer(two, "more for the second"),
+            ]),
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(
+        &fixture,
+        &[
+            "start the first",
+            "start the second",
+            "more for the first",
+            "more for the second",
+        ],
+        &["alpha", "beta"],
+    )
+    .await;
+    assert_eq!(got, [vec!["alpha"], vec!["beta"], vec![], vec![]]);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_created_with_an_empty_list_gets_no_files() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn(), immediate_turn()])).await;
+    post(&fixture, vec![("a.txt", b"alpha".to_vec())]).await;
+    let task = "{{created.task.id}}";
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[
+                create("Build it", &json!([]), "created"),
+                spawn(task, "start without"),
+                steer(task, "go on without"),
+            ]),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(&fixture, &["start without", "go on without"], &["alpha"]).await;
+    assert_eq!(got, [Vec::<String>::new(), vec![]]);
+    let task = &fixture.tasks()[0];
+    assert!(
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .task_attachments(task.id)
+            .expect("files")
+            .is_empty()
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_left_out_at_the_start_comes_with_a_steer_in_a_later_message() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn(), immediate_turn()])).await;
+    let writer = fixture.store.writer();
+    let files = post(
+        &fixture,
+        vec![("a.txt", b"alpha".to_vec()), ("b.txt", b"beta".to_vec())],
+    )
+    .await;
+    let first = fixture.assistant_messages().remove(0);
+    let (task, _) = writer
+        .create_task_from_message(fixture.project.id, "Build it", "b", first.id, None)
+        .await
+        .expect("task");
+    fixture.post_user("go on").await;
+    let task = task.id.to_string();
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[call(
+                "spawn_crewmate",
+                &json!({"taskId":task,"prompt":"start with one","attachments":[files[0].id]})
+            )]),
+            turn(&[steer(&task, "now the rest")]),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(
+        &fixture,
+        &["start with one", "now the rest"],
+        &["alpha", "beta"],
+    )
+    .await;
+    assert_eq!(got, [["alpha"], ["beta"]]);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_older_than_the_message_gets_the_files_of_the_message() {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    fixture.replace_crew_script(&base_script(
+        "crew-session-{pid}",
+        &json!([immediate_turn(), immediate_turn()]),
+    ));
+    let first = fixture.post_user("two jobs").await;
+    let files = post(&fixture, vec![("a.txt", b"alpha".to_vec())]).await;
+    let writer = fixture.store.writer();
+    let mut tasks = Vec::new();
+    for title in ["Started", "Not started"] {
+        let (task, _) = writer
+            .create_task_from_message(fixture.project.id, title, "b", first.id, None)
+            .await
+            .expect("task");
+        tasks.push(task.id.to_string());
+    }
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            turn(&[spawn(&tasks[0], "start the first")]),
+            turn(&[
+                steer(&tasks[0], "see the file"),
+                spawn(&tasks[1], "start the second"),
+            ]),
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    let got = files_with(
+        &fixture,
+        &["start the first", "see the file", "start the second"],
+        &["alpha"],
+    )
+    .await;
+    assert_eq!(got, [vec![], vec!["alpha"], vec!["alpha"]]);
+    let lines = fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    let prompts = received_prompts(&lines);
+    let id = files[0].id.to_string();
+    assert!(!prompts[0].contains(&id), "{}", prompts[0]);
+    assert!(prompts[1].contains(&id), "{}", prompts[1]);
+    fixture.stop(assistant, crew).await;
+}

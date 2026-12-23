@@ -197,7 +197,7 @@ fn the_clipboard_command_hands_out_pictures_only() {
     assert_eq!(checked_picture(b"a password").unwrap().base64, None);
     assert!(checked_picture(b"\x00\x01\x02").is_err());
     let mut large = b"\x89PNG\r\n\x1a\n".to_vec();
-    large.resize(crewdeck_types::PICTURE_MAX_BYTES + 1, 0);
+    large.resize(3_500_001, 0);
     assert!(checked_picture(&large).is_err());
 }
 

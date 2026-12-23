@@ -8,8 +8,7 @@ use crewdeck_store::{
 };
 use crewdeck_types::{
     AgentKind, Attachment, AttachmentType, InboxMessage, InboxMessageBody, InboxRecipient,
-    MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, ManualClock, PICTURE_MAX_BYTES,
-    ProjectId, TEXT_MAX_BYTES, TaskState, WorkerLocation,
+    ManualClock, ProjectId, TaskState, WorkerLocation,
 };
 use tempfile::TempDir;
 
@@ -150,27 +149,27 @@ async fn a_refused_file_refuses_the_whole_message_and_says_why() {
         ),
         (vec![good(), file("none.txt", "")], "\"none.txt\" is empty"),
         (
-            vec![file("big.png", picture(PICTURE_MAX_BYTES + 1))],
+            vec![file("big.png", picture(3_500_001))],
             "a picture can be at most 3.5 MB",
         ),
         (
-            vec![file("big.log", "a".repeat(TEXT_MAX_BYTES + 1))],
+            vec![file("big.log", "a".repeat(200_001))],
             "a text file can be at most 200 KB",
         ),
         (
-            (0..=MAX_ATTACHMENTS).map(|_| good()).collect(),
+            (0..9).map(|_| good()).collect(),
             "at most 8 attachments; this one has 9",
         ),
         (
-            (0..3)
-                .map(|_| file("log", "a".repeat(MESSAGE_TEXT_MAX_BYTES / 3 + 1)))
-                .collect(),
+            [200_000, 200_000, 1]
+                .map(|size| file("log", "a".repeat(size)))
+                .into(),
             "at most 400 KB of text files",
         ),
         (
-            (0..3)
-                .map(|_| file("shot", picture(MESSAGE_MAX_BYTES / 3 + 1)))
-                .collect(),
+            [3_500_000, 3_500_000, 3_000_001]
+                .map(|size| file("shot", picture(size)))
+                .into(),
             "a message can have at most 10.0 MB",
         ),
     ] {
@@ -185,17 +184,17 @@ async fn a_refused_file_refuses_the_whole_message_and_says_why() {
 async fn a_message_at_every_limit_is_accepted() {
     let fixture = Fixture::new().await;
     let files = vec![
-        file("1", picture(PICTURE_MAX_BYTES)),
-        file("2", picture(PICTURE_MAX_BYTES)),
-        file(
-            "3",
-            picture(MESSAGE_MAX_BYTES - 2 * PICTURE_MAX_BYTES - 2 * TEXT_MAX_BYTES),
-        ),
-        file("4", "a".repeat(TEXT_MAX_BYTES)),
-        file("5", "b".repeat(TEXT_MAX_BYTES)),
+        file("1", picture(3_500_000)),
+        file("2", picture(3_500_000)),
+        file("3", picture(2_600_000)),
+        file("4", "a".repeat(200_000)),
+        file("5", "b".repeat(199_997)),
+        file("6", "c"),
+        file("7", "d"),
+        file("8", "e"),
     ];
     let message = fixture.post("limits", files).await.unwrap();
-    assert_eq!(attached(&message).len(), 5);
+    assert_eq!(attached(&message).len(), 8);
 }
 
 #[tokio::test]
@@ -238,7 +237,22 @@ async fn a_task_gets_all_files_or_exactly_the_chosen_ones() {
         .unwrap();
     let files = attached(&message);
     let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.unplaced_attachments(fixture.project).unwrap(), files);
+    let later = fixture
+        .post("later", vec![file("c.txt", "c")])
+        .await
+        .unwrap();
+    assert!(
+        reader
+            .unplaced_attachments(fixture.project, message.seq)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        reader
+            .unplaced_attachments(fixture.project, later.seq)
+            .unwrap(),
+        files
+    );
     let (one, _) = writer
         .create_task_from_message(
             fixture.project,
@@ -251,7 +265,9 @@ async fn a_task_gets_all_files_or_exactly_the_chosen_ones() {
         .unwrap();
     assert_eq!(reader.task_attachments(one.id).unwrap(), [files[1].clone()]);
     assert_eq!(
-        reader.unplaced_attachments(fixture.project).unwrap(),
+        reader
+            .unplaced_attachments(fixture.project, later.seq)
+            .unwrap(),
         [files[0].clone()]
     );
     let (all, _) = writer
@@ -272,10 +288,47 @@ async fn a_task_gets_all_files_or_exactly_the_chosen_ones() {
     assert!(reader.task_attachments(none.id).unwrap().is_empty());
     assert!(
         reader
-            .unplaced_attachments(fixture.project)
+            .unplaced_attachments(fixture.project, later.seq)
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_task_is_older_than_the_messages_after_the_one_it_came_from() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let unasked = writer
+        .create_task(fixture.project, "unasked", "brief")
+        .await
+        .unwrap();
+    fixture.clock.advance_to(START_MS + 1);
+    let first = fixture.post("first", Vec::new()).await.unwrap();
+    let second = fixture.post("second", Vec::new()).await.unwrap();
+    fixture.clock.advance_to(START_MS + 2);
+    let (asked, _) = writer
+        .create_task_from_message(fixture.project, "asked", "brief", first.id, None)
+        .await
+        .unwrap();
+    let late = writer
+        .create_task(fixture.project, "late", "brief")
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    for (task, message, older) in [
+        (&unasked, &first, true),
+        (&asked, &first, false),
+        (&asked, &second, true),
+        (&late, &second, false),
+    ] {
+        assert_eq!(
+            reader.task_is_older(task.id, message.id).unwrap(),
+            older,
+            "{} and message {}",
+            task.title,
+            message.seq
+        );
+    }
 }
 
 #[tokio::test]

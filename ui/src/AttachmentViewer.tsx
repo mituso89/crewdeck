@@ -72,6 +72,7 @@ export function AttachmentViewer({ attachment, content, onClose }: AttachmentVie
         className="viewer"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={attachment.name}
         onKeyDown={(event) => {
           event.stopPropagation();
