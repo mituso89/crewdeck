@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { TaskRecord } from "@contract";
 
+import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
 import { KeyTip } from "./Shortcuts";
@@ -121,6 +122,14 @@ function InfoTab({
       <dt>Brief</dt>
       <dd className="record-brief">{task.brief || "No brief recorded."}</dd>
       <SavedWorkRows record={record} linkedTask={linkedTask} onOpenTask={onOpenTask} />
+      {record.attachments && record.attachments.length > 0 && (
+        <>
+          <dt>Attached</dt>
+          <dd>
+            <SentAttachments attachments={record.attachments} />
+          </dd>
+        </>
+      )}
       <dt>Latest</dt>
       <dd>
         {report ? (

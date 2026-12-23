@@ -17,12 +17,14 @@ import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
+import { toNewAttachments } from "./attachments";
 import { commandForChord } from "./bindings";
 import { cardAcceptsNote, cardAnswerForKey, needsConfirm } from "./cardKeys";
 import { buildCommands, type Command, commandSpec } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
+import { guardFileDrops } from "./fileDrag";
 import type { GlanceSource } from "./glance";
 import {
   answerCard,
@@ -44,6 +46,7 @@ import { projectLabel } from "./projectLabel";
 import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { useAttachments } from "./useAttachments";
 import { useFirstStart } from "./useFirstStart";
 import { useMessageProject } from "./useMessageProject";
 
@@ -610,22 +613,37 @@ export function App() {
   const messageProject = useMessageProject(snap?.projects, showRemoved);
   const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
 
-  const changeInput = (text: string) => {
-    if (input.length === 0 && targetProject) {
+  const attachments = useAttachments(targetProject);
+  const { items: attached, blocked, sent: attachmentsSent } = attachments;
+  const sendingFiles = useRef(false);
+
+  const startDraft = () => {
+    if (input.length === 0 && attached.length === 0 && targetProject) {
       chooseProject(targetProject.id);
     }
+  };
+
+  const changeInput = (text: string) => {
+    startDraft();
     setInput(text);
   };
 
   const submit = useCallback(() => {
     const text = input.trim();
-    if (!text || !targetProject || !targetLabel) {
+    if ((!text && attached.length === 0) || !targetProject || !targetLabel || sendingFiles.current) {
       return;
     }
-    submitText({ projectId: targetProject.id, text })
+    if (blocked !== null) {
+      setReceipt({ text: blocked, error: true, atMs: Date.now() });
+      return;
+    }
+    sendingFiles.current = attached.length > 0;
+    const files = attached.length > 0 ? { attachments: toNewAttachments(attached) } : {};
+    submitText({ projectId: targetProject.id, text, ...files })
       .then(() => {
         projectSent(targetProject.id, targetLabel.full);
         setInput("");
+        attachmentsSent(attached);
         setTyping(false);
       })
       .catch((cause: unknown) => {
@@ -634,8 +652,13 @@ export function App() {
           error: true,
           atMs: Date.now(),
         });
+      })
+      .finally(() => {
+        sendingFiles.current = false;
       });
-  }, [input, targetProject, targetLabel, projectSent]);
+  }, [input, attached, blocked, targetProject, targetLabel, projectSent, attachmentsSent]);
+
+  useEffect(() => guardFileDrops(window), []);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
@@ -897,6 +920,8 @@ export function App() {
       <InputPill
         ref={inputRef}
         value={input}
+        attachments={attachments}
+        onAttach={startDraft}
         projects={messageProject.projects}
         project={targetProject}
         projectLabel={targetLabel}
