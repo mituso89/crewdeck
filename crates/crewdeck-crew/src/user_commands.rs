@@ -1,11 +1,58 @@
 use crate::read_scope::{
-    shell_command_words, shell_executable, shell_script_argument, shell_segments,
+    shell_assignment, shell_command_words, shell_executable, shell_script_argument, shell_segments,
 };
 
 const CLI: &str = "crewdeck-cli";
 const READ_ONLY: [&str; 4] = ["tasks", "task", "cards", "help"];
 const VALUE_OPTIONS: [&str; 2] = ["--project", "--data-dir"];
 const SCRIPT_DEPTH: usize = 16;
+const SHELL_WORDS: [&str; 13] = [
+    "!", "if", "then", "else", "elif", "while", "until", "do", "time", "command", "builtin",
+    "exec", "coproc",
+];
+const FIND_STARTS: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
+const LAUNCHERS: [(&str, &[&str], usize); 15] = [
+    ("env", &["-u", "--unset", "-C", "--chdir"], 0),
+    ("nohup", &[], 0),
+    ("setsid", &[], 0),
+    ("busybox", &[], 0),
+    ("nice", &["-n", "--adjustment"], 0),
+    ("ionice", &["-c", "--class", "-n", "--classdata"], 0),
+    ("stdbuf", &["-i", "-o", "-e"], 0),
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"], 1),
+    ("flock", &["-w", "--timeout", "-E"], 1),
+    ("watch", &["-n", "--interval"], 0),
+    ("strace", &["-o", "-e", "-p", "-u"], 0),
+    (
+        "sudo",
+        &["-u", "--user", "-g", "--group", "-C", "-D", "-h", "-p"],
+        0,
+    ),
+    ("doas", &["-u", "-C"], 0),
+    (
+        "xargs",
+        &[
+            "-I",
+            "-n",
+            "-P",
+            "-L",
+            "-s",
+            "-d",
+            "-E",
+            "-a",
+            "--max-args",
+            "--max-procs",
+            "--arg-file",
+            "--delimiter",
+        ],
+        0,
+    ),
+    (
+        "parallel",
+        &["-j", "--jobs", "-I", "-n", "-a", "--colsep"],
+        0,
+    ),
+];
 
 pub(crate) fn acts_as_user(command: &str) -> bool {
     acts_as_user_in(command, 0)
@@ -18,50 +65,111 @@ fn acts_as_user_in(command: &str, depth: usize) -> bool {
                 .unwrap_or_else(|_| segment.split_whitespace().map(str::to_owned).collect());
             let words = shell_command_words(&words);
             let unescaped = segment.split_whitespace().collect::<Vec<_>>();
-            starts_cli(&words, |_| true)
-                || starts_cli(&unescaped, |program| program.contains('\\'))
-                || scripts(&words)
-                    .iter()
-                    .any(|script| acts_as_user_in(script, depth + 1))
+            started(&words).iter().any(|start| {
+                starts_cli(start)
+                    || script(start).is_some_and(|script| acts_as_user_in(&script, depth + 1))
+            }) || started(&unescaped)
+                .iter()
+                .any(|start| start.words[0].contains('\\') && starts_cli(start))
         })
 }
 
-fn scripts(words: &[&str]) -> Vec<String> {
-    words
-        .iter()
-        .enumerate()
-        .filter_map(|(index, word)| {
-            let arguments = &words[index + 1..];
-            if *word == "eval" {
-                return Some(arguments.join(" "));
+struct Start<'a> {
+    words: &'a [&'a str],
+    more_from_input: bool,
+}
+
+fn started<'a>(words: &'a [&'a str]) -> Vec<Start<'a>> {
+    let mut starts = Vec::new();
+    let mut open = vec![(words, false)];
+    while let Some((words, more_from_input)) = open.pop() {
+        let Some(at) = words
+            .iter()
+            .position(|word| !shell_assignment(word) && !SHELL_WORDS.contains(word))
+        else {
+            continue;
+        };
+        let words = &words[at..];
+        starts.push(Start {
+            words,
+            more_from_input,
+        });
+        let program = file_name(words[0]);
+        let arguments = &words[1..];
+        if program == "find" {
+            for (index, word) in arguments.iter().enumerate() {
+                if FIND_STARTS.contains(word) {
+                    open.push((&arguments[index + 1..], more_from_input));
+                }
             }
+        }
+        if let Some((_, value_options, values)) =
+            LAUNCHERS.iter().find(|(launcher, ..)| *launcher == program)
+        {
+            let rest = after_options(arguments, value_options, *values);
+            open.push((rest, more_from_input || is_xargs(program)));
+        }
+    }
+    starts
+}
+
+fn after_options<'a>(
+    arguments: &'a [&'a str],
+    value_options: &[&str],
+    mut values: usize,
+) -> &'a [&'a str] {
+    let mut index = 0;
+    while let Some(argument) = arguments.get(index) {
+        if value_options.contains(argument) {
+            index += 2;
+        } else if argument.starts_with('-') || shell_assignment(argument) {
+            index += 1;
+        } else if values > 0 {
+            values -= 1;
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    arguments.get(index..).unwrap_or_default()
+}
+
+fn script(start: &Start<'_>) -> Option<String> {
+    let (program, arguments) = start.words.split_first()?;
+    if *program == "eval" {
+        return Some(arguments.join(" "));
+    }
+    if file_name(program) == "env" {
+        return arguments.iter().enumerate().find_map(|(index, word)| {
             if matches!(*word, "-S" | "--split-string") {
-                return arguments.first().map(|script| (*script).to_owned());
+                return arguments.get(index + 1).map(|script| (*script).to_owned());
             }
-            if let Some(script) = word.strip_prefix("--split-string=") {
-                return Some(script.to_owned());
-            }
-            shell_executable(word)
-                .then(|| shell_script_argument(arguments))
-                .flatten()
-                .map(str::to_owned)
-        })
-        .collect()
+            word.strip_prefix("--split-string=").map(str::to_owned)
+        });
+    }
+    shell_executable(program)
+        .then(|| shell_script_argument(arguments))
+        .flatten()
+        .map(str::to_owned)
 }
 
-fn starts_cli(words: &[&str], considered: impl Fn(&str) -> bool) -> bool {
-    words.iter().enumerate().any(|(index, word)| {
-        let names_package = index
-            .checked_sub(1)
-            .is_some_and(|before| matches!(words[before], "-p" | "--package" | "--bin"));
-        is_cli(word)
-            && considered(word)
-            && !names_package
-            && acting_arguments(
-                &words[index + 1..],
-                words[..index].iter().any(|before| is_xargs(before)),
-            )
-    })
+fn starts_cli(start: &Start<'_>) -> bool {
+    let program = start.words[0];
+    let arguments = &start.words[1..];
+    if is_cli(program) {
+        return acting_arguments(arguments, start.more_from_input);
+    }
+    let own_arguments = arguments.iter().position(|word| *word == "--");
+    let (options, own_arguments) = match own_arguments {
+        Some(at) => (&arguments[..at], &arguments[at + 1..]),
+        None => return false,
+    };
+    file_name(program) == "cargo"
+        && options.iter().any(|word| matches!(*word, "run" | "r"))
+        && options
+            .iter()
+            .any(|word| is_cli(word.rsplit('=').next().unwrap_or(word)))
+        && acting_arguments(own_arguments, start.more_from_input)
 }
 
 fn is_cli(word: &str) -> bool {
@@ -155,6 +263,12 @@ mod tests {
             "crewdeck-cli schedule create --name a",
             "crewdeck-cli schedule delete 0190",
             "crewdeck-cli a-later-command",
+            "xargs -n 1 -P 4 env A=1 crewdeck-cli answer 0190",
+            "timeout -k 5 10 nice -n 5 crewdeck-cli answer 0190 merge",
+            "command exec crewdeck-cli answer 0190 merge",
+            "if crewdeck-cli answer 0190 merge; then true; fi",
+            "cargo run -q -p crewdeck-cli -- answer 0190 merge",
+            "cargo run --bin=crewdeck-cli -- --data-dir /data answer 0190 merge",
         ] {
             assert!(acts_as_user(command), "{command}");
         }
@@ -179,6 +293,21 @@ mod tests {
             "grep -rn 'crewdeck-cli answer' docs",
             "git commit -m 'docs: explain crewdeck-cli answer'",
             "cat docs/answer.md",
+            "grep -rn crewdeck-cli docs",
+            "rg -c crewdeck-cli answer",
+            "ls crates/crewdeck-cli src",
+            "git log -- crates/crewdeck-cli docs",
+            "git add crates/crewdeck-cli docs",
+            "which crewdeck-cli answer",
+            "rm -rf target/crewdeck-cli build",
+            "find crates/crewdeck-cli src -name answer",
+            "find . -name crewdeck-cli -exec ls {} ;",
+            "echo docs | xargs -0 grep -rn crewdeck-cli answer",
+            "env A=1 grep -rn crewdeck-cli docs",
+            "sh -c 'grep -rn crewdeck-cli docs'",
+            "echo crewdeck-cli answer",
+            "cargo run -p crewdeck-cli -- cards",
+            "cargo run -p xtask -- answer",
             "",
         ] {
             assert!(!acts_as_user(command), "{command}");

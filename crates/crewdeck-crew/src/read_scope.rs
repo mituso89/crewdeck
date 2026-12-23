@@ -668,7 +668,7 @@ fn shell_redirection_needs_target(word: &str) -> bool {
     matches!(operator, ">" | ">>" | "<" | "<<" | "<>")
 }
 
-fn shell_assignment(word: &str) -> bool {
+pub(crate) fn shell_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
