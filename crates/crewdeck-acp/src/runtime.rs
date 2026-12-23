@@ -341,6 +341,7 @@ fn prepare_environment(
     profile: &AgentProfile,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
+    env.insert(crewdeck_types::AGENT_SESSION_VAR.to_owned(), "1".to_owned());
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }

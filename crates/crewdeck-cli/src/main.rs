@@ -16,9 +16,10 @@ use crewdeck_acp::{AcpRuntime, AgentProfile};
 use crewdeck_core::{AssistantEvent, AssistantSeat, DataDirLock};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
-    InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot,
-    SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
+    AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
+    CreateSchedule, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused,
+    Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
+    latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -227,7 +228,38 @@ async fn main() {
     }
 }
 
+impl Command {
+    fn acts_as_user(&self) -> bool {
+        match self {
+            Self::Run
+            | Self::Say { .. }
+            | Self::Care { .. }
+            | Self::WorkerLocation { .. }
+            | Self::ReviewerModel { .. }
+            | Self::Answer { .. }
+            | Self::CrewAgent { agent: Some(_) } => true,
+            Self::Schedule { command } => match command {
+                ScheduleCommand::Create { .. }
+                | ScheduleCommand::Pause { .. }
+                | ScheduleCommand::Resume { .. }
+                | ScheduleCommand::Delete { .. } => true,
+                ScheduleCommand::List { .. } => false,
+            },
+            Self::Tasks { .. }
+            | Self::Task { .. }
+            | Self::Cards { .. }
+            | Self::CrewAgent { agent: None } => false,
+        }
+    }
+}
+
 async fn execute(cli: Cli) -> Result<(), String> {
+    if cli.command.acts_as_user() && std::env::var_os(AGENT_SESSION_VAR).is_some() {
+        return Err(
+            "this command acts as the user, so the assistant and crewmates cannot use it; the user can run it in their own terminal"
+                .to_owned(),
+        );
+    }
     let data_dir = cli
         .data_dir
         .or_else(crewdeck_core::default_data_dir)

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crewdeck_core::DataDirLock;
 use crewdeck_store::Store;
-use crewdeck_types::{CardShape, DecisionOption};
+use crewdeck_types::{AGENT_SESSION_VAR, CardShape, DecisionOption};
 use serde_json::json;
 use support::{immediate_turn, run_cli, start_core};
 
@@ -185,6 +185,46 @@ fn answering_an_unknown_card_fails_with_one_stderr_line() {
         stderr.contains("card 00000000-0000-0000-0000-000000000000 not found"),
         "{stderr}"
     );
+}
+
+#[test]
+fn only_reading_commands_work_inside_an_agent_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let run = |args: &[&str]| {
+        let mut command = support::cli_command(&data);
+        command.args(args).env(AGENT_SESSION_VAR, "1");
+        support::run_command(command, support::DEADLINE, "crewdeck-cli")
+    };
+    let id = "00000000-0000-0000-0000-000000000000";
+    let create = [
+        "schedule", "create", "--name", "a", "--days", "daily", "--at", "09:00", "text",
+    ];
+
+    for args in [
+        &["run"][..],
+        &["say", "hello"],
+        &["answer", id, "allow"],
+        &["care", "quick"],
+        &["worker-location", "cloud"],
+        &["reviewer-model", "auto"],
+        &["crew-agent", "claude"],
+        &create,
+        &["schedule", "pause", id],
+        &["schedule", "resume", id],
+        &["schedule", "delete", id],
+    ] {
+        let output = run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("acts as the user"), "{args:?}: {stderr}");
+    }
+    for args in [&["tasks"][..], &["cards", "--json"], &["schedule", "list"]] {
+        let output = run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+    }
+    assert!(!data.exists());
 }
 
 #[test]

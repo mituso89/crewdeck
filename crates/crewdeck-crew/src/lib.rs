@@ -6,6 +6,7 @@ mod driver;
 mod error;
 mod permissions;
 mod read_scope;
+mod user_commands;
 
 use std::collections::HashMap;
 use std::future::Future;

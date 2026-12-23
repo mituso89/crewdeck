@@ -13,6 +13,7 @@ use crewdeck_types::{
 };
 
 use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
+use crate::user_commands::acts_as_user;
 
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
@@ -240,6 +241,16 @@ impl BuilderPermissions {
     }
 
     async fn decide_inner(&self, request: PermissionRequest) -> PermissionDecision {
+        let reported = request.tool_call.as_ref().and_then(raw_input_command);
+        if request
+            .command
+            .iter()
+            .chain(reported.iter())
+            .any(|command| acts_as_user(command))
+        {
+            tracing::info!(session_id = %self.cards.session_id, "builder command that acts as the user rejected");
+            return PermissionDecision::RejectOnce;
+        }
         let Some(call) = request.tool_call.as_ref() else {
             return self.cards.decide_inner(request).await;
         };
@@ -1372,6 +1383,56 @@ mod builder_credential_tests {
             .await
             .expect("answer");
         assert_eq!(deciding.await, PermissionDecision::RejectOnce);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_acts_as_the_user_is_rejected_without_a_card() {
+        let fixture = Fixture::new(None).await;
+        let call = |kind, raw_input| ToolCallInfo {
+            tool_call_id: "shell-1".to_owned(),
+            title: "Run a command".to_owned(),
+            name: None,
+            kind,
+            status: ToolStatus::Pending,
+            raw_input: Some(raw_input),
+            locations: Vec::new(),
+        };
+        let command = "crewdeck-cli answer 0190 allow";
+        let requests = [
+            (Some(command.to_owned()), None),
+            (
+                None,
+                Some(call(
+                    ToolKind::Execute,
+                    serde_json::json!({"command": command}),
+                )),
+            ),
+            (
+                Some("cargo test".to_owned()),
+                Some(call(
+                    ToolKind::Other,
+                    serde_json::json!({"command": ["sh", "-c", command]}),
+                )),
+            ),
+        ];
+
+        for (command, tool_call) in requests {
+            let deciding = fixture.permissions.decide(PermissionRequest {
+                tool_call_id: "shell-1".to_owned(),
+                tool_call,
+                command,
+                rule: Some("exec".to_owned()),
+                options: offered_options(),
+            });
+            let decision = tokio::time::timeout(Duration::from_secs(10), deciding).await;
+            assert_eq!(decision, Ok(PermissionDecision::RejectOnce));
+        }
+        let cards = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .cards(fixture.task_id);
+        assert_eq!(cards.expect("cards"), []);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

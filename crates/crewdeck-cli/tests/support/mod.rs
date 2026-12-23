@@ -37,6 +37,7 @@ pub fn cli_command(data_dir: &Path) -> Command {
     command
         .arg("--data-dir")
         .arg(data_dir)
+        .env_remove(crewdeck_types::AGENT_SESSION_VAR)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY");
     command
