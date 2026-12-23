@@ -132,7 +132,7 @@ describe("ActivityDock", () => {
 describe("ExchangeLine", () => {
   it("renders the sent words as a bubble and the reply below", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="please fix the build" reply="The crew has it under way." />,
+      <ExchangeLine project={null} text="please fix the build" reply="The crew has it under way." />,
     );
     expect(html).toContain("please fix the build");
     expect(html).toContain("The crew has it under way.");
@@ -140,7 +140,7 @@ describe("ExchangeLine", () => {
 
   it("renders single-backtick spans as inline code without showing the backticks", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply="Use `hello` and then `crew status`." />,
+      <ExchangeLine project={null} text="add the command" reply="Use `hello` and then `crew status`." />,
     );
     expect(html).toContain("<code>hello</code>");
     expect(html).toContain("<code>crew status</code>");
@@ -149,7 +149,7 @@ describe("ExchangeLine", () => {
 
   it("keeps multi-backtick runs literal instead of pairing single backticks", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply={"Use ``echo `date` `` carefully."} />,
+      <ExchangeLine project={null} text="add the command" reply={"Use ``echo `date` `` carefully."} />,
     );
     expect(html).toContain("Use ``echo `date` `` carefully.");
     expect(html).not.toContain("<code>");
@@ -157,7 +157,7 @@ describe("ExchangeLine", () => {
 
   it("escapes every other byte of the reply instead of trusting it as HTML", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,
+      <ExchangeLine project={null} text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,
     );
     expect(html).toContain("<code>&lt;b&gt;hello&lt;/b&gt;</code>");
     expect(html).toContain("and &lt;img src=x&gt;.");

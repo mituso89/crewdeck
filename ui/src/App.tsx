@@ -39,9 +39,11 @@ import {
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
+import { projectLabel } from "./projectLabel";
 import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { useMessageProject } from "./useMessageProject";
 
 export function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -598,14 +600,28 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [bindings, platform, learn, overlay, confirming, settingsOpen, searchOpen, openSearch, closeSearch]);
 
+  const showRemoved = useCallback(
+    (text: string) => setReceipt({ text, error: false, atMs: Date.now() }),
+    [],
+  );
+  const messageProject = useMessageProject(snap?.projects, showRemoved);
+  const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
+
+  const changeInput = (text: string) => {
+    if (input.length === 0 && targetProject) {
+      chooseProject(targetProject.id);
+    }
+    setInput(text);
+  };
+
   const submit = useCallback(() => {
     const text = input.trim();
-    const project = snap?.projects[0];
-    if (!text || !project) {
+    if (!text || !targetProject || !targetLabel) {
       return;
     }
-    submitText({ projectId: project.id, text })
+    submitText({ projectId: targetProject.id, text })
       .then(() => {
+        projectSent(targetProject.id, targetLabel.full);
         setInput("");
         setTyping(false);
       })
@@ -616,7 +632,7 @@ export function App() {
           atMs: Date.now(),
         });
       });
-  }, [input, snap]);
+  }, [input, targetProject, targetLabel, projectSent]);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
@@ -665,7 +681,6 @@ export function App() {
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
-  const noProject = snap.projects.length === 0;
   const glanceProps = (taskId: string, source: GlanceSource): GlanceProps => ({
     ...bindGlance(taskId, source),
     "aria-describedby":
@@ -856,22 +871,27 @@ export function App() {
       {(() => {
         const above = aboveInput(snap.exchange ?? null, receipt, now);
         if (above.kind === "exchange") {
-          return <ExchangeLine text={above.text} reply={above.reply} />;
+          const sentTo = projectsById.get(above.projectId);
+          return <ExchangeLine project={sentTo ? projectLabel(sentTo, snap.projects) : null} text={above.text} reply={above.reply} />;
         }
         if (above.kind === "receipt") {
-          return <div className={above.error ? "receipt error" : "receipt"}>{above.text}</div>;
+          return <div className={above.error ? "receipt error" : "receipt"} title={above.text}>{above.text}</div>;
         }
         return <div className="receipt status">{quietLine ?? ""}</div>;
       })()}
       <InputPill
         ref={inputRef}
         value={input}
-        noProject={noProject}
-        onChange={setInput}
+        projects={messageProject.projects}
+        project={targetProject}
+        projectLabel={targetLabel}
+        announcement={messageProject.announcement}
+        onChange={changeInput}
         onSubmit={submit}
         onTyping={setTyping}
         onGrow={setInputGrow}
         onAddProject={() => setSettingsSection("projects")}
+        onChooseProject={chooseProject}
       />
       <ActivityDock
         activity={snap.activity}
