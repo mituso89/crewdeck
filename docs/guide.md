@@ -679,7 +679,7 @@ Cards still show in the crewdeck window in each of these cases.
 ### Keyboard shortcuts
 
 Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
-Hold Ctrl to see the keys of everything on the screen at once.
+Hold Ctrl to see the keys of everything on the screen at once; while you type in a text field, only the keys that work there appear.
 Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
@@ -704,6 +704,7 @@ These are the default keys:
 Folding the docks, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
+If you change the key of one of these commands, the new key works there instead.
 Other keys reach the field as usual.
 
 The first time you click something with the mouse that has a key, a small tip at the bottom names the key.
@@ -711,7 +712,7 @@ It appears only once per command, even after crewdeck restarts, and never for a 
 
 ### Changing keys
 
-Open Settings, then Keyboard, to see every command with its key.
+Open Settings, then Keyboard, to see every command with its key and which of your keys work while you type in a text field.
 Click a key and press the new combination to record it, or press Escape to keep the old one.
 A key needs Ctrl, Alt or a function key (on macOS, Cmd, Ctrl or Opt); keys that edit text, such as Ctrl+C, cannot be recorded.
 If the key already belongs to another command, crewdeck names that command and moves the key only when you confirm.

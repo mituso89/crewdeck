@@ -124,6 +124,18 @@ export function commandSpec(id: string): CommandSpec | undefined {
   return commandSpecs.find((spec) => spec.id === id);
 }
 
+export interface KeyPlace {
+  typing: boolean;
+  searchOpen: boolean;
+}
+
+export function shortcutActs(id: string, { typing, searchOpen }: KeyPlace): boolean {
+  if (searchOpen && id !== "search.open") {
+    return false;
+  }
+  return !typing || commandSpec(id)?.whileTyping === true;
+}
+
 export interface Command {
   id: CommandId;
   name: string;

@@ -3,9 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { KeyBinding, KeyboardView, SetKeyBindings } from "@contract";
 
 import { type Bindings, effectiveBindings } from "./bindings";
-import { commandSpec, isStaticCommandId } from "./commands";
+import { commandSpec, isStaticCommandId, shortcutActs } from "./commands";
 import { keyboard, markKeyLearned, markKeyShown, setKeyBindings } from "./ipc";
-import { currentPlatform, formatChord, type Platform } from "./keymap";
+import { currentPlatform, formatChord, isTextField, type Platform } from "./keymap";
 
 const TEACHING_MS = 6000;
 export const HOLD_MS = 250;
@@ -16,6 +16,7 @@ export interface ShortcutsValue {
   overrides: KeyBinding[];
   loadError: string | null;
   hint: (id: string) => string | null;
+  acts: (id: string) => boolean;
   clicked: (id: string, event: { detail: number }) => void;
   apply: (change: SetKeyBindings) => Promise<void>;
 }
@@ -36,6 +37,7 @@ export const defaultShortcuts: ShortcutsValue = {
   overrides: [],
   loadError: null,
   hint: hintFor(defaultBindings, defaultPlatform),
+  acts: () => true,
   clicked: () => {},
   apply: (change) => setKeyBindings(change).then(() => undefined),
 };
@@ -47,7 +49,8 @@ export function useShortcuts(): ShortcutsValue {
 }
 
 export function KeyHint({ id }: { id: string }) {
-  const text = useShortcuts().hint(id);
+  const { hint, acts } = useShortcuts();
+  const text = acts(id) ? hint(id) : null;
   return text ? <span className="k hint">{text}</span> : null;
 }
 
@@ -99,16 +102,39 @@ export function useKeysWhileHeld(platform: Platform) {
         hide();
       }
     };
+    const onBlur = () => {
+      if (!(document.activeElement instanceof HTMLIFrameElement)) {
+        hide();
+      }
+    };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", hide);
+    window.addEventListener("blur", onBlur);
     return () => {
       hide();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", hide);
+      window.removeEventListener("blur", onBlur);
     };
   }, [platform]);
+}
+
+function useTextFieldFocused(): boolean {
+  const [focused, setFocused] = useState(() => isTextField(document.activeElement));
+  useEffect(() => {
+    const update = () => setFocused(isTextField(document.activeElement));
+    const removals = new MutationObserver(update);
+    removals.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
+    update();
+    return () => {
+      removals.disconnect();
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
+    };
+  }, []);
+  return focused;
 }
 
 export interface Teaching {
@@ -117,7 +143,8 @@ export interface Teaching {
   title: string;
 }
 
-export function useShortcutState() {
+export function useShortcutState(searchOpen: boolean) {
+  const typing = useTextFieldFocused();
   const [platform] = useState(currentPlatform);
   const [overrides, setOverrides] = useState<KeyBinding[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,6 +187,7 @@ export function useShortcutState() {
 
   const bindings = useMemo(() => effectiveBindings(overrides), [overrides]);
   const hint = useMemo(() => hintFor(bindings, platform), [bindings, platform]);
+  const acts = useCallback((id: string) => shortcutActs(id, { typing, searchOpen }), [typing, searchOpen]);
 
   const clicked = useCallback(
     (id: string, event: { detail: number }) => {
@@ -200,8 +228,8 @@ export function useShortcutState() {
   );
 
   const value = useMemo<ShortcutsValue>(
-    () => ({ platform, bindings, overrides, loadError, hint, clicked, apply }),
-    [platform, bindings, overrides, loadError, hint, clicked, apply],
+    () => ({ platform, bindings, overrides, loadError, hint, acts, clicked, apply }),
+    [platform, bindings, overrides, loadError, hint, acts, clicked, apply],
   );
 
   return { value, teaching, learn, dismissTeaching: () => setTeaching(null) };
