@@ -30,6 +30,7 @@ use crewdeck_types::{
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use agent_config::project_configures_agent_approval;
 use attachments::has_picture;
@@ -197,6 +198,8 @@ struct Inner<R: AgentRuntime> {
     events: broadcast::Sender<CrewEvent>,
     live: LiveMap<R::Session>,
     shutting_down: Arc<AtomicBool>,
+    checks: TaskTracker,
+    checks_stop: CancellationToken,
 }
 
 impl<R> CrewSupervisor<R>
@@ -221,6 +224,8 @@ where
                 events,
                 live: Arc::new(Registry::new()),
                 shutting_down: Arc::new(AtomicBool::new(false)),
+                checks: TaskTracker::new(),
+                checks_stop: CancellationToken::new(),
             }),
         }
     }
@@ -484,8 +489,9 @@ where
             state_dir: dir.clone(),
         };
         let runtime = Arc::clone(&crew_runtime.runtime);
-        let check = tokio::spawn(async move {
-            let result = runtime.check(request).await;
+        let stop = self.inner.checks_stop.clone();
+        let check = self.inner.checks.spawn(async move {
+            let result = stop.run_until_cancelled(runtime.check(request)).await;
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -494,8 +500,9 @@ where
             result
         });
         match tokio::time::timeout(Duration::from_secs(30), check).await {
-            Ok(Ok(Ok(report))) => Ok(report.models),
-            Ok(Ok(Err(source))) => Err(Error::ModelCheck { source }),
+            Ok(Ok(Some(Ok(report)))) => Ok(report.models),
+            Ok(Ok(Some(Err(source)))) => Err(Error::ModelCheck { source }),
+            Ok(Ok(None)) => Err(Error::ShuttingDown),
             Ok(Err(error)) => Err(Error::Join(error)),
             Err(_) => Err(Error::ModelCheckTimeout),
         }
@@ -1476,6 +1483,9 @@ where
 
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.checks_stop.cancel();
+        self.inner.checks.close();
+        self.inner.checks.wait().await;
         self.finish_sessions().await;
         self.inner.runtimes.dropped_agents_ended().await;
     }

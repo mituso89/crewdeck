@@ -1802,6 +1802,32 @@ async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_model_check_that_hangs() {
+    let fixture = crate::support::Fixture::new(&json!([])).await;
+    let mut script = base_script(&json!([]));
+    script["initialize"]["sleepMs"] = json!(600_000);
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+    let checking = supervisor.clone();
+    let check =
+        tokio::spawn(async move { checking.models(crewdeck_types::AgentKind::Devin).await });
+    let lines = fixture.wait_for_log(|lines| !lines.is_empty()).await;
+
+    supervisor.shutdown().await;
+
+    wait_for_process_exit(last_agent_pid(&lines)).await;
+    let error = check
+        .await
+        .expect("model check task")
+        .expect_err("the model check was ended");
+    assert!(
+        matches!(error, crewdeck_crew::Error::ShuttingDown),
+        "{error}"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn models_returns_the_models_advertised_by_the_agent_check() {
     let fixture = crate::support::Fixture::new(&json!([])).await;
     let mut script = base_script(&json!([]));
