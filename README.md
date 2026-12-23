@@ -15,11 +15,11 @@ The assistant runs through the Devin CLI, and each project chooses Devin, Claude
 2. Make sure `git --version` works in a terminal.
    The install guide has [per-platform Git installation notes](docs/install.md#other-software-needed).
 3. Install the [Devin CLI](https://docs.devin.ai/cli) and sign in with `devin auth login`.
-4. Open crewdeck, then open Settings with Ctrl+, on Linux or Windows, or Cmd+, on macOS.
-5. In Projects, add a folder that is a git repository.
-6. Keep the project's crew agent as Devin, or choose Claude or Codex.
+4. Open crewdeck and follow [the three steps on the first screen](docs/guide.md#first-start).
+5. In the second step, add a folder that is a git repository.
+6. The project's crew agent is Devin; to use Claude or Codex instead, change it in Settings > Projects.
    Before choosing one of those, sign in to it and install [the other software it needs](docs/install.md#other-software-needed).
-7. Close Settings, type a task in the input pill, and press Enter.
+7. Type a task in the input pill and press Enter.
 8. Answer the cards that appear.
    When the work is finished, the merge card offers Land or Discard.
 
