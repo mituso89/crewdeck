@@ -91,6 +91,10 @@ pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
 }
 
+pub async fn first_start(state: &AppState) -> Result<bool, CommandError> {
+    read(&state.store, Reader::no_project_yet).await
+}
+
 pub async fn conversation(state: &AppState) -> Result<Conversation, CommandError> {
     crewdeck_core::conversation(&state.store).await
 }
@@ -454,7 +458,7 @@ fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
     )
 }
 
-async fn check_one_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
+pub async fn check_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
     let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
         return status_view(
             agent,
@@ -591,9 +595,9 @@ async fn check_resolved_agent(
 
 pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
     let (devin, claude, codex) = tokio::join!(
-        check_one_agent(state, AgentKind::Devin),
-        check_one_agent(state, AgentKind::Claude),
-        check_one_agent(state, AgentKind::Codex),
+        check_agent(state, AgentKind::Devin),
+        check_agent(state, AgentKind::Claude),
+        check_agent(state, AgentKind::Codex),
     );
     vec![devin, claude, codex]
 }
@@ -657,6 +661,11 @@ struct AssistantProfiles {
 #[tauri::command(rename = "snapshot")]
 async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot, CommandError> {
     snapshot(&state).await
+}
+
+#[tauri::command(rename = "first_start")]
+async fn first_start_command(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
+    first_start(&state).await
 }
 
 #[tauri::command(rename = "conversation")]
@@ -865,7 +874,22 @@ async fn check_agents_command(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<AgentStatusView>, CommandError> {
     let views = check_agents(&state).await;
-    let store = Arc::clone(&state.store);
+    retry_assistant_if_down(app.clone(), Arc::clone(&state.store));
+    Ok(views)
+}
+
+#[tauri::command(rename = "check_agent")]
+async fn check_agent_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    agent: AgentKind,
+) -> Result<AgentStatusView, CommandError> {
+    let view = check_agent(&state, agent).await;
+    retry_assistant_if_down(app.clone(), Arc::clone(&state.store));
+    Ok(view)
+}
+
+fn retry_assistant_if_down(app: AppHandle, store: Arc<Store>) {
     let assistant = app.state::<AssistantProfiles>().assistant.clone();
     let crew = app.state::<AssistantProfiles>().crew.clone();
     tauri::async_runtime::spawn(async move {
@@ -882,7 +906,6 @@ async fn check_agents_command(
             );
         }
     });
-    Ok(views)
 }
 
 pub enum StartupAttempt {
@@ -1112,6 +1135,7 @@ pub fn run() -> Result<(), StartupError> {
             startup_command,
             retry_startup_command,
             snapshot_command,
+            first_start_command,
             conversation_command,
             submit_text_command,
             answer_card_command,
@@ -1141,7 +1165,8 @@ pub fn run() -> Result<(), StartupError> {
             set_project_agent_command,
             set_project_worker_location_command,
             choose_project_folder_command,
-            check_agents_command
+            check_agents_command,
+            check_agent_command
         ])
         .build(tauri::generate_context!())
         .map_err(|error| StartupError::App(error.to_string()))?

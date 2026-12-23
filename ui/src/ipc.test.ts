@@ -5,10 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addProject,
   answerCard,
+  checkAgent,
   checkAgents,
   chooseProjectFolder,
   conversation,
   errorText,
+  firstStart,
   onStoreChanged,
   removeAnthropicKey,
   removeProject,
@@ -99,10 +101,14 @@ describe("ipc", () => {
     await removeProject(remove);
     await chooseProjectFolder();
     await checkAgents();
+    await checkAgent("devin");
+    await firstStart();
     expect(invokeMock).toHaveBeenCalledWith("add_project", { input: add });
     expect(invokeMock).toHaveBeenCalledWith("remove_project", { input: remove });
     expect(invokeMock).toHaveBeenCalledWith("choose_project_folder");
     expect(invokeMock).toHaveBeenCalledWith("check_agents");
+    expect(invokeMock).toHaveBeenCalledWith("check_agent", { agent: "devin" });
+    expect(invokeMock).toHaveBeenCalledWith("first_start");
   });
 
   it("rejects with an Error carrying the backend command error's message", async () => {

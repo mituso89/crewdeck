@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AddDirection,
   AddProject,
+  AgentKind,
   AgentStatusView,
   AnswerCard,
   Card,
@@ -67,6 +68,10 @@ export function retryStartup(): Promise<StartupView> {
 
 export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
+}
+
+export function firstStart(): Promise<boolean> {
+  return invoke<boolean>("first_start");
 }
 
 export function conversation(): Promise<Conversation> {
@@ -187,6 +192,10 @@ export function chooseProjectFolder(): Promise<string | null> {
 
 export function checkAgents(): Promise<AgentStatusView[]> {
   return invoke<AgentStatusView[]>("check_agents");
+}
+
+export function checkAgent(agent: AgentKind): Promise<AgentStatusView> {
+  return invoke<AgentStatusView>("check_agent", { agent });
 }
 
 export function onStoreChanged(

@@ -8,6 +8,7 @@ import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews"
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
+import { FirstStart } from "./FirstStart";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
@@ -43,6 +44,7 @@ import { projectLabel } from "./projectLabel";
 import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { useFirstStart } from "./useFirstStart";
 import { useMessageProject } from "./useMessageProject";
 
 export function App() {
@@ -78,6 +80,7 @@ export function App() {
   const [replyFocusRequest, setReplyFocusRequest] = useState(0);
   const replyRef = useRef<HTMLInputElement>(null);
   const shortcuts = useShortcutState();
+  const firstStart = useFirstStart(snap);
 
   const refresher = useMemo(
     () =>
@@ -664,7 +667,11 @@ export function App() {
   if (settingsSection !== null) {
     return provide(
       <>
-        <SettingsPage initialSection={settingsSection} onClose={closeSettings} />
+        <SettingsPage
+          initialSection={settingsSection}
+          onClose={closeSettings}
+          onProjectAdded={settingsSection === "projects" ? closeSettings : undefined}
+        />
         {search}
         {teaching}
       </>,
@@ -681,6 +688,7 @@ export function App() {
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
+  const showSteps = firstStart && !coversDeck(overlay) && !deckVisible;
   const glanceProps = (taskId: string, source: GlanceSource): GlanceProps => ({
     ...bindGlance(taskId, source),
     "aria-describedby":
@@ -755,12 +763,19 @@ export function App() {
           <KeyTip id="settings.open" name="Settings" />
         </button>
       </div>
+      {showSteps && (
+        <FirstStart
+          projectName={snap.projects[0]?.name ?? null}
+          onOpenSettings={setSettingsSection}
+          onWriteTask={() => setFocusRequest((count) => count + 1)}
+        />
+      )}
       <div className="center">
         <Figure
           tasks={snap.tasks}
           typing={typing}
-          dimmed={figureDimmed}
-          covered={figureCovered}
+          dimmed={figureDimmed || showSteps}
+          covered={figureCovered || showSteps}
           pulseKey={pulseKey}
           labelOf={keyOfTaskId}
           onOpen={openRecord}
