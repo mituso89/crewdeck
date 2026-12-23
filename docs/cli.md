@@ -50,6 +50,7 @@ crewdeck core running with data folder ./data; press Ctrl-C to stop
 Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
+Ctrl-C also works before the ready line: `run` gives up the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
@@ -228,11 +229,15 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
+The CLI cannot remember a command for a project; see [Remembered commands](guide.md#remembered-commands) in the user guide.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
+The finding details, changed file list and diff described there are shown only in the desktop app, not by `crewdeck-cli cards`.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
+`crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
+To pick up discarded work again, use `Start again` in the desktop app; see [Starting a discarded task again](guide.md#starting-a-discarded-task-again).
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
 Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
@@ -368,8 +373,10 @@ When the stop came before its confirmation, the redelivered prompt says that it 
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
-A quit during `crewdeck-cli run` startup, or while the desktop app is starting the assistant again after an agent check in Settings, can wait for that start to finish first; until then a crewmate can still get its next message.
-Ending crewdeck by force during that wait counts as a crash, so the unfinished attempt is not given back.
+A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
+A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
+A crewmate answer that crewdeck had already received when it stopped that crewmate counts as finished and is not delivered again.
+When a crewmate finishes by itself during the quit and its answer arrives too late, crewdeck cannot tell the two apart and delivers the message again with the note.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.

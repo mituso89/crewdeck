@@ -8,7 +8,7 @@ export function ChevronLeft() {
   );
 }
 
-function ChevronDown() {
+export function ChevronDown() {
   return (
     <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
       <path d="m2 3.5 3 3 3-3" />
@@ -38,6 +38,28 @@ export function SettingsRow({ title, sentence, control, children, error, monoSen
         {control && <div className="settings-control">{control}</div>}
       </div>
     </section>
+  );
+}
+
+interface SwitchProps {
+  label: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+}
+
+export function SwitchControl({ label, on, onChange }: SwitchProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="settings-switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={() => onChange(!on)}
+    >
+      <span className="settings-switch-text">{on ? "On" : "Off"}</span>
+      <span className="settings-switch-track" />
+    </button>
   );
 }
 

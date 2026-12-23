@@ -4,14 +4,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentKind, AgentStatusView, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, AppSwitch, NotificationProblem, Project, SettingsView } from "@contract";
 
-const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
+import { notificationProblemNotes, stayAwakeInWslNote } from "./settingsState";
 
 const refusal = "project p1 not found";
 
@@ -64,6 +65,10 @@ interface ProjectInput {
   care?: Project["care"];
   model?: string | null;
   workerLocation?: Project["workerLocation"];
+  switch?: AppSwitch;
+  on?: boolean;
+  projectId?: string;
+  command?: string;
 }
 
 async function backend(command: string, args?: { input: ProjectInput }) {
@@ -88,6 +93,12 @@ async function backend(command: string, args?: { input: ProjectInput }) {
     case "set_reviewer_agent":
       view = { ...view, reviewerAgent: args?.input.agent ?? null };
       return view;
+    case "set_app_switch":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = { ...view, [args?.input.switch ?? ""]: args?.input.on };
+      return view;
     case "set_project_agent":
       if (refuse) {
         throw { message: refusal };
@@ -105,6 +116,24 @@ async function backend(command: string, args?: { input: ProjectInput }) {
         throw { message: "project not found" };
       }
       return withProject({ workerLocation: args?.input.workerLocation });
+    case "remember_command":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = {
+        ...view,
+        rememberedCommands: [
+          ...view.rememberedCommands,
+          { projectId: args?.input.projectId ?? "", command: args?.input.command ?? "", createdAtMs: 1 },
+        ],
+      };
+      return view;
+    case "forget_command":
+      view = {
+        ...view,
+        rememberedCommands: view.rememberedCommands.filter((entry) => entry.command !== args?.input.command),
+      };
+      return view;
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -134,11 +163,16 @@ beforeEach(async () => {
     assistantAgent: "devin",
     reviewerAgent: null,
     projects: [project],
+    rememberedCommands: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
       { agent: "claude", model: "opus" },
       { agent: "codex", model: null },
     ],
+    notifyCards: true,
+    stayAwake: true,
+    notificationProblem: null,
+    insideWsl: false,
   };
   refuse = false;
   settleOnCheck = null;
@@ -146,6 +180,8 @@ beforeEach(async () => {
   offered = devin.models;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
+  listenMock.mockReset();
+  listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -167,6 +203,108 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe("general switches", () => {
+  const toggle = (label: string) => {
+    const found = container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${label}"]`);
+    if (!found) {
+      throw new Error(`no switch ${label}`);
+    }
+    return found;
+  };
+
+  async function openGeneral(change: Partial<SettingsView> = {}) {
+    view = { ...view, ...change };
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
+  }
+
+  it.each([
+    ["Card notifications", "notifyCards"],
+    ["Stay awake while the crew works", "stayAwake"],
+  ])("saves %s", async (label, name) => {
+    await openGeneral();
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => toggle(label).click());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_app_switch", { input: { switch: name, on: false } });
+    expect(toggle(label).getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => toggle(label).click());
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the saved value when a change is refused", async () => {
+    await openGeneral();
+    refuse = true;
+    await act(async () => toggle("Card notifications").click());
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(toggle("Card notifications").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("says once that no notification service was reached, only while notifications are on", async () => {
+    const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+    await openGeneral();
+    expect(notes()).toEqual([]);
+
+    await openGeneral({ notificationProblem: "noService" });
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
+
+    await act(async () => toggle("Card notifications").click());
+    expect(notes()).toEqual([]);
+  });
+
+  it("says why notifications cannot reach Windows and that WSL cannot keep it awake", async () => {
+    const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+    await openGeneral({ notificationProblem: "interopOff", insideWsl: true });
+    expect(notes()).toEqual([notificationProblemNotes.interopOff, stayAwakeInWslNote]);
+
+    await act(async () => toggle("Stay awake while the crew works").click());
+    expect(notes()).toEqual([notificationProblemNotes.interopOff]);
+  });
+});
+
+describe("a change in the notification service", () => {
+  const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
+
+  async function announce(problem: NotificationProblem | null) {
+    const [name, handler] = listenMock.mock.lastCall ?? [];
+    expect(name).toBe("notifications-changed");
+    await act(async () => handler({ payload: { problem } }));
+  }
+
+  async function reopen() {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<SettingsPage initialSection="general" onClose={() => {}} />));
+  }
+
+  it("shows and clears the note on the open page", async () => {
+    await reopen();
+    expect(notes()).toEqual([]);
+    await announce("noService");
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
+    await announce(null);
+    expect(notes()).toEqual([]);
+  });
+
+  it("is kept when it arrives before the settings", async () => {
+    let answer: (settings: SettingsView) => void = () => {};
+    invokeMock.mockImplementation(() => new Promise<SettingsView>((resolve) => (answer = resolve)));
+    await reopen();
+    await announce("noService");
+    await act(async () => answer(view));
+    expect(notes()).toEqual([notificationProblemNotes.noService]);
+  });
+
+  it("still opens the settings when changes cannot be followed", async () => {
+    listenMock.mockRejectedValue(new Error("no events"));
+    await reopen();
+    expect(container.querySelector(".settings-error")?.textContent).toBe("no events");
+    expect(container.querySelectorAll('button[role="switch"]')).toHaveLength(2);
+  });
 });
 
 describe("project review settings", () => {
@@ -353,7 +491,7 @@ describe("assistant and reviewer agents", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(path, "/tmp/plain");
       path?.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await press("Add");
+    await act(async () => path?.parentElement?.querySelector<HTMLButtonElement>(".btn.primary")?.click());
     expect(container.textContent).toContain("not a git repository");
     await openSection("Agents");
     expect(select("Assistant agent").value).toBe("claude");
@@ -375,5 +513,74 @@ describe("assistant and reviewer agents", () => {
     observer.disconnect();
     expect(shown).not.toContain("devin");
     expect(select("Assistant agent").value).toBe("claude");
+  });
+});
+
+describe("remembered commands", () => {
+  const input = () => {
+    const found = container.querySelector<HTMLInputElement>('input[aria-label="harbor command to remember"]');
+    if (!found) {
+      throw new Error("no command input");
+    }
+    return found;
+  };
+  const button = (label: string) => {
+    const found = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!found) {
+      throw new Error(`no button ${label}`);
+    }
+    return found;
+  };
+  const listed = () => [...container.querySelectorAll(".remembered-list code")].map((entry) => entry.textContent);
+
+  async function type(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input(), text);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("starts empty, suggests nothing and says how powerful a remembered command is", () => {
+    expect(listed()).toEqual([]);
+    expect(input().value).toBe("");
+    expect(input().placeholder).toBe("Exact command");
+    expect(button("Remember this command for harbor").disabled).toBe(true);
+    expect(container.querySelector(".remembered-commands")?.textContent).toContain(
+      "also runs code the crewmate has just written",
+    );
+  });
+
+  it("adds the exact text, lists it for its own project only and deletes it", async () => {
+    view = {
+      ...view,
+      rememberedCommands: [{ projectId: "p2", command: "make other", createdAtMs: 1 }],
+    };
+    await type("cargo test  --locked ");
+    await act(async () => button("Remember this command for harbor").click());
+    expect(invokeMock).toHaveBeenLastCalledWith("remember_command", {
+      input: { projectId: "p1", command: "cargo test  --locked " },
+    });
+    expect(listed()).toEqual(["cargo test  --locked "]);
+    expect(input().value).toBe("");
+
+    await act(async () => button("Delete cargo test  --locked  from harbor").click());
+    expect(invokeMock).toHaveBeenLastCalledWith("forget_command", {
+      input: { projectId: "p1", command: "cargo test  --locked " },
+    });
+    expect(listed()).toEqual([]);
+  });
+
+  it("keeps the text and shows the reason when a command is refused", async () => {
+    refuse = true;
+    await type("npm test; id");
+    await act(async () => button("Remember this command for harbor").click());
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(input().value).toBe("npm test; id");
+    expect(listed()).toEqual([]);
+  });
+
+  it("says that Codex does not use them", async () => {
+    await choose("harbor crew agent", "codex");
+    expect(container.querySelector(".remembered-commands")?.textContent).toContain("Codex always asks");
   });
 });

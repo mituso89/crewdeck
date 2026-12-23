@@ -5,13 +5,14 @@
 )]
 
 mod assistant_agent;
+mod processes;
 mod support;
 
 use std::sync::Arc;
 
 use crewdeck_acp::{
     AcpRuntime, AgentInfo, AgentProfile, AgentRuntime, AgentSession, CheckReport, CheckRequest,
-    CloseOutcome, Launch, StartRequest, Started, SteerMode, TurnOutcome,
+    CloseOutcome, Launch, Prompt, StartRequest, Started, SteerMode, TurnOutcome,
 };
 use crewdeck_crew::{CrewRuntime, CrewRuntimes, ResumeOutcome};
 use crewdeck_store::Store;
@@ -487,12 +488,16 @@ impl AgentSession for HeldSession {
         "held-session"
     }
 
-    async fn prompt(&self, _text: String) -> crewdeck_acp::Result<TurnOutcome> {
+    fn accepts_pictures(&self) -> bool {
+        false
+    }
+
+    async fn prompt(&self, _prompt: impl Into<Prompt> + Send) -> crewdeck_acp::Result<TurnOutcome> {
         std::future::pending().await
     }
 
-    async fn steer(&self, text: String) -> crewdeck_acp::Result<TurnOutcome> {
-        self.prompt(text).await
+    async fn steer(&self, prompt: impl Into<Prompt> + Send) -> crewdeck_acp::Result<TurnOutcome> {
+        self.prompt(prompt).await
     }
 
     async fn cancel(&self) -> crewdeck_acp::Result<()> {
@@ -631,6 +636,7 @@ impl WaitingCrewmate {
             SubmitText {
                 project_id: project.id,
                 text: "add hello.txt".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -836,5 +842,117 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         .expect("answer");
     wait_for(|| crewmate.pending().is_empty(), "the crewmate to finish");
     seat.shutdown().await;
+    crewmate.store.close().await;
+}
+
+fn hang_at_startup(script: &std::path::Path) {
+    let mut hanging: Value =
+        serde_json::from_str(&std::fs::read_to_string(script).expect("read script"))
+            .expect("script json");
+    hanging["initialize"]["sleepMs"] = json!(600_000);
+    std::fs::write(script, hanging.to_string()).expect("write script");
+}
+
+fn assert_agents_end(dir: &std::path::Path) {
+    for log in ["assistant.jsonl", "crew.jsonl"] {
+        for pid in processes::agent_pids(&dir.join(log)) {
+            wait_for(
+                || !processes::process_running(pid),
+                &format!("agent {pid} in {log} to end"),
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_while_a_down_assistant_is_started_again_does_not_wait_for_it() {
+    let crewmate = WaitingCrewmate::after_a_normal_quit().await;
+    let dir = crewmate.dir.path();
+    let mut missing = AgentProfile::devin();
+    missing.launch = Launch::new(dir.join("no-such-agent"));
+    let seat = crewdeck_core::start_assistant(
+        Arc::clone(&crewmate.store),
+        &crewmate.data(),
+        AcpRuntime::new(missing),
+        crew_runtimes(dir),
+    )
+    .await;
+    assert!(seat.is_down());
+    waiting_card(&crewmate.store);
+    let prompts = crewmate.prompts();
+    let (queued, _) = crewdeck_core::steer_task(
+        &crewmate.store,
+        SteerTask {
+            task_id: crewmate.session.task_id,
+            text: "second message".to_owned(),
+        },
+    )
+    .await
+    .expect("steer");
+    let script = dir.join("assistant-script.json");
+    let log = dir.join("assistant.jsonl");
+    hang_at_startup(&script);
+    let starts = processes::agent_pids(&log).len();
+    let (quit_tx, quit_rx) = tokio::sync::oneshot::channel::<()>();
+    let retry = tokio::spawn(seat.retry_if_down_unless_quit(
+        Arc::clone(&crewmate.store),
+        scripted_runtime(&script, &log),
+        crew_runtimes(dir),
+        async {
+            let _ = quit_rx.await;
+        },
+    ));
+    wait_for(
+        || processes::agent_pids(&log).len() > starts,
+        "the assistant to start again",
+    );
+
+    quit_tx.send(()).expect("quit");
+    let seat = tokio::time::timeout(support::DEADLINE, retry)
+        .await
+        .expect("the quit does not wait for the assistant to start")
+        .expect("retry task");
+
+    assert!(seat.is_none());
+    assert_agents_end(dir);
+    let pending = crewmate.pending();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].delivery_attempts, 1);
+    assert_eq!(pending[1].id, queued.id);
+    assert_eq!(pending[1].delivery_attempts, 0);
+    assert_eq!(crewmate.prompts(), prompts);
+    assert_eq!(crewmate.state(), SessionState::Active);
+    crewmate.store.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_while_the_assistant_is_starting_stops_the_core() {
+    let crewmate = WaitingCrewmate::after_a_normal_quit().await;
+    let dir = crewmate.dir.path();
+    let log = dir.join("assistant.jsonl");
+    hang_at_startup(&dir.join("assistant-script.json"));
+    let starts = processes::agent_pids(&log).len();
+    let prompts = crewmate.prompts();
+    let mut core = support::launch_core(dir, &crewmate.data());
+    wait_for(
+        || processes::agent_pids(&log).len() > starts && crewmate.prompts() > prompts,
+        "the assistant to start and the crewmate to be asked again",
+    );
+
+    let interrupted = std::process::Command::new("kill")
+        .arg("-INT")
+        .arg(core.child.id().to_string())
+        .status()
+        .expect("send the first SIGINT");
+    assert!(interrupted.success());
+    let status = interrupt_core(&mut core);
+
+    assert!(status.success(), "{status}\n{}", core.stderr());
+    assert!(core.stdout().contains("crewdeck core stopped"));
+    assert!(!core.stdout().contains("press Ctrl-C to stop"));
+    assert_agents_end(dir);
+    assert_eq!(crewmate.pending()[0].delivery_attempts, 1);
+    assert_eq!(crewmate.state(), SessionState::Active);
     crewmate.store.close().await;
 }

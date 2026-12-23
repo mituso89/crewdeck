@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
-import { CrewActionsRow, GeneralSection } from "./SettingsGeneral";
+import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
+import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents, errorText } from "./ipc";
@@ -11,6 +12,7 @@ import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
+  directionRowSpecs,
   filterSettings,
   initialSettingsUiState,
   selectSection,
@@ -22,6 +24,7 @@ import {
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
+import { useDirections } from "./useDirections";
 import { useSettingsActions } from "./useSettingsActions";
 
 function sectionTitle(name: SettingsSection): string {
@@ -32,6 +35,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Keyboard";
     case "projects":
       return "Projects";
+    case "directions":
+      return "Directions";
     case "agents":
       return "Agents";
   }
@@ -40,9 +45,10 @@ function sectionTitle(name: SettingsSection): string {
 interface SettingsPageProps {
   initialSection: SettingsSection;
   onClose: () => void;
+  onProjectAdded?: () => void;
 }
 
-export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
+export function SettingsPage({ initialSection, onClose, onProjectAdded }: SettingsPageProps) {
   const [ui, setUi] = useState(() => selectSection(initialSettingsUiState, initialSection));
   const [statuses, setStatuses] = useState<AgentStatusView[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -50,6 +56,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   const checkSeq = useRef(0);
   const { clicked } = useShortcuts();
 
+  const directions = useDirections();
   const {
     view,
     actionError,
@@ -61,6 +68,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     savedModels,
     reload,
     changeModel,
+    changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
     addProjectPath,
@@ -70,12 +78,14 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     changeReviewerAgent,
     changeCare,
     changeReviewerModel,
+    rememberProjectCommand,
+    forgetProjectCommand,
     startRemoveProject,
     cancelRemoveProject,
     removeKey,
     copySignInCommand,
     setNewProjectPath,
-  } = useSettingsActions();
+  } = useSettingsActions(onProjectAdded);
 
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
@@ -127,15 +137,17 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
   }, [onClose]);
 
   const rowSpecs = useMemo(
-    () =>
-      settingRowSpecs({
+    () => [
+      ...settingRowSpecs({
         projects: view?.projects ?? [],
         anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
         assistantAgent: view?.assistantAgent ?? null,
       }),
-    [view, statuses, checking],
+      ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
+    ],
+    [view, statuses, checking, directions.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -168,8 +180,15 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     onReviewerModelChange: changeReviewerModel,
   };
 
+  const remembered = {
+    commands: view?.rememberedCommands ?? [],
+    onRemember: rememberProjectCommand,
+    onForget: forgetProjectCommand,
+  };
+
   const projectRowProps = {
     review,
+    remembered,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -203,6 +222,12 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
     if (id === "reviewer-agent") {
       return <ReviewerAgentRow key={id} {...seats} />;
     }
+    if (id === "notify-cards") {
+      return <NotifyCardsRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
+    if (id === "stay-awake") {
+      return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
     if (id === "add-project") {
       return (
         <AddProjectRow
@@ -214,6 +239,15 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
           onChoose={pickProjectFolder}
         />
       );
+    }
+    if (id === "add-direction") {
+      return <AddDirectionRow key={id} projects={view.projects} actions={directions} />;
+    }
+    if (id.startsWith("direction-")) {
+      const direction = directions.list?.find((candidate) => `direction-${candidate.id}` === id);
+      return direction ? (
+        <DirectionRow key={id} direction={direction} projects={view.projects} actions={directions} />
+      ) : null;
     }
     if (id === "anthropic-key") {
       if (!view.anthropicKey) {
@@ -316,13 +350,14 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
           {view && !searchActive && (
             <div className="settings-group">
               {sectionHeading(section)}
-              {section === "general" && <GeneralSection />}
+              {section === "general" && <GeneralSection view={view} onSwitch={changeSwitch} />}
               {section === "keyboard" && <KeyboardSection />}
               {section === "projects" && (
                 <ProjectsSection
                   projects={view.projects}
                   removeState={removeState}
                   review={review}
+                  remembered={remembered}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}
                   statuses={statuses}
@@ -336,6 +371,7 @@ export function SettingsPage({ initialSection, onClose }: SettingsPageProps) {
                   onWorkerLocationChange={changeWorkerLocation}
                 />
               )}
+              {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
             </div>
           )}

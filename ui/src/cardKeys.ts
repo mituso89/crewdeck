@@ -10,6 +10,10 @@ export function cardAnswerForKey(card: Card, key: number): { optionId: string | 
   return option ? { optionId: option.id } : null;
 }
 
+export function needsConfirm(card: Card, optionId: string | null): boolean {
+  return card.purpose === "merge" && optionId === "discard";
+}
+
 export function cardAcceptsNote(card: Card): boolean {
   return card.shape.kind === "decision" && (card.purpose === "decision" || card.purpose === "merge");
 }

@@ -60,13 +60,12 @@ pub struct Review {
 impl Review {
     #[must_use]
     pub fn summary_line(&self, reviewer_agent: AgentKind) -> String {
+        let count = self.findings.len();
+        let noun = if count == 1 { "finding" } else { "findings" };
         let verdict = match self.verdict {
-            ReviewVerdict::LooksGood => "looks good".to_owned(),
-            ReviewVerdict::NeedsChanges => {
-                let count = self.findings.len();
-                let noun = if count == 1 { "finding" } else { "findings" };
-                format!("needs changes ({count} {noun})")
-            }
+            ReviewVerdict::LooksGood if count == 0 => "looks good".to_owned(),
+            ReviewVerdict::LooksGood => format!("looks good ({count} {noun})"),
+            ReviewVerdict::NeedsChanges => format!("needs changes ({count} {noun})"),
         };
         let head: String = self.head.chars().take(12).collect();
         let line = format!(
@@ -112,6 +111,19 @@ pub fn latest_review<'a>(
     })?;
     let reviewer = sessions.iter().find(|session| session.id == session_id)?;
     Some((reviewer, review))
+}
+
+#[must_use]
+pub fn latest_review_at<'a>(
+    events: &'a [TaskEvent],
+    head: &str,
+) -> Option<(AgentSessionId, &'a Review)> {
+    events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::Reviewed { session_id, review } if review.head == head => {
+            Some((*session_id, review))
+        }
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,12 +248,7 @@ pub fn verified_review_at<'a>(
     model_identities: &HashMap<AgentSessionId, String>,
     head: &str,
 ) -> Option<(&'a AgentSession, &'a Review)> {
-    let (reviewer_id, review) = events.iter().rev().find_map(|event| match &event.kind {
-        TaskEventKind::Reviewed { session_id, review } if review.head == head => {
-            Some((*session_id, review))
-        }
-        _ => None,
-    })?;
+    let (reviewer_id, review) = latest_review_at(events, head)?;
     let reviewer = sessions.iter().find(|session| session.id == reviewer_id)?;
     if reviewer.role != SessionRole::Reviewer {
         return None;
@@ -273,8 +280,8 @@ pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &R
 #[cfg(test)]
 mod tests {
     use super::{
-        Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_request,
-        reviewer_agent, same_model, verified_review_at,
+        Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_at,
+        latest_review_request, reviewer_agent, same_model, verified_review_at,
     };
     use crate::{
         AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent,
@@ -441,7 +448,31 @@ mod tests {
     }
 
     #[test]
+    fn a_review_belongs_only_to_its_exact_head() {
+        let session_id = session(TaskId::new(), SessionRole::Reviewer).id;
+        let reviewed = |seq, review| event(seq, TaskEventKind::Reviewed { session_id, review });
+        let events = [
+            reviewed(1, review("old", ReviewVerdict::NeedsChanges, 2)),
+            reviewed(2, review("new", ReviewVerdict::LooksGood, 1)),
+        ];
+        assert_eq!(
+            latest_review_at(&events, "new").unwrap().1.findings.len(),
+            1
+        );
+        assert_eq!(
+            latest_review_at(&events, "old").unwrap().1.findings.len(),
+            2
+        );
+        assert!(latest_review_at(&events, "newer").is_none());
+    }
+
+    #[test]
     fn summary_line_counts_findings() {
+        let fine = review("1234567890abcdef", ReviewVerdict::LooksGood, 1);
+        assert_eq!(
+            fine.summary_line(AgentKind::Devin),
+            "Review: looks good (1 finding) · opus on Devin · head 1234567890ab"
+        );
         let one = review("1234567890abcdef", ReviewVerdict::NeedsChanges, 1);
         assert_eq!(
             one.summary_line(AgentKind::Devin),

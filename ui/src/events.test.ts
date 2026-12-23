@@ -58,6 +58,9 @@ describe("eventWords", () => {
       "this project configures the agent to approve some tools by itself",
     );
     expect(eventDot(event({ type: "agentSelfApprovalConfigured" }))).toBe("hot");
+    expect(eventWords(event({ type: "rememberedCommandAllowed", sessionId: "s", command: "npm test" }))).toBe(
+      "Allowed without a card: npm test",
+    );
     expect(eventWords(event({ type: "assistantSessionStartedFresh" }))).toBe(
       "Assistant started a fresh session",
     );

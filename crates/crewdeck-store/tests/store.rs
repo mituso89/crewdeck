@@ -12,7 +12,7 @@ use crewdeck_store::{
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, CareLevel, DecisionOption,
     InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    ReviewVerdict, SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -126,17 +126,22 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
     assert_eq!(
         tables,
         [
+            "agent_picture_support",
             "agent_sessions",
             "agent_settings",
             "app_settings",
             "assistant_actions",
             "assistant_session",
+            "attachments",
             "cards",
+            "directions",
             "inbox_messages",
             "key_bindings",
             "key_hints",
             "projects",
+            "remembered_commands",
             "schedules",
+            "task_attachments",
             "task_events",
             "tasks",
             "timers"
@@ -2284,7 +2289,8 @@ async fn steering_a_waiting_task_with_no_open_decision_resumes_it() {
     assert_eq!(
         message.body,
         InboxMessageBody::UserText {
-            text: "use sqlite".to_owned()
+            text: "use sqlite".to_owned(),
+            attachments: Vec::new(),
         }
     );
     assert_eq!(
@@ -2974,6 +2980,7 @@ async fn post_user_message_writes_an_assistant_message_and_validates_input() {
         InboxMessageBody::UserMessage {
             project_id: project,
             text: "  build the thing  ".to_owned(),
+            attachments: Vec::new(),
         }
     );
     let reader = fixture.store.reader().unwrap();
@@ -3012,12 +3019,12 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
         .unwrap();
 
     let (task, created) = writer
-        .create_task_from_message(project, "Build it", "brief", message.id)
+        .create_task_from_message(project, "Build it", "brief", message.id, None)
         .await
         .unwrap();
     assert!(created);
     let (again, created_again) = writer
-        .create_task_from_message(project, "Build it", "another brief", message.id)
+        .create_task_from_message(project, "Build it", "another brief", message.id, None)
         .await
         .unwrap();
     assert!(!created_again);
@@ -3042,6 +3049,7 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
             "Other",
             "brief",
             crewdeck_types::InboxMessageId::new(),
+            None,
         )
         .await
         .unwrap_err();
@@ -4266,7 +4274,7 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
         .unwrap();
     assert_eq!(messages.len(), 1);
     assert!(
-        matches!(&messages[0].body, InboxMessageBody::UserText { text } if text == "do the work"),
+        matches!(&messages[0].body, InboxMessageBody::UserText { text, .. } if text == "do the work"),
         "{:?}",
         messages[0].body
     );
@@ -5868,7 +5876,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
         bodies,
         vec![
             InboxMessageBody::UserText {
-                text: "opening prompt".to_owned()
+                text: "opening prompt".to_owned(),
+                attachments: Vec::new(),
             },
             InboxMessageBody::CrewReport {
                 session_id: session.id,
@@ -5884,7 +5893,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
                 reason: "need a choice".to_owned()
             },
             InboxMessageBody::UserText {
-                text: "use sqlite".to_owned()
+                text: "use sqlite".to_owned(),
+                attachments: Vec::new(),
             },
         ]
     );
@@ -5946,123 +5956,125 @@ async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
     store.close().await;
 }
 
-const MIGRATIONS_BEFORE_ASSISTANT_AGENT: [&str; 22] = [
-    include_str!("../migrations/0001_initial.sql"),
-    include_str!("../migrations/0002_inbox.sql"),
-    include_str!("../migrations/0003_ui.sql"),
-    include_str!("../migrations/0004_crew_sessions.sql"),
-    include_str!("../migrations/0005_decision_expiry.sql"),
-    include_str!("../migrations/0006_settings.sql"),
-    include_str!("../migrations/0007_first_mate.sql"),
-    include_str!("../migrations/0008_first_mate_cards.sql"),
-    include_str!("../migrations/0009_first_mate_reply.sql"),
-    include_str!("../migrations/0010_waiting_decisions.sql"),
-    include_str!("../migrations/0011_card_resume.sql"),
-    include_str!("../migrations/0012_card_purpose.sql"),
-    include_str!("../migrations/0013_recovery.sql"),
-    include_str!("../migrations/0014_first_mate_prompt_done.sql"),
-    include_str!("../migrations/0015_review.sql"),
-    include_str!("../migrations/0016_session_model_identity.sql"),
-    include_str!("../migrations/0017_assistant.sql"),
-    include_str!("../migrations/0018_keyboard.sql"),
-    include_str!("../migrations/0019_key_hints_shown.sql"),
-    include_str!("../migrations/0020_schedules.sql"),
-    include_str!("../migrations/0021_worker_location.sql"),
-    include_str!("../migrations/0022_project_crew_agent.sql"),
-];
-
-#[tokio::test]
-async fn migration_from_version_22_keeps_existing_users_on_devin_and_leaves_new_ones_unset() {
-    for (existing, expected) in [
-        (None, None),
-        (
-            Some(
-                "INSERT INTO projects (id, name, repo_path, care, crew_agent, created_at_ms) VALUES ('00000000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 'quick', 'claude', 1)",
-            ),
-            Some(AgentKind::Devin),
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("crewdeck.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in MIGRATIONS_BEFORE_ASSISTANT_AGENT {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 22).unwrap();
-            conn.execute(
-                "INSERT INTO agent_settings (agent, model) VALUES ('claude', 'opus')",
-                [],
-            )
-            .unwrap();
-            if let Some(existing) = existing {
-                conn.execute(existing, []).unwrap();
-            }
-        }
-
-        let store = Store::open(&path).unwrap();
-        let reader = store.reader().unwrap();
-        let settings = reader.settings().unwrap();
-        assert_eq!(settings.assistant_agent, expected);
-        assert_eq!(settings.reviewer_agent, None);
-        assert_eq!(settings.agent_models[1].model.as_deref(), Some("opus"));
-        let projects = reader.projects().unwrap();
-        assert_eq!(projects.len(), usize::from(existing.is_some()));
-        for project in projects {
-            assert_eq!(project.crew_agent, AgentKind::Claude);
-            assert_eq!(project.care, CareLevel::Quick);
-        }
-        drop(reader);
-        store.close().await;
+fn saved_from(task: TaskId) -> SavedStart {
+    SavedStart {
+        from_task_id: task,
+        base: "main".to_owned(),
+        head: "aaa".to_owned(),
+        start: "bbb".to_owned(),
     }
 }
 
 #[tokio::test]
-async fn the_assistant_agent_is_settled_once_and_can_be_changed() {
+async fn starting_again_opens_one_linked_task_until_it_finishes() {
     let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
     let writer = fixture.store.writer();
-    assert_eq!(
-        writer
-            .settle_assistant_agent(AgentKind::Claude)
-            .await
-            .unwrap(),
-        AgentKind::Claude
-    );
-    assert_eq!(
-        writer
-            .settle_assistant_agent(AgentKind::Devin)
-            .await
-            .unwrap(),
-        AgentKind::Claude
-    );
-    let project = writer.create_project("new", "/repos/new").await.unwrap();
-    assert_eq!(project.crew_agent, AgentKind::Claude);
+    let reader = fixture.store.reader().unwrap();
+    let old_events = reader.events(old.id).unwrap();
 
-    writer.set_assistant_agent(AgentKind::Devin).await.unwrap();
-    writer
-        .set_reviewer_agent(Some(AgentKind::Claude))
+    let (first, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_eq!(first.state, TaskState::Queued);
+    assert_eq!((&first.title, &first.brief), (&old.title, &old.brief));
+    assert!(first.number > old.number);
+    assert!(
+        reader
+            .events(first.id)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind
+                == TaskEventKind::StartedAgain {
+                    saved: saved_from(old.id)
+                })
+    );
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.body,
+        InboxMessageBody::TaskStartedAgain { task_id: first.id }
+    );
+
+    let (again, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert_eq!((again.id, created), (first.id, false));
+
+    let cards = writer
+        .report_unhandled_assistant_message(message.id, "Not handled", "<p>failed</p>", "failed")
         .await
         .unwrap();
-    let settings = fixture.store.reader().unwrap().settings().unwrap();
-    assert_eq!(settings.assistant_agent, Some(AgentKind::Devin));
-    assert_eq!(settings.reviewer_agent, Some(AgentKind::Claude));
-    let projects = fixture.store.reader().unwrap().projects().unwrap();
-    assert_eq!(projects[0].crew_agent, AgentKind::Claude);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        reader.task(first.id).unwrap().unwrap().state,
+        TaskState::Cancelled
+    );
+    let (second, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_ne!(second.id, first.id);
 
-    writer.set_reviewer_agent(None).await.unwrap();
-    let settings = fixture.store.reader().unwrap().settings().unwrap();
-    assert_eq!(settings.reviewer_agent, None);
+    assert_eq!(
+        reader
+            .task_record(old.id)
+            .unwrap()
+            .unwrap()
+            .started_again_as,
+        [first.id, second.id]
+    );
+    assert_eq!(reader.events(old.id).unwrap(), old_events);
+    assert_eq!(reader.task(old.id).unwrap().unwrap(), old);
 }
 
 #[tokio::test]
-async fn codex_is_refused_as_assistant_and_reviewer() {
+async fn a_record_lists_only_the_tasks_started_from_that_task() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
-    let codex = AgentKind::Codex;
-    assert!(writer.set_assistant_agent(codex).await.is_err());
-    assert!(writer.settle_assistant_agent(codex).await.is_err());
-    assert!(writer.set_reviewer_agent(Some(codex)).await.is_err());
-    let settings = fixture.store.reader().unwrap().settings().unwrap();
-    assert_eq!(settings.assistant_agent, None);
-    assert_eq!(settings.reviewer_agent, None);
+    let mut started = Vec::new();
+    for project in ["one", "two"] {
+        let project = writer
+            .create_project(project, format!("/repos/{project}"))
+            .await
+            .unwrap();
+        let mut old = Vec::new();
+        for title in ["First", "Second"] {
+            old.push(writer.create_task(project.id, title, "").await.unwrap().id);
+        }
+        for id in old.into_iter().rev() {
+            let (task, _) = writer.start_task_again(saved_from(id)).await.unwrap();
+            started.push((id, vec![task.id]));
+            started.push((task.id, Vec::new()));
+        }
+    }
+
+    let reader = fixture.store.reader().unwrap();
+    for (id, expected) in started {
+        assert_eq!(
+            reader.task_record(id).unwrap().unwrap().started_again_as,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_of_a_removed_project_does_not_start_again() {
+    let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
+    let writer = fixture.store.writer();
+    writer.remove_project(old.project_id).await.unwrap();
+
+    let err = writer
+        .start_task_again(saved_from(old.id))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::NotFound {
+                kind: "project",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }

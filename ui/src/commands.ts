@@ -106,7 +106,7 @@ export const commandSpecs: CommandSpec[] = [
     id: "card.maximize",
     title: "Maximize or restore the card",
     group: "cards",
-    defaultKeys: null,
+    defaultKeys: "Mod+I",
     whileTyping: false,
   },
   ...choiceKeys.map(
@@ -141,6 +141,7 @@ export interface CommandState {
   overlay: Overlay;
   view: DeckView;
   shownCard: Card | null;
+  confirming: boolean;
   index: number;
   total: number;
   tasks: Task[];
@@ -383,7 +384,11 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
         description: `Choice ${choice.key} on “${shown.title}”`,
         group: "cards",
         keywords: ["answer", "choose", "option", "reply"],
-        disabledReason: cardOnScreen ? null : "Bring the card into view to answer",
+        disabledReason: !cardOnScreen
+          ? "Bring the card into view to answer"
+          : state.confirming
+            ? "Confirm the Discard or go back first"
+            : null,
         run: () => actions.answerKey(choice.key),
       });
     }

@@ -59,7 +59,7 @@ function rowTexts(markup: string, className: string): string[] {
 function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
-      <GeneralSection />
+      <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
       <ProjectsSection
         projects={[project]}
         removeState={clearProjectRemove()}

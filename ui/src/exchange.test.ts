@@ -22,6 +22,7 @@ describe("aboveInput", () => {
   it("shows a pending exchange", () => {
     expect(aboveInput(exchange({}), null, now)).toEqual({
       kind: "exchange",
+      projectId: "p",
       text: "please fix the build",
       reply: null,
     });
@@ -29,7 +30,7 @@ describe("aboveInput", () => {
 
   it("shows the reply once handled", () => {
     const view = aboveInput(exchange({ handledAtMs: 2_000, reply: "Under way." }), null, now);
-    expect(view).toEqual({ kind: "exchange", text: "please fix the build", reply: "Under way." });
+    expect(view).toEqual({ kind: "exchange", projectId: "p", text: "please fix the build", reply: "Under way." });
   });
 
   it("falls back to status with neither exchange nor receipt", () => {
@@ -76,6 +77,7 @@ describe("aboveInput", () => {
     const handled = exchange({ sentAtMs: 1_000, handledAtMs: 40_000, reply: "Merged it." });
     expect(aboveInput(handled, receipt, now)).toEqual({
       kind: "exchange",
+      projectId: "p",
       text: "please fix the build",
       reply: "Merged it.",
     });

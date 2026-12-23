@@ -23,7 +23,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub use assistant::{AssistantBackend, AssistantCall, AssistantToolError, SettleOutcome};
+pub use assistant::{
+    AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
+};
 pub use validate::{
     BODY_MAX_BYTES, CardError, OPTION_ID_MAX_CHARS, OPTION_LABEL_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, REASON_MAX_CHARS, TITLE_MAX_CHARS,

@@ -1,14 +1,24 @@
 import { InlineText } from "./InlineText";
+import { ProjectName } from "./MessageProject";
+import type { ProjectLabel } from "./projectLabel";
 
 interface ExchangeLineProps {
+  project: ProjectLabel | null;
   text: string;
   reply: string | null;
 }
 
-export function ExchangeLine({ text, reply }: ExchangeLineProps) {
+export function ExchangeLine({ project, text, reply }: ExchangeLineProps) {
   return (
     <div className="exchange">
-      <div className="exchange-bubble">{text}</div>
+      <div className="exchange-sent">
+        {project && (
+          <span className="exchange-project" title={project.full}>
+            <span className="exchange-to">Sent to</span> <ProjectName label={project} />
+          </span>
+        )}
+        <div className="exchange-bubble">{text}</div>
+      </div>
       {reply !== null && (
         <div className="exchange-reply">
           <svg

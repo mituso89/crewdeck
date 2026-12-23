@@ -1,6 +1,6 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, KeyState, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, KeyState, NotificationProblem, Project } from "@contract";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "agents";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents";
 
 export interface SettingRowSpec {
   id: string;
@@ -15,7 +15,7 @@ export interface SettingGroup {
   rows: SettingRowSpec[];
 }
 
-export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "agents"];
+export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "directions", "agents"];
 
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
   const needle = query.trim().toLowerCase();
@@ -46,6 +46,34 @@ export const crewActionsCopy: RowCopy = {
   sentence: "Ask first stops each command and edit until you answer its card, so the crew does only what you approve.",
 };
 
+export const notifyCardsCopy: RowCopy = {
+  title: "Card notifications",
+  sentence: "Shows a system notification when a card needs your answer and the crewdeck window is not in front.",
+};
+
+export const notificationProblemNotes: Record<NotificationProblem, string> = {
+  noService:
+    "crewdeck could not reach a notification service on this computer, so cards show only in the crewdeck window.",
+  interopOff:
+    "Notifications cannot reach Windows because this WSL system is set not to start Windows programs. Cards show only in the crewdeck window.",
+  windowsDriveMissing:
+    "Notifications cannot reach Windows because crewdeck found no Windows drive with Windows PowerShell in this WSL system. Cards show only in the crewdeck window.",
+  noWindowsDesktop:
+    "Notifications cannot reach Windows because this WSL system was not started from the Windows desktop. Start crewdeck from a WSL terminal that you opened on the desktop. Until then, cards show only in the crewdeck window.",
+  turnedOffInWindows:
+    "Notifications cannot reach Windows because they are turned off there, for all apps or for Windows PowerShell, which sends them for crewdeck. Cards show only in the crewdeck window.",
+  windowsFailed:
+    "Notifications cannot reach Windows because Windows PowerShell, which sends them for crewdeck, could not run, did not answer in time or reported an error. Cards show only in the crewdeck window.",
+};
+
+export const stayAwakeInWslNote =
+  "crewdeck runs inside WSL, so it cannot keep Windows awake. Windows can still go to sleep while a crewmate works.";
+
+export const stayAwakeCopy: RowCopy = {
+  title: "Stay awake while the crew works",
+  sentence: "Stops this computer from going to sleep while a crewmate works on it and it is plugged in. The display can still turn off.",
+};
+
 export const addProjectCopy: RowCopy = {
   title: "Add a project",
   sentence: "A folder on this computer that is a git repository.",
@@ -67,6 +95,39 @@ export function reviewerAgentCopy(assistant: AgentKind | null): RowCopy {
     title: "Reviewer",
     sentence: `Reads finished work and cannot change it. Automatic follows the assistant, now ${agentTitle(assistant ?? "devin")}.`,
   };
+}
+
+export const directionsIntro =
+  "Lasting rules for how the crew works, such as what you tell the assistant with \"from now on\". Each new crewmate gets the directions that apply; a change here reaches the next crewmate started, not one already working. Directions are guidance: they never land work, answer a permission card, or skip a review. Do not put passwords or keys in them, because they are sent to the agents and, for cloud workers, to Devin's cloud.";
+
+export const addDirectionCopy: RowCopy = {
+  title: "Add a direction",
+  sentence: "One rule in plain words, for one project or for all projects.",
+};
+
+export function directionScope(direction: Direction, projects: Project[]): string {
+  if (!direction.projectId) {
+    return "All projects";
+  }
+  return projects.find((project) => project.id === direction.projectId)?.name ?? "One project";
+}
+
+export function directionRowSpecs(directions: Direction[], projects: Project[]): SettingRowSpec[] {
+  return [
+    ...directions.map((direction) => ({
+      id: `direction-${direction.id}`,
+      section: "directions" as const,
+      title: direction.text,
+      sentence: directionScope(direction, projects),
+      keywords: ["direction", "rule", "from now on"],
+    })),
+    {
+      id: "add-direction",
+      section: "directions",
+      ...addDirectionCopy,
+      keywords: ["directions", "rule", "guidance", "from now on"],
+    },
+  ];
 }
 
 export const anthropicKeyCopy: RowCopy = {
@@ -142,6 +203,18 @@ export function settingRowSpecs({
       keywords: ["ask first", "permission", "commands", "edits"],
     },
     {
+      id: "notify-cards",
+      section: "general",
+      ...notifyCardsCopy,
+      keywords: ["notify", "alert", "desktop"],
+    },
+    {
+      id: "stay-awake",
+      section: "general",
+      ...stayAwakeCopy,
+      keywords: ["power", "battery", "suspend"],
+    },
+    {
       id: "add-project",
       section: "projects",
       ...addProjectCopy,
@@ -167,6 +240,8 @@ export function settingRowSpecs({
         "default",
         "review",
         "reviewer model",
+        "remembered commands",
+        "permission",
         ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
       ],
     });

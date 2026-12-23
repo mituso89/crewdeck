@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, CareLevel, Project, ProjectId, WorkerLocation};
+use crate::{AgentKind, CareLevel, Project, ProjectId, RememberedCommand, WorkerLocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -23,9 +23,32 @@ pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
     pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
+    pub remembered_commands: Vec<RememberedCommand>,
     pub crew_models: Vec<AgentModel>,
     pub assistant_agent: Option<AgentKind>,
     pub reviewer_agent: Option<AgentKind>,
+    pub notify_cards: bool,
+    pub stay_awake: bool,
+    pub notification_problem: Option<NotificationProblem>,
+    pub inside_wsl: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationProblem {
+    NoService,
+    InteropOff,
+    WindowsDriveMissing,
+    NoWindowsDesktop,
+    TurnedOffInWindows,
+    WindowsFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AppSwitch {
+    NotifyCards,
+    StayAwake,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -38,6 +61,13 @@ pub struct SetAssistantAgent {
 #[serde(rename_all = "camelCase")]
 pub struct SetReviewerAgent {
     pub agent: Option<AgentKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAppSwitch {
+    pub switch: AppSwitch,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

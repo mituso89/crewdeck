@@ -1,3 +1,8 @@
+mod attachments;
+mod awake;
+mod directions;
+mod merge_change;
+mod notices;
 mod secrets;
 mod window;
 
@@ -13,16 +18,27 @@ use crewdeck_acp::{
 use crewdeck_core::{AgentProfiles, DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AnswerCard, Card,
-    CommandError, Conversation, CreateSchedule, InboxMessage, KeyState, KeyboardView,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAssistantAgent, SetKeyBindings,
-    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused,
-    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    TaskId, TaskRecord,
+    AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
+    AnswerCard, AppSwitch, AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError,
+    Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
+    NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
+    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetAssistantAgent,
+    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
+    StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::watch;
 
+pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
+pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
+pub use directions::{add_direction, delete_direction, directions, update_direction};
+pub use merge_change::{merge_file_diff, merge_files, merge_review};
+pub use notices::{
+    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WindowsProgram,
+    WslNotices, inside_wsl, notices_for, system_notices,
+};
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
@@ -34,6 +50,8 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
+    pub notices: Arc<Notices>,
+    pub inside_wsl: bool,
 }
 
 impl AppState {
@@ -53,11 +71,14 @@ impl AppState {
         agent_profiles: HashMap<AgentKind, AgentProfile>,
         check_root: PathBuf,
     ) -> Result<Self, StoreError> {
+        let inside_wsl = inside_wsl();
         Ok(Self {
             store: Arc::new(Store::open(path)?),
             secrets,
             agent_profiles,
             check_root,
+            notices: Arc::new(Notices::new(system_notices(inside_wsl))),
+            inside_wsl,
         })
     }
 }
@@ -76,6 +97,10 @@ pub async fn snapshot(state: &AppState) -> Result<Snapshot, CommandError> {
     crewdeck_core::snapshot(&state.store).await
 }
 
+pub async fn first_start(state: &AppState) -> Result<bool, CommandError> {
+    read(&state.store, Reader::no_project_yet).await
+}
+
 pub async fn conversation(state: &AppState) -> Result<Conversation, CommandError> {
     crewdeck_core::conversation(&state.store).await
 }
@@ -91,8 +116,27 @@ pub async fn answer_card(state: &AppState, input: AnswerCard) -> Result<(Card, i
     crewdeck_core::answer_card(&state.store, input).await
 }
 
+pub async fn allow_and_remember(
+    state: &AppState,
+    input: AllowAndRemember,
+) -> Result<Card, CommandError> {
+    state
+        .store
+        .writer()
+        .allow_and_remember(input.card_id)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 pub async fn task_record(state: &AppState, task_id: TaskId) -> Result<TaskRecord, CommandError> {
     crewdeck_core::task_record(&state.store, task_id).await
+}
+
+pub async fn start_task_again(
+    state: &AppState,
+    task_id: TaskId,
+) -> Result<(TaskStartedAgain, i64), CommandError> {
+    crewdeck_core::start_task_again(&state.store, task_id).await
 }
 
 pub async fn steer_task(
@@ -128,8 +172,12 @@ pub async fn delete_schedule(
 }
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
-    let (stored, projects) = read(&state.store, |reader| {
-        Ok((reader.settings()?, reader.projects()?))
+    let (stored, projects, remembered_commands) = read(&state.store, |reader| {
+        Ok((
+            reader.settings()?,
+            reader.projects()?,
+            reader.remembered_commands()?,
+        ))
     })
     .await?;
     let secrets = Arc::clone(&state.secrets);
@@ -148,10 +196,34 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         agent_models: stored.agent_models,
         projects,
+        remembered_commands,
         crew_models: crewdeck_core::crew_models(),
         assistant_agent: stored.assistant_agent,
         reviewer_agent: stored.reviewer_agent,
+        notify_cards: stored.notify_cards,
+        stay_awake: stored.stay_awake,
+        notification_problem: state.notices.problem(),
+        inside_wsl: state.inside_wsl,
     })
+}
+
+pub async fn open_settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    let notices = Arc::clone(&state.notices);
+    tokio::spawn(async move { notices.check().await });
+    settings(state).await
+}
+
+pub async fn set_app_switch(
+    state: &AppState,
+    input: SetAppSwitch,
+) -> Result<SettingsView, CommandError> {
+    let writer = state.store.writer();
+    match input.switch {
+        AppSwitch::NotifyCards => writer.set_notify_cards(input.on).await,
+        AppSwitch::StayAwake => writer.set_stay_awake(input.on).await,
+    }
+    .map_err(|error| command_error(&error))?;
+    settings(state).await
 }
 
 pub async fn set_agent_model(
@@ -319,6 +391,32 @@ pub async fn set_project_worker_location(
     settings(state).await
 }
 
+pub async fn remember_command(
+    state: &AppState,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .remember_command(input.project_id, input.command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn forget_command(
+    state: &AppState,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .forget_command(input.project_id, input.command)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
 pub async fn choose_project_folder(app: AppHandle) -> Result<Option<String>, CommandError> {
     let folder = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
         .await
@@ -427,7 +525,7 @@ fn devin_needs_sign_in_view(agent: AgentKind) -> AgentStatusView {
     )
 }
 
-async fn check_one_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
+pub async fn check_agent(state: &AppState, agent: AgentKind) -> AgentStatusView {
     let Some(profile) = state.agent_profiles.get(&agent).cloned() else {
         return status_view(
             agent,
@@ -496,6 +594,7 @@ async fn check_resolved_agent(
             None,
         ),
         Ok(Ok(report)) => {
+            attachments::remember_picture_support(state, agent, report.accepts_pictures).await;
             let models = report
                 .models
                 .into_iter()
@@ -564,9 +663,9 @@ async fn check_resolved_agent(
 
 pub async fn check_agents(state: &AppState) -> Vec<AgentStatusView> {
     let (devin, claude, codex) = tokio::join!(
-        check_one_agent(state, AgentKind::Devin),
-        check_one_agent(state, AgentKind::Claude),
-        check_one_agent(state, AgentKind::Codex),
+        check_agent(state, AgentKind::Devin),
+        check_agent(state, AgentKind::Claude),
+        check_agent(state, AgentKind::Codex),
     );
     vec![devin, claude, codex]
 }
@@ -575,6 +674,21 @@ fn emit_changed(app: &AppHandle, last_seq: i64) {
     if let Err(error) = app.emit("store-changed", StoreChanged { last_seq }) {
         eprintln!("failed to emit store-changed: {error}");
     }
+}
+
+fn forward_notification_changes(
+    app: AppHandle,
+    mut changes: watch::Receiver<Option<NotificationProblem>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let problem = *changes.borrow_and_update();
+            if let Err(error) = app.emit("notifications-changed", NotificationsChanged { problem })
+            {
+                eprintln!("failed to emit notifications-changed: {error}");
+            }
+        }
+    });
 }
 
 fn forward_store_changes(app: AppHandle, store: Arc<Store>) {
@@ -607,7 +721,7 @@ struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
 
-struct AssistantQuit(tokio::sync::watch::Sender<bool>);
+struct AssistantQuit(watch::Sender<bool>);
 
 fn follow_assistant_setting<R: Runtime>(app: AppHandle<R>, store: Arc<Store>, retry: bool) {
     let quit = app.state::<AssistantQuit>().0.subscribe();
@@ -631,7 +745,7 @@ async fn follow_in_slot(
     slot: &mut Option<AssistantSeat>,
     store: &Arc<Store>,
     profiles: &AgentProfiles,
-    quit: tokio::sync::watch::Receiver<bool>,
+    quit: watch::Receiver<bool>,
     retry: bool,
 ) -> Result<(), CommandError> {
     let Some(seat) = slot.as_mut() else {
@@ -644,10 +758,17 @@ async fn follow_in_slot(
         && let Some(seat) = slot.take()
     {
         let runtime = profiles.assistant_runtime(seat.agent());
-        *slot = Some(
-            seat.retry_if_down(Arc::clone(store), runtime, profiles.crew_runtimes())
-                .await,
-        );
+        let mut quit = quit;
+        *slot = seat
+            .retry_if_down_unless_quit(
+                Arc::clone(store),
+                runtime,
+                profiles.crew_runtimes(),
+                async move {
+                    let _ = quit.wait_for(|quit| *quit).await.is_ok();
+                },
+            )
+            .await;
     }
     Ok(())
 }
@@ -655,6 +776,11 @@ async fn follow_in_slot(
 #[tauri::command(rename = "snapshot")]
 async fn snapshot_command(state: tauri::State<'_, AppState>) -> Result<Snapshot, CommandError> {
     snapshot(&state).await
+}
+
+#[tauri::command(rename = "first_start")]
+async fn first_start_command(state: tauri::State<'_, AppState>) -> Result<bool, CommandError> {
+    first_start(&state).await
 }
 
 #[tauri::command(rename = "conversation")]
@@ -675,6 +801,36 @@ async fn submit_text_command(
     Ok(message)
 }
 
+#[tauri::command(rename = "attachment_content")]
+async fn attachment_content_command(
+    state: tauri::State<'_, AppState>,
+    attachment_id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    attachment_content(&state, attachment_id).await
+}
+
+#[tauri::command(rename = "picture_support")]
+async fn picture_support_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    project_id: ProjectId,
+) -> Result<PictureSupport, CommandError> {
+    let crew = app.state::<AgentProfiles>().crew.clone();
+    picture_support(&state, &crew, project_id).await
+}
+
+#[tauri::command(rename = "clipboard_picture")]
+async fn clipboard_picture_command(app: AppHandle) -> Result<ClipboardPicture, CommandError> {
+    attachments::clipboard_picture(&app).await
+}
+
+#[tauri::command(rename = "dropped_files")]
+async fn dropped_files_command(
+    dropped: tauri::State<'_, attachments::DroppedPaths>,
+) -> Result<DroppedFiles, CommandError> {
+    Ok(dropped.read().await)
+}
+
 #[tauri::command(rename = "answer_card")]
 async fn answer_card_command(
     app: AppHandle,
@@ -692,6 +848,17 @@ async fn task_record_command(
     task_id: TaskId,
 ) -> Result<TaskRecord, CommandError> {
     task_record(&state, task_id).await
+}
+
+#[tauri::command(rename = "start_task_again")]
+async fn start_task_again_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    task_id: TaskId,
+) -> Result<TaskStartedAgain, CommandError> {
+    let (started, last_seq) = start_task_again(&state, task_id).await?;
+    emit_changed(&app, last_seq);
+    Ok(started)
 }
 
 #[tauri::command(rename = "steer_task")]
@@ -738,7 +905,15 @@ async fn delete_schedule_command(
 
 #[tauri::command(rename = "settings")]
 async fn settings_command(state: tauri::State<'_, AppState>) -> Result<SettingsView, CommandError> {
-    settings(&state).await
+    open_settings(&state).await
+}
+
+#[tauri::command(rename = "set_app_switch")]
+async fn set_app_switch_command(
+    state: tauri::State<'_, AppState>,
+    input: SetAppSwitch,
+) -> Result<SettingsView, CommandError> {
+    set_app_switch(&state, input).await
 }
 
 #[tauri::command(rename = "set_agent_model")]
@@ -856,6 +1031,30 @@ async fn set_project_worker_location_command(
     set_project_worker_location(&state, input).await
 }
 
+#[tauri::command(rename = "allow_and_remember")]
+async fn allow_and_remember_command(
+    state: tauri::State<'_, AppState>,
+    input: AllowAndRemember,
+) -> Result<Card, CommandError> {
+    allow_and_remember(&state, input).await
+}
+
+#[tauri::command(rename = "remember_command")]
+async fn remember_command_command(
+    state: tauri::State<'_, AppState>,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    remember_command(&state, input).await
+}
+
+#[tauri::command(rename = "forget_command")]
+async fn forget_command_command(
+    state: tauri::State<'_, AppState>,
+    input: ProjectCommand,
+) -> Result<SettingsView, CommandError> {
+    forget_command(&state, input).await
+}
+
 #[tauri::command(rename = "choose_project_folder")]
 async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>, CommandError> {
     choose_project_folder(app).await
@@ -871,6 +1070,19 @@ async fn check_agents_command(
     crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
     follow_assistant_setting(app, Arc::clone(&state.store), true);
     Ok(views)
+}
+
+#[tauri::command(rename = "check_agent")]
+async fn check_agent_command(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    profiles: tauri::State<'_, AgentProfiles>,
+    agent: AgentKind,
+) -> Result<AgentStatusView, CommandError> {
+    let view = check_agent(&state, agent).await;
+    crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    follow_assistant_setting(app, Arc::clone(&state.store), true);
+    Ok(view)
 }
 
 pub enum StartupAttempt {
@@ -916,11 +1128,23 @@ fn install_ready_state(
     )?;
     app.manage(state);
     let store = Arc::clone(&app.state::<AppState>().store);
+    let notices = Arc::clone(&app.state::<AppState>().notices);
     forward_store_changes(app.clone(), Arc::clone(&store));
+    forward_notification_changes(app.clone(), notices.subscribe());
+    match AwakeKeeper::start(SystemAwake) {
+        Ok(keeper) => {
+            tauri::async_runtime::spawn(watch_work(Arc::clone(&store), keeper.clone()));
+            app.manage(keeper);
+        }
+        Err(error) => eprintln!("crewdeck: the computer cannot be kept awake: {error}"),
+    }
     let profiles = app.state::<AgentProfiles>().inner().clone();
     let handle = app.clone();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
+        let cards = CardWatch::start(Arc::clone(&store), notices).await;
+        let front = handle.clone();
+        tauri::async_runtime::spawn(cards.run(move || window::in_front(&front)));
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
         let agent = match crewdeck_core::settle_assistant_agent(&store, &profiles).await {
             Ok(agent) => agent,
@@ -1069,10 +1293,12 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(StartupLockSlot::default());
             app.manage(StartupRetrySlot::default());
             app.manage(SeatSlot::default());
+            app.manage(AssistantQuit(watch::Sender::new(false)));
             app.manage(TimerSlot::default());
             app.manage(profiles);
-            app.manage(AssistantQuit(tokio::sync::watch::channel(false).0));
             app.manage(window::WindowSlot::default());
+            app.manage(window::FocusSlot::default());
+            app.manage(attachments::DroppedPaths::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1091,16 +1317,30 @@ pub fn run() -> Result<(), StartupError> {
             startup_command,
             retry_startup_command,
             snapshot_command,
+            first_start_command,
             conversation_command,
             submit_text_command,
+            attachment_content_command,
+            picture_support_command,
+            clipboard_picture_command,
+            dropped_files_command,
             answer_card_command,
             task_record_command,
+            start_task_again_command,
             steer_task_command,
             schedules_command,
             create_schedule_command,
             set_schedule_paused_command,
             delete_schedule_command,
+            directions::directions_command,
+            directions::add_direction_command,
+            directions::update_direction_command,
+            directions::delete_direction_command,
+            merge_change::merge_review_command,
+            merge_change::merge_files_command,
+            merge_change::merge_file_diff_command,
             settings_command,
+            set_app_switch_command,
             set_agent_model_command,
             set_assistant_agent_command,
             set_reviewer_agent_command,
@@ -1115,8 +1355,12 @@ pub fn run() -> Result<(), StartupError> {
             set_project_reviewer_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
+            allow_and_remember_command,
+            remember_command_command,
+            forget_command_command,
             choose_project_folder_command,
-            check_agents_command
+            check_agents_command,
+            check_agent_command
         ])
         .build(tauri::generate_context!())
         .map_err(|error| StartupError::App(error.to_string()))?
@@ -1128,12 +1372,21 @@ pub fn run() -> Result<(), StartupError> {
                         window::remember_once_settled(app);
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window::remember(app),
+                    tauri::WindowEvent::DragDrop(event) => attachments::file_drag(app, &event),
+                    tauri::WindowEvent::Focused(focused) if cfg!(windows) => {
+                        app.state::<window::FocusSlot>().record(focused);
+                    }
                     _ => {}
                 }
             }
             tauri::RunEvent::Exit => {
                 save_window(app);
-                app.state::<AssistantQuit>().0.send_replace(true);
+                if let Some(keeper) = app.try_state::<AwakeKeeper>() {
+                    keeper.stop();
+                }
+                if let Some(quit) = app.try_state::<AssistantQuit>() {
+                    quit.0.send_replace(true);
+                }
                 tauri::async_runtime::block_on(async {
                     if let Some(startups) = app.try_state::<StartupTaskSlot>()
                         && let Some(startup) = startups.0.lock().await.take()
@@ -1258,6 +1511,7 @@ mod tests {
             SubmitText {
                 project_id: project.id,
                 text: "work for a long time".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -1276,7 +1530,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (quit, quitting) = tokio::sync::watch::channel(false);
+        let (quit, quitting) = watch::channel(false);
         let mut slot = Some(seat);
         let quit_soon = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1348,7 +1602,7 @@ mod tests {
         app.manage(state);
         app.manage(profiles);
         app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
-        app.manage(AssistantQuit(tokio::sync::watch::channel(false).0));
+        app.manage(AssistantQuit(watch::channel(false).0));
         std::fs::copy(&fake_agent, &claude_program).unwrap();
         let added = add_project_command(
             app.handle().clone(),

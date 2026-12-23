@@ -56,7 +56,7 @@ fn open_store(path: &Path, clock: &Arc<ManualClock>) -> Arc<Store> {
 
 fn user_text(message: &InboxMessage) -> &str {
     match &message.body {
-        InboxMessageBody::UserText { text } => text,
+        InboxMessageBody::UserText { text, .. } => text,
         other => panic!("expected user text, got {other:?}"),
     }
 }

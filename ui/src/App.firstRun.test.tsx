@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsView, Snapshot } from "@contract";
 
 import { App } from "./App";
-import { onStoreChanged, settings, snapshot, submitText } from "./ipc";
+import { onNotificationsChanged, onStoreChanged, settings, snapshot, submitText } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
   return {
     ...original,
     snapshot: vi.fn(),
+    onNotificationsChanged: vi.fn(),
     onStoreChanged: vi.fn(),
     settings: vi.fn(),
     submitText: vi.fn(),
@@ -41,7 +42,12 @@ const settingsView: SettingsView = {
   anthropicKey: null,
   agentModels: [],
   projects: [],
+  rememberedCommands: [],
   crewModels: [{ agent: "devin", model: "swe-2" }],
+  notifyCards: true,
+  stayAwake: true,
+  notificationProblem: null,
+  insideWsl: false,
 };
 
 let root: Root | null = null;
@@ -90,6 +96,7 @@ function activeSection(container: HTMLElement): string | null | undefined {
 
 beforeEach(() => {
   vi.mocked(snapshot).mockResolvedValue(empty);
+  vi.mocked(onNotificationsChanged).mockResolvedValue(() => {});
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
   vi.mocked(settings).mockResolvedValue(settingsView);
   vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);
@@ -102,13 +109,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("input pill without a project", () => {
+describe("a used crewdeck without a project", () => {
   it("is one focusable button that opens the Projects section of settings", async () => {
     const container = await renderApp();
     const pill = addProjectPill(container);
     expect(pill?.disabled).toBe(false);
-    expect(container.querySelectorAll(".input")).toHaveLength(1);
-    expect(container.querySelector(".input textarea")).toBeNull();
+    expect(pill?.classList.contains("btn")).toBe(true);
+    expect(container.querySelector(".input")).toBeNull();
+    expect(container.querySelector(".first-start")).toBeNull();
     act(() => pill?.focus());
     expect(document.activeElement).toBe(pill);
 

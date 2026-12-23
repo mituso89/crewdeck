@@ -12,6 +12,7 @@ pub struct Card {
     pub body_html: String,
     pub shape: CardShape,
     pub purpose: CardPurpose,
+    pub remember_command: Option<String>,
     pub created_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
 }

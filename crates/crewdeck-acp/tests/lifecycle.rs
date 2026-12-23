@@ -400,6 +400,47 @@ async fn detach_sends_no_close_and_ends_the_process() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_start_leaves_no_agent_process_behind() {
+    for (step, hang) in [
+        ("initialize", json!({"initialize":{"sleepMs":600_000}})),
+        ("session/new", json!({"sessionNew":{"hang":true}})),
+    ] {
+        let mut script = base_script(&json!([]));
+        for (section, values) in hang.as_object().unwrap() {
+            for (name, value) in values.as_object().unwrap() {
+                script[section][name] = value.clone();
+            }
+        }
+        let fixture = FakeFixture::new(&script);
+        let runtime = fixture.runtime();
+        let request = fixture.start_request(decision_handler(
+            crewdeck_acp::PermissionDecision::AllowOnce,
+        ));
+        tokio::select! {
+            started = runtime.new_session(request) => panic!("{step} must hang: {started:?}"),
+            reached = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                while !std::fs::read_to_string(&fixture.log)
+                    .is_ok_and(|log| log.contains(&format!("\"method\":\"{step}\"")))
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }) => reached.expect("the agent reaches the step"),
+        }
+
+        runtime.dropped_agents().ended().await;
+
+        let pid = fixture.log_lines()[0]["pid"].as_u64().unwrap().to_string();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while support::process_running(&pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the agent dropped at {step} is still running"));
+    }
+}
+
 #[tokio::test]
 async fn wait_closed_resolves_when_the_agent_exits() {
     let fixture = FakeFixture::new(&base_script(&json!([

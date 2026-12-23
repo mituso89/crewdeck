@@ -1,11 +1,15 @@
+mod merge_change;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, Launch, devin_auth_status,
-    resolve_launch,
+    AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
+    devin_auth_status, resolve_launch,
 };
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
@@ -14,12 +18,14 @@ pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
-use crewdeck_store::{Error as StoreError, Reader, Store};
+use crewdeck_store::{AttachmentFile, Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
-    InboxMessage, ProjectId, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused,
-    Snapshot, SteerTask, SubmitText, TaskId, TaskRecord,
+    AgentKind, AgentModel, AnswerCard, AttachmentContent, AttachmentId, Card, CardShape,
+    CommandError, Conversation, CreateSchedule, InboxMessage, NewAttachment, ProjectId, SavedStart,
+    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
+    SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
+pub use merge_change::{merge_file_diff, merge_files, merge_review};
 use tokio::sync::{broadcast, watch};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
@@ -267,6 +273,24 @@ impl AssistantSeat {
         self
     }
 
+    pub async fn retry_if_down_unless_quit(
+        mut self,
+        store: Arc<Store>,
+        assistant_runtime: AcpRuntime,
+        crew_runtimes: CrewRuntimes<AcpRuntime>,
+        quit: impl Future<Output = ()>,
+    ) -> Option<AssistantSeat> {
+        if self.is_down()
+            && !self
+                .restart(store, assistant_runtime, crew_runtimes, quit)
+                .await
+        {
+            self.shutdown().await;
+            return None;
+        }
+        Some(self)
+    }
+
     pub async fn follow_setting(
         &mut self,
         store: &Arc<Store>,
@@ -299,14 +323,20 @@ impl AssistantSeat {
         assistant_runtime: AcpRuntime,
         crew_runtimes: CrewRuntimes<AcpRuntime>,
         quit: impl Future<Output = ()>,
-    ) {
+    ) -> bool {
         tokio::pin!(quit);
         let mut quitting = false;
         if let Some(assistant) = self.assistant.take() {
+            let crew = self.crew.clone();
             let hurry = async {
                 tokio::select! {
                     biased;
-                    () = &mut quit => quitting = true,
+                    () = &mut quit => {
+                        quitting = true;
+                        if let Some(crew) = &crew {
+                            crew.stop_deliveries();
+                        }
+                    }
                     () = tokio::time::sleep(ASSISTANT_CHANGE_WAIT) => {}
                 }
             };
@@ -314,28 +344,39 @@ impl AssistantSeat {
                 eprintln!("crewdeck: the assistant stopped with an error: {error}");
             }
         }
-        let Some(dir) = self.dir.clone().filter(|_| !quitting) else {
-            return;
+        if quitting {
+            return false;
+        }
+        let Some(dir) = self.dir.clone() else {
+            return true;
         };
         let agent = assistant_runtime.profile().agent;
         let (Some(crew), Some(mcp)) = (self.crew.clone(), self.mcp.clone()) else {
             let started =
                 start_assistant_unless_quit(store, &dir, assistant_runtime, crew_runtimes, quit)
                     .await;
-            if let Some(seat) = started {
-                *self = seat;
-            }
-            return;
+            let Some(seat) = started else {
+                return false;
+            };
+            *self = seat;
+            return true;
         };
+        let agents = assistant_runtime.dropped_agents();
         let launched = tokio::select! {
             biased;
-            () = &mut quit => return,
-            launched = launch_assistant(store, mcp, assistant_runtime, crew, &dir) => launched,
+            () = &mut quit => None,
+            launched = launch_assistant(store, mcp, assistant_runtime, crew.clone(), &dir) => Some(launched),
+        };
+        let Some((assistant, down_reason)) = launched else {
+            crew.stop_deliveries();
+            agents.ended().await;
+            return false;
         };
         self.agent = agent;
-        self.assistant = Some(launched.0);
-        self.down_reason = launched.1;
+        self.assistant = Some(assistant);
+        self.down_reason = down_reason;
         self.recovered = Vec::new();
+        true
     }
 
     pub async fn shutdown(self) {
@@ -380,6 +421,7 @@ where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
+    let agents = assistant_runtime.dropped_agents();
     let mut running_crew = None;
     tokio::select! {
         biased;
@@ -388,10 +430,21 @@ where
             return Some(seat);
         }
     }
-    if let Some(crew) = running_crew {
+    stop_cancelled_launch(running_crew, &agents).await;
+    None
+}
+
+async fn stop_cancelled_launch(
+    crew: Option<CrewSupervisor<AcpRuntime>>,
+    assistant_agents: &DroppedAgents,
+) {
+    if let Some(crew) = &crew {
+        crew.stop_deliveries();
+    }
+    assistant_agents.ended().await;
+    if let Some(crew) = crew {
         crew.shutdown().await;
     }
-    None
 }
 
 async fn start_seat<M>(
@@ -695,18 +748,56 @@ pub async fn submit_text(
     input: SubmitText,
 ) -> Result<(InboxMessage, i64), CommandError> {
     let text = input.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && input.attachments.is_empty() {
         return Err(CommandError {
             message: "text must not be empty".to_owned(),
         });
     }
+    let files = input
+        .attachments
+        .into_iter()
+        .map(attachment_file)
+        .collect::<Result<Vec<_>, _>>()?;
     let message = store
         .writer()
-        .post_user_message(input.project_id, text)
+        .post_user_message_with_files(input.project_id, text.to_owned(), files)
         .await
         .map_err(|error| command_error(&error))?;
     let last_seq = read(store, Reader::last_seq).await?;
     Ok((message, last_seq))
+}
+
+fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
+    let content = BASE64
+        .decode(&attachment.base64)
+        .map_err(|error| CommandError {
+            message: format!(
+                "\"{}\" could not be read: {error}",
+                attachment_name(&attachment.name)
+            ),
+        })?;
+    Ok(AttachmentFile {
+        name: attachment.name,
+        content,
+    })
+}
+
+pub async fn attachment_content(
+    store: &Arc<Store>,
+    id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    let (attachment, content) = read(store, move |reader| {
+        let attachment = reader.attachments(&[id])?.pop();
+        Ok((attachment, reader.attachment_content(id)?))
+    })
+    .await?;
+    let attachment = attachment.ok_or_else(|| CommandError {
+        message: format!("attachment {id} not found"),
+    })?;
+    Ok(AttachmentContent {
+        attachment,
+        base64: content.map(|content| BASE64.encode(content)),
+    })
 }
 
 pub async fn answer_card(
@@ -752,6 +843,67 @@ pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskReco
         .ok_or_else(|| CommandError {
             message: format!("task {task_id} not found"),
         })
+}
+
+pub async fn start_task_again(
+    store: &Arc<Store>,
+    task_id: TaskId,
+) -> Result<(TaskStartedAgain, i64), CommandError> {
+    let (task, project, events) = read(store, move |reader| {
+        let task = reader.task(task_id)?;
+        let project = match &task {
+            Some(task) => reader.project(task.project_id)?,
+            None => None,
+        };
+        Ok((task, project, reader.events(task_id)?))
+    })
+    .await?;
+    let refuse = |message: String| CommandError { message };
+    let task = task.ok_or_else(|| refuse(format!("task {task_id} not found")))?;
+    let project = project.ok_or_else(|| {
+        refuse("The project of this task was removed from crewdeck, so it cannot start again. Add the project again and ask the assistant for the work there.".to_owned())
+    })?;
+    let key = project.task_key(task.number);
+    let discarded = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::LocalDiscarded {
+            base,
+            head,
+            saved_head,
+            ..
+        } if task.state == TaskState::Done => {
+            Some((base.clone(), head.clone(), saved_head.clone()))
+        }
+        _ => None,
+    });
+    let Some((base, head, saved_head)) = discarded else {
+        return Err(refuse(format!(
+            "{key} was not discarded, so there is no saved work to start from."
+        )));
+    };
+    let cannot = |error: &crewdeck_git::Error| refuse(format!("{key} cannot start again: {error}"));
+    let repo = crewdeck_git::repo_root(Path::new(&project.repo_path))
+        .await
+        .map_err(|error| cannot(&error))?;
+    let git = crewdeck_git::Git::new(repo, "");
+    git.require_base_head(&base)
+        .await
+        .map_err(|error| cannot(&error))?;
+    let start = git
+        .saved_work(task_id, &head, saved_head.as_deref())
+        .await
+        .map_err(|error| cannot(&error))?;
+    let (task, created) = store
+        .writer()
+        .start_task_again(SavedStart {
+            from_task_id: task_id,
+            base,
+            head,
+            start,
+        })
+        .await
+        .map_err(|error| command_error(&error))?;
+    let last_seq = read(store, Reader::last_seq).await?;
+    Ok((TaskStartedAgain { task, created }, last_seq))
 }
 
 pub async fn steer_task(

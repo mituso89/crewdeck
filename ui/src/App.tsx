@@ -8,6 +8,7 @@ import { ConversationView, DeckBar, DeckList, type DeckView } from "./DeckViews"
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
+import { FirstStart } from "./FirstStart";
 import { InputPill } from "./InputPill";
 import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
@@ -16,14 +17,16 @@ import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
+import { toNewAttachments } from "./attachments";
 import { commandForChord } from "./bindings";
-import { cardAcceptsNote, cardAnswerForKey } from "./cardKeys";
+import { cardAcceptsNote, cardAnswerForKey, needsConfirm } from "./cardKeys";
 import { buildCommands, type Command, commandSpec } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
 import type { GlanceSource } from "./glance";
 import {
+  allowAndRemember,
   answerCard,
   conversation,
   createSchedule,
@@ -32,15 +35,20 @@ import {
   schedules as loadSchedules,
   setSchedulePaused,
   snapshot,
+  startTaskAgain,
   steerTask,
   submitText,
   taskRecord,
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
-import { decisionReceipt, noteReceipt, statusLine } from "./receipt";
-import { type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
+import { projectLabel } from "./projectLabel";
+import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
+import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { useAttachments } from "./useAttachments";
+import { useFirstStart } from "./useFirstStart";
+import { useMessageProject } from "./useMessageProject";
 
 export function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -64,6 +72,7 @@ export function App() {
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
   const [scheduleList, setScheduleList] = useState<Schedule[] | null>(null);
@@ -74,6 +83,7 @@ export function App() {
   const [replyFocusRequest, setReplyFocusRequest] = useState(0);
   const replyRef = useRef<HTMLInputElement>(null);
   const shortcuts = useShortcutState();
+  const firstStart = useFirstStart(snap);
 
   const refresher = useMemo(
     () =>
@@ -170,6 +180,11 @@ export function App() {
     ? (cardsById.get(shownId) ?? (leavingCard?.id === shownId ? leavingCard : null))
     : null;
   const note = reply !== null && reply.cardId === shownId ? reply.text : "";
+
+  const confirming = confirmingId !== null && confirmingId === shownId && view === "stack" && !coversDeck(overlay);
+  if (confirmingId !== null && !confirming) {
+    setConfirmingId(null);
+  }
 
   const prevShown = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -286,25 +301,17 @@ export function App() {
   const keyOfTaskId = useCallback((taskId: string): string => keysByTaskId.get(taskId) ?? "??", [keysByTaskId]);
   const keyOfTask = useCallback((task: Task): string => keyOfTaskId(task.id), [keyOfTaskId]);
 
-  const answer = useCallback(
-    (card: Card, optionId: string | null) => {
+  const resolveCard = useCallback(
+    (card: Card, label: string | null, send: () => Promise<Card>) => {
       if (answering.current) {
         return;
       }
-      const sentNote =
-        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
-          ? reply.text.trim() || null
-          : null;
       answering.current = true;
       setLeavingCard(card);
       dispatchDeck({ type: "leave", id: card.id });
-      const label =
-        card.shape.kind === "decision"
-          ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
-          : null;
       const task = tasksById.get(card.taskId);
       const leave = new Promise((resolve) => window.setTimeout(resolve, 200));
-      Promise.all([answerCard({ cardId: card.id, optionId, note: sentNote }), leave])
+      Promise.all([send(), leave])
         .then(() => {
           if (label !== null && task) {
             setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false, atMs: Date.now() });
@@ -328,7 +335,78 @@ export function App() {
           setLeavingCard(null);
         });
     },
-    [tasksById, keyOfTask, reply, refresh],
+    [tasksById, keyOfTask, refresh],
+  );
+
+  const answer = useCallback(
+    (card: Card, optionId: string | null) => {
+      const sentNote =
+        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
+          ? reply.text.trim() || null
+          : null;
+      const label =
+        card.shape.kind === "decision"
+          ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
+          : null;
+      resolveCard(card, label, () => answerCard({ cardId: card.id, optionId, note: sentNote }));
+    },
+    [reply, resolveCard],
+  );
+
+  const allowRemembered = useCallback(
+    (card: Card) => {
+      resolveCard(card, "Allow and remember for this project", () => allowAndRemember({ cardId: card.id }));
+    },
+    [resolveCard],
+  );
+
+  const choose = useCallback(
+    (card: Card, optionId: string | null) => {
+      if (needsConfirm(card, optionId)) {
+        if (!answering.current) {
+          setConfirmingId(card.id);
+        }
+        return;
+      }
+      answer(card, optionId);
+    },
+    [answer],
+  );
+
+  const confirmDiscard = useCallback(
+    (card: Card) => {
+      setConfirmingId(null);
+      answer(card, "discard");
+    },
+    [answer],
+  );
+
+  const linkedTask = useCallback(
+    (taskId: string): LinkedTask => {
+      const task = tasksById.get(taskId);
+      return { id: taskId, key: keyOfTaskId(taskId), finished: task === undefined || isFinished(task.state) };
+    },
+    [tasksById, keyOfTaskId],
+  );
+
+  const startAgain = useCallback(
+    (from: Task): Promise<void> =>
+      startTaskAgain(from.id)
+        .then(({ task, created }) =>
+          snapshot().then((next) => {
+            setSnap(next);
+            const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
+            setReceipt({ text: startAgainReceipt(keyOfTask(from), key, created), error: false, atMs: Date.now() });
+          }),
+        )
+        .catch((cause: unknown) => {
+          setReceipt({
+            text: cause instanceof Error ? cause.message : String(cause),
+            error: true,
+            atMs: Date.now(),
+          });
+        }),
+    [keyOfTask],
   );
 
   const requestTask = useCallback(
@@ -365,15 +443,15 @@ export function App() {
 
   const answerByKey = useCallback(
     (key: number) => {
-      if (!shownCard) {
+      if (!shownCard || confirming) {
         return;
       }
       const chosen = cardAnswerForKey(shownCard, key);
       if (chosen) {
-        answer(shownCard, chosen.optionId);
+        choose(shownCard, chosen.optionId);
       }
     },
-    [shownCard, answer],
+    [shownCard, confirming, choose],
   );
 
   const page = useCallback((direction: 1 | -1) => {
@@ -450,6 +528,7 @@ export function App() {
         overlay,
         view,
         shownCard,
+        confirming,
         index: deck.index,
         total: deck.order.length,
         tasks: snap?.tasks ?? [],
@@ -525,7 +604,9 @@ export function App() {
         return;
       }
       if (event.key === "Escape") {
-        if (overlay !== "none") {
+        if (confirming) {
+          setConfirmingId(null);
+        } else if (overlay !== "none") {
           setOverlay("none");
         } else if (
           document.activeElement instanceof HTMLInputElement ||
@@ -537,17 +618,46 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bindings, platform, learn, overlay, settingsOpen, searchOpen, openSearch, closeSearch]);
+  }, [bindings, platform, learn, overlay, confirming, settingsOpen, searchOpen, openSearch, closeSearch]);
+
+  const showRemoved = useCallback(
+    (text: string) => setReceipt({ text, error: false, atMs: Date.now() }),
+    [],
+  );
+  const messageProject = useMessageProject(snap?.projects, showRemoved);
+  const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
+
+  const attachments = useAttachments(targetProject);
+  const { items: attached, blocked, sent: attachmentsSent } = attachments;
+  const sendingFiles = useRef(false);
+
+  const startDraft = () => {
+    if (input.length === 0 && attached.length === 0 && targetProject) {
+      chooseProject(targetProject.id);
+    }
+  };
+
+  const changeInput = (text: string) => {
+    startDraft();
+    setInput(text);
+  };
 
   const submit = useCallback(() => {
     const text = input.trim();
-    const project = snap?.projects[0];
-    if (!text || !project) {
+    if ((!text && attached.length === 0) || !targetProject || !targetLabel || sendingFiles.current) {
       return;
     }
-    submitText({ projectId: project.id, text })
+    if (blocked !== null) {
+      setReceipt({ text: blocked, error: true, atMs: Date.now() });
+      return;
+    }
+    sendingFiles.current = attached.length > 0;
+    const files = attached.length > 0 ? { attachments: toNewAttachments(attached) } : {};
+    submitText({ projectId: targetProject.id, text, ...files })
       .then(() => {
+        projectSent(targetProject.id, targetLabel.full);
         setInput("");
+        attachmentsSent(attached);
         setTyping(false);
       })
       .catch((cause: unknown) => {
@@ -556,8 +666,11 @@ export function App() {
           error: true,
           atMs: Date.now(),
         });
+      })
+      .finally(() => {
+        sendingFiles.current = false;
       });
-  }, [input, snap]);
+  }, [input, attached, blocked, targetProject, targetLabel, projectSent, attachmentsSent]);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
@@ -589,7 +702,11 @@ export function App() {
   if (settingsSection !== null) {
     return provide(
       <>
-        <SettingsPage initialSection={settingsSection} onClose={closeSettings} />
+        <SettingsPage
+          initialSection={settingsSection}
+          onClose={closeSettings}
+          onProjectAdded={settingsSection === "projects" ? closeSettings : undefined}
+        />
         {search}
         {teaching}
       </>,
@@ -606,7 +723,7 @@ export function App() {
   const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
-  const noProject = snap.projects.length === 0;
+  const showSteps = firstStart && !coversDeck(overlay) && !deckVisible;
   const glanceProps = (taskId: string, source: GlanceSource): GlanceProps => ({
     ...bindGlance(taskId, source),
     "aria-describedby":
@@ -681,12 +798,19 @@ export function App() {
           <KeyTip id="settings.open" name="Settings" />
         </button>
       </div>
+      {showSteps && (
+        <FirstStart
+          projectName={snap.projects[0]?.name ?? null}
+          onOpenSettings={setSettingsSection}
+          onWriteTask={() => setFocusRequest((count) => count + 1)}
+        />
+      )}
       <div className="center">
         <Figure
           tasks={snap.tasks}
           typing={typing}
-          dimmed={figureDimmed}
-          covered={figureCovered}
+          dimmed={figureDimmed || showSteps}
+          covered={figureCovered || showSteps}
           pulseKey={pulseKey}
           labelOf={keyOfTaskId}
           onOpen={openRecord}
@@ -732,6 +856,9 @@ export function App() {
           onShowCard={showCard}
           onRequest={(request) => requestTask(request, record.task)}
           onSteer={(text) => steer(record.task.id, text)}
+          linkedTask={linkedTask}
+          onOpenTask={openRecord}
+          onStartAgain={() => startAgain(record.task)}
         />
       )}
       {deckVisible && (
@@ -748,7 +875,11 @@ export function App() {
               note={note}
               replyRef={replyRef}
               onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
-              onAnswer={answer}
+              confirming={confirming}
+              onAnswer={choose}
+              onConfirm={confirmDiscard}
+              onKeep={() => setConfirmingId(null)}
+              onAllowAndRemember={allowRemembered}
               onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
               onPutAside={() => putAside(shownCard.id)}
             />
@@ -791,22 +922,29 @@ export function App() {
       {(() => {
         const above = aboveInput(snap.exchange ?? null, receipt, now);
         if (above.kind === "exchange") {
-          return <ExchangeLine text={above.text} reply={above.reply} />;
+          const sentTo = projectsById.get(above.projectId);
+          return <ExchangeLine project={sentTo ? projectLabel(sentTo, snap.projects) : null} text={above.text} reply={above.reply} />;
         }
         if (above.kind === "receipt") {
-          return <div className={above.error ? "receipt error" : "receipt"}>{above.text}</div>;
+          return <div className={above.error ? "receipt error" : "receipt"} title={above.text}>{above.text}</div>;
         }
         return <div className="receipt status">{quietLine ?? ""}</div>;
       })()}
       <InputPill
         ref={inputRef}
         value={input}
-        noProject={noProject}
-        onChange={setInput}
+        attachments={attachments}
+        onAttach={startDraft}
+        projects={messageProject.projects}
+        project={targetProject}
+        projectLabel={targetLabel}
+        announcement={messageProject.announcement}
+        onChange={changeInput}
         onSubmit={submit}
         onTyping={setTyping}
         onGrow={setInputGrow}
         onAddProject={() => setSettingsSection("projects")}
+        onChooseProject={chooseProject}
       />
       <ActivityDock
         activity={snap.activity}

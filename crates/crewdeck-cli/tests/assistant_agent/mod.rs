@@ -100,6 +100,7 @@ impl Studio {
             SubmitText {
                 project_id: self.project.id,
                 text: text.to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await
@@ -278,7 +279,7 @@ mod first_start {
         AgentKind, AgentProfile, AgentProfiles, Arc, Launch, Path, Store, Value, fake_agent_path,
         immediate_turn, init_repo, json, scripted, wait_for, write_script,
     };
-    use crate::support::{cli_command, git_output, run_cli, start_command};
+    use crate::support::{cli_command, git_output, run_cli, start_command, wait_for_ready};
 
     fn program(path: &Path, body: &str) -> PathBuf {
         std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("program");
@@ -396,6 +397,7 @@ mod first_start {
             .env("SHELL", "/bin/false")
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         let mut core = start_command(dir.path(), command);
+        wait_for_ready(&core);
 
         crate::say(&data, &repo, "add hello.txt");
         wait_for(

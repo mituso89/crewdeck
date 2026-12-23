@@ -268,7 +268,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
 }
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
-    let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let mut ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
     let profiles = AgentProfiles::from_env()?;
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
@@ -333,13 +333,63 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
-    let seat = crewdeck_core::start_assistant(
+    let mut interrupted = None;
+    let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
         data_dir,
         profiles.assistant_runtime(agent),
         profiles.crew_runtimes(),
+        async { interrupted = Some((&mut ctrl_c).await) },
     )
     .await;
+    let (quit, quit_requested) = watch::channel(false);
+    let mut follower = None;
+    if let Some(seat) = seat {
+        report_startup(&seat);
+        follower = Some(tokio::spawn(follow_assistant_setting(
+            seat,
+            Arc::clone(&store),
+            profiles,
+            assistant_changed,
+            quit_requested,
+        )));
+        println!(
+            "crewdeck core running with data folder {}; press Ctrl-C to stop",
+            data_dir.display()
+        );
+        std::io::stdout()
+            .flush()
+            .map_err(|error| error.to_string())?;
+    }
+    let interrupted = match interrupted {
+        Some(interrupted) => interrupted,
+        None => ctrl_c.await,
+    };
+    interrupted
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    drop(control_file);
+    let _ = stop_tx.send(());
+    let _ = server.await;
+    if let Err(error) = timers.shutdown().await {
+        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+    }
+    let _ = quit.send(true);
+    if let Some(follower) = follower
+        && let Err(error) = follower.await
+    {
+        eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
+    }
+    store.close().await;
+    drop(lock);
+    println!("crewdeck core stopped");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn report_startup(seat: &AssistantSeat) {
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
@@ -363,45 +413,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             }
         }
     }
-    print_first_session(&seat);
-    let (quit, quit_requested) = watch::channel(false);
-    let follower = tokio::spawn(follow_assistant_setting(
-        seat,
-        Arc::clone(&store),
-        profiles,
-        assistant_changed,
-        quit_requested,
-    ));
-    let ready = format!(
-        "crewdeck core running with data folder {}; press Ctrl-C to stop",
-        data_dir.display()
-    );
-    println!("{ready}");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-
-    ctrl_c
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    drop(control_file);
-    let _ = stop_tx.send(());
-    let _ = server.await;
-    if let Err(error) = timers.shutdown().await {
-        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
-    }
-    let _ = quit.send(true);
-    if let Err(error) = follower.await {
-        eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
-    }
-    store.close().await;
-    drop(lock);
-    println!("crewdeck core stopped");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    print_first_session(seat);
 }
 
 fn print_first_session(seat: &AssistantSeat) {
@@ -589,6 +601,7 @@ async fn say_handler(
         SubmitText {
             project_id: project.id,
             text: input.text,
+            attachments: Vec::new(),
         },
     )
     .await
