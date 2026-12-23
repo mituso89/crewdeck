@@ -5,6 +5,9 @@ mod permissions;
 mod profile;
 mod programs;
 mod runtime;
+#[cfg(test)]
+#[cfg(unix)]
+mod test_script;
 mod types;
 
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
