@@ -1745,6 +1745,53 @@ async fn startup_reconciliation_bounds_a_hung_reviewer_reconnect_close() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_reviewer_that_is_already_closing_waits_for_that_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionClose"]["sleepMs"] = json!(500);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    let first = {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.close(session.id).await })
+    };
+    fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/close".to_owned()))
+        .await;
+    supervisor
+        .close(session.id)
+        .await
+        .expect("close a closing reviewer");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    first.await.expect("join first close").expect("first close");
+    assert_eq!(
+        methods(&fixture.log_lines())
+            .iter()
+            .filter(|method| method.as_str() == "session/close")
+            .count(),
+        1
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let repo = fixture.dir.path().join("repo");
