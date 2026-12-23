@@ -7,10 +7,40 @@ import {
   agentStatusChip,
   agentTitle,
   anthropicKeyCopy,
+  assistantAgentCopy,
+  limitedAgents,
   modelChoices,
   modelPickerDisabled,
+  reviewerAgentCopy,
   statusForAgent,
 } from "./settingsState";
+
+export function AgentCommand({
+  status,
+  onCopy,
+}: {
+  status: AgentStatusView;
+  onCopy: (command: string) => void;
+}) {
+  const [lead, command] =
+    status.status === "needsSignIn"
+      ? ["Run this in a terminal:", status.signInCommand]
+      : status.status === "notInstalled"
+        ? ["Install with:", status.installCommand]
+        : [null, null];
+  if (!command) {
+    return null;
+  }
+  return (
+    <div className="signin-help">
+      {lead}
+      <code className="command-pill">{command}</code>
+      <button type="button" className="copy-btn" onClick={() => onCopy(command)}>
+        Copy
+      </button>
+    </div>
+  );
+}
 
 export function AgentRow({
   agent,
@@ -78,25 +108,60 @@ export function AgentRow({
             : "Codex builders run in a sandbox. Rules in your Codex configuration can run shell commands outside it without asking crewdeck."}
         </div>
       )}
-      {!checking && status?.status === "needsSignIn" && status.signInCommand && (
-        <div className="signin-help">
-          Run this in a terminal:
-          <code className="command-pill">{status.signInCommand}</code>
-          <button type="button" className="copy-btn" onClick={() => onCopyCommand(status.signInCommand ?? "")}>
-            Copy
-          </button>
-        </div>
-      )}
-      {!checking && status?.status === "notInstalled" && status.installCommand && (
-        <div className="signin-help">
-          Install with:
-          <code className="command-pill">{status.installCommand}</code>
-          <button type="button" className="copy-btn" onClick={() => onCopyCommand(status.installCommand ?? "")}>
-            Copy
-          </button>
-        </div>
-      )}
+      {!checking && status && <AgentCommand status={status} onCopy={onCopyCommand} />}
     </SettingsRow>
+  );
+}
+
+export interface SeatProps {
+  assistantAgent: AgentKind | null;
+  reviewerAgent: AgentKind | null;
+  onAssistantChange: (agent: AgentKind) => void;
+  onReviewerChange: (agent: AgentKind | null) => void;
+}
+
+const limitedAgentOptions = limitedAgents.map((agent) => (
+  <option key={agent} value={agent}>
+    {agentTitle(agent)}
+  </option>
+));
+
+export function AssistantAgentRow({ assistantAgent, onAssistantChange }: SeatProps) {
+  return (
+    <SettingsRow
+      title={assistantAgentCopy.title}
+      sentence={assistantAgentCopy.sentence}
+      control={
+        <SettingsSelect
+          value={assistantAgent ?? ""}
+          ariaLabel="Assistant agent"
+          onChange={(value) => value && onAssistantChange(value as AgentKind)}
+        >
+          {assistantAgent === null && <option value="">Not chosen yet</option>}
+          {limitedAgentOptions}
+        </SettingsSelect>
+      }
+    />
+  );
+}
+
+export function ReviewerAgentRow({ assistantAgent, reviewerAgent, onReviewerChange }: SeatProps) {
+  const copy = reviewerAgentCopy(assistantAgent);
+  return (
+    <SettingsRow
+      title={copy.title}
+      sentence={copy.sentence}
+      control={
+        <SettingsSelect
+          value={reviewerAgent ?? ""}
+          ariaLabel="Reviewer agent"
+          onChange={(value) => onReviewerChange((value || null) as AgentKind | null)}
+        >
+          <option value="">Automatic</option>
+          {limitedAgentOptions}
+        </SettingsSelect>
+      }
+    />
   );
 }
 
@@ -137,6 +202,7 @@ export function AnthropicKeyRow({
 }
 
 export interface AgentsSectionProps {
+  seats: SeatProps;
   statuses: AgentStatusView[] | null;
   checking: boolean;
   savedModels: Partial<Record<AgentKind, string | null>>;
@@ -161,6 +227,8 @@ export function AgentsSection(props: AgentsSectionProps) {
   );
   return (
     <>
+      <AssistantAgentRow {...props.seats} />
+      <ReviewerAgentRow {...props.seats} />
       {agentRow("devin")}
       {agentRow("claude")}
       {props.keyState && <AnthropicKeyRow keyState={props.keyState} error={props.keyError} onRemove={props.onRemoveKey} />}

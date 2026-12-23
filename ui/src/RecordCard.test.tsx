@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { TaskRecord } from "@contract";
 
 import { RecordCard } from "./RecordCard";
-import type { TaskRequest } from "./record";
+import type { LinkedTask, TaskRequest } from "./record";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -106,6 +106,7 @@ function sample(state: TaskRecord["task"]["state"] = "running"): TaskRecord {
         deliveryAttempts: 0,
       },
     ],
+    startedAgainAs: [],
   };
 }
 
@@ -114,9 +115,14 @@ interface Handlers {
   onShowCard: Mock<(cardId: string) => void>;
   onRequest: Mock<(request: TaskRequest) => void>;
   onSteer: Mock<(text: string) => Promise<void>>;
+  onOpenTask: Mock<(taskId: string) => void>;
+  onStartAgain: Mock<() => Promise<void>>;
 }
 
-function render(record: TaskRecord): { container: HTMLElement; handlers: Handlers } {
+function render(
+  record: TaskRecord,
+  linkedTask: (id: string) => LinkedTask = (id) => ({ id, key: id, finished: true }),
+): { container: HTMLElement; handlers: Handlers } {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const handlers: Handlers = {
@@ -124,6 +130,8 @@ function render(record: TaskRecord): { container: HTMLElement; handlers: Handler
     onShowCard: vi.fn(),
     onRequest: vi.fn(),
     onSteer: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
+    onOpenTask: vi.fn(),
+    onStartAgain: vi.fn<() => Promise<void>>(() => new Promise(() => {})),
   };
   root = createRoot(container);
   act(() => {
@@ -138,6 +146,9 @@ function render(record: TaskRecord): { container: HTMLElement; handlers: Handler
         onShowCard={handlers.onShowCard}
         onRequest={handlers.onRequest}
         onSteer={handlers.onSteer}
+        linkedTask={linkedTask}
+        onOpenTask={handlers.onOpenTask}
+        onStartAgain={handlers.onStartAgain}
       />,
     );
   });
@@ -178,6 +189,20 @@ afterEach(() => {
 });
 
 describe("RecordCard", () => {
+  it("tells the files the worker got from those it did not get", () => {
+    const file = (id: string, name: string) => ({ id, name, mediaType: "text/plain" as const, sizeBytes: 5 });
+    const { container } = render({
+      ...sample(),
+      attachments: [file("a", "a.txt"), file("b", "b.txt")],
+      sentAttachments: ["a"],
+    });
+    const row = (label: string) =>
+      [...container.querySelectorAll("dt")].find((term) => term.textContent === label)?.nextElementSibling?.textContent;
+    expect(row("Attached")).toContain("a.txt");
+    expect(row("Attached")).not.toContain("b.txt");
+    expect(row("Not sent")).toContain("b.txt");
+  });
+
   it("shows the status chip, title, tabs and the info grid", () => {
     const { container } = render(sample("waiting"));
     expect(container.querySelector(".kind.state")?.textContent).toBe("WAITING ON YOU");
@@ -264,6 +289,12 @@ describe("RecordCard", () => {
       setter?.call(input, "  try the other fix ");
       input?.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    act(() => {
+      for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+        input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...modifier }));
+      }
+    });
+    expect(handlers.onSteer).not.toHaveBeenCalled();
     await act(async () => {
       input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await Promise.resolve();
@@ -316,5 +347,100 @@ describe("RecordCard", () => {
     expect(button(container, "Mark done")).toBeUndefined();
     expect(button(container, "Open card")).toBeUndefined();
     expect(tab(container, "Cards").textContent).toBe("Cards");
+  });
+});
+
+function discarded(savedHead: string | undefined, startedAgainAs: string[] = []): TaskRecord {
+  const base = sample("done");
+  return {
+    ...base,
+    startedAgainAs,
+    events: [
+      ...base.events,
+      {
+        seq: 9,
+        taskId: "task-1",
+        atMs: 26 * MIN,
+        kind: {
+          type: "localDiscarded",
+          cardId: "card-done",
+          branch: "crewdeck/task/task-1",
+          base: "main",
+          head: "aaa",
+          keptRef: "refs/crewdeck/kept/task-1",
+          savedHead,
+        },
+      },
+    ],
+  };
+}
+
+describe("Start again", () => {
+  it("is offered only on a discarded task", () => {
+    expect(button(render(sample("done")).container, "Start again")).toBeUndefined();
+    act(() => root?.unmount());
+    expect(button(render(discarded("aaa")).container, "Start again")).toBeDefined();
+  });
+
+  it("starts once however often it is pressed while the request runs", () => {
+    const { container, handlers } = render(discarded("aaa"));
+    const start = button(container, "Start again");
+    if (!start) {
+      throw new Error("no Start again button");
+    }
+    click(start);
+    click(start);
+    expect(handlers.onStartAgain).toHaveBeenCalledTimes(1);
+    expect(start.disabled).toBe(true);
+  });
+
+  it("says when the saved work holds unfinished edits", () => {
+    expect(render(discarded("bbb")).container.textContent).toContain("never committed or reviewed");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    expect(render(discarded("aaa")).container.textContent).not.toContain("never committed or reviewed");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
+    expect(render(discarded(undefined)).container.textContent).toContain("May include unfinished edits");
+  });
+
+  it("links to the open task that continues the work instead of offering another", () => {
+    const { container, handlers } = render(discarded("aaa", ["task-2"]), (id) => ({ id, key: "CR-9", finished: false }));
+    expect(button(container, "Start again")).toBeUndefined();
+    const link = button(container, "CR-9");
+    if (!link) {
+      throw new Error("no link to the new task");
+    }
+    click(link);
+    expect(handlers.onOpenTask).toHaveBeenCalledWith("task-2");
+  });
+
+  it("is offered again once the earlier new task is finished", () => {
+    const { container } = render(discarded("aaa", ["task-2"]), (id) => ({ id, key: "CR-9", finished: true }));
+    expect(button(container, "Start again")).toBeDefined();
+    expect(button(container, "CR-9")).toBeDefined();
+  });
+
+  it("shows on the new task where its work came from", () => {
+    const base = sample("running");
+    const { container } = render(
+      {
+        ...base,
+        events: [
+          {
+            seq: 1,
+            taskId: "task-1",
+            atMs: 0,
+            kind: {
+              type: "startedAgain",
+              saved: { fromTaskId: "task-0", base: "main", head: "aaa", start: "bbb" },
+            },
+          },
+        ],
+      },
+      (id) => ({ id, key: "CR-3", finished: true }),
+    );
+    expect(button(container, "CR-3")).toBeDefined();
+    expect(container.textContent).toContain("never committed or reviewed");
   });
 });

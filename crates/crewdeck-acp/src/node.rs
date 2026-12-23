@@ -84,22 +84,14 @@ mod tests {
 
     #[cfg(unix)]
     mod probe {
-        use std::path::Path;
         use std::time::{Duration, Instant};
 
+        use crate::test_script::write_script;
         use crate::{AgentProfile, LaunchResolution, OldNode, find_old_node};
-
-        fn write_node(dir: &Path, body: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            let node = dir.join("node");
-            std::fs::write(&node, format!("#!/bin/sh\n{body}\n")).expect("write node");
-            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod node");
-        }
 
         async fn probe(profile: &AgentProfile, body: &str) -> (Option<OldNode>, tempfile::TempDir) {
             let dir = tempfile::tempdir().expect("node dir");
-            write_node(dir.path(), body);
+            write_script(&dir.path().join("node"), body);
             let resolution = LaunchResolution {
                 program: dir.path().join("npx"),
                 path_env: dir.path().to_string_lossy().into_owned(),

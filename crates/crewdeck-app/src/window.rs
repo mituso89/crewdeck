@@ -66,6 +66,27 @@ fn observed(
 #[derive(Default)]
 pub struct WindowSlot(Mutex<Option<SavedWindow>>);
 
+#[derive(Debug, Clone, Copy)]
+struct WindowAnswer {
+    focused: bool,
+    visible: bool,
+    minimized: bool,
+}
+
+#[derive(Default)]
+pub struct FocusSlot(Mutex<Option<bool>>);
+
+impl FocusSlot {
+    pub fn record(&self, focused: bool) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(focused);
+    }
+
+    fn in_front(&self, window: WindowAnswer) -> bool {
+        let last_event = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        last_event.unwrap_or(window.focused) && window.visible && !window.minimized
+    }
+}
+
 fn main_config(app: &AppHandle) -> tauri::Result<WindowConfig> {
     app.config()
         .app
@@ -111,7 +132,11 @@ pub fn open(app: &AppHandle, data_dir: &Path) -> tauri::Result<()> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(fitted);
     }
-    builder.build()?;
+    let window = builder.build()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    crate::attachments::watch_own_drags(&window)?;
+    #[cfg(any(target_os = "macos", windows))]
+    drop(window);
     Ok(())
 }
 
@@ -127,6 +152,16 @@ fn observe(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     let mut last = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
     *last = observed(*last, (size.width, size.height), maximized, smallest);
     Ok(())
+}
+
+pub fn in_front(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN_WINDOW).is_some_and(|window| {
+        app.state::<FocusSlot>().in_front(WindowAnswer {
+            focused: window.is_focused().unwrap_or(false),
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(true),
+        })
+    })
 }
 
 pub fn remember(app: &AppHandle) {
@@ -170,6 +205,67 @@ mod tests {
             width,
             height,
             maximized,
+        }
+    }
+
+    const SHOWN: WindowAnswer = WindowAnswer {
+        focused: false,
+        visible: true,
+        minimized: false,
+    };
+
+    #[test]
+    fn a_window_whose_web_view_took_the_focus_is_in_front() {
+        let focus = FocusSlot::default();
+        focus.record(true);
+        assert!(focus.in_front(SHOWN));
+    }
+
+    #[test]
+    fn a_window_that_lost_the_focus_is_not_in_front_until_it_returns() {
+        let focus = FocusSlot::default();
+        focus.record(true);
+        focus.record(false);
+        assert!(!focus.in_front(SHOWN));
+        assert!(!focus.in_front(WindowAnswer {
+            focused: true,
+            ..SHOWN
+        }));
+        focus.record(true);
+        assert!(focus.in_front(SHOWN));
+    }
+
+    #[test]
+    fn without_a_focus_event_the_window_answers_itself() {
+        let focus = FocusSlot::default();
+        assert!(!focus.in_front(SHOWN));
+        assert!(focus.in_front(WindowAnswer {
+            focused: true,
+            ..SHOWN
+        }));
+    }
+
+    #[test]
+    fn a_minimized_or_hidden_window_is_not_in_front_while_focused() {
+        let focus = FocusSlot::default();
+        for last_event in [None, Some(true)] {
+            if let Some(focused) = last_event {
+                focus.record(focused);
+            }
+            for window in [
+                WindowAnswer {
+                    focused: true,
+                    minimized: true,
+                    ..SHOWN
+                },
+                WindowAnswer {
+                    focused: true,
+                    visible: false,
+                    ..SHOWN
+                },
+            ] {
+                assert!(!focus.in_front(window), "{last_event:?} {window:?}");
+            }
         }
     }
 

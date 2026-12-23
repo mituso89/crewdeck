@@ -8,6 +8,10 @@ export function noteReceipt(title: string): string {
   return `You acknowledged "${title}"`;
 }
 
+export function startAgainReceipt(from: string, key: string, created: boolean): string {
+  return created ? `${key} starts from the saved work of ${from}` : `${key} already continues ${from}`;
+}
+
 export function statusLine(running: number, projectName: string | null): string | null {
   if (running === 0) {
     return null;

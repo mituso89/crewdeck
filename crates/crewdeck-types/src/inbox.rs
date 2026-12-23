@@ -2,7 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSessionId, CardId, InboxMessageId, ProjectId, Review, TaskId, TaskState, TimerId,
+    AgentSessionId, Attachment, CardId, InboxMessageId, ProjectId, Review, TaskId, TaskState,
+    TimerId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -38,9 +39,13 @@ pub enum InboxMessageBody {
     UserMessage {
         project_id: ProjectId,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     UserText {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     CrewReport {
         session_id: AgentSessionId,
@@ -77,6 +82,9 @@ pub enum InboxMessageBody {
         option_id: String,
         label: String,
         note: Option<String>,
+    },
+    TaskStartedAgain {
+        task_id: TaskId,
     },
 }
 

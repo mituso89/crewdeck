@@ -10,9 +10,9 @@ use crewdeck_store::{
     Writer,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, DecisionOption, InboxMessageBody,
-    InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest, ReviewVerdict,
-    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, CardId, CardPurpose, CardShape, CareLevel, DecisionOption,
+    InboxMessageBody, InboxRecipient, KeyBinding, ProjectId, ReviewFinding, ReviewRequest,
+    ReviewVerdict, SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -126,17 +126,22 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
     assert_eq!(
         tables,
         [
+            "agent_picture_support",
             "agent_sessions",
             "agent_settings",
             "app_settings",
             "assistant_actions",
             "assistant_session",
+            "attachments",
             "cards",
+            "directions",
             "inbox_messages",
             "key_bindings",
             "key_hints",
             "projects",
+            "remembered_commands",
             "schedules",
+            "task_attachments",
             "task_events",
             "tasks",
             "timers"
@@ -1784,6 +1789,36 @@ async fn resolving_a_card_leaves_a_task_that_is_not_waiting_alone() {
 }
 
 #[tokio::test]
+async fn open_cards_put_answers_before_notes_and_oldest_first() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let task = fixture.task_in(TaskState::Running).await;
+    for (title, shape) in [
+        ("first note", CardShape::Note),
+        ("first question", decision(&["yes"])),
+        ("second note", CardShape::Note),
+        ("second question", decision(&["yes"])),
+    ] {
+        writer.emit_card(task.id, title, "", shape).await.unwrap();
+    }
+
+    let snapshot = fixture.store.reader().unwrap().snapshot().unwrap();
+    assert_eq!(
+        snapshot
+            .open_cards
+            .iter()
+            .map(|card| card.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "first question",
+            "second question",
+            "first note",
+            "second note"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn snapshot_is_consistent_and_ordered() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
@@ -2254,7 +2289,8 @@ async fn steering_a_waiting_task_with_no_open_decision_resumes_it() {
     assert_eq!(
         message.body,
         InboxMessageBody::UserText {
-            text: "use sqlite".to_owned()
+            text: "use sqlite".to_owned(),
+            attachments: Vec::new(),
         }
     );
     assert_eq!(
@@ -2944,6 +2980,7 @@ async fn post_user_message_writes_an_assistant_message_and_validates_input() {
         InboxMessageBody::UserMessage {
             project_id: project,
             text: "  build the thing  ".to_owned(),
+            attachments: Vec::new(),
         }
     );
     let reader = fixture.store.reader().unwrap();
@@ -2982,12 +3019,12 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
         .unwrap();
 
     let (task, created) = writer
-        .create_task_from_message(project, "Build it", "brief", message.id)
+        .create_task_from_message(project, "Build it", "brief", message.id, None)
         .await
         .unwrap();
     assert!(created);
     let (again, created_again) = writer
-        .create_task_from_message(project, "Build it", "another brief", message.id)
+        .create_task_from_message(project, "Build it", "another brief", message.id, None)
         .await
         .unwrap();
     assert!(!created_again);
@@ -3012,6 +3049,7 @@ async fn create_task_from_message_dedupes_without_a_second_created_event() {
             "Other",
             "brief",
             crewdeck_types::InboxMessageId::new(),
+            None,
         )
         .await
         .unwrap_err();
@@ -4236,7 +4274,7 @@ async fn record_session_posts_the_opening_prompt_in_the_same_transaction() {
         .unwrap();
     assert_eq!(messages.len(), 1);
     assert!(
-        matches!(&messages[0].body, InboxMessageBody::UserText { text } if text == "do the work"),
+        matches!(&messages[0].body, InboxMessageBody::UserText { text, .. } if text == "do the work"),
         "{:?}",
         messages[0].body
     );
@@ -4757,14 +4795,14 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
     let fixture = Fixture::new();
     let writer = fixture.store.writer();
     let project = writer.create_project("demo", "/repos/demo").await.unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.care, CareLevel::Default);
     assert_eq!(project.reviewer_model, None);
 
     let project = writer
-        .set_project_care(project.id, crewdeck_types::CareLevel::Quick)
+        .set_project_care(project.id, CareLevel::Quick)
         .await
         .unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Quick);
+    assert_eq!(project.care, CareLevel::Quick);
     let project = writer
         .set_project_reviewer_model(project.id, Some("  opus  ".to_owned()))
         .await
@@ -4787,7 +4825,7 @@ async fn project_care_and_reviewer_model_settings_round_trip() {
     assert_eq!(project.reviewer_model, None);
     let reader = fixture.store.reader().unwrap();
     let stored = reader.project(project.id).unwrap().unwrap();
-    assert_eq!(stored.care, crewdeck_types::CareLevel::Quick);
+    assert_eq!(stored.care, CareLevel::Quick);
     assert_eq!(stored.reviewer_model, None);
     assert_eq!(stored.crew_agent, AgentKind::Devin);
 
@@ -5167,25 +5205,93 @@ async fn only_a_cloud_builder_can_be_recorded_without_a_model() {
 }
 
 #[tokio::test]
+async fn a_restarted_session_keeps_the_exact_model_only_when_its_agent_reports_it_each_turn() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let (exact, reported) = ("claude-sonnet-5-5", "opus");
+    for (agent, after_report, after_silence) in [
+        (AgentKind::Claude, Some(exact), Some(exact)),
+        (AgentKind::Devin, Some(reported), None),
+        (AgentKind::Codex, Some(reported), None),
+    ] {
+        let task = fixture.task_in(TaskState::Running).await;
+        let mut builder = test_session(task.id, SessionRole::Builder, "builder");
+        builder.agent = agent;
+        let id = builder.id;
+        writer
+            .record_session(builder, "opening prompt".to_owned())
+            .await
+            .unwrap();
+        let identity = || {
+            fixture
+                .store
+                .reader()
+                .unwrap()
+                .session_model_identities(task.id)
+                .unwrap()
+                .remove(&id)
+        };
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .record_loaded_model_identity(id, reported)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} reload");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresh", Some(reported.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_report, "{agent} fresh");
+
+        writer
+            .record_session_model_identity(id, exact)
+            .await
+            .unwrap();
+        writer
+            .replace_acp_session(id, "fresher", None)
+            .await
+            .unwrap();
+        assert_eq!(identity().as_deref(), after_silence, "{agent} no report");
+    }
+    fixture.store.close().await;
+}
+
+#[tokio::test]
 async fn a_review_request_for_the_builder_model_is_refused() {
     let fixture = Fixture::new();
     let task = fixture.task_in(TaskState::Running).await;
     let writer = fixture.store.writer();
-    let mut request = test_request("head");
-    request.builder_model = Some(request.reviewer_model.clone());
+    for (builder, reviewer_model) in [
+        ("opus", "opus"),
+        ("opus", "claude-opus-5-5"),
+        ("claude-opus-5-5", "opus"),
+        ("claude-opus-5-5", "claude-opus-5-5[1m]"),
+    ] {
+        let mut request = test_request("head");
+        request.builder_model = Some(builder.to_owned());
+        request.reviewer_model = reviewer_model.to_owned();
+        let mut reviewer = test_session(task.id, SessionRole::Reviewer, "reviewer");
+        reviewer.model = Some(reviewer_model.to_owned());
 
-    let error = writer
-        .record_review_session(
-            test_session(task.id, SessionRole::Reviewer, "reviewer"),
-            request,
-        )
-        .await
-        .unwrap_err();
+        let error = writer
+            .record_review_session(reviewer, request)
+            .await
+            .unwrap_err();
 
-    assert!(
-        matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
-        "{error}"
-    );
+        assert!(
+            matches!(error, Error::Invalid(ref message) if message == "review could not run: no different model available"),
+            "{builder} {reviewer_model}: {error}"
+        );
+    }
     let reader = fixture.store.reader().unwrap();
     assert!(reader.sessions(task.id).unwrap().is_empty());
     assert!(
@@ -5509,7 +5615,7 @@ async fn migration_from_version_ten_keeps_project_and_session_review_defaults() 
     let project_id: ProjectId = "01960000-0000-7000-8000-000000000001".parse().unwrap();
     let task_id: TaskId = "01960000-0000-7000-8000-000000000002".parse().unwrap();
     let project = reader.project(project_id).unwrap().unwrap();
-    assert_eq!(project.care, crewdeck_types::CareLevel::Default);
+    assert_eq!(project.care, CareLevel::Default);
     assert_eq!(project.reviewer_model, None);
     let session = &reader.sessions(task_id).unwrap()[0];
     assert_eq!(session.role, SessionRole::Builder);
@@ -5770,7 +5876,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
         bodies,
         vec![
             InboxMessageBody::UserText {
-                text: "opening prompt".to_owned()
+                text: "opening prompt".to_owned(),
+                attachments: Vec::new(),
             },
             InboxMessageBody::CrewReport {
                 session_id: session.id,
@@ -5786,7 +5893,8 @@ async fn task_record_gathers_the_task_and_its_worker_messages() {
                 reason: "need a choice".to_owned()
             },
             InboxMessageBody::UserText {
-                text: "use sqlite".to_owned()
+                text: "use sqlite".to_owned(),
+                attachments: Vec::new(),
             },
         ]
     );
@@ -5846,4 +5954,127 @@ async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
     let project = store.reader().unwrap().projects().unwrap().remove(0);
     assert_eq!(project.crew_agent, AgentKind::Devin);
     store.close().await;
+}
+
+fn saved_from(task: TaskId) -> SavedStart {
+    SavedStart {
+        from_task_id: task,
+        base: "main".to_owned(),
+        head: "aaa".to_owned(),
+        start: "bbb".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn starting_again_opens_one_linked_task_until_it_finishes() {
+    let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
+    let writer = fixture.store.writer();
+    let reader = fixture.store.reader().unwrap();
+    let old_events = reader.events(old.id).unwrap();
+
+    let (first, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_eq!(first.state, TaskState::Queued);
+    assert_eq!((&first.title, &first.brief), (&old.title, &old.brief));
+    assert!(first.number > old.number);
+    assert!(
+        reader
+            .events(first.id)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind
+                == TaskEventKind::StartedAgain {
+                    saved: saved_from(old.id)
+                })
+    );
+    let message = reader
+        .oldest_unacknowledged_inbox_message(&InboxRecipient::Assistant)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.body,
+        InboxMessageBody::TaskStartedAgain { task_id: first.id }
+    );
+
+    let (again, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert_eq!((again.id, created), (first.id, false));
+
+    let cards = writer
+        .report_unhandled_assistant_message(message.id, "Not handled", "<p>failed</p>", "failed")
+        .await
+        .unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        reader.task(first.id).unwrap().unwrap().state,
+        TaskState::Cancelled
+    );
+    let (second, created) = writer.start_task_again(saved_from(old.id)).await.unwrap();
+    assert!(created);
+    assert_ne!(second.id, first.id);
+
+    assert_eq!(
+        reader
+            .task_record(old.id)
+            .unwrap()
+            .unwrap()
+            .started_again_as,
+        [first.id, second.id]
+    );
+    assert_eq!(reader.events(old.id).unwrap(), old_events);
+    assert_eq!(reader.task(old.id).unwrap().unwrap(), old);
+}
+
+#[tokio::test]
+async fn a_record_lists_only_the_tasks_started_from_that_task() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let mut started = Vec::new();
+    for project in ["one", "two"] {
+        let project = writer
+            .create_project(project, format!("/repos/{project}"))
+            .await
+            .unwrap();
+        let mut old = Vec::new();
+        for title in ["First", "Second"] {
+            old.push(writer.create_task(project.id, title, "").await.unwrap().id);
+        }
+        for id in old.into_iter().rev() {
+            let (task, _) = writer.start_task_again(saved_from(id)).await.unwrap();
+            started.push((id, vec![task.id]));
+            started.push((task.id, Vec::new()));
+        }
+    }
+
+    let reader = fixture.store.reader().unwrap();
+    for (id, expected) in started {
+        assert_eq!(
+            reader.task_record(id).unwrap().unwrap().started_again_as,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_of_a_removed_project_does_not_start_again() {
+    let fixture = Fixture::new();
+    let old = fixture.task_in(TaskState::Done).await;
+    let writer = fixture.store.writer();
+    writer.remove_project(old.project_id).await.unwrap();
+
+    let err = writer
+        .start_task_again(saved_from(old.id))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            Error::NotFound {
+                kind: "project",
+                ..
+            }
+        ),
+        "{err}"
+    );
 }

@@ -40,7 +40,7 @@ describe("buildCardDocument", () => {
   });
 
   it("styles faint paragraphs", () => {
-    expect(doc).toContain(".faint { color: #6f7b94");
+    expect(doc).toContain(".faint { color: #7b87a1");
   });
 
   it("shows links in the accent color instead of the browser default blue", () => {

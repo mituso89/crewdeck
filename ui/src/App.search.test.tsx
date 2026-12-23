@@ -70,7 +70,7 @@ const snap: Snapshot = {
   exchange: null,
 };
 
-const record: TaskRecord = { task, cards: [], events: [], sessions: [], messages: [] };
+const record: TaskRecord = { task, cards: [], events: [], sessions: [], messages: [], startedAgainAs: [] };
 
 let root: Root | null = null;
 
@@ -186,7 +186,7 @@ describe("command search", () => {
   it("restores focus on Escape without closing what is underneath", async () => {
     const container = await renderApp();
     await press("b", { ctrlKey: true });
-    const input = container.querySelector<HTMLInputElement>(".input input");
+    const input = container.querySelector<HTMLTextAreaElement>(".input textarea");
     act(() => input?.focus());
     await openSearch();
     await press("Escape");
@@ -268,6 +268,6 @@ describe("command search", () => {
     await openSearch();
     await type("write");
     await press("Enter");
-    expect(document.activeElement).toBe(container.querySelector(".input input"));
+    expect(document.activeElement).toBe(container.querySelector(".input textarea"));
   });
 });

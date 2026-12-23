@@ -33,6 +33,10 @@ pub enum Error {
     ProjectAlreadyAdded(String),
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error(transparent)]
+    Direction(#[from] crate::DirectionError),
+    #[error(transparent)]
+    Attachment(#[from] crate::AttachmentError),
     #[error("already exists: {0}")]
     AlreadyExists(String),
     #[error("corrupt row: {0}")]

@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_app::{
@@ -15,6 +15,11 @@ use crewdeck_types::{
     SteerTask, SubmitText, Task, TaskEventKind, TaskId, TaskState,
 };
 use tempfile::TempDir;
+
+#[path = "support/fake_agent.rs"]
+mod fake_agent;
+
+use fake_agent::fake_agent_path;
 
 struct Fixture {
     state: AppState,
@@ -101,12 +106,16 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_tas
         SubmitText {
             project_id: project,
             text: "  please fix the build\nwith care  ".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
     .unwrap();
     assert_eq!(message.recipient, InboxRecipient::Assistant);
-    let InboxMessageBody::UserMessage { project_id, text } = message.body else {
+    let InboxMessageBody::UserMessage {
+        project_id, text, ..
+    } = message.body
+    else {
         panic!("submit_text must post a user message");
     };
     assert_eq!(project_id, project);
@@ -132,6 +141,7 @@ async fn submit_text_refuses_empty_text() {
         SubmitText {
             project_id: snap.projects[0].id,
             text: "   \n  ".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -147,6 +157,7 @@ async fn submit_text_refuses_an_unknown_project() {
         SubmitText {
             project_id: ProjectId::new(),
             text: "hello".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -316,7 +327,8 @@ async fn steer_task_sends_trimmed_text_to_the_latest_open_worker() {
     assert_eq!(
         message.body,
         InboxMessageBody::UserText {
-            text: "try the other approach".to_owned()
+            text: "try the other approach".to_owned(),
+            attachments: Vec::new(),
         }
     );
     let snap = snapshot(&fixture).await.unwrap();
@@ -401,6 +413,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
         SubmitText {
             project_id: project.id,
             text: "fix the login page".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -462,57 +475,6 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     .unwrap();
     seat.shutdown().await;
     state.store.close().await;
-}
-
-fn fake_agent_path() -> std::path::PathBuf {
-    static PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        let exe_dir = exe.parent().unwrap();
-        let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
-            exe_dir.parent().unwrap()
-        } else if exe_dir.file_name().is_some_and(|name| name == "out") {
-            exe_dir.ancestors().nth(4).unwrap()
-        } else {
-            exe_dir.parent().and_then(std::path::Path::parent).unwrap()
-        };
-        let binary = profile_dir.join(format!(
-            "crewdeck-fake-acp-agent{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(std::path::Path::parent)
-            .unwrap();
-        let mut args = vec![
-            "build",
-            "--locked",
-            "-p",
-            "crewdeck-acp",
-            "--bin",
-            "crewdeck-fake-acp-agent",
-        ];
-        let profile = profile_dir
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        if profile != "debug" {
-            args.push("--profile");
-            args.push(&profile);
-        }
-        let status = std::process::Command::new(
-            std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
-        )
-        .current_dir(workspace)
-        .args(&args)
-        .status()
-        .unwrap();
-        assert!(status.success(), "fake agent build failed");
-        binary
-    })
-    .clone()
 }
 
 fn fake_devin(dir: &std::path::Path) -> (AcpRuntime, std::path::PathBuf) {
@@ -702,6 +664,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
         SubmitText {
             project_id: project.id,
             text: "please build the feature".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -1090,6 +1053,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
         SubmitText {
             project_id: project.id,
             text: "fix the login page".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -1170,6 +1134,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
         SubmitText {
             project_id: project.id,
             text: "please build the feature".to_owned(),
+            attachments: Vec::new(),
         },
     )
     .await

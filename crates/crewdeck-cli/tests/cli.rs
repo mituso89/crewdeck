@@ -684,6 +684,74 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no project is registered"));
 }
 
+fn printed(data: &std::path::Path, args: &[&str]) -> String {
+    let output = run_cli(data, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_assistant_and_reviewer_agents_are_shown_and_set_for_the_whole_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(printed(&data, &["assistant-agent"]).contains("not chosen yet"));
+    let stopped = run_cli(&data, &["assistant-agent", "claude"]);
+    assert_eq!(stopped.status.code(), Some(1));
+
+    let turns = json!([immediate_turn()]);
+    let core = start_core(dir.path(), &data, &turns, &turns);
+    assert_eq!(
+        printed(&data, &["assistant-agent"]),
+        "the assistant agent is devin\n"
+    );
+    assert_eq!(
+        printed(&data, &["reviewer-agent"]),
+        "the reviewer agent is auto; it uses devin, like the assistant\n"
+    );
+    assert_eq!(
+        printed(&data, &["assistant-agent", "claude"]),
+        "the assistant agent is now claude\n"
+    );
+    support::wait_for(
+        || core.stdout().contains("the assistant now runs on claude"),
+        "the assistant to change",
+    );
+    assert_eq!(
+        printed(&data, &["reviewer-agent"]),
+        "the reviewer agent is auto; it uses claude, like the assistant\n"
+    );
+    assert_eq!(
+        printed(&data, &["reviewer-agent", "devin"]),
+        "the reviewer agent is now devin\n"
+    );
+    assert_eq!(
+        printed(&data, &["reviewer-agent"]),
+        "the reviewer agent is devin\n"
+    );
+    assert_eq!(
+        printed(&data, &["reviewer-agent", "auto"]),
+        "the reviewer agent is now auto\n"
+    );
+    for (args, expected) in [
+        (
+            ["assistant-agent", "codex"],
+            "assistant agent must be devin or claude",
+        ),
+        (
+            ["reviewer-agent", "codex"],
+            "reviewer agent must be auto, devin or claude",
+        ),
+    ] {
+        let refused = run_cli(&data, &args);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(expected));
+    }
+}
+
 #[test]
 fn schedules_are_created_listed_paused_resumed_and_deleted_through_the_running_core() {
     let dir = tempfile::tempdir().unwrap();

@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 crewdeck-acp.workspace = true
 crewdeck-crew.workspace = true
 crewdeck-git.workspace = true

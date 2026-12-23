@@ -155,7 +155,7 @@ impl Fixture {
         self.start_with_crew(crew).await
     }
 
-    async fn start_with_crew(
+    pub async fn start_with_crew(
         &self,
         crew: CrewSupervisor<AcpRuntime>,
     ) -> (Assistant, CrewSupervisor<AcpRuntime>) {

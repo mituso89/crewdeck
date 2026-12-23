@@ -1,6 +1,7 @@
 import type { AgentKind, AgentModel, AgentStatusView, CareLevel, Project } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
+import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import {
   addProjectCopy,
   agentCopy,
@@ -15,7 +16,8 @@ import {
 
 export interface ProjectReviewProps {
   crewModels: AgentModel[];
-  devin: AgentStatusView | null;
+  reviewer: AgentKind;
+  reviewerStatus: AgentStatusView | null;
   checking: boolean;
   settingError: ProjectSettingError | null;
   onCareChange: (project: Project, care: CareLevel) => void;
@@ -25,14 +27,20 @@ export interface ProjectReviewProps {
 function ProjectReview({
   project,
   crewModels,
-  devin,
+  reviewer,
+  reviewerStatus,
   checking,
   onCareChange,
   onReviewerModelChange,
 }: Omit<ProjectReviewProps, "settingError"> & { project: Project }) {
   const saved = project.reviewerModel ?? null;
   const crewModel = crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
-  const choices = reviewerModelChoices(saved, devin?.models ?? [], crewModel, !checking && devin !== null);
+  const choices = reviewerModelChoices(
+    saved,
+    reviewerStatus?.models ?? [],
+    crewModel,
+    !checking && reviewerStatus !== null,
+  );
   return (
     <>
       <div className="project-review">
@@ -67,7 +75,7 @@ function ProjectReview({
           </SettingsSelect>
         </div>
       </div>
-      <div className="project-review-help">{reviewHelp(project, devin, crewModel, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, crewModel, checking)}</div>
     </>
   );
 }
@@ -81,6 +89,7 @@ export function ProjectRow({
   onCancel,
   onRemove,
   review,
+  remembered,
   onWorkerLocationChange,
 }: {
   project: Project;
@@ -91,6 +100,7 @@ export function ProjectRow({
   onCancel: () => void;
   onRemove: (project: Project) => void;
   review: ProjectReviewProps;
+  remembered?: RememberedCommandsProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
@@ -98,7 +108,7 @@ export function ProjectRow({
       <SettingsRow
         key={project.id}
         title={`Remove ${project.name} from crewdeck?`}
-        sentence="The folder and its files stay on disk."
+        sentence="The folder and its files stay on disk. Its directions stop applying and come back if you add the project again."
         error={removeState.error}
         control={
           <>
@@ -153,12 +163,8 @@ export function ProjectRow({
     >
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
-      {(project.crewAgent === "claude" || project.crewAgent === "codex") && (
-        <div className="agent-warning">
-          Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
-        </div>
-      )}
       <ProjectReview project={project} {...reviewProps} />
+      {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
   );
 }
@@ -212,6 +218,7 @@ export interface ProjectsSectionProps {
   projects: Project[];
   removeState: ProjectRemoveState;
   review: ProjectReviewProps;
+  remembered?: RememberedCommandsProps;
   newProjectPath: string;
   addProjectError: string | null;
   statuses: AgentStatusView[] | null;
@@ -229,6 +236,7 @@ export function ProjectsSection({
   projects,
   removeState,
   review,
+  remembered,
   newProjectPath,
   addProjectError,
   statuses,
@@ -248,6 +256,7 @@ export function ProjectsSection({
     onCancel: onCancelRemove,
     onRemove: onRemoveProject,
     review,
+    remembered,
     onWorkerLocationChange,
   };
   return (

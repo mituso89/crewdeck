@@ -7,13 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsView, Snapshot } from "@contract";
 
 import { App } from "./App";
-import { onStoreChanged, settings, snapshot, submitText } from "./ipc";
+import { onNotificationsChanged, onStoreChanged, settings, snapshot, submitText } from "./ipc";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
   return {
     ...original,
     snapshot: vi.fn(),
+    onNotificationsChanged: vi.fn(),
     onStoreChanged: vi.fn(),
     settings: vi.fn(),
     submitText: vi.fn(),
@@ -41,7 +42,12 @@ const settingsView: SettingsView = {
   anthropicKey: null,
   agentModels: [],
   projects: [],
+  rememberedCommands: [],
   crewModels: [{ agent: "devin", model: "swe-2" }],
+  notifyCards: true,
+  stayAwake: true,
+  notificationProblem: null,
+  insideWsl: false,
 };
 
 let root: Root | null = null;
@@ -90,6 +96,7 @@ function activeSection(container: HTMLElement): string | null | undefined {
 
 beforeEach(() => {
   vi.mocked(snapshot).mockResolvedValue(empty);
+  vi.mocked(onNotificationsChanged).mockResolvedValue(() => {});
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
   vi.mocked(settings).mockResolvedValue(settingsView);
   vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);
@@ -102,13 +109,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("input pill without a project", () => {
+describe("a used crewdeck without a project", () => {
   it("is one focusable button that opens the Projects section of settings", async () => {
     const container = await renderApp();
     const pill = addProjectPill(container);
     expect(pill?.disabled).toBe(false);
-    expect(container.querySelectorAll(".input")).toHaveLength(1);
-    expect(container.querySelector(".input input")).toBeNull();
+    expect(pill?.classList.contains("btn")).toBe(true);
+    expect(container.querySelector(".input")).toBeNull();
+    expect(container.querySelector(".first-start")).toBeNull();
     act(() => pill?.focus());
     expect(document.activeElement).toBe(pill);
 
@@ -131,7 +139,7 @@ describe("input pill without a project", () => {
     vi.mocked(snapshot).mockResolvedValue(withProject);
     await press("Escape");
     expect(addProjectPill(container)).toBeUndefined();
-    const input = container.querySelector<HTMLInputElement>(".input input");
+    const input = container.querySelector<HTMLTextAreaElement>(".input textarea");
     expect(input?.disabled).toBe(false);
     expect(input?.placeholder).toBe("Give your assistant a task");
   });
@@ -144,12 +152,87 @@ describe("input pill with a project", () => {
     expect(container.querySelectorAll(".input svg")).toHaveLength(1);
     expect(container.querySelector('.input button[aria-label="Send"] svg')).not.toBeNull();
 
-    const input = container.querySelector<HTMLInputElement>(".input input");
+    const input = container.querySelector<HTMLTextAreaElement>(".input textarea");
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Fix the build");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, "Fix the build");
       input?.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await click(container.querySelector('.input button[aria-label="Send"]'));
     expect(submitText).toHaveBeenCalledWith({ projectId: "project-1", text: "Fix the build" });
+  });
+
+  async function write(field: HTMLTextAreaElement, text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  async function enter(field: HTMLTextAreaElement, init: KeyboardEventInit = {}): Promise<boolean> {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      field.dispatchEvent(event);
+    });
+    await flush();
+    return event.defaultPrevented;
+  }
+
+  it("sends every line on Enter, and leaves modified Enter and composition to the field", async () => {
+    vi.mocked(snapshot).mockResolvedValue(withProject);
+    const container = await renderApp();
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    const list = "Please do:\n- fix the build\n- add a test";
+    await write(field, list);
+    expect(field.value).toBe(list);
+    expect(await enter(field, { shiftKey: true })).toBe(false);
+    expect(await enter(field, { ctrlKey: true })).toBe(false);
+    expect(await enter(field, { altKey: true })).toBe(false);
+    expect(await enter(field, { metaKey: true })).toBe(false);
+    expect(await enter(field, { isComposing: true })).toBe(false);
+    expect(await enter(field, { keyCode: 229 })).toBe(false);
+    expect(submitText).not.toHaveBeenCalled();
+    expect(await enter(field)).toBe(true);
+    expect(submitText).toHaveBeenCalledExactlyOnceWith({ projectId: "project-1", text: list });
+    expect(field.value).toBe("");
+  });
+
+  it("grows with its text up to six lines and makes room above", async () => {
+    vi.mocked(snapshot).mockResolvedValue(withProject);
+    const container = await renderApp();
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    Object.defineProperty(field, "scrollHeight", { get: () => 22 * field.value.split("\n").length });
+    const grow = () => container.querySelector<HTMLElement>(".win")?.style.getPropertyValue("--input-grow");
+    await write(field, "one\ntwo\nthree");
+    expect(field.style.height).toBe("66px");
+    expect(grow()).toBe("44px");
+    await write(field, "line\n".repeat(20));
+    expect(field.style.height).toBe("132px");
+    await write(field, "");
+    expect(field.style.height).toBe("22px");
+    expect(grow()).toBe("0px");
+  });
+
+  it("gives the room back when the only project is removed", async () => {
+    vi.mocked(snapshot).mockResolvedValue(withProject);
+    const container = await renderApp();
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    Object.defineProperty(field, "scrollHeight", { get: () => 132 });
+    const grow = () => container.querySelector<HTMLElement>(".win")?.style.getPropertyValue("--input-grow");
+    await write(field, "one\ntwo\nthree\nfour\nfive\nsix");
+    expect(grow()).toBe("110px");
+    await click(container.querySelector('button[aria-label="Settings"]'));
+    vi.mocked(snapshot).mockResolvedValue(empty);
+    await press("Escape");
+    expect(addProjectPill(container)).toBeDefined();
+    expect(grow()).toBe("0px");
+  });
+
+  it("gives up focus on Escape", async () => {
+    vi.mocked(snapshot).mockResolvedValue(withProject);
+    const container = await renderApp();
+    const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+    act(() => field.focus());
+    await press("Escape");
+    expect(document.activeElement).not.toBe(field);
   });
 });

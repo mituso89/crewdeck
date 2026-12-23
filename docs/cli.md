@@ -26,7 +26,7 @@ The binary is named `crewdeck-cli` and lands in `target/debug/crewdeck-cli` or `
 `--project <DIR>` selects the project repository.
 `--data-dir <DIR>` selects the crewdeck data folder.
 When `--data-dir` is not given, the desktop app's data folder is used.
-The assistant is Devin, the same as in the desktop app.
+The assistant is Devin or Claude, the same as in the desktop app; see [`assistant-agent`](#assistant-agent-devinclaude).
 Each project chooses the agent for its builder crewmates; see [`crew-agent`](#crew-agent-devinclaudecodex).
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
@@ -50,6 +50,7 @@ crewdeck core running with data folder ./data; press Ctrl-C to stop
 Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
+Ctrl-C also works before the ready line: `run` gives up the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
@@ -141,7 +142,8 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 ```
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
-For a Claude or Codex builder, the pin names a Devin model because Devin runs the review.
+The pin names a model of the agent that runs the review; see [`reviewer-agent`](#reviewer-agent-autodevinclaude).
+If Claude runs the review and does not offer the pinned model, crewdeck uses automatic selection and posts a note to the task.
 The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
 If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
 Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
@@ -160,7 +162,7 @@ crewdeck-cli --data-dir ./data crew-agent --project ~/src/example
 ```
 
 `crew-agent` sets or shows the agent used by new builder crewmates for the project.
-The assistant still uses Devin.
+It does not change the assistant.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 On Linux and macOS, Codex builders run in a sandbox that crewdeck configures.
 On Windows, Codex builders are not sandboxed by default: permission cards are the only check, and an allowed command runs with your full user access.
@@ -170,6 +172,32 @@ With an agent value, a running `crewdeck-cli run` process is required.
 Without an agent value, the CLI reads the store and does not need the core to run.
 The project is `--project` or the current directory, and an unregistered project is an error.
 The success outputs are `project <name> crew agent is now <agent>` and `project <name> crew agent is <agent>`.
+
+### `assistant-agent [devin|claude]`
+
+```sh
+crewdeck-cli --data-dir ./data assistant-agent claude
+crewdeck-cli --data-dir ./data assistant-agent
+```
+
+`assistant-agent` sets or shows the agent the assistant uses, for the whole app.
+A change while the core runs finishes the current turn first, for up to one minute, and then starts the other agent; waiting messages are kept.
+`run` prints `the assistant now runs on <agent>` when the change is done.
+With an agent value, a running `crewdeck-cli run` process is required.
+Without one, the CLI reads the store and does not need the core to run.
+The user guide explains [the first choice and the limits on Claude](guide.md#choosing-the-assistant-and-the-reviewer).
+
+### `reviewer-agent [auto|devin|claude]`
+
+```sh
+crewdeck-cli --data-dir ./data reviewer-agent claude
+crewdeck-cli --data-dir ./data reviewer-agent
+```
+
+`reviewer-agent` sets or shows the agent that runs reviews, for the whole app.
+`auto` is the default and uses the same agent as the assistant.
+With a value, a running `crewdeck-cli run` process is required.
+Without one, the CLI reads the store and does not need the core to run.
 
 ### `cards [--json]`
 
@@ -203,11 +231,15 @@ crewdeck-cli --data-dir ./data answer 018f3f0a-84a0-7a32-a0a0-8a4c7868b322 ack
 
 `answer` answers an open card through the same core path as the desktop UI.
 For a decision card, including a permission card, `<CHOICE>` is the option id.
+The CLI cannot remember a command for a project; see [Remembered commands](guide.md#remembered-commands) in the user guide.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
+The finding details, changed file list and diff described there are shown only in the desktop app, not by `crewdeck-cli cards`.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
+`crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
+To pick up discarded work again, use `Start again` in the desktop app; see [Starting a discarded task again](guide.md#starting-a-discarded-task-again).
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
 Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
@@ -289,15 +321,15 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, and `crew-agent` without an agent value reports that no project is registered; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `crew-agent` without a value reports that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
 
 ## Exit codes
 
@@ -343,15 +375,17 @@ When the stop came before its confirmation, the redelivered prompt says that it 
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
-A quit during `crewdeck-cli run` startup, or while the desktop app is starting the assistant again after an agent check in Settings, can wait for that start to finish first; until then a crewmate can still get its next message.
-Ending crewdeck by force during that wait counts as a crash, so the unfinished attempt is not given back.
+A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
+A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
+A crewmate answer that crewdeck had already received when it stopped that crewmate counts as finished and is not delivered again.
+When a crewmate finishes by itself during the quit and its answer arrives too late, crewdeck cannot tell the two apart and delivers the message again with the note.
 Open permission requests are expired because the agent process that was waiting for their answer is gone; their cards say that the request ended when crewdeck stopped and that the crewmate will ask again if it still needs it.
 Stored merge answers are carried out once even when the stop came in the middle of the merge.
 If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing, but the assistant is still told.
 A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
-If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.
+If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
 Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run

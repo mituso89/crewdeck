@@ -1,12 +1,14 @@
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef } from "react";
 
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
 
 import { cardAcceptsNote } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
+import { MergeChange } from "./MergeChange";
 import { decisionOptions } from "./options";
-import { KeyHint, useShortcuts } from "./Shortcuts";
+import { RememberChoice } from "./RememberChoice";
+import { ariaKeys, KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
 
@@ -18,9 +20,13 @@ interface CardDeckProps {
   leaving: boolean;
   enterMotion: EnterMotion;
   note: string;
+  confirming: boolean;
   replyRef?: RefObject<HTMLInputElement | null>;
   onNoteChange: (note: string) => void;
   onAnswer: (card: Card, optionId: string | null) => void;
+  onConfirm: (card: Card) => void;
+  onKeep: () => void;
+  onAllowAndRemember: (card: Card) => void;
   onToggleMaximize: () => void;
   onPutAside: () => void;
 }
@@ -38,6 +44,68 @@ export function cardKindLabel(purpose: Card["purpose"]): string {
   }
 }
 
+function ignoreHeldKey(event: KeyboardEvent) {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+  }
+}
+
+function DiscardConfirm({
+  onConfirm,
+  onKeep,
+  actsRef,
+}: {
+  onConfirm: () => void;
+  onKeep: () => void;
+  actsRef: RefObject<HTMLDivElement | null>;
+}) {
+  const keepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const before = document.activeElement;
+    const acts = actsRef.current;
+    keepRef.current?.focus();
+    return () => {
+      const inside = before instanceof HTMLElement && before !== document.body && before.isConnected;
+      const back = inside ? before : acts?.querySelector<HTMLElement>('[data-option="discard"]');
+      back?.focus();
+    };
+  }, [actsRef]);
+  return (
+    <div
+      className="confirm"
+      role="alertdialog"
+      aria-labelledby="discard-confirm-title"
+      aria-describedby="discard-confirm-text"
+      onKeyDown={ignoreHeldKey}
+    >
+      <p>
+        <b id="discard-confirm-title">Discard this work?</b>{" "}
+        <span id="discard-confirm-text">
+          The task ends without merging. You can start it again from its record. Files git ignores are deleted for
+          good.
+        </span>
+      </p>
+      <div className="acts">
+        <button
+          type="button"
+          className="btn danger"
+          onClick={(event) => {
+            if (event.detail < 2) {
+              onConfirm();
+            }
+          }}
+        >
+          Discard work
+        </button>
+        <span style={{ flex: 1 }} />
+        <button ref={keepRef} type="button" className="btn secondary" onClick={onKeep}>
+          Go back
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function CardDeck({
   card,
   taskKeyLabel,
@@ -46,9 +114,13 @@ export function CardDeck({
   leaving,
   enterMotion,
   note,
+  confirming,
   replyRef,
   onNoteChange,
   onAnswer,
+  onConfirm,
+  onKeep,
+  onAllowAndRemember,
   onToggleMaximize,
   onPutAside,
 }: CardDeckProps) {
@@ -56,8 +128,9 @@ export function CardDeck({
   const options = card.shape.kind === "decision" ? decisionOptions(card.shape.options, card.purpose) : [];
   const doc = useMemo(() => buildCardDocument(card.bodyHtml, plexSans400), [card.bodyHtml]);
   const articleRef = useRef<HTMLElement>(null);
+  const actsRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const { clicked } = useShortcuts();
+  const { clicked, hint } = useShortcuts();
 
   useEffect(() => {
     const onBlur = () => {
@@ -89,6 +162,17 @@ export function CardDeck({
     classes.push("enter", "slide-prev");
   }
 
+  const frame = (
+    <iframe
+      ref={frameRef}
+      className="card-frame"
+      title={card.title}
+      sandbox=""
+      referrerPolicy="no-referrer"
+      srcDoc={doc}
+    />
+  );
+
   return (
     <>
       {!maximized && stackDepth > 1 && <div className="stack-layer l1" aria-hidden="true" />}
@@ -113,7 +197,7 @@ export function CardDeck({
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 1h4v4M11 1 6.5 5.5M5 11H1V7M1 11l4.5-4.5" />
               </svg>
-              <KeyHint id="card.maximize" />
+              <KeyTip id="card.maximize" name={maximized ? "Restore card size" : "Maximize card"} />
             </button>
             <button
               type="button"
@@ -127,19 +211,18 @@ export function CardDeck({
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M6 2v5M3.5 5 6 7.5 8.5 5M2 10h8" />
               </svg>
-              <KeyHint id="card.putAside" />
+              <KeyTip id="card.putAside" name="Put card aside" />
             </button>
           </div>
         </div>
         <h3 title={card.title}>{card.title}</h3>
-        <iframe
-          ref={frameRef}
-          className="card-frame"
-          title={card.title}
-          sandbox=""
-          referrerPolicy="no-referrer"
-          srcDoc={doc}
-        />
+        {card.purpose === "merge" ? (
+          <MergeChange cardId={card.id} maximized={maximized} confirming={confirming} onOpen={onToggleMaximize}>
+            {frame}
+          </MergeChange>
+        ) : (
+          frame
+        )}
         {cardAcceptsNote(card) && (
           <div className="reply">
             <input
@@ -157,34 +240,43 @@ export function CardDeck({
             {note.length === 0 && <KeyHint id="card.reply" />}
           </div>
         )}
-        <div className="acts">
+        {confirming && <DiscardConfirm onConfirm={() => onConfirm(card)} onKeep={onKeep} actsRef={actsRef} />}
+        <div ref={actsRef} className="acts" hidden={confirming} onKeyDown={ignoreHeldKey}>
           {isDecision ? (
             options.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 className={`btn ${option.style}`}
+                data-option={option.id}
+                aria-keyshortcuts={ariaKeys(hint(`card.choose.${option.key}`))}
                 onClick={(event) => {
                   clicked(`card.choose.${option.key}`, event);
                   onAnswer(card, option.id);
                 }}
               >
-                {option.label} <KeyHint id={`card.choose.${option.key}`} />
+                {option.label} <span className="choice mono">{option.key}</span>
+                <KeyTip id={`card.choose.${option.key}`} />
               </button>
             ))
           ) : (
             <button
               type="button"
               className="btn primary"
+              aria-keyshortcuts={ariaKeys(hint("card.choose.1"))}
               onClick={(event) => {
                 clicked("card.choose.1", event);
                 onAnswer(card, null);
               }}
             >
-              Got it <KeyHint id="card.choose.1" />
+              Got it <span className="choice mono">1</span>
+              <KeyTip id="card.choose.1" />
             </button>
           )}
         </div>
+        {isDecision && card.purpose === "permission" && card.rememberCommand && (
+          <RememberChoice command={card.rememberCommand} onRemember={() => onAllowAndRemember(card)} />
+        )}
       </article>
     </>
   );

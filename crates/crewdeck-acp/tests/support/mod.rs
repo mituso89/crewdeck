@@ -149,6 +149,23 @@ pub fn assert_workspace_rules(mut rules: serde_json::Map<String, Value>) {
     }
 }
 
+pub fn process_running(pid: &str) -> bool {
+    if cfg!(windows) {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(pid)
+    } else {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&output.stdout);
+        output.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    }
+}
+
 pub fn decision_handler(decision: PermissionDecision) -> Arc<dyn PermissionHandler> {
     Arc::new(move |_request| async move { decision })
 }

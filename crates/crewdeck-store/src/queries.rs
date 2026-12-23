@@ -3,24 +3,24 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    KeyBinding, KeyboardView, Project, ProjectId, Schedule, ScheduleId, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    KeyBinding, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings};
+use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
 
 const PROJECT_COLUMNS: &str =
     "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose";
+const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose, remember_command";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
-fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(crate) fn parse<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -30,7 +30,7 @@ where
     })
 }
 
-fn parse_optional<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
+pub(crate) fn parse_optional<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -160,6 +160,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
                 )
             })?
         },
+        remember_command: row.get(11)?,
         created_at_ms: row.get(8)?,
         resolved_at_ms: row.get(9)?,
     })
@@ -245,6 +246,22 @@ pub fn tasks_from_message(conn: &Connection, origin: InboxMessageId) -> Result<V
     let sql =
         format!("SELECT {TASK_COLUMNS} FROM tasks WHERE origin_message_id = ?1 ORDER BY number");
     collect(conn, &sql, [origin.to_string()], task_row)
+}
+
+pub fn tasks_started_from(conn: &Connection, from: TaskId) -> Result<Vec<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLUMNS} FROM tasks
+         WHERE project_id = (SELECT project_id FROM tasks WHERE id = ?1)
+           AND number > (SELECT number FROM tasks WHERE id = ?1)
+           AND EXISTS (
+               SELECT 1 FROM task_events
+               WHERE task_events.task_id = tasks.id
+                 AND json_extract(task_events.body, '$.type') = 'startedAgain'
+                 AND json_extract(task_events.body, '$.saved.fromTaskId') = ?1
+           )
+         ORDER BY number"
+    );
+    collect(conn, &sql, [from.to_string()], task_row)
 }
 
 pub fn task_from_message_title(
@@ -624,6 +641,14 @@ pub fn require_schedule(conn: &Connection, id: ScheduleId) -> Result<Schedule> {
     })
 }
 
+pub fn no_project_yet(conn: &Connection) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM projects)", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
 pub fn schedules(conn: &Connection) -> Result<Vec<Schedule>> {
     let sql = format!(
         "{SCHEDULE_SELECT}
@@ -651,12 +676,70 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
     collect(conn, sql, [], card_row)
 }
 
+pub fn unnoticed_cards(conn: &Connection) -> Result<Vec<WaitingCard>> {
+    let sql = "SELECT cards.purpose, cards.title, tasks.id, tasks.project_id FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.kind = 'decision' AND cards.resolved_at_ms IS NULL AND cards.noticed_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms, cards.id";
+    let mut statement = conn.prepare(sql)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut waiting = Vec::with_capacity(rows.len());
+    for (purpose, title, task_id, project_id) in rows {
+        let purpose = CardPurpose::from_db_str(&purpose)
+            .ok_or_else(|| Error::Corrupt(format!("unknown card purpose `{purpose}`")))?;
+        let task_id = task_id
+            .parse::<TaskId>()
+            .map_err(|error| Error::Corrupt(error.to_string()))?;
+        let project_id = project_id
+            .parse::<ProjectId>()
+            .map_err(|error| Error::Corrupt(error.to_string()))?;
+        let task = require_task(conn, task_id)?;
+        let project = project(conn, project_id)?.ok_or_else(|| Error::NotFound {
+            kind: "project",
+            id: project_id.to_string(),
+        })?;
+        waiting.push(WaitingCard {
+            purpose,
+            task_key: project.task_key(task.number),
+            title,
+        });
+    }
+    Ok(waiting)
+}
+
+pub fn local_crewmates_working(conn: &Connection, since_ms: i64) -> Result<bool> {
+    let sql = "SELECT EXISTS (
+        SELECT 1 FROM agent_sessions
+        JOIN inbox_messages ON inbox_messages.recipient_session_id = agent_sessions.id
+        WHERE agent_sessions.state = 'active'
+            AND agent_sessions.worker_location = 'local'
+            AND inbox_messages.acknowledged_at_ms IS NULL
+            AND inbox_messages.delivery_started_at_ms >= ?1
+            AND NOT (
+                agent_sessions.role = 'builder'
+                AND EXISTS (
+                    SELECT 1 FROM cards
+                    WHERE cards.task_id = agent_sessions.task_id
+                        AND cards.purpose = 'permission'
+                        AND cards.resolved_at_ms IS NULL
+                )
+            )
+    )";
+    Ok(conn.query_row(sql, [since_ms], |row| row.get(0))?)
+}
+
 pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
+    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
     let mut cards = collect(conn, sql, [limit], card_row)?;
     cards.reverse();
     Ok(cards)
@@ -679,11 +762,36 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     Ok(events)
 }
 
-pub fn settings(conn: &Connection) -> Result<StoredSettings> {
-    let claude_api_key_was_chosen = conn.query_row(
-        "SELECT claude_sign_in = 'api_key' FROM app_settings WHERE id = 1",
-        [],
+pub fn remembered_commands(conn: &Connection) -> Result<Vec<RememberedCommand>> {
+    let sql = "SELECT remembered_commands.project_id, remembered_commands.command, remembered_commands.created_at_ms FROM remembered_commands JOIN projects ON projects.id = remembered_commands.project_id WHERE projects.removed_at_ms IS NULL ORDER BY remembered_commands.project_id, remembered_commands.command";
+    collect(conn, sql, [], |row| {
+        Ok(RememberedCommand {
+            project_id: parse(row, 0)?,
+            command: row.get(1)?,
+            created_at_ms: row.get(2)?,
+        })
+    })
+}
+
+pub fn is_remembered(conn: &Connection, project_id: ProjectId, command: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM remembered_commands
+            JOIN projects ON projects.id = remembered_commands.project_id
+            WHERE remembered_commands.project_id = ?1
+                AND remembered_commands.command = ?2
+                AND projects.removed_at_ms IS NULL
+        )",
+        params![project_id.to_string(), command],
         |row| row.get(0),
+    )?)
+}
+
+pub fn settings(conn: &Connection) -> Result<StoredSettings> {
+    let (claude_api_key_was_chosen, assistant_agent, reviewer_agent, notify_cards, stay_awake) = conn.query_row(
+        "SELECT claude_sign_in = 'api_key', assistant_agent, reviewer_agent, notify_cards, stay_awake FROM app_settings WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?, row.get(3)?, row.get(4)?)),
     )?;
     let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
     let rows = statement
@@ -704,6 +812,10 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
     Ok(StoredSettings {
         claude_api_key_was_chosen,
         agent_models,
+        assistant_agent,
+        reviewer_agent,
+        notify_cards,
+        stay_awake,
     })
 }
 
@@ -825,7 +937,12 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
         .map(|(id, body, created_at_ms, acknowledged_at_ms, reply)| {
             let body: InboxMessageBody =
                 serde_json::from_str(&body).map_err(|e| Error::Corrupt(e.to_string()))?;
-            let InboxMessageBody::UserMessage { project_id, text } = body else {
+            let InboxMessageBody::UserMessage {
+                project_id,
+                text,
+                attachments,
+            } = body
+            else {
                 return Err(Error::Corrupt(
                     "inbox body type does not match its tag".to_owned(),
                 ));
@@ -836,6 +953,7 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
                     .map_err(|e| Error::Corrupt(e.to_string()))?,
                 project_id,
                 text,
+                attachments,
                 sent_at_ms: created_at_ms,
                 handled_at_ms: acknowledged_at_ms,
                 reply: reply.as_deref().and_then(reply_line),
@@ -844,7 +962,7 @@ pub fn recent_exchanges(conn: &Connection, limit: i64) -> Result<Vec<Exchange>> 
         .collect()
 }
 
-fn collect<T, P: rusqlite::Params>(
+pub(crate) fn collect<T, P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
     params: P,

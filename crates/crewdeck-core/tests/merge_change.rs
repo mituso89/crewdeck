@@ -1,0 +1,376 @@
+#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, Store};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, DiffLineKind, FileChange,
+    MergeFileRequest, MergeFiles, ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole,
+    SessionState, TaskId, TaskState, WorkerLocation,
+};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: Arc<Store>,
+    task: TaskId,
+}
+
+fn session(task_id: TaskId, role: SessionRole) -> NewAgentSession {
+    let id = AgentSessionId::new();
+    NewAgentSession {
+        id,
+        task_id,
+        agent: AgentKind::Devin,
+        model: Some(match role {
+            SessionRole::Builder => "swe-2".to_owned(),
+            SessionRole::Reviewer => "opus".to_owned(),
+        }),
+        mode: None,
+        acp_session_id: id.to_string(),
+        worktree_path: None,
+        role,
+        worker_location: WorkerLocation::Local,
+    }
+}
+
+fn finding(line: Option<u32>, note: &str) -> ReviewFinding {
+    ReviewFinding {
+        file: "src/lib.rs".to_owned(),
+        line,
+        note: note.to_owned(),
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::at(Path::new("/repo")).await
+    }
+
+    async fn at(repo: &Path) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let writer = store.writer();
+        let project = writer
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let task = writer
+            .create_task(project.id, "Fix it", "brief")
+            .await
+            .unwrap();
+        writer
+            .transition_task(task.id, TaskState::Running, None)
+            .await
+            .unwrap();
+        writer
+            .record_session(session(task.id, SessionRole::Builder), "prompt".to_owned())
+            .await
+            .unwrap();
+        Self {
+            _dir: dir,
+            store,
+            task: task.id,
+        }
+    }
+
+    async fn review(&self, head: &str, verdict: ReviewVerdict, findings: Vec<ReviewFinding>) {
+        let writer = self.store.writer();
+        let reviewer = writer
+            .record_review_session(
+                session(self.task, SessionRole::Reviewer),
+                ReviewRequest {
+                    head: head.to_owned(),
+                    base: "base".to_owned(),
+                    builder_model: Some("swe-2".to_owned()),
+                    reviewer_model: "opus".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .record_review(reviewer.id, verdict, "summary".to_owned(), findings)
+            .await
+            .unwrap();
+        writer
+            .set_session_state(reviewer.id, SessionState::Closed, None)
+            .await
+            .unwrap();
+    }
+
+    async fn merge_card(&self, base_head: &str, head: &str) -> Card {
+        self.store
+            .writer()
+            .emit_local_merge_card(
+                self.task,
+                "Merge it?",
+                "body",
+                CardShape::Decision {
+                    options: ["land", "discard"]
+                        .map(|id| DecisionOption {
+                            id: id.to_owned(),
+                            label: id.to_owned(),
+                            recommended: false,
+                        })
+                        .to_vec(),
+                    answer: None,
+                    expired_at_ms: None,
+                },
+                LocalMergeCardDetails {
+                    branch: "task".to_owned(),
+                    base: "main".to_owned(),
+                    base_head: base_head.to_owned(),
+                    head: head.to_owned(),
+                },
+            )
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_merge_card_gives_every_finding_of_its_own_commit() {
+    let fixture = Fixture::new().await;
+    let stale = finding(Some(1), "fixed since");
+    let current = vec![
+        finding(Some(7), "a <b>name</b> to improve"),
+        finding(None, "no line known"),
+    ];
+    fixture
+        .review("old", ReviewVerdict::NeedsChanges, vec![stale])
+        .await;
+    fixture
+        .review("new", ReviewVerdict::LooksGood, current.clone())
+        .await;
+    let card = fixture.merge_card("base", "new").await;
+
+    let review = crewdeck_core::merge_review(&fixture.store, card.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(review.head, "new");
+    assert!(review.reviewed);
+    assert_eq!(review.findings, current);
+}
+
+#[tokio::test]
+async fn findings_of_an_older_commit_are_never_given_as_current() {
+    let fixture = Fixture::new().await;
+    fixture
+        .review(
+            "old",
+            ReviewVerdict::NeedsChanges,
+            vec![finding(Some(1), "about the old commit")],
+        )
+        .await;
+    let card = fixture.merge_card("base", "new").await;
+
+    let review = crewdeck_core::merge_review(&fixture.store, card.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!review.reviewed);
+    assert!(review.findings.is_empty());
+}
+
+#[tokio::test]
+async fn cards_without_a_local_merge_have_no_review() {
+    let fixture = Fixture::new().await;
+    let note = fixture
+        .store
+        .writer()
+        .emit_card(fixture.task, "Note", "body", CardShape::Note)
+        .await
+        .unwrap();
+    for card in [note.id, CardId::new()] {
+        let review = crewdeck_core::merge_review(&fixture.store, card)
+            .await
+            .unwrap();
+        assert_eq!(review, None);
+    }
+}
+
+struct RepoFixture {
+    fixture: Fixture,
+    repo: tempfile::TempDir,
+}
+
+impl RepoFixture {
+    async fn new() -> Self {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("kept.txt"), "one\ntwo\n").unwrap();
+        commit(repo.path());
+        Self {
+            fixture: Fixture::at(repo.path()).await,
+            repo,
+        }
+    }
+
+    fn head(&self) -> String {
+        git(self.repo.path(), &["rev-parse", "HEAD"])
+    }
+
+    async fn card_for(&self, write: impl FnOnce(&Path)) -> CardId {
+        let base = self.head();
+        write(self.repo.path());
+        commit(self.repo.path());
+        self.fixture.merge_card(&base, &self.head()).await.id
+    }
+
+    async fn files(&self, card: CardId) -> MergeFiles {
+        crewdeck_core::merge_files(&self.fixture.store, card)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args([
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn commit(repo: &Path) {
+    git(repo, &["add", "-A", "-f"]);
+    git(repo, &["commit", "-q", "-m", "change"]);
+}
+
+#[tokio::test]
+async fn a_merge_card_lists_the_files_between_its_base_and_head() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            std::fs::write(repo.join("kept.txt"), "one\n2\nthree\n").unwrap();
+            std::fs::write(repo.join("picture.bin"), "a\0b").unwrap();
+        })
+        .await;
+    std::fs::write(fixture.repo.path().join("later.txt"), "later\n").unwrap();
+    commit(fixture.repo.path());
+
+    let files = fixture.files(card).await;
+
+    assert_eq!((files.total, files.added, files.removed), (2, 2, 1));
+    let kept = &files.files[0];
+    assert_eq!(
+        (kept.path.as_str(), kept.change),
+        ("kept.txt", FileChange::Modified)
+    );
+    assert_eq!((kept.added, kept.removed, kept.binary), (2, 1, false));
+    let picture = &files.files[1];
+    assert_eq!((picture.change, picture.binary), (FileChange::Added, true));
+}
+
+#[tokio::test]
+async fn a_long_list_is_cut_but_always_keeps_files_that_may_hold_secrets() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            for index in 0..310 {
+                std::fs::write(repo.join(format!("a{index:03}.txt")), "x\n").unwrap();
+            }
+            std::fs::create_dir(repo.join("z")).unwrap();
+            std::fs::write(repo.join("z/.env"), "KEY=1\n").unwrap();
+        })
+        .await;
+
+    let files = fixture.files(card).await;
+
+    assert_eq!((files.total, files.added, files.secrets), (311, 311, 1));
+    assert_eq!(files.files.len(), 300);
+    assert_eq!(files.files[0].path, "z/.env");
+    assert_eq!(files.files[0].index, 310);
+    assert!(files.files[0].secret);
+    assert!(!files.files[1].secret);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_read_says_why() {
+    let fixture = RepoFixture::new().await;
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let card = fixture.fixture.merge_card(missing, &fixture.head()).await;
+    let error = crewdeck_core::merge_files(&fixture.fixture.store, card.id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("git"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn the_diff_of_a_listed_file_comes_from_the_commits_on_the_card() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            std::fs::write(repo.join("kept.txt"), "one\n2\n").unwrap();
+            std::fs::write(repo.join(".env"), "KEY=1\n").unwrap();
+        })
+        .await;
+    std::fs::write(fixture.repo.path().join("kept.txt"), "later\n").unwrap();
+    let files = fixture.files(card).await;
+    let mut shown = Vec::new();
+    for file in &files.files {
+        let input = MergeFileRequest {
+            card_id: card,
+            index: file.index,
+        };
+        let diff = crewdeck_core::merge_file_diff(&fixture.fixture.store, input)
+            .await
+            .unwrap();
+        let lines = diff
+            .lines
+            .into_iter()
+            .filter(|line| line.kind != DiffLineKind::Hunk)
+            .map(|line| (line.kind, line.text))
+            .collect::<Vec<_>>();
+        shown.push((file.path.as_str(), lines));
+    }
+    let line = |kind, text: &str| (kind, text.to_owned());
+    assert_eq!(
+        shown,
+        [
+            (".env", vec![line(DiffLineKind::Added, "KEY=1")]),
+            (
+                "kept.txt",
+                vec![
+                    line(DiffLineKind::Context, "one"),
+                    line(DiffLineKind::Removed, "two"),
+                    line(DiffLineKind::Added, "2"),
+                ]
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_file_outside_the_change_has_no_diff() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| std::fs::write(repo.join("new.txt"), "x\n").unwrap())
+        .await;
+    for (card_id, index) in [(card, 1), (CardId::new(), 0)] {
+        let input = MergeFileRequest { card_id, index };
+        let error = crewdeck_core::merge_file_diff(&fixture.fixture.store, input)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("not part of the change"));
+    }
+}

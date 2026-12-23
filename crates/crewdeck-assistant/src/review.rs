@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crewdeck_acp::{AgentRuntime, ModelOption};
+use crewdeck_acp::{AgentRuntime, Error as AcpError, ModelOption};
 use crewdeck_crew::{CrewSupervisor, Error as CrewError, ReviewSpawn, error_chain};
 use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
-    SessionRole, SessionState, Task, builder_model_identity, builder_session,
-    latest_review_request, reviewer_agent_for_builder, verified_review_at,
+    SessionRole, SessionState, Task, builder_model_identity, latest_review_request, reviewer_agent,
+    same_model, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -53,6 +53,18 @@ where
             events,
             model_identities,
         }
+    }
+
+    async fn reviewer_agent(&self) -> Result<AgentKind, AssistantToolError> {
+        let reader = self.store.reader().map_err(map_store_error)?;
+        let settings = tokio::task::spawn_blocking(move || reader.settings())
+            .await
+            .map_err(|error| AssistantToolError::Internal(error.to_string()))?
+            .map_err(map_store_error)?;
+        Ok(reviewer_agent(
+            settings.reviewer_agent,
+            settings.assistant_agent,
+        ))
     }
 
     async fn advertised_models(
@@ -125,14 +137,7 @@ where
                 tracing::warn!(%error, session_id = %session.id, "stale reviewer close failed");
             }
         }
-        let Some(builder) = builder_session(self.sessions) else {
-            return Err(AssistantToolError::Refused(
-                "the review could not run because the builder model identity could not be verified"
-                    .to_owned(),
-            ));
-        };
-        let builder_agent = builder.agent;
-        let reviewer_agent = reviewer_agent_for_builder(builder_agent);
+        let reviewer_agent = self.reviewer_agent().await?;
         let builder_model = builder_model_identity(self.sessions, self.model_identities);
         let Some(builder_model) = builder_model else {
             return Err(AssistantToolError::Refused(
@@ -147,14 +152,28 @@ where
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty());
-        let pinned = configured.filter(|model| Some(*model) != builder_model);
+        let is_builder =
+            |model: &str| builder_model.is_some_and(|builder| same_model(builder, model));
+        let mut fallback = configured
+            .filter(|model| is_builder(model))
+            .map(|_| PinFallback::IsBuilder);
+        let mut advertised = Vec::new();
+        if configured.is_none() || fallback.is_some() || reviewer_agent == AgentKind::Claude {
+            advertised = self.advertised_models(reviewer_agent).await?;
+        }
+        if fallback.is_none()
+            && reviewer_agent == AgentKind::Claude
+            && configured.is_some_and(|pin| {
+                !advertised
+                    .iter()
+                    .any(|model| model.id == pin || model.resolved_model.as_deref() == Some(pin))
+            })
+        {
+            fallback = Some(PinFallback::NotOffered(reviewer_agent));
+        }
+        let pinned = configured.filter(|_| fallback.is_none());
         let mut automatic = pinned.is_none();
-        let mut pin_fell_back = configured.is_some() && pinned.is_none();
-        let mut advertised = if automatic {
-            self.advertised_models(reviewer_agent).await?
-        } else {
-            Vec::new()
-        };
+        advertised = automatic_order(reviewer_agent, advertised);
         let mut candidates = reviewer_model_candidates(builder_model, pinned, &advertised)
             .map_err(|error| with_settings_fix(error, builder_model))?;
         let mut index = 0;
@@ -181,7 +200,7 @@ where
                 .spawn_reviewer(ReviewSpawn {
                     session_id: reviewer_session_id,
                     task_id: task.id,
-                    builder_agent,
+                    reviewer_agent,
                     prompt: reviewer_brief(task, &request, &material),
                     request: request.clone(),
                     diff_guard,
@@ -191,15 +210,28 @@ where
                 Ok(session) => session,
                 Err(error) => {
                     if !matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
-                        return Err(map_crew_error(error));
+                        return Err(match configured.filter(|_| !automatic) {
+                            Some(pin) if reviewer_did_not_start(&error) => with_settings_fix(
+                                format!(
+                                    "the review could not run because the pinned reviewer model {pin} did not start on {}: {}",
+                                    reviewer_agent.title(),
+                                    error_chain(&error)
+                                ),
+                                builder_model,
+                            ),
+                            _ => map_crew_error(error),
+                        });
                     }
                     if automatic {
                         index += 1;
                         continue;
                     }
                     automatic = true;
-                    pin_fell_back = true;
-                    advertised = self.advertised_models(reviewer_agent).await?;
+                    fallback = Some(PinFallback::IsBuilder);
+                    advertised = automatic_order(
+                        reviewer_agent,
+                        self.advertised_models(reviewer_agent).await?,
+                    );
                     candidates = reviewer_model_candidates(builder_model, None, &advertised)
                         .map_err(|error| with_settings_fix(error, builder_model))?
                         .into_iter()
@@ -220,10 +252,10 @@ where
                 "reviewer": session,
                 "started": true,
             });
-            if pin_fell_back && let Some(pinned) = configured {
-                let note = format!(
-                    "the pinned reviewer model {pinned} resolves to the builder model; automatic selection was used"
-                );
+            if let Some(fallback) = &fallback
+                && let Some(pinned) = configured
+            {
+                let note = fallback.note(pinned);
                 self.store
                     .writer()
                     .emit_card_without_resume(
@@ -240,6 +272,50 @@ where
         }
         Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, builder_model))
     }
+}
+
+fn reviewer_did_not_start(error: &CrewError) -> bool {
+    match error {
+        CrewError::Agent { source, .. } => !matches!(
+            source,
+            AcpError::SignInRequired { .. }
+                | AcpError::NotInstalled { .. }
+                | AcpError::ToolsNotLimited { .. }
+        ),
+        CrewError::AgentModelUnknown { .. } | CrewError::ReviewStartupTimeout { .. } => true,
+        _ => false,
+    }
+}
+
+enum PinFallback {
+    IsBuilder,
+    NotOffered(AgentKind),
+}
+
+impl PinFallback {
+    fn note(&self, pinned: &str) -> String {
+        let reason = match self {
+            Self::IsBuilder => "resolves to the builder model".to_owned(),
+            Self::NotOffered(agent) => format!("is not offered by {}", agent.title()),
+        };
+        format!("the pinned reviewer model {pinned} {reason}; automatic selection was used")
+    }
+}
+
+const CLAUDE_REVIEWER_ORDER: [&str; 3] = ["sonnet", "opus", "haiku"];
+
+fn automatic_order(agent: AgentKind, mut advertised: Vec<ModelOption>) -> Vec<ModelOption> {
+    if agent != AgentKind::Claude {
+        return advertised;
+    }
+    advertised.retain(|model| !same_model("fable", model_identity(model)) && model.id != "fable");
+    advertised.sort_by_key(|model| {
+        CLAUDE_REVIEWER_ORDER
+            .iter()
+            .position(|preferred| model.id == *preferred)
+            .unwrap_or(CLAUDE_REVIEWER_ORDER.len())
+    });
+    advertised
 }
 
 async fn owned_review_material(
@@ -279,7 +355,9 @@ pub(crate) fn reviewer_model_candidates(
     let candidates = advertised
         .iter()
         .filter(|model| {
-            Some(model_identity(model)) != builder && model.id != "default" && !routing_entry(model)
+            !builder.is_some_and(|builder| same_model(builder, model_identity(model)))
+                && model.id != "default"
+                && !routing_entry(model)
         })
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
@@ -309,7 +387,9 @@ mod tests {
 
     use crewdeck_acp::ModelOption;
 
-    use super::{owned_review_material, reviewer_model_candidates};
+    use crewdeck_types::AgentKind;
+
+    use super::{automatic_order, owned_review_material, reviewer_model_candidates};
 
     fn model(id: &str, name: &str, description: Option<&str>) -> ModelOption {
         ModelOption {
@@ -417,8 +497,38 @@ mod tests {
         ];
         let candidates = reviewer_model_candidates(Some("opus"), None, &advertised)
             .expect("claude reviewer candidates");
-        assert_eq!(candidates.first().map(String::as_str), Some("fable"));
         assert!(!candidates.iter().any(|candidate| candidate == "default"));
+    }
+
+    #[test]
+    fn claude_reviews_with_sonnet_then_opus_and_never_fable_by_itself() {
+        let advertised = automatic_order(
+            AgentKind::Claude,
+            advertised(&[
+                "default",
+                "fable",
+                "claude-fable-5-2",
+                "haiku",
+                "opus",
+                "sonnet",
+            ]),
+        );
+        for (builder, expected) in [
+            ("claude-opus-5-5", vec!["sonnet", "haiku"]),
+            ("opus", vec!["sonnet", "haiku"]),
+            ("claude-sonnet-5-5", vec!["opus", "haiku"]),
+            ("gpt-6-luna", vec!["sonnet", "opus", "haiku"]),
+        ] {
+            let found = reviewer_model_candidates(Some(builder), None, &advertised);
+            let expected = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(found, Ok(expected), "{builder}");
+        }
+    }
+
+    #[test]
+    fn devin_keeps_its_advertised_reviewer_order() {
+        let models = advertised(&["fable", "opus", "swe-2"]);
+        assert_eq!(automatic_order(AgentKind::Devin, models.clone()), models);
     }
 
     #[test]

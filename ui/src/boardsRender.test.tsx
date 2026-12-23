@@ -43,9 +43,10 @@ const fleet = [
 describe("TasksDock", () => {
   it("renders group labels with live counts and the folded done group", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={fleet} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
+      <TasksDock tasks={fleet} waiting={2} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
-    expect(html).toContain("WAITING ON YOU · 1");
+    expect(html).toContain("WAITING ON YOU<");
+    expect(html).toContain("2 waiting");
     expect(html).toContain("WORKING · 1");
     expect(html).toContain("QUEUED · 3");
     expect(html).toContain("DONE · 2");
@@ -56,7 +57,7 @@ describe("TasksDock", () => {
 
   it("hides empty groups", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={[task("running", 1)]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
+      <TasksDock tasks={[task("running", 1)]} waiting={2} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
     expect(html).not.toContain("WAITING ON YOU");
     expect(html).not.toContain("QUEUED");
@@ -66,7 +67,7 @@ describe("TasksDock", () => {
 
   it("shows a faint empty row when there are no tasks", () => {
     const html = renderToStaticMarkup(
-      <TasksDock tasks={[]} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
+      <TasksDock tasks={[]} waiting={2} keyOf={keyOf} expanded={true} onToggle={() => {}} onOpen={() => {}} glance={noGlance} />,
     );
     expect(html).toContain("No tasks yet");
   });
@@ -75,10 +76,10 @@ describe("TasksDock", () => {
 describe("TaskBoard", () => {
   it("renders the waiting group and the three columns with counts", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={fleet} keyOf={keyOf} onClose={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain("Task board");
-    expect(html).toContain("Waiting on you · 1");
+    expect(html).toContain("Waiting on you<");
     expect(html).toContain("CR-2");
     expect(html).toContain("Queued · 3");
     expect(html).toContain("Working · 1");
@@ -89,13 +90,13 @@ describe("TaskBoard", () => {
 
   it("renders cancelled faintly for cancelled done tasks", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} onClose={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain(">cancelled</span>");
   });
 
   it("shows the empty message without tasks", () => {
-    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} onClose={() => {}} onOpen={() => {}} />);
+    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />);
     expect(html).toContain("No tasks yet.");
     expect(html).not.toContain("Queued");
   });
@@ -131,7 +132,7 @@ describe("ActivityDock", () => {
 describe("ExchangeLine", () => {
   it("renders the sent words as a bubble and the reply below", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="please fix the build" reply="The crew has it under way." />,
+      <ExchangeLine project={null} text="please fix the build" reply="The crew has it under way." />,
     );
     expect(html).toContain("please fix the build");
     expect(html).toContain("The crew has it under way.");
@@ -139,7 +140,7 @@ describe("ExchangeLine", () => {
 
   it("renders single-backtick spans as inline code without showing the backticks", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply="Use `hello` and then `crew status`." />,
+      <ExchangeLine project={null} text="add the command" reply="Use `hello` and then `crew status`." />,
     );
     expect(html).toContain("<code>hello</code>");
     expect(html).toContain("<code>crew status</code>");
@@ -148,7 +149,7 @@ describe("ExchangeLine", () => {
 
   it("keeps multi-backtick runs literal instead of pairing single backticks", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply={"Use ``echo `date` `` carefully."} />,
+      <ExchangeLine project={null} text="add the command" reply={"Use ``echo `date` `` carefully."} />,
     );
     expect(html).toContain("Use ``echo `date` `` carefully.");
     expect(html).not.toContain("<code>");
@@ -156,7 +157,7 @@ describe("ExchangeLine", () => {
 
   it("escapes every other byte of the reply instead of trusting it as HTML", () => {
     const html = renderToStaticMarkup(
-      <ExchangeLine text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,
+      <ExchangeLine project={null} text="add the command" reply={'Use `<b>hello</b>` and <img src=x>.'} />,
     );
     expect(html).toContain("<code>&lt;b&gt;hello&lt;/b&gt;</code>");
     expect(html).toContain("and &lt;img src=x&gt;.");

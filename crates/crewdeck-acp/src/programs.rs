@@ -677,17 +677,10 @@ mod tests {
         )
         .expect("zshrc");
         let shell = home.path().join("fake-zsh");
-        std::fs::write(
+        crate::test_script::write_script(
             &shell,
-            "#!/bin/sh\nflags=\"$1\"\nshift\ncase \"$flags\" in\n*i*) [ -f \"$HOME/.zshrc\" ] && . \"$HOME/.zshrc\" ;;\nesac\neval \"$1\"\n",
-        )
-        .expect("fake shell");
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = std::fs::metadata(&shell).expect("metadata").permissions();
-            permissions.set_mode(0o755);
-            std::fs::set_permissions(&shell, permissions).expect("chmod fake shell");
-        }
+            "flags=\"$1\"\nshift\ncase \"$flags\" in\n*i*) [ -f \"$HOME/.zshrc\" ] && . \"$HOME/.zshrc\" ;;\nesac\neval \"$1\"",
+        );
         let inherited = OsString::from("/usr/bin:/bin");
 
         let path = super::read_login_shell_path(&shell, Some(home.path()), Some(&inherited))

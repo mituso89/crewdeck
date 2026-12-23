@@ -22,6 +22,9 @@ struct State {
     saved: HashMap<String, Value>,
     log_path: String,
     session_cwd: PathBuf,
+    limited_tools: Option<Vec<Value>>,
+    reports_init: bool,
+    chosen_model: Option<Value>,
 }
 
 struct McpClientState {
@@ -120,6 +123,9 @@ async fn main() -> FakeResult<()> {
         if let Some(turns) = script.pointer(&format!("/modelTurns/{key}")) {
             script["turns"] = turns.clone();
         }
+        if let Some(error) = script.pointer(&format!("/modelErrors/{key}")).cloned() {
+            script["sessionNew"]["error"] = error;
+        }
         let resolved = script
             .pointer(&format!("/modelAliases/{key}"))
             .and_then(Value::as_str)
@@ -189,6 +195,9 @@ async fn main() -> FakeResult<()> {
         saved: HashMap::new(),
         log_path: log_path.clone(),
         session_cwd: PathBuf::from("."),
+        limited_tools: None,
+        reports_init: false,
+        chosen_model: None,
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -261,6 +270,22 @@ async fn main() -> FakeResult<()> {
                             .unwrap_or("unknown");
                         send(&outgoing, result_message(id, &json!({"state":state})));
                     }
+                }
+            }
+            "session/new" if is_start_check(&message) => {
+                if let Some(id) = message.get("id") {
+                    let response = match script.pointer("/sessionNew/error") {
+                        Some(error) => error_message(id, error),
+                        None => result_message(
+                            id,
+                            &json!({
+                                "sessionId":START_CHECK_SESSION,
+                                "configOptions":script.get("configOptions").cloned().unwrap_or(Value::Null),
+                            }),
+                        ),
+                    };
+                    remember_session_request(&shared, &message).await;
+                    send(&outgoing, response);
                 }
             }
             "session/new" => {
@@ -362,6 +387,14 @@ async fn main() -> FakeResult<()> {
                 }
             }
             "session/set_config_option" => {
+                if message["params"]["configId"] == "model" {
+                    let chosen = message["params"]["value"].clone();
+                    let resolved = chosen
+                        .as_str()
+                        .and_then(|model| script["resolvedModels"].get(model))
+                        .cloned();
+                    shared.lock().await.chosen_model = Some(resolved.unwrap_or(chosen));
+                }
                 if let Some(id) = message.get("id")
                     && let Some(error) = script.pointer("/setConfigOption/error")
                 {
@@ -406,7 +439,21 @@ async fn main() -> FakeResult<()> {
                     send(&outgoing, result_message(id, &json!({})));
                 }
             }
+            "session/prompt"
+                if message.pointer("/params/sessionId").and_then(Value::as_str)
+                    == Some(START_CHECK_SESSION) =>
+            {
+                send_init(&shared, &outgoing, START_CHECK_SESSION, "startCheckInit").await;
+                if let Some(id) = message.get("id") {
+                    send(
+                        &outgoing,
+                        result_message(id, &json!({"stopReason":"end_turn","usage":null})),
+                    );
+                }
+            }
             "session/prompt" => {
+                let prompted = shared.lock().await.session_id.clone();
+                send_init(&shared, &outgoing, &prompted, "turnInit").await;
                 if let Some(id) = message.get("id").cloned() {
                     start_prompt(
                         id,
@@ -497,7 +544,7 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     }
     let mut agent_capabilities = json!({
         "loadSession": load_session,
-        "promptCapabilities": {"image":false,"audio":false,"embeddedContext":false},
+        "promptCapabilities": {"image":init.get("image").and_then(Value::as_bool).unwrap_or(false),"audio":false,"embeddedContext":false},
         "mcpCapabilities": {"http":init.get("mcpHttp").and_then(Value::as_bool).unwrap_or(true),"sse":false},
         "sessionCapabilities": session_capabilities,
     });
@@ -520,8 +567,78 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
     )
 }
 
+const START_CHECK_SESSION: &str = "start-check";
+
+fn is_start_check(message: &Value) -> bool {
+    message
+        .pointer("/params/_meta/claudeCode/options")
+        .is_some_and(|options| {
+            options.get("tools").is_some() && options.get("verbatimPrompts").is_none()
+        })
+}
+
+async fn send_init(shared: &Shared, outgoing: &Outgoing, session_id: &str, override_key: &str) {
+    let state = shared.lock().await;
+    if !state.reports_init {
+        return;
+    }
+    let tools = match &state.limited_tools {
+        Some(tools) => json!(tools),
+        None => json!(["Bash", "Read", "Write"]),
+    };
+    let scripted = state.script.get(override_key);
+    if scripted == Some(&Value::Bool(false)) {
+        return;
+    }
+    let model = state
+        .script
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .and_then(|option| option.get("currentValue"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut init = json!({
+        "type":"system",
+        "subtype":"init",
+        "model":state.chosen_model.clone().unwrap_or(model),
+        "permissionMode":"default",
+        "tools":tools,
+        "mcp_servers":[],
+        "plugins":[],
+    });
+    if let Some(fields) = scripted.and_then(Value::as_object) {
+        for (name, value) in fields {
+            init[name] = value.clone();
+        }
+    }
+    send(
+        outgoing,
+        json!({
+            "jsonrpc":"2.0",
+            "method":"_claude/sdkMessage",
+            "params":{"sessionId":session_id,"message":init},
+        }),
+    );
+}
+
 async fn remember_session_request(shared: &Shared, message: &Value) {
     let mut state = shared.lock().await;
+    state.limited_tools = message
+        .pointer("/params/_meta/claudeCode/options/tools")
+        .and_then(Value::as_array)
+        .cloned();
+    state.reports_init = message
+        .pointer("/params/_meta/claudeCode/emitRawSDKMessages")
+        .is_some();
+    let limit = match &state.limited_tools {
+        Some(tools) if tools.is_empty() => Some("none"),
+        Some(_) => Some("readOnly"),
+        None => None,
+    };
+    if let Some(turns) = limit.and_then(|limit| state.script["limitedTurns"].get(limit).cloned()) {
+        state.script["turns"] = turns;
+    }
     if let Some(servers) = message
         .pointer("/params/mcpServers")
         .and_then(Value::as_array)

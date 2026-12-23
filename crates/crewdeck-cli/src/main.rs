@@ -12,16 +12,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
-use crewdeck_acp::{AcpRuntime, AgentProfile};
-use crewdeck_core::{AssistantEvent, DataDirLock};
-use crewdeck_store::{Reader, Store};
+use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock};
+use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
     InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot,
     SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, broadcast, watch};
 
+const AUTOMATIC: &str = "auto";
 const CONTROL_FILE: &str = "cli-control.json";
 const CONTROL_POLL: Duration = Duration::from_millis(25);
 const CONTROL_WAIT: Duration = Duration::from_secs(5);
@@ -67,6 +68,12 @@ enum Command {
         model: String,
     },
     CrewAgent {
+        agent: Option<String>,
+    },
+    AssistantAgent {
+        agent: Option<String>,
+    },
+    ReviewerAgent {
         agent: Option<String>,
     },
     Cards {
@@ -168,8 +175,15 @@ struct SayResponse {
     project: Project,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppSettingRequest {
+    value: String,
+}
+
 #[derive(Clone)]
 struct ControlState {
+    assistant_changed: Arc<Notify>,
     store: Arc<Store>,
     token: Arc<str>,
 }
@@ -245,6 +259,8 @@ async fn execute(cli: Cli) -> Result<(), String> {
         }
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
+        Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
+        Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
         Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
@@ -252,13 +268,8 @@ async fn execute(cli: Cli) -> Result<(), String> {
 }
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
-    let ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
-    let assistant_profile = crewdeck_core::profile_from_env(
-        AgentProfile::devin(),
-        crewdeck_core::ASSISTANT_COMMAND_VAR,
-    )?;
-    let crew_profiles = crewdeck_core::crew_profiles_from_env()?;
-    let assistant_runtime = AcpRuntime::new(assistant_profile);
+    let mut ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let profiles = AgentProfiles::from_env()?;
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
     let lock = tokio::task::spawn_blocking(move || {
@@ -272,6 +283,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let store = Arc::new(
         Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
     );
+    let agent = crewdeck_core::settle_assistant_agent(&store, &profiles)
+        .await
+        .map_err(|error| error.message)?;
     if let Some(project) = project {
         crewdeck_core::ensure_project(&store, &project)
             .await
@@ -286,6 +300,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         url: format!("http://{address}"),
         token,
     };
+    let assistant_changed = Arc::new(Notify::new());
     let app = Router::new()
         .route("/ping", get(ping_handler))
         .route("/say", post(say_handler))
@@ -298,7 +313,10 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/schedules/resume", post(resume_schedule_handler))
         .route("/schedules/delete", post(delete_schedule_handler))
         .route("/crew-agent", post(crew_agent_handler))
+        .route("/assistant-agent", post(assistant_agent_handler))
+        .route("/reviewer-agent", post(reviewer_agent_handler))
         .with_state(ControlState {
+            assistant_changed: Arc::clone(&assistant_changed),
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
         });
@@ -315,13 +333,63 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
-    let seat = crewdeck_core::start_assistant(
+    let mut interrupted = None;
+    let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
         data_dir,
-        assistant_runtime,
-        crewdeck_core::crew_runtimes(crew_profiles),
+        profiles.assistant_runtime(agent),
+        profiles.crew_runtimes(),
+        async { interrupted = Some((&mut ctrl_c).await) },
     )
     .await;
+    let (quit, quit_requested) = watch::channel(false);
+    let mut follower = None;
+    if let Some(seat) = seat {
+        report_startup(&seat);
+        follower = Some(tokio::spawn(follow_assistant_setting(
+            seat,
+            Arc::clone(&store),
+            profiles,
+            assistant_changed,
+            quit_requested,
+        )));
+        println!(
+            "crewdeck core running with data folder {}; press Ctrl-C to stop",
+            data_dir.display()
+        );
+        std::io::stdout()
+            .flush()
+            .map_err(|error| error.to_string())?;
+    }
+    let interrupted = match interrupted {
+        Some(interrupted) => interrupted,
+        None => ctrl_c.await,
+    };
+    interrupted
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    drop(control_file);
+    let _ = stop_tx.send(());
+    let _ = server.await;
+    if let Err(error) = timers.shutdown().await {
+        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+    }
+    let _ = quit.send(true);
+    if let Some(follower) = follower
+        && let Err(error) = follower.await
+    {
+        eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
+    }
+    store.close().await;
+    drop(lock);
+    println!("crewdeck core stopped");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn report_startup(seat: &AssistantSeat) {
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
@@ -345,80 +413,94 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             }
         }
     }
-    if let Some(resumed) = seat.first_session_resumed() {
-        if resumed {
-            println!("assistant resumed its session");
-        } else {
-            println!("assistant started a fresh session");
-        }
-    }
-    let mut events = seat.subscribe();
-    let event_printer = tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(AssistantEvent::TurnStarted { message_id }) => {
-                    println!("assistant turn started for message {message_id}");
-                }
-                Ok(AssistantEvent::TurnEnded { message_id, .. }) => {
-                    println!("assistant turn ended for message {message_id}");
-                }
-                Ok(AssistantEvent::TurnFailed {
-                    message_id, error, ..
-                }) => {
-                    println!(
-                        "assistant turn failed for message {message_id}: {}",
-                        one_line(&error)
-                    );
-                }
-                Ok(AssistantEvent::Restarting { reason, .. }) => {
-                    println!("assistant restarting: {}", one_line(&reason));
-                }
-                Ok(AssistantEvent::Stopped { reason }) => {
-                    println!("assistant stopped: {}", one_line(&reason));
-                }
-                Ok(AssistantEvent::SessionOpened { resumed }) => {
-                    if resumed {
-                        println!("assistant resumed its session");
-                    } else {
-                        println!("assistant started a fresh session");
-                    }
-                }
-                Ok(AssistantEvent::Session(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                    println!("missed {count} assistant events");
-                }
-            }
-        }
-    });
-    let ready = format!(
-        "crewdeck core running with data folder {}; press Ctrl-C to stop",
-        data_dir.display()
-    );
-    println!("{ready}");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
+    print_first_session(seat);
+}
 
-    ctrl_c
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    drop(control_file);
-    let _ = stop_tx.send(());
-    let _ = server.await;
-    if let Err(error) = timers.shutdown().await {
-        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+fn print_first_session(seat: &AssistantSeat) {
+    match seat.first_session_resumed() {
+        Some(true) => println!("assistant resumed its session"),
+        Some(false) => println!("assistant started a fresh session"),
+        None => {}
+    }
+}
+
+async fn follow_assistant_setting(
+    mut seat: AssistantSeat,
+    store: Arc<Store>,
+    profiles: AgentProfiles,
+    changed: Arc<Notify>,
+    mut quit: watch::Receiver<bool>,
+) {
+    let mut printer = seat
+        .subscribe()
+        .map(|events| tokio::spawn(print_events(events)));
+    loop {
+        tokio::select! {
+            biased;
+            _ = quit.wait_for(|quit| *quit) => break,
+            () = changed.notified() => {}
+        }
+        match seat.follow_setting(&store, &profiles, quit.clone()).await {
+            Ok(true) => {
+                println!("the assistant now runs on {}", seat.agent());
+                if let Some(reason) = seat.down_reason() {
+                    eprintln!("crewdeck-cli: the assistant is down: {reason}");
+                }
+                print_first_session(&seat);
+                printer = seat
+                    .subscribe()
+                    .map(|events| tokio::spawn(print_events(events)));
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "crewdeck-cli: the assistant setting could not be read: {}",
+                error.message
+            ),
+        }
     }
     seat.shutdown().await;
-    store.close().await;
-    drop(lock);
-    println!("crewdeck core stopped");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    event_printer.abort();
-    Ok(())
+    if let Some(printer) = printer {
+        printer.abort();
+    }
+}
+
+async fn print_events(mut events: broadcast::Receiver<AssistantEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(AssistantEvent::TurnStarted { message_id }) => {
+                println!("assistant turn started for message {message_id}");
+            }
+            Ok(AssistantEvent::TurnEnded { message_id, .. }) => {
+                println!("assistant turn ended for message {message_id}");
+            }
+            Ok(AssistantEvent::TurnFailed {
+                message_id, error, ..
+            }) => {
+                println!(
+                    "assistant turn failed for message {message_id}: {}",
+                    one_line(&error)
+                );
+            }
+            Ok(AssistantEvent::Restarting { reason, .. }) => {
+                println!("assistant restarting: {}", one_line(&reason));
+            }
+            Ok(AssistantEvent::Stopped { reason }) => {
+                println!("assistant stopped: {}", one_line(&reason));
+            }
+            Ok(AssistantEvent::SessionOpened { resumed }) => {
+                if resumed {
+                    println!("assistant resumed its session");
+                } else {
+                    println!("assistant started a fresh session");
+                }
+            }
+            Ok(AssistantEvent::Session(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => break,
+            Err(broadcast::error::RecvError::Lagged(count)) => {
+                println!("missed {count} assistant events");
+            }
+        }
+    }
 }
 
 fn random_token() -> Result<String, String> {
@@ -519,6 +601,7 @@ async fn say_handler(
         SubmitText {
             project_id: project.id,
             text: input.text,
+            attachments: Vec::new(),
         },
     )
     .await
@@ -611,6 +694,47 @@ async fn crew_agent_handler(
             .await
             .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
     Ok(Json(project))
+}
+
+fn parse_agent(value: &str) -> Result<AgentKind, ApiError> {
+    value.parse::<AgentKind>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })
+}
+
+async fn assistant_agent_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<AppSettingRequest>,
+) -> Result<StatusCode, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let agent = parse_agent(&input.value)?;
+    crewdeck_core::set_assistant_agent(&state.store, agent)
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    state.assistant_changed.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reviewer_agent_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<AppSettingRequest>,
+) -> Result<StatusCode, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let agent = match input.value.as_str() {
+        AUTOMATIC => None,
+        value => Some(parse_agent(value)?),
+    };
+    crewdeck_core::set_reviewer_agent(&state.store, agent)
+        .await
+        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn answer_handler(
@@ -837,6 +961,78 @@ async fn crew_agent(
         project.name, project.crew_agent
     );
     Ok(())
+}
+
+async fn assistant_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
+    if let Some(agent) = agent {
+        limited_agent("assistant agent must be devin or claude", agent)?;
+        set_app_setting(data_dir, "assistant-agent", agent).await?;
+        println!("the assistant agent is now {agent}");
+        return Ok(());
+    }
+    match read_settings(data_dir).await? {
+        Some(StoredSettings {
+            assistant_agent: Some(agent),
+            ..
+        }) => println!("the assistant agent is {agent}"),
+        _ => println!("the assistant agent is not chosen yet; crewdeck chooses it at first start"),
+    }
+    Ok(())
+}
+
+async fn reviewer_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
+    if let Some(agent) = agent {
+        if agent != AUTOMATIC {
+            limited_agent("reviewer agent must be auto, devin or claude", agent)?;
+        }
+        set_app_setting(data_dir, "reviewer-agent", agent).await?;
+        println!("the reviewer agent is now {agent}");
+        return Ok(());
+    }
+    let settings = read_settings(data_dir).await?;
+    let chosen = settings.as_ref().and_then(|found| found.reviewer_agent);
+    let used = crewdeck_types::reviewer_agent(
+        chosen,
+        settings.as_ref().and_then(|found| found.assistant_agent),
+    );
+    match chosen {
+        Some(agent) => println!("the reviewer agent is {agent}"),
+        None => println!("the reviewer agent is auto; it uses {used}, like the assistant"),
+    }
+    Ok(())
+}
+
+fn limited_agent(rule: &str, agent: &str) -> Result<(), String> {
+    match agent.parse::<AgentKind>() {
+        Ok(agent) if crewdeck_types::can_run_limited(agent) => Ok(()),
+        _ => Err(format!("{rule}: {agent}")),
+    }
+}
+
+async fn set_app_setting(data_dir: &Path, endpoint: &str, value: &str) -> Result<(), String> {
+    let control = require_running_core(data_dir).await?;
+    let response = client()?
+        .post(format!("{}/{endpoint}", control.url))
+        .bearer_auth(&control.token)
+        .json(&AppSettingRequest {
+            value: value.to_owned(),
+        })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    checked_response(response).await.map(|_| ())
+}
+
+async fn read_settings(data_dir: &Path) -> Result<Option<StoredSettings>, String> {
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    if !database.exists() {
+        return Ok(None);
+    }
+    tokio::task::spawn_blocking(move || Reader::open(&database)?.settings())
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 async fn set_project_setting(

@@ -1,12 +1,16 @@
 mod codex;
 mod devin_auth;
 mod error;
+mod lockdown;
 mod node;
 mod permissions;
 mod profile;
 mod programs;
 mod runtime;
 mod sandbox;
+#[cfg(test)]
+#[cfg(unix)]
+mod test_script;
 mod types;
 
 pub use codex::{CODEX_CONFINED_MODE, CODEX_PERMISSION_PROFILE};
@@ -21,11 +25,11 @@ pub use profile::{
     SteerMode,
 };
 pub use programs::{LaunchResolution, resolve_launch};
-pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome};
+pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents};
 pub use sandbox::SandboxPaths;
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
-    McpServerSpec, MessageText, ModelOption, Placement, SessionEvent, SignInState, StartRequest,
-    Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome,
-    TurnUsage, UsageSnapshot,
+    McpServerSpec, MessageText, ModelOption, Placement, Prompt, PromptPart, SessionEvent,
+    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
+    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };

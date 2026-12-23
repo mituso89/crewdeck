@@ -12,24 +12,45 @@ It also explains the unsigned-package warnings on each platform.
 crewdeck needs the system `git` command for project work.
 Install Git and make sure `git --version` works in a terminal, as described in [the install guide](install.md#other-software-needed).
 
-crewdeck needs the Devin CLI for the assistant, for Devin builder crewmates, and for reviews of Claude and Codex work.
-Install it from the [Devin CLI quickstart](https://docs.devin.ai/cli) if it is not already installed.
-A project can instead use Claude or Codex for its builder crewmates; before choosing it, sign in to that agent and install the software listed in [the install guide](install.md#other-software-needed).
+crewdeck needs one agent for the assistant: Devin or Claude.
+Either one alone is enough for the whole path, from the first message to review and Land.
+For Devin, install the CLI from the [Devin CLI quickstart](https://docs.devin.ai/cli).
+For Claude, install Claude Code and the software listed in [the install guide](install.md#other-software-needed).
+A project can also use Codex for its builder crewmates; before choosing it, sign in to Codex.
 
-## First start and signing in Devin
+## First start
 
 Open crewdeck.
-The first screen has one input pill at the bottom.
-Until you add a project, the pill says `Add a project to start`.
-Click it, or press Tab until it is focused and then Enter, to open Settings at the Projects section.
+The first screen says what crewdeck is and lists three steps.
+Each step says in words whether it is done.
 
-Before the first task, sign in to Devin on the same computer:
+1. `Sign in to Devin`, or `Sign in to Claude` when the assistant uses Claude: crewdeck checks whether that agent is installed and signed in on this computer, because the assistant and new projects use it.
+   If it is not, the step shows the command to run in a terminal, with a copy button.
+   Run it, then choose `Check again`.
+   `Agent settings` opens Settings at the Agents section, where you can choose the other agent.
+2. `Add a project`: the button opens Settings at the Projects section.
+   After you [add a project](#adding-a-project), crewdeck returns to the first screen.
+3. `Give the first task`: `Write a task` puts the cursor in the message box.
+
+You can do steps 1 and 2 in any order.
+If crewdeck cannot tell whether the agent is signed in, step 1 says so and you can go on.
+Settings stays open to you at any time through the gear button.
+
+The steps go away when you send the first task and do not come back.
+They show only while no project has ever been added to crewdeck's data folder, and then until the first task in that same run.
+If you add a project and close crewdeck before the first task, it opens on the normal screen next time, with the message box ready.
+
+### Signing in the assistant's agent
+
+Sign in on the same computer to the agent the assistant will use:
 
 ```sh
 devin auth login
+claude auth login
 ```
 
-The command opens a browser sign-in flow or prints what to do next.
+You need only one of these commands.
+Each one opens a browser sign-in flow or prints what to do next.
 When it finishes, return to crewdeck.
 
 Open Settings with Ctrl+, on Linux or Windows, or Cmd+, on macOS.
@@ -44,8 +65,15 @@ If they do not, the row shows `Unknown` or `Couldn't check` instead of guessing.
 When the row reports `Not signed in`, it shows the `devin auth login` command with a copy button.
 When `devin` is missing, the row says it was not found and shows the install command with a copy button.
 
-If Devin is not signed in, the first session cannot start.
-Your message comes back as a note card with a `devin sign-in required` reason.
+On the first start of a new data folder, crewdeck chooses the assistant's agent once.
+It takes Devin when the `devin` program is found and does not say that it is signed out, and otherwise Claude when it is found.
+If it finds neither, it looks again at the next start, agent check, or added project.
+New projects use the same agent for their builder crewmates.
+You can change the choice at any time; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
+If you used crewdeck before this choice existed, the assistant stays on Devin until you change it.
+
+If the assistant's agent is not signed in, it cannot answer.
+Your message comes back as a note card with a sign-in reason, such as `devin sign-in required`.
 Run the sign-in command in a terminal, finish the browser sign-in, and send the task again.
 
 If the assistant still cannot start, the note card gives the reason.
@@ -64,12 +92,34 @@ The same lookup covers `devin` and the `npx` and `node` programs used by the Cla
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
 
+### Choosing the assistant and the reviewer
+
+Settings > Agents starts with two choices for the whole app.
+
+`Assistant` is Devin or Claude.
+You can change it while crewdeck runs.
+The assistant finishes the turn it is working on, for up to one minute, and then the other agent takes over.
+Messages that are still waiting are kept and handled by the new assistant.
+The new assistant starts with a summary of the open tasks and cards, not with the earlier conversation.
+
+`Reviewer` is `Automatic`, Devin, or Claude.
+`Automatic` uses the same agent as the assistant, so it works when only one of them is installed.
+
+Codex cannot be the assistant or the reviewer, because its own tools cannot be turned off.
+
+On Claude, crewdeck starts the assistant with every built-in Claude tool off: no file, shell, search, web, notebook, or sub-agent tool.
+It has only crewdeck's own tools.
+Your Claude settings, hooks, plugins, skills, tool servers, and instruction files, in your home folder or in a project, are not loaded for the assistant or the reviewer.
+This also means that a custom gateway set in your Claude settings file does not apply to them.
+Settings that an administrator manages for the whole computer can still apply.
+crewdeck asks Claude which tools it has before the first message and does not start the assistant if anything else is there.
+It also refuses any other tool request, and stops the session if another tool still runs.
+
 ### Claude and Codex
 
-The assistant always uses Devin.
 Each project chooses the agent for its builder crewmates in Settings > Projects.
 [Review](#review) explains which agent reviews the work.
-New projects use Devin.
+New projects use the assistant's agent, or Devin until one is chosen.
 A project can use Claude or Codex when that agent is installed and signed in.
 
 The Agents section checks Claude and Codex.
@@ -97,7 +147,8 @@ Codex builders run in a sandbox on Linux and macOS, but not on Windows by defaul
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
-The assistant uses Devin's default model.
+On Devin, the assistant uses Devin's default model.
+On Claude, it uses `sonnet`.
 Local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
 
 ## Adding a project
@@ -106,7 +157,7 @@ A project is a folder on this computer that is a git repository.
 
 1. Open Settings.
 2. Open the Projects section.
-   Before the first project, choosing `Add a project to start` in the input pill does steps 1 and 2 at once.
+   When crewdeck has no project, the `Add a project` button of the first start, or `Add a project to start` at the bottom of the window later, does steps 1 and 2 at once and returns to the main screen after the project is added.
 3. Type the repository path, or choose `Choose folder` and pick it.
 4. Choose `Add`.
 
@@ -115,7 +166,7 @@ The project then appears in the Projects list.
 
 Each project row has a `Crew agent` choice: Devin, Claude, or Codex.
 This choice applies to new builder crewmates for that project.
-The assistant still uses Devin.
+It does not change the assistant.
 The model each agent's builders use is listed in [Claude and Codex](#claude-and-codex).
 When Codex is chosen, its builders run in a sandbox on Linux and macOS, but not on Windows by default; see [What workers can read](#what-workers-can-read).
 Rules in your Codex configuration (`~/.codex/rules`) can still run commands without asking crewdeck.
@@ -125,9 +176,9 @@ A task keeps the agent of its first builder for every later builder, even if the
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
+Its [standing directions](#standing-directions) stop applying, and come back if you add the same repository again.
 
-The input pill has no project picker and does not show which project will receive the task.
-When you have more than one project, name the project in the task text so the assistant does not have to guess.
+The input pill names the project that gets your message; see [Choosing the project](#choosing-the-project).
 The task key on cards, on the board, and in the assistant's replies starts with a short form of the project name.
 Check that key when work starts.
 If the assistant chooses the wrong project, send a correction at once and name the right project.
@@ -172,6 +223,8 @@ It first keeps the old commits at `refs/crewdeck/kept/<task-id>`.
 Any other rewritten task branch is left on `origin`, and the worker's report says so.
 crewdeck does not settle the task as done or start a new worker for it until that branch contains the local commits again.
 
+The task prompt sent to the cloud includes the [standing directions](#standing-directions) that apply to the project, so never put secrets in a direction.
+
 Cloud sessions bill your Devin organization.
 Closing crewdeck does not stop a running cloud session; the cloud machine keeps working, and crewdeck tries to load the cloud session again when it reopens.
 If crewdeck cannot load it, it never starts another cloud worker by itself, because the first one may still be running.
@@ -186,11 +239,90 @@ None of these choices stops the first cloud machine, so check your Devin session
 ## Talking to the assistant
 
 Type in the input pill and press Enter or the send button.
+Shift+Enter adds a new line, and pasted text keeps its line breaks.
+The pill grows up to six lines and then scrolls.
 For example:
 
 ```text
 Add a small command line utility that prints the project name, with tests.
 ```
+
+### Pictures, text files and long pastes
+
+You can send pictures and text files with a message.
+
+- Paste a picture, such as a screenshot, with Ctrl+V, or Cmd+V on macOS, while the cursor is in the pill.
+- Drop picture or text files from your file manager anywhere on the main screen; the pill lights up and takes them.
+- Paste a long text: more than 2,000 characters or more than 40 lines becomes a text file by itself.
+  `Put back as text` turns it into ordinary message text again.
+
+Each attachment appears in the pill with its name and size before you send.
+Choose it to see the picture larger or to read the text, and choose the cross to remove it.
+Tab reaches all of these, and Escape closes the larger view.
+You can send attachments without any text.
+
+crewdeck looks at the content of a file, not at its name.
+It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
+SVG and HTML files count as text; crewdeck never draws them.
+The limits are:
+
+| What | Limit |
+| --- | --- |
+| One picture | 3.5 MB |
+| One text file | 200 KB |
+| Files in one message | 8 |
+| All files in one message | 10 MB, of which at most 400 KB text |
+
+When a file is refused, the pill says why, and the other files stay.
+crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
+Like unsent text, unsent attachments are gone when you close crewdeck.
+
+#### What the crew gets
+
+crewdeck itself passes the files on to the crewmate that does the work, whole and unchanged.
+The assistant sees the list of files, the first 1,000 characters of each text, and the pictures if its agent accepts them; it can read more of a text when it needs to.
+When one message leads to several tasks, the assistant can choose which files go to which task, and otherwise each task gets all of them.
+Files chosen for one task do not go to the crewmate of another task by themselves.
+When you attach files to a later message, crewdeck does not guess whether the crewmate of a task that already exists needs them: it sends that crewmate nothing until the assistant has said which of the files to send, or none.
+A file of the task that was left out at the start comes with the assistant's next message to its crewmate, unless it leaves it out again, for example because you agreed to do without it.
+A message you send yourself from the `Worker` tab of the task record is text only.
+The task record shows under `Attached` which files the crewmate got, and under `Not sent` which files of the task it did not get; you can open both there.
+A review crewmate gets the files that the crewmate got.
+If its agent does not accept pictures, crewdeck tells it which ones it did not see.
+
+A crewmate gets a picture only when its agent says that it accepts pictures.
+crewdeck checks this for the project's crew agent when you attach a picture, and tells you in the pill if it does not.
+[Devin cloud workers](#devin-cloud-workers) do not get pictures: crewdeck refuses the picture in the pill and says so.
+Text files reach every crewmate, also in the cloud, so do not attach secrets.
+
+#### How long files are kept
+
+Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
+crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
+When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
+Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
+
+The `crewdeck-cli` command sends text only.
+
+### Choosing the project
+
+The name beside the send button is the project your message goes to.
+With one project it is plain text.
+With two or more it is a picker: click it, or press Tab from the text and then an arrow key to open the list.
+The arrow keys move through the list, Enter picks a project and returns to the text, and Escape closes the list without a change.
+
+The picker starts on the project you last sent a message to, also after a restart, and otherwise on the first project.
+It never changes by itself while there is text or an attachment in the pill, unless that project is removed.
+Then crewdeck picks another one, says so above the pill, and keeps your text and attachments.
+
+A long name is shortened; rest the pointer on it to read it in full.
+Projects with the same name also show the part of their folder path that differs, such as `api (work)`.
+
+After you send, the line above the pill says which project the message went to.
+Requests you make on a task, such as `Mark done`, always go to that task's project, whatever the picker says.
+
+### What happens next
 
 The assistant reads the request, plans the work, and starts one or more crewmates.
 Each crewmate works in its own git worktree on its own branch.
@@ -204,8 +336,41 @@ This is not a full chat history.
 After a reply is handled, the line disappears after thirty minutes.
 
 You can send more direction as another message while work is running.
-Write plainly and include the project name when it matters.
+Write plainly, and check the project in the pill before you send.
 Cards are still the place for decisions.
+
+## Standing directions
+
+A standing direction is a lasting rule for how the crew works.
+Tell the assistant once, for example:
+
+```text
+From now on, write the tests first, for all projects.
+```
+
+The assistant keeps the rule in your own words and says back what it kept and for which scope: one project or all projects.
+If you did not say which, it asks before keeping anything.
+Only messages you type can become a direction.
+crewdeck checks that the kept words are in one of your recent messages, so text from a crewmate, a card, a repository file, or tool output cannot be kept as one.
+
+Settings > Directions lists every direction.
+There you can add one, edit its text, change its scope, or delete it.
+A direction can have up to 500 characters, and crewdeck keeps up to 20 for all projects plus up to 20 for each project.
+
+Every new builder and review crewmate is given the directions for all projects and those for its own project.
+A change applies to the next crewmate started; one that is already working keeps the directions it started with, also after a restart.
+The assistant gets the list whenever it starts a fresh conversation, so your rules last longer than one conversation.
+
+Directions are guidance only.
+A direction never lands or merges work, never answers or skips a permission card, and never skips a review, whatever it says.
+The parts of crewdeck that decide those things do not read directions.
+A crewmate is told that its task and crewdeck's safety rules come first, and like any guidance to an agent, a direction can be missed.
+
+Do not put passwords, keys, or other secrets in a direction.
+Directions are sent to the agents with the prompt, and for [cloud workers](#devin-cloud-workers) they go to Devin's cloud with the task.
+
+Removing a project hides its directions and stops applying them.
+They stay in crewdeck's data folder and come back if you add the same repository again; to remove them for good, delete them before you remove the project.
 
 ## Schedules
 
@@ -228,9 +393,29 @@ Tasks that earlier runs started stay as they are.
 To change a schedule, delete it and create a new one.
 
 Schedules are kept in crewdeck's data folder and last across restarts.
-They run only while the app or a `crewdeck-cli run` core is open.
+They run only while the app or a `crewdeck-cli run` core is open and the computer is awake; see [Keeping the computer awake](#keeping-the-computer-awake).
 When crewdeck opens after one or more runs were missed while it was closed, each such schedule runs once right away, not once per missed time, and then continues on its usual timetable.
 A schedule whose project was removed from crewdeck is hidden and does not run; adding the project again brings it back.
+
+## Keeping the computer awake
+
+A long run stops when the computer goes to sleep.
+While at least one crewmate is working on this computer and the computer is plugged in, crewdeck stops it from going to sleep by itself.
+The display can still turn off and lock as usual.
+
+crewdeck lets the computer sleep again when the work ends, when the crewmates only wait for your answer to permission cards, when you unplug the computer, when you turn the switch off, and when crewdeck quits or crashes.
+It checks the power about every ten seconds while a crewmate works.
+A computer without a battery counts as plugged in.
+If crewdeck cannot read the power state, it does not keep the computer awake.
+
+To turn this off, open Settings > General and switch off `Stay awake while the crew works`.
+It is on by default.
+
+crewdeck cannot wake a computer that is already asleep.
+A schedule therefore still needs the computer to be on and awake at its time; a run that was missed during sleep starts after the computer wakes.
+Cloud workers do not need this computer to be awake for their own work, so they do not keep it awake.
+On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
+Inside WSL, crewdeck cannot keep Windows awake: Windows can go to sleep while a crewmate works, and Settings says so under the switch.
 
 ## Cards and how to answer them
 
@@ -240,8 +425,11 @@ A card shows its kind at the top left: `NOTE`, `DECISION`, `PERMISSION`, or `MER
 
 When several cards are open, the pager under the card shows the position and total.
 Use the `<` and `>` buttons to move through them.
+Cards that need an answer come before notes, and the oldest comes first in each group.
 A card that arrives while you read never replaces the one you are reading.
-It joins the deck behind it.
+It takes its place in the deck around it, and when you finish a note, a card that needs an answer comes next.
+The number of cards in the deck is the `waiting` count, shown the same way at the top of the window, in the Tasks dock and beside the pager.
+Cards you put aside are counted separately.
 `N NEW` means N cards in the deck have not been shown yet, and a small dot marks the arrow that leads to them.
 The count drops as you reach each new card.
 
@@ -251,18 +439,19 @@ Three small buttons beside the pager switch how the deck is shown:
 - The stack, the default, shows one card at a time.
 - The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
 
-The expand button maximizes the card to fill the window while its text keeps a readable width.
+Cards grow with the window height, so most of them can be read without scrolling.
+The expand button, or Ctrl+I, maximizes the card to fill the window while its text keeps a readable width.
 A long card title is cut to two lines until you maximize the card.
 The expand button again, or Escape, returns it to its usual size.
 
 The small down-arrow button puts the current card aside.
 The card leaves the deck without an answer, and its task keeps waiting on you.
 Cards you put aside are listed under `Put aside` in the list, and the `N put aside` link beside the pager opens that list.
-Click a card there to bring it back into the deck.
+Click a card there to bring it back into the deck, at its usual place.
 Put-aside cards return to the deck when crewdeck restarts.
 
 On Linux and Windows, card shortcuts use Ctrl.
-On macOS they use Cmd, and the buttons show `Cmd`.
+On macOS they use Cmd.
 
 ### Note cards
 
@@ -276,8 +465,9 @@ Choose `Got it` or press Ctrl+1 to acknowledge it.
 A decision card asks a question with two or more options.
 Choose a button or press its shortcut.
 
-When an option is recommended, Ctrl+1 is that option.
-If no option is marked recommended, Ctrl+1 is the first option.
+An agent can mark one option as recommended.
+That option gets the bright button and Ctrl+1.
+When no option is marked, all buttons look the same and Ctrl+1 is the first option.
 On a merge card, Ctrl+1 is only ever the recommended option, so a card that offers only `Discard` keeps it on Ctrl+2.
 The remaining options are numbered in order.
 The buttons are laid out with the highest number on the left and Ctrl+1 on the right.
@@ -299,11 +489,95 @@ The body can also show the agent's own title for the action and the file locatio
 
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.
-There is no always-allow choice in crewdeck.
+Both buttons always look the same, because crewdeck does not recommend an answer.
+There is no choice that allows everything.
+
+When a shell command is a known test, lint, format check, type check or build, the card also has a quieter `Allow and remember for this project` choice below the two buttons, next to the exact command.
+It has no number key and is never highlighted.
+See [Remembered commands](#remembered-commands).
 
 Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
+
+### Remembered commands
+
+A remembered command runs without a card, for one project, every time a crewmate asks for exactly that command.
+Use it for commands you would always allow, such as the project's test, lint and build.
+
+**A remembered command also runs code the crewmate has just written.**
+`npm test` runs whatever the tests and scripts contain at that moment, so a remembered command is as powerful as that code.
+Do not remember a command you would not run on the crewmate's unreviewed work.
+
+Only you can add one:
+
+- On a permission card, choose `Allow and remember for this project`.
+- In Settings > Projects, type the exact command under `Remembered commands` and press `Add`.
+
+Agents, repository files and command output cannot add, suggest or change one.
+The same list in Settings > Projects shows every remembered command and deletes it.
+Deleting works at once, also for a crewmate that is already running: its next request gets a card.
+
+The match is exact, character by character, including spaces.
+One more argument, other quoting or a trailing character is a different command and gets a card.
+
+Only these commands can be remembered.
+Every other command gets a card with `Allow once` and `Reject` only.
+
+| Program | Accepted forms |
+| --- | --- |
+| `cargo` | `test`, `clippy`, `check`, `build`, `fmt --check`, `fmt --all --check` |
+| `make`, `just`, `rake` | a target name, such as `make test` |
+| `npm`, `pnpm` | `test`, `run <script>` |
+| `yarn` | `test`, `run <script>` without arguments, because `yarn run` can also start an installed program |
+| `bun` | `test` |
+| `go` | `test`, `vet`, `build`, with packages written as `.` or `./...` |
+| `deno` | `test`, `lint`, `check`, `fmt --check`, with files written as `./<path>` |
+| `node` | `--test` |
+| `pytest`, `mypy`, `flake8` | with files or folders, also as `python -m <name>` |
+| `ruff`, `black` | `ruff check`, `ruff format --check`, `black --check`, also as `python -m <name>` |
+| `python` | `-m unittest` |
+| `eslint`, `prettier`, `tsc`, `jest`, `vitest` | `eslint`, `prettier --check`, `tsc`, `jest`, `vitest run` |
+| `rspec`, `rubocop` | with files or folders |
+| `gradle`, `gradlew` | the tasks `test`, `check`, `lint`, `build`, `assemble` and `classes`, also as `:app:test` |
+| `mvn`, `mvnw` | `test`, `verify`, `compile`, `package` |
+| `dotnet` | `test`, `build` |
+| A script in the project | a relative path with a `/`, such as `./scripts/test.sh`. A path through `node_modules`, `venv`, `env`, `vendor` or a folder that starts with a dot is not a project script |
+
+`bundle exec`, `uv run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `rye run` are accepted directly before one of these forms.
+
+An installed tool named by its path, such as `node_modules/.bin/eslint src`, is accepted only in the form listed for that tool.
+
+The form is read strictly:
+
+- The program and its subcommand come first. `npm --silent test` and `make -C ui test` get a plain card.
+- Only a few common flags are known, such as `--locked` for `cargo` and `-x` for `pytest`. Any other flag gets a plain card, for example one that changes the folder or configuration, such as `--prefix`, `--config` or `--manifest-path`. A script in the project can have any flag.
+- Short aliases, such as `npm t`, are not accepted.
+
+These always get a card, also inside an accepted form:
+
+- Anything other than plain letters, digits, spaces and `_-./:=@+,`. This leaves out quotes, variables, pipes, redirection, `;`, `&`, several lines and wildcards.
+- A variable set before the program, such as `CI=1 npm test`.
+- A network address.
+- A path outside the project, an absolute path or one with `..`, and a credential file such as `.npmrc`. This also holds for the value in `--flag=value` and for a link that leads out of the project.
+- Subcommands, targets, package scripts and project scripts named with a word that publishes, installs or fetches, such as `npm ci`, `make deploy-prod`, `npm run release-all` and `./scripts/deploy.sh`. The arguments of package scripts and project scripts are checked too. Test filters and the values of known flags are not, so `cargo test login` and `dotnet build -c Release` are accepted.
+- A target, package script or project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network, such as `cross-env`.
+- A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
+
+The same check runs each time, so a saved command that no longer passes also gets a card.
+It reads the command text and the paths in it, not what the command does.
+A script with a harmless name can still do any of these things.
+
+The secret-file rules come first: a command that plainly names a secret path is refused even when it is remembered.
+Every command allowed this way is recorded in the task's activity as `Allowed without a card`, with the command.
+crewdeck passes a one-time allow to the agent each time and never changes the agent's own settings.
+
+Remembered commands work for local Devin and Claude crewmates.
+Codex crewmates still ask every time, because Codex asks when it wants to run a command outside its own sandbox.
+Reviewers and Devin cloud workers never use them.
+
+Removing a project deletes its remembered commands, also when you add the same folder again later.
+A project belongs to its folder path: if you rename or move the folder and add it again, it is a new project with no remembered commands.
 
 ### Merge cards
 
@@ -313,8 +587,25 @@ When independent review ran, the review summary comes before those facts.
 What landing and discarding do is explained at the end of the card.
 When the work cannot land until its branch is rebased, the card starts with that reason.
 
-Before choosing, you can inspect the committed work with git in the project repository.
-Use the branch name shown on the card:
+Below its text, the card shows two lines:
+
+- The review findings: how many there are, and the first one with its place. `No findings` means the reviewer reported none, and `No review of this commit` means that nobody reviewed the exact commit on the card. Findings of an older commit are never shown.
+- The change: how many files it touches, with the lines added and removed. A file whose name suggests secrets, such as `.env` or `.npmrc`, is named here, so you notice it before landing.
+
+Press `See the change`, or Ctrl+I, to make the card large.
+The large card lists every finding in the reviewer's words, and every changed file with the kind of change and its line counts.
+Renamed, deleted and binary files are marked as such.
+Click a file, or move to it with Tab and press Enter, to open its diff beside the list.
+Escape or `Close diff` closes the diff, and Escape again returns the card to its usual size.
+`Land`, `Discard` and their keys work the same at both sizes.
+
+The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` would add to the target branch.
+They compare the start and the end of the work: a file that one commit adds and a later commit removes again is not listed, although both commits land.
+crewdeck ignores settings in the repository that would hide a file from a diff or run a program to show it.
+Control characters and characters that reverse the reading direction are shown by name, such as `U+202E`, so text cannot pretend to be something else.
+Large changes are cut: the list shows up to 300 files, with possible secret files first, and a diff shows up to 3,000 lines, 512 KB of text and 2,000 bytes of each line.
+The card says when something is cut and how much.
+For the rest, use git in the project repository with the branch name shown on the card:
 
 ```sh
 git log --stat <target-branch>..<task-branch>
@@ -322,13 +613,61 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+`Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
+Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
+The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
+`Land` has the bright button because the assistant offers the card only when it considers the work finished.
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 
+### Card notifications
+
+When a card needs your answer and the crewdeck window is not in front, crewdeck shows one quiet system notification.
+Not in front means that another window has the focus, or that the crewdeck window is minimized or hidden.
+Decision, permission, and merge cards notify; note cards do not, because nothing waits for them.
+
+The notification shows the kind of card, the task key, and the card's title cut to one short line.
+It never shows the command, file contents, or the text of the card, because it can appear on a lock screen.
+The title of a decision card is written by an agent.
+
+Each card notifies at most once, also after a restart and after you put it aside and bring it back.
+A card that arrives while the window is in front, or while notifications are off, is not notified later.
+Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
+
+To turn notifications off, open Settings > General and switch off `Card notifications`.
+They are on by default.
+If crewdeck cannot reach a notification service on the computer, that row says so and cards show only in the window.
+On Linux, crewdeck checks for the service when you open Settings; inside WSL it checks Windows first, see below.
+On macOS and Windows, crewdeck only knows after a notification has failed to send, and macOS may not report every failure.
+The message goes away after a notification is sent, or on Linux after a check that succeeds.
+Your system's own settings, such as Do Not Disturb, can still hide a notification, and crewdeck cannot see that.
+
+#### Inside WSL
+
+WSL usually has no notification service of its own, so crewdeck shows its notifications in Windows when it runs inside WSL.
+It uses the Windows PowerShell that comes with Windows 10 and 11, so there is nothing to install and crewdeck changes no Windows setting.
+Windows therefore names Windows PowerShell as the sender, and the notification carries the word crewdeck.
+crewdeck gives a click on the notification no action of its own: go back to the crewdeck window to answer the card.
+
+If crewdeck is certain that Windows did not show a notification, it uses the notification service of the WSL system instead, when there is one.
+If it cannot tell, because Windows did not answer in time or gave an unexpected answer, it does not send the notification a second time.
+
+If neither can be used, or crewdeck cannot tell, the `Card notifications` row in Settings says why notifications cannot reach Windows:
+
+- This WSL system is set not to start Windows programs (WSL calls this interop).
+- No Windows drive with Windows PowerShell is mounted in this WSL system.
+- This WSL system was not started from the Windows desktop, for example by a service, a scheduled task or a remote login. Start crewdeck from a WSL terminal that you opened on the desktop.
+- Notifications are turned off in Windows, for all apps or for Windows PowerShell.
+- Windows PowerShell could not run, did not answer within 20 seconds or reported an error.
+
+Cards still show in the crewdeck window in each of these cases.
+
 ### Keyboard shortcuts
 
-Every button that has a key shows it inside the button, in small monospace text.
+Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
+Hold Ctrl to see the keys of everything on the screen at once.
+Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
 
@@ -340,15 +679,16 @@ These are the default keys:
 | Ctrl+1 to Ctrl+9 | Answer the visible card with that numbered option |
 | Ctrl+Shift+] | Show the next card |
 | Ctrl+Shift+[ | Show the previous card |
+| Ctrl+I | Maximize or restore the shown card; on a merge card this shows the change |
 | Ctrl+D | Put the shown card aside |
 | Alt+1 | View cards as a list |
 | Alt+2 | View cards one at a time |
 | Alt+3 | View the conversation |
 | Ctrl+B | Open or close the task board |
 | Ctrl+, | Open Settings |
-| Escape | Close an overlay or Settings, or remove focus from an input |
+| Escape | Go back from the Discard question, close a diff, close an overlay or Settings, or remove focus from an input |
 
-Folding the docks, maximizing a card, opening schedules and closing Settings have no key by default; run them from command search.
+Folding the docks, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
 Other keys reach the field as usual.
@@ -387,8 +727,10 @@ Tasks are grouped as:
 - `Queued`: work is accepted but not running yet.
 - `Done`: finished, failed, or cancelled work.
 
+Each row shows the task key and title, with the project name and the time since the task last changed state below them.
+
 The right edge has a small Tasks dock.
-It shows the waiting and working counts.
+It shows how many cards wait for you and how many tasks are being worked on.
 Click it to expand a compact task list without opening the full board.
 Done tasks are counted there but not listed.
 
@@ -402,13 +744,14 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed.
+- `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
+`Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
 Worker dots fade out while a card is shown, so open the record from the board or the Tasks dock then.
@@ -425,8 +768,8 @@ New projects use `Default` care.
 
 Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
 crewdeck starts a review crewmate using a different model from the builder.
-The reviewer uses the builder's agent for Devin work.
-Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.
+The reviewer runs on Devin or Claude, as chosen under `Reviewer` in Settings > Agents, no matter which agent built the work.
+`Automatic` uses the assistant's agent; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
 The review must match the exact commit being offered.
 crewdeck checks the same requirement again before carrying out Land.
 
@@ -443,7 +786,12 @@ A `needs changes` review does not force changes by itself, but the assistant is 
 Reviews time out after thirty minutes without a verdict.
 If automatic model selection cannot find a reviewer model different from the builder model, the review does not run and the task stays open.
 Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
-If the reviewer model you picked resolves to the builder's model when the review starts, crewdeck uses automatic selection for that review instead and posts a note to the task.
+On Claude, crewdeck compares the exact model Claude reports when it runs, not a short name such as `opus`.
+Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count as the same model.
+Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
+It never chooses `fable` by itself, but you can pick it.
+If the reviewer model you picked resolves to the builder's model when the review starts, or Claude does not offer it, crewdeck uses automatic selection for that review instead and posts a note to the task.
+If the model you picked cannot start on the reviewer's agent, for example a Claude model after the reviewer moved to Devin, crewdeck keeps your choice and the review does not run until you change it.
 When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
 1. Open Settings > Projects and find the project.
@@ -453,7 +801,7 @@ When the review cannot run, the assistant tells you with a card, and you can fix
 
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
-The list shows the models your Devin login offers.
+The list shows the models offered by the agent that runs the review.
 It leaves out the model the project's local builders use: `swe-2` for Devin projects and `opus` for Claude projects.
 For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
@@ -481,9 +829,10 @@ crewdeck-cli crew-agent --project /path/to/repo
 ```
 
 Without `--data-dir`, these commands use the normal desktop data folder.
+`crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
 The setting commands need a running `crewdeck-cli run` core on that same data folder.
-They do not work while the desktop app owns that folder; use Settings > Projects there.
-`crewdeck-cli crew-agent` without an agent value reads the store directly and does not need the core.
+They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
+`crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
@@ -491,6 +840,7 @@ See [the CLI guide](cli.md) for the full process model.
 ### What the reviewer can see
 
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
+It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
 
 The reviewer can read files in that checkout and read the diff file.
@@ -520,6 +870,7 @@ The landed commits are also kept at `refs/crewdeck/kept/<task-id>`.
 
 `Discard` removes the task worktree and task branch without merging them.
 The task is then done as discarded.
+crewdeck asks you to confirm first; see [Merge cards](#merge-cards).
 
 The work is not lost.
 crewdeck keeps it at `refs/crewdeck/kept/<task-id>`.
@@ -527,8 +878,33 @@ For Discard, tracked changes and new non-ignored files are saved there as a snap
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
 
-### Recovering a discarded task with git
+### Starting a discarded task again
 
+Open the discarded task's record and press `Start again`.
+crewdeck opens a new task with its own key, the same title, brief and attached files, and a new worktree that starts from the saved work.
+The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
+The old task and its saved work stay as they are, and each record links to the other task.
+
+If the old task had edits that were never committed, they are part of the saved work.
+The records of both tasks say so, and the new crewmate is told that nobody reviewed them.
+If the target branch moved since then, the crewmate is asked to rebase before it reports that it is done.
+
+Pressing `Start again` twice does not open two tasks: while the new task is open, the old record links to it instead.
+Once that task is finished, landed or not, you can start the old one again from the same saved work.
+If crewdeck stops in the middle, the new task carries on when it is back.
+If the assistant cannot start the new task at all, the task is cancelled with a card, and you can press `Start again` once more.
+
+A task that starts from saved work always runs on this computer, also when the project uses Devin's cloud, because the saved work exists only here.
+
+`Start again` explains why and changes nothing when:
+
+- the project was removed from crewdeck or its folder is gone
+- the target branch no longer exists
+- the saved work at `refs/crewdeck/kept/<task-id>` is missing or is no longer what Discard kept
+
+### Reaching saved work with git
+
+You need git only when `Start again` cannot help: the target branch is gone, the project was removed, someone changed the kept ref, or you want the work outside crewdeck.
 Open a terminal in the project repository.
 First inspect the kept ref:
 
@@ -584,7 +960,7 @@ A content search over a folder that contains one of these package-manager creden
 A content search can also produce a card when crewdeck cannot fully check the folder for secret files.
 For a content search outside the worktree, crewdeck checks the folder after you allow the card and still refuses the search when that check finds protected files.
 
-Shell commands, edits, and web access still produce permission cards.
+Shell commands, edits, and web access still produce permission cards, except for [remembered commands](#remembered-commands).
 A shell command that plainly names a secret path is refused without a card.
 This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
 Read each permission card before allowing it.
@@ -622,7 +998,7 @@ On Linux, when the folder of a secret store, such as `~/.config`, does not exist
 crewdeck ignores the project's own Codex configuration in the task worktree, turns off Codex hooks, and sends every Codex approval to you instead of Codex's automatic review.
 Rules in your user Codex configuration, such as `~/.codex/rules`, can still let a command run outside the sandbox without asking crewdeck.
 When the Claude profile is used, builders ask crewdeck before reads, searches and shell commands.
-The Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
+For builders, the Claude profile loads the user's and the project's Claude settings, and those settings can allow reads or sandboxed shell commands without asking crewdeck.
 
 Review crewmates keep their own stricter read rule; see [What the reviewer can see](#what-the-reviewer-can-see).
 
@@ -675,16 +1051,19 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
-- The assistant uses Devin; projects can choose Devin, Claude, or Codex for builder crewmates.
+- The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
 - A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
-- The input pill has no project picker and does not show which project will receive the task.
+- Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
+- The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
+- crewdeck cannot wake a sleeping computer.
+- Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
 - Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
 - Land only fast-forwards the target branch.
@@ -693,16 +1072,14 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Ignored files are never copied to kept refs and are removed with the task worktree.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
-- If reviewer startup is interrupted after the Devin review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.
 - Land and Discard are carried out by the assistant.
   If it is down, the stored answer waits until it is back.
-- If an agent ends its turn at the exact moment crewdeck quits, the message it was working on can count as finished, and crewdeck does not send it again.
-- Quitting the app while it is starting the assistant again after an agent check in Settings can wait for that start, up to about 2 minutes for each try.
-  Pressing Ctrl-C while `crewdeck-cli run` is still starting waits for the assistant in the same way.
-  Closing crewdeck by force during that wait counts as a crash.
+- If a crewmate finishes its work at the exact moment crewdeck quits, crewdeck can miss the answer and send the message again when it reopens.
+  The crewmate is then told that an earlier attempt did not finish.
 - Rare partial cleanup of a task worktree can leave files behind.
   The kept ref still preserves the work, but the leftover files can need manual git cleanup.
 - If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing.
@@ -714,7 +1091,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew agent, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew, assistant, and reviewer agents, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
@@ -723,5 +1100,4 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+[The process model](cli.md#process-model) lists which commands need that running core and which only read, so they also work while the desktop app owns the folder.

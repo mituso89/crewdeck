@@ -22,7 +22,8 @@ const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", 
 
 const review: ProjectReviewProps = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
-  devin: null,
+  reviewer: "devin",
+  reviewerStatus: null,
   checking: false,
   settingError: null,
   onCareChange: noop,
@@ -58,7 +59,7 @@ function rowTexts(markup: string, className: string): string[] {
 function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
-      <GeneralSection />
+      <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
       <ProjectsSection
         projects={[project]}
         removeState={clearProjectRemove()}
@@ -76,6 +77,7 @@ function renderAll(keyState: KeyState | null): string {
         onChooseFolder={noop}
       />
       <AgentsSection
+        seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}
         statuses={statuses}
         checking={false}
         savedModels={{}}
@@ -90,7 +92,7 @@ function renderAll(keyState: KeyState | null): string {
 }
 
 function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false });
+  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {
@@ -145,6 +147,7 @@ describe("find a setting", () => {
       anthropicKey: "saved",
       statuses: [missingDevin],
       checking: false,
+      assistantAgent: "devin",
     });
     expect(matchingIds(devinSpecs, "curl -fsSL")).toContain("agent-devin");
   });
@@ -295,12 +298,11 @@ describe("project crew agent control", () => {
     expect(markup).toContain("Crew agent");
     expect(markup).toContain("Node.js not found - install it from https://nodejs.org");
     expect(markup).not.toContain("not confined by crewdeck");
-    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
     expect(markup).toContain("could not save");
     expect(markup).toContain('<option value="codex" selected=""');
   });
 
-  it("shows the review routing warning for a Claude project without a confinement warning", () => {
+  it("shows no confinement warning for a Claude project", () => {
     const claudeProject = { ...project, crewAgent: "claude" as const };
     const markup = renderToStaticMarkup(
       <ProjectRow
@@ -315,7 +317,6 @@ describe("project crew agent control", () => {
         review={review}
       />,
     );
-    expect(markup).toContain("Claude and Codex work is reviewed by Devin, because their own settings can approve tools without asking crewdeck.");
     expect(markup).not.toContain("not confined by crewdeck");
   });
 });
@@ -382,7 +383,7 @@ describe("worker location control", () => {
   });
 
   it("finds project rows by worker location keywords", () => {
-    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false });
+    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false, assistantAgent: null });
     const row = specs.find((spec) => spec.id === "project-p1");
     expect(row?.keywords).toContain("cloud");
     expect(filterSettings(specs, "cloud").some((group) => group.rows.some((match) => match.id === "project-p1"))).toBe(true);

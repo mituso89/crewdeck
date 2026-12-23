@@ -2,21 +2,38 @@ import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
+  AddDirection,
   AddProject,
+  AgentKind,
   AgentStatusView,
+  AllowAndRemember,
   AnswerCard,
+  AttachmentContent,
   Card,
+  ClipboardPicture,
+  DroppedFiles,
+  FileDrag,
   Conversation,
   CreateSchedule,
+  Direction,
   InboxMessage,
   KeyboardView,
+  MergeFileDiff,
+  MergeFiles,
+  MergeReview,
+  NotificationsChanged,
+  PictureSupport,
+  ProjectCommand,
   RemoveProject,
   Schedule,
   SetAgentModel,
+  SetAppSwitch,
+  SetAssistantAgent,
   SetKeyBindings,
   SetProjectAgent,
   SetProjectCare,
   SetProjectReviewerModel,
+  SetReviewerAgent,
   SetSchedulePaused,
   SetWorkerLocation,
   SettingsView,
@@ -26,6 +43,8 @@ import type {
   StoreChanged,
   SubmitText,
   TaskRecord,
+  TaskStartedAgain,
+  UpdateDirection,
 } from "@contract";
 
 export function errorText(cause: unknown): string {
@@ -63,6 +82,10 @@ export function snapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("snapshot");
 }
 
+export function firstStart(): Promise<boolean> {
+  return invoke<boolean>("first_start");
+}
+
 export function conversation(): Promise<Conversation> {
   return invoke<Conversation>("conversation");
 }
@@ -71,12 +94,60 @@ export function submitText(input: SubmitText): Promise<InboxMessage> {
   return invoke<InboxMessage>("submit_text", { input });
 }
 
+export function attachmentContent(attachmentId: string): Promise<AttachmentContent> {
+  return invoke<AttachmentContent>("attachment_content", { attachmentId });
+}
+
+export function pictureSupport(projectId: string): Promise<PictureSupport> {
+  return invoke<PictureSupport>("picture_support", { projectId });
+}
+
+export function clipboardPicture(): Promise<ClipboardPicture> {
+  return invoke<ClipboardPicture>("clipboard_picture");
+}
+
+export function droppedFiles(): Promise<DroppedFiles> {
+  return invoke<DroppedFiles>("dropped_files");
+}
+
+export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => void> {
+  return listen<FileDrag>("file-drag", (event) => handler(event.payload));
+}
+
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
 }
 
+export function allowAndRemember(input: AllowAndRemember): Promise<Card> {
+  return invoke<Card>("allow_and_remember", { input });
+}
+
+export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("remember_command", { input });
+}
+
+export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("forget_command", { input });
+}
+
+export function mergeReview(cardId: string): Promise<MergeReview | null> {
+  return invoke<MergeReview | null>("merge_review", { cardId });
+}
+
+export function mergeFiles(cardId: string): Promise<MergeFiles | null> {
+  return invoke<MergeFiles | null>("merge_files", { cardId });
+}
+
+export function mergeFileDiff(cardId: string, index: number): Promise<MergeFileDiff> {
+  return invoke<MergeFileDiff>("merge_file_diff", { input: { cardId, index } });
+}
+
 export function taskRecord(taskId: string): Promise<TaskRecord> {
   return invoke<TaskRecord>("task_record", { taskId });
+}
+
+export function startTaskAgain(taskId: string): Promise<TaskStartedAgain> {
+  return invoke<TaskStartedAgain>("start_task_again", { taskId });
 }
 
 export function steerTask(input: SteerTask): Promise<InboxMessage> {
@@ -99,12 +170,40 @@ export function deleteSchedule(scheduleId: string): Promise<void> {
   return invoke<void>("delete_schedule", { scheduleId });
 }
 
+export function directions(): Promise<Direction[]> {
+  return invoke<Direction[]>("directions");
+}
+
+export function addDirection(input: AddDirection): Promise<Direction[]> {
+  return invoke<Direction[]>("add_direction", { input });
+}
+
+export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
+  return invoke<Direction[]>("update_direction", { input });
+}
+
+export function deleteDirection(directionId: string): Promise<Direction[]> {
+  return invoke<Direction[]>("delete_direction", { directionId });
+}
+
 export function settings(): Promise<SettingsView> {
   return invoke<SettingsView>("settings");
 }
 
 export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
   return invoke<SettingsView>("set_agent_model", { input });
+}
+
+export function setAssistantAgent(input: SetAssistantAgent): Promise<SettingsView> {
+  return invoke<SettingsView>("set_assistant_agent", { input });
+}
+
+export function setReviewerAgent(input: SetReviewerAgent): Promise<SettingsView> {
+  return invoke<SettingsView>("set_reviewer_agent", { input });
+}
+
+export function setAppSwitch(input: SetAppSwitch): Promise<SettingsView> {
+  return invoke<SettingsView>("set_app_switch", { input });
 }
 
 export function keyboard(): Promise<KeyboardView> {
@@ -159,8 +258,18 @@ export function checkAgents(): Promise<AgentStatusView[]> {
   return invoke<AgentStatusView[]>("check_agents");
 }
 
+export function checkAgent(agent: AgentKind): Promise<AgentStatusView> {
+  return invoke<AgentStatusView>("check_agent", { agent });
+}
+
 export function onStoreChanged(
   handler: (payload: StoreChanged) => void,
 ): Promise<() => void> {
   return listen<StoreChanged>("store-changed", (event) => handler(event.payload));
+}
+
+export function onNotificationsChanged(
+  handler: (payload: NotificationsChanged) => void,
+): Promise<() => void> {
+  return listen<NotificationsChanged>("notifications-changed", (event) => handler(event.payload));
 }
