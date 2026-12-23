@@ -15,6 +15,8 @@ pub struct AgentSession {
     pub task_id: TaskId,
     pub agent: AgentKind,
     pub model: String,
+    #[serde(default)]
+    pub used_model: Option<String>,
     pub mode: Option<String>,
     pub acp_session_id: String,
     pub worktree_path: Option<String>,

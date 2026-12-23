@@ -146,3 +146,10 @@ pub struct SetProjectReviewerModel {
     pub project_id: ProjectId,
     pub model: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectBuilderModel {
+    pub project_id: ProjectId,
+    pub model: Option<String>,
+}

@@ -16,6 +16,7 @@ import {
   setAssistantAgent,
   setProjectAgent,
   setProjectCare,
+  setProjectBuilderModel,
   setProjectReviewerModel,
   setProjectWorkerLocation,
   setReviewerAgent,
@@ -194,6 +195,13 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const changeBuilderModel = useCallback(
+    (project: Project, model: string | null) => {
+      void applyProjectSetting(project, setProjectBuilderModel({ projectId: project.id, model }));
+    },
+    [applyProjectSetting],
+  );
+
   const changeWorkerLocation = useCallback(
     (project: Project, location: string) => {
       void applyProjectSetting(
@@ -268,6 +276,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     confirmRemoveProject,
     changeCare,
     changeReviewerModel,
+    changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
     startRemoveProject,

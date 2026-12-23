@@ -21,6 +21,7 @@ const harbor: Project = {
   care: "default",
   workerLocation: "local",
   reviewerModel: null,
+  claudeBuilderModel: null,
   crewAgent: "devin",
   createdAtMs: 1,
 };

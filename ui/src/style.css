@@ -1571,6 +1571,12 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 
 .project-path { width: 190px; }
+.model-name { width: 190px; }
+.model-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .key-state,
 .setting-value {
   color: var(--muted);

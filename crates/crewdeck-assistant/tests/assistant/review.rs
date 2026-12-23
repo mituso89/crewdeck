@@ -1690,10 +1690,28 @@ async fn claude_review_with_start_check(
     pin: Option<&str>,
     start_check: &Value,
 ) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
+    claude_review_with(
+        crew_agent,
+        reviewer_agent,
+        assistant_agent,
+        pin,
+        &json!({"startCheckInit":start_check}),
+    )
+    .await
+}
+
+async fn claude_review_with(
+    crew_agent: AgentKind,
+    reviewer_agent: Option<AgentKind>,
+    assistant_agent: Option<AgentKind>,
+    pin: Option<&str>,
+    changes: &Value,
+) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
         &json!([
             create_spawn_turn("Build the feature"),
+            settle_done_turn(),
             settle_done_turn(),
             settle_done_turn()
         ]),
@@ -1713,12 +1731,14 @@ async fn claude_review_with_start_check(
         true,
     );
     script["limitedTurns"] = json!({"readOnly":review});
-    script["startCheckInit"] = start_check.clone();
     script["resolvedModels"] = json!({
         "opus":"claude-opus-5-5",
         "sonnet":"claude-sonnet-5-5",
         "fable":"claude-fable-5-2"
     });
+    for (name, value) in changes.as_object().expect("script changes") {
+        script[name] = value.clone();
+    }
     fixture.replace_crew_script(&script);
     let writer = fixture.store.writer();
     writer
@@ -1815,6 +1835,166 @@ async fn a_claude_reviewer_pin_that_is_the_builder_model_or_not_offered_is_repla
         );
         fixture.stop(assistant, crew).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_claude_reviewer_model_is_used_even_when_claude_does_not_list_it() {
+    let claude = Some(AgentKind::Claude);
+    let (fixture, assistant, crew, settle) =
+        claude_review(AgentKind::Claude, claude, None, Some("claude-opus-5-6")).await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    let content = &settle["structuredContent"];
+    assert_eq!(content["review"]["reviewerModel"], "claude-opus-5-6");
+    assert_eq!(content["review"]["builderModel"], "claude-opus-5-5");
+    assert!(content.get("note").is_none(), "{settle}");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let offered = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert!(
+        offered["structuredContent"]["localMergeCard"]["bodyHtml"]
+            .as_str()
+            .is_some_and(|body| body.contains("claude-opus-5-6 on Claude")),
+        "{offered}"
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_model_that_claude_refuses_names_the_way_back_to_automatic() {
+    let (fixture, assistant, crew, settle) = claude_review_with(
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        Some("claude-opus-5-6"),
+        &json!({"refusedModels":{"claude-opus-5-6":{
+            "code":-32602,
+            "message":"Model 'claude-opus-5-6' not found"
+        }}}),
+    )
+    .await;
+    assert_eq!(settle["isError"], true, "{settle}");
+    let message = settle["content"][0]["text"].as_str().expect("error text");
+    for part in [
+        "claude-opus-5-6",
+        "not found",
+        "the task stays open",
+        "back to Automatic",
+        "crewdeck-cli reviewer-model auto",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    let task = fixture.tasks().remove(0);
+    assert_eq!(task.state, TaskState::Running);
+    assert!(latest_review_request(&task_events(&fixture, task.id)).is_none());
+    fixture.stop(assistant, crew).await;
+}
+
+fn reviewer_models(fixture: &Fixture, task_id: TaskId) -> Vec<String> {
+    fixture
+        .sessions(task_id)
+        .into_iter()
+        .filter(|session| session.role == SessionRole::Reviewer)
+        .map(|session| session.model)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_answered_by_the_builder_model_is_replaced_by_another_one_with_a_note() {
+    let (fixture, assistant, crew, settle) = claude_review_with(
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        Some("claude-opus-5-6"),
+        &json!({
+            "answeredBy":{"claude-opus-5-6":"claude-opus-5-5"},
+            "limitedTurns":{"readOnly":[{
+                "steps":[{"type":"sleepMs","ms":1500}],
+                "response":{"stopReason":"end_turn","usage":null}
+            }]}
+        }),
+    )
+    .await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let second = &mcp_results(&lines, "settle_task")[1]["result"]["structuredContent"];
+    assert_eq!(second["review"]["reviewerModel"], "claude-sonnet-5-5");
+    assert_eq!(
+        second["note"],
+        "the pinned reviewer model claude-opus-5-6 was answered by claude-opus-5-5, which built the work; automatic selection was used"
+    );
+    let task_id = fixture.tasks().remove(0).id;
+    assert_eq!(
+        reviewer_models(&fixture, task_id),
+        ["claude-opus-5-6", "claude-sonnet-5-5"]
+    );
+    assert!(review_events(&fixture, task_id).is_empty());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_selection_moves_on_when_the_account_cannot_use_a_model() {
+    let (fixture, assistant, crew, settle) = claude_review_with(
+        AgentKind::Devin,
+        Some(AgentKind::Claude),
+        None,
+        None,
+        &json!({"refusedTurns":{"claude-sonnet-5-5":{
+            "code":-32603,
+            "message":"There's an issue with the selected model (sonnet).",
+            "data":{"errorKind":"model_not_found"}
+        }}}),
+    )
+    .await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .await;
+    let task_id = fixture.tasks().remove(0).id;
+    assert_eq!(
+        reviewer_models(&fixture, task_id),
+        ["claude-sonnet-5-5", "claude-opus-5-5"]
+    );
+    assert_eq!(review_events(&fixture, task_id).len(), 1);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_reviewer_refused_in_its_turn_waits_for_the_user() {
+    let (fixture, assistant, crew, _) = claude_review_with(
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        Some("sonnet"),
+        &json!({"refusedTurns":{"claude-sonnet-5-5":{
+            "code":-32603,
+            "message":"There's an issue with the selected model (sonnet).",
+            "data":{"errorKind":"model_not_found"}
+        }}}),
+    )
+    .await;
+    let prompt = "Do not call settle_task for this task until the user tells you to continue";
+    let lines = fixture
+        .wait_for_assistant_log(move |lines| {
+            lines
+                .iter()
+                .any(|line| line["type"] == "received" && line.to_string().contains(prompt))
+        })
+        .await;
+    let told = lines
+        .iter()
+        .map(ToString::to_string)
+        .find(|line| line.contains(prompt))
+        .expect("refusal prompt");
+    for part in ["Claude did not accept", "sonnet", "back to Automatic"] {
+        assert!(
+            told.to_lowercase().contains(&part.to_lowercase()),
+            "{part}: {told}"
+        );
+    }
+    fixture.stop(assistant, crew).await;
 }
 
 async fn settle_with_a_claude_pin_that_devin_refuses(error: &Value) -> String {
@@ -1956,7 +2136,8 @@ fn builder_identity(fixture: &Fixture, task_id: TaskId) -> Option<String> {
         .expect("reader")
         .session_model_identities(task_id)
         .expect("model identities")
-        .remove(&builder.id)
+        .get(&builder.id)
+        .cloned()
 }
 
 async fn restart(
@@ -1978,8 +2159,9 @@ async fn restart(
     fixture.start_with_crew(crew).await
 }
 
-async fn opus_builder_that_runs_sonnet() -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, TaskId)
-{
+async fn opus_builder_that_runs(
+    builder_model: &str,
+) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, TaskId) {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
         &json!([create_spawn_turn("Build the feature"), immediate_turn()]),
@@ -1999,7 +2181,7 @@ async fn opus_builder_that_runs_sonnet() -> (Fixture, Assistant, CrewSupervisor<
         &json!([])
     )]});
     script["resolvedModels"] = json!({
-        "opus":"claude-sonnet-5-5",
+        "opus":builder_model,
         "sonnet":"claude-sonnet-5-5"
     });
     fixture.replace_crew_script(&script);
@@ -2019,14 +2201,14 @@ async fn opus_builder_that_runs_sonnet() -> (Fixture, Assistant, CrewSupervisor<
     let task_id = fixture.tasks().remove(0).id;
     assert_eq!(
         builder_identity(&fixture, task_id).as_deref(),
-        Some("claude-sonnet-5-5")
+        Some(builder_model)
     );
     (fixture, assistant, crew, task_id)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_a_restart_the_model_that_built_the_work_cannot_review_it() {
-    let (fixture, assistant, crew, task_id) = opus_builder_that_runs_sonnet().await;
+    let (fixture, assistant, crew, task_id) = opus_builder_that_runs("claude-sonnet-5-5").await;
     let (assistant, crew) = restart(
         &fixture,
         assistant,
@@ -2054,13 +2236,9 @@ async fn after_a_restart_the_model_that_built_the_work_cannot_review_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_a_restart_work_reviewed_by_the_model_that_built_it_cannot_land() {
-    let (fixture, assistant, crew, task_id) = opus_builder_that_runs_sonnet().await;
+    let (fixture, assistant, crew, task_id) = opus_builder_that_runs("claude-opus-5-5").await;
     let builder = fixture.sessions(task_id).remove(0);
     let writer = fixture.store.writer();
-    writer
-        .record_session_model_identity(builder.id, "opus")
-        .await
-        .expect("short name");
     let (assistant, crew) = restart(
         &fixture,
         assistant,

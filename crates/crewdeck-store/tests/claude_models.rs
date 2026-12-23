@@ -1,0 +1,260 @@
+#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+
+use std::path::Path;
+
+use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, ReviewRequest, ReviewVerdict, SessionRole, TaskEventKind, TaskId,
+    TaskState, WorkerLocation, built_with_model,
+};
+use rusqlite::Connection;
+
+const BEFORE_CLAUDE_MODELS: [&str; 27] = [
+    include_str!("../migrations/0001_initial.sql"),
+    include_str!("../migrations/0002_inbox.sql"),
+    include_str!("../migrations/0003_ui.sql"),
+    include_str!("../migrations/0004_crew_sessions.sql"),
+    include_str!("../migrations/0005_decision_expiry.sql"),
+    include_str!("../migrations/0006_settings.sql"),
+    include_str!("../migrations/0007_first_mate.sql"),
+    include_str!("../migrations/0008_first_mate_cards.sql"),
+    include_str!("../migrations/0009_first_mate_reply.sql"),
+    include_str!("../migrations/0010_waiting_decisions.sql"),
+    include_str!("../migrations/0011_card_resume.sql"),
+    include_str!("../migrations/0012_card_purpose.sql"),
+    include_str!("../migrations/0013_recovery.sql"),
+    include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+    include_str!("../migrations/0015_review.sql"),
+    include_str!("../migrations/0016_session_model_identity.sql"),
+    include_str!("../migrations/0017_assistant.sql"),
+    include_str!("../migrations/0018_keyboard.sql"),
+    include_str!("../migrations/0019_key_hints_shown.sql"),
+    include_str!("../migrations/0020_schedules.sql"),
+    include_str!("../migrations/0021_worker_location.sql"),
+    include_str!("../migrations/0022_project_crew_agent.sql"),
+    include_str!("../migrations/0023_notify_and_stay_awake.sql"),
+    include_str!("../migrations/0024_directions.sql"),
+    include_str!("../migrations/0025_attachments.sql"),
+    include_str!("../migrations/0026_remembered_commands.sql"),
+    include_str!("../migrations/0027_assistant_agent.sql"),
+];
+
+const V0_2_0_MIGRATIONS: usize = 21;
+
+const PROJECT: &str = "018f3f3c-7f42-7000-8000-000000000001";
+const TASK: &str = "018f3f3c-7f42-7000-8000-000000000002";
+const BUILDER: &str = "018f3f3c-7f42-7000-8000-000000000003";
+const REVIEWER: &str = "018f3f3c-7f42-7000-8000-000000000004";
+const UNREPORTED: &str = "018f3f3c-7f42-7000-8000-000000000005";
+const REAL_ROWS: &str = r#"
+    INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000001', 'harbor', '/repos/harbor', 'default', 'sonnet', 1);
+    INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000002', '018f3f3c-7f42-7000-8000-000000000001', 'Fix sync', 'brief', 'running', 1, 1, 1);
+    INSERT INTO agent_sessions (id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model)
+    VALUES
+        ('018f3f3c-7f42-7000-8000-000000000003', '018f3f3c-7f42-7000-8000-000000000002', 'claude', 'opus', 'ask', 'acp-1', '/work/1', 'active', 'builder', 'local', 1, 'claude-opus-5-5'),
+        ('018f3f3c-7f42-7000-8000-000000000004', '018f3f3c-7f42-7000-8000-000000000002', 'devin', 'swe-2-1', NULL, 'acp-2', '/work/2', 'closed', 'reviewer', 'local', 2, 'swe-2-1'),
+        ('018f3f3c-7f42-7000-8000-000000000005', '018f3f3c-7f42-7000-8000-000000000002', 'claude', 'opus', NULL, 'acp-3', NULL, 'closed', 'builder', 'local', 3, 'opus');
+    INSERT INTO task_events (task_id, at_ms, body)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000002', 1, '{"type":"sessionRecorded","sessionId":"018f3f3c-7f42-7000-8000-000000000003"}');
+    INSERT INTO inbox_messages (id, recipient_kind, recipient_session_id, body, created_at_ms)
+    VALUES ('018f3f3c-7f42-7000-8000-000000000006', 'crew_session', '018f3f3c-7f42-7000-8000-000000000003', '{"type":"userText","text":"hello"}', 1);
+"#;
+const NEWEST_ROWS: &str = "UPDATE projects SET crew_agent = 'claude';
+    UPDATE app_settings SET assistant_agent = 'claude', reviewer_agent = 'devin';";
+
+fn old_database(path: &Path, migrations: usize, rows: &[&str]) {
+    let conn = Connection::open(path).unwrap();
+    for migration in &BEFORE_CLAUDE_MODELS[..migrations] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", i64::try_from(migrations).unwrap())
+        .unwrap();
+    for rows in rows {
+        conn.execute_batch(rows).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_upgrade_leaves_every_project_on_automatic_and_keeps_its_rows() {
+    for (migrations, rows, crew_agent) in [
+        (V0_2_0_MIGRATIONS, &[REAL_ROWS][..], AgentKind::Devin),
+        (
+            BEFORE_CLAUDE_MODELS.len(),
+            &[REAL_ROWS, NEWEST_ROWS][..],
+            AgentKind::Claude,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crewdeck.db");
+        old_database(&path, migrations, rows);
+
+        let store = Store::open(&path).unwrap();
+        let reader = store.reader().unwrap();
+        let project = reader.projects().unwrap().remove(0);
+        assert_eq!(project.id.to_string(), PROJECT);
+        assert_eq!(project.claude_builder_model, None);
+        assert_eq!(project.reviewer_model.as_deref(), Some("sonnet"));
+        assert_eq!(project.crew_agent, crew_agent);
+
+        let task_id: TaskId = TASK.parse().unwrap();
+        assert_eq!(
+            reader.task(task_id).unwrap().unwrap().state,
+            TaskState::Running
+        );
+        assert_eq!(reader.events(task_id).unwrap().len(), 1);
+        let sessions = reader.sessions(task_id).unwrap();
+        let seen: Vec<_> = sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.id.to_string(),
+                    session.model.as_str(),
+                    session.used_model.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (BUILDER.to_owned(), "opus", Some("claude-opus-5-5")),
+                (REVIEWER.to_owned(), "swe-2-1", Some("swe-2-1")),
+                (UNREPORTED.to_owned(), "opus", Some("opus")),
+            ]
+        );
+        let models = reader.session_model_identities(task_id).unwrap();
+        for session in &sessions {
+            assert!(!models.was_refused(&session.id));
+        }
+        let builder: AgentSessionId = BUILDER.parse().unwrap();
+        assert_eq!(
+            reader
+                .unacknowledged_inbox_messages(&crewdeck_types::InboxRecipient::CrewSession {
+                    session_id: builder
+                })
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(reader);
+
+        store
+            .writer()
+            .record_session_model_identity(builder, "claude-sonnet-5-5")
+            .await
+            .unwrap();
+        let reader = store.reader().unwrap();
+        let first = &reader.sessions(task_id).unwrap()[..1];
+        let models = reader.session_model_identities(task_id).unwrap();
+        for model in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+            assert!(built_with_model(first, &models, model), "{model}");
+        }
+        assert!(!built_with_model(first, &models, "claude-opus-5-6"));
+        drop(reader);
+        store.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_claude_builder_model_is_kept_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("crewdeck.db")).unwrap();
+    let writer = store.writer();
+    let first = writer.create_project("one", "/repos/one").await.unwrap();
+    let second = writer.create_project("two", "/repos/two").await.unwrap();
+    assert_eq!(first.claude_builder_model, None);
+
+    let saved = writer
+        .set_project_builder_model(first.id, Some("  claude-opus-5-6 ".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.claude_builder_model.as_deref(),
+        Some("claude-opus-5-6")
+    );
+    assert_eq!(saved.reviewer_model, None);
+    let other = store.reader().unwrap().project(second.id).unwrap().unwrap();
+    assert_eq!(other.claude_builder_model, None);
+
+    writer.remove_project(first.id).await.unwrap();
+    let again = writer.create_project("one", "/repos/one").await.unwrap();
+    assert_eq!(
+        again.claude_builder_model.as_deref(),
+        Some("claude-opus-5-6")
+    );
+    for cleared in [Some("  ".to_owned()), None] {
+        let project = writer
+            .set_project_builder_model(first.id, cleared)
+            .await
+            .unwrap();
+        assert_eq!(project.claude_builder_model, None);
+    }
+    assert!(
+        writer
+            .set_project_builder_model(crewdeck_types::ProjectId::new(), None)
+            .await
+            .is_err()
+    );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_review_is_kept_under_the_model_that_answered_and_never_under_the_builders() {
+    for (answered, accepted) in [("claude-haiku-5-5", true), ("claude-opus-5-5", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crewdeck.db");
+        old_database(&path, BEFORE_CLAUDE_MODELS.len(), &[REAL_ROWS]);
+        let store = Store::open(&path).unwrap();
+        let writer = store.writer();
+        let task_id: TaskId = TASK.parse().unwrap();
+        let reviewer = AgentSessionId::new();
+        writer
+            .record_review_session(
+                NewAgentSession {
+                    id: reviewer,
+                    task_id,
+                    agent: AgentKind::Claude,
+                    model: Some("claude-sonnet-5-5".to_owned()),
+                    mode: None,
+                    acp_session_id: "review".to_owned(),
+                    worktree_path: None,
+                    role: SessionRole::Reviewer,
+                    worker_location: WorkerLocation::Local,
+                },
+                ReviewRequest {
+                    head: "head".to_owned(),
+                    base: "base".to_owned(),
+                    builder_model: Some("claude-opus-5-5".to_owned()),
+                    reviewer_model: "claude-sonnet-5-5".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .record_session_model_identity(reviewer, answered)
+            .await
+            .unwrap();
+        let review = writer
+            .record_review(
+                reviewer,
+                ReviewVerdict::LooksGood,
+                "sound".to_owned(),
+                Vec::new(),
+            )
+            .await;
+        let events = store.reader().unwrap().events(task_id).unwrap();
+        let reviewed = events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::Reviewed { .. }));
+        assert_eq!(reviewed, accepted, "{answered}");
+        match review {
+            Ok(review) => assert_eq!(review.reviewer_model, answered),
+            Err(error) => assert!(
+                error.to_string().contains("the model that built the work"),
+                "{error}"
+            ),
+        }
+        store.close().await;
+    }
+}

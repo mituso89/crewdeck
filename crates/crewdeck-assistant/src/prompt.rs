@@ -23,6 +23,7 @@ pub(crate) struct RenderContext {
     pub(crate) saved_from: Option<KeyedTask>,
     pub(crate) in_cloud: bool,
     pub(crate) review_recorded: bool,
+    pub(crate) pinned_reviewer_refused: bool,
     pub(crate) card: Option<Card>,
     pub(crate) local_merge_refusal: Option<String>,
     pub(crate) local_merge_failure: Option<String>,
@@ -382,8 +383,13 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 .as_ref()
                 .is_some_and(|session| session.role == SessionRole::Reviewer)
             {
+                let next = if context.pinned_reviewer_refused {
+                    "Tell the user with post_card, in these words, which model was refused and how to go on. Do not call settle_task for this task until the user tells you to continue."
+                } else {
+                    "Call settle_task with outcome done again to start a fresh review."
+                };
                 format!(
-                    "The review crewmate session stopped.\n{}\nSession: {session_id}\nReason: {reason}\nCall settle_task with outcome done again to start a fresh review.",
+                    "The review crewmate session stopped.\n{}\nSession: {session_id}\nReason: {reason}\n{next}",
                     task_context(context)
                 )
             } else {
@@ -650,6 +656,7 @@ mod tests {
             care: crewdeck_types::CareLevel::Default,
             worker_location: WorkerLocation::Local,
             reviewer_model: None,
+            claude_builder_model: None,
             crew_agent: crewdeck_types::AgentKind::Devin,
             created_at_ms: 1,
         }
@@ -690,6 +697,7 @@ mod tests {
             saved_from: None,
             in_cloud: false,
             review_recorded: false,
+            pinned_reviewer_refused: false,
             card: None,
             local_merge_refusal: None,
             local_merge_failure: None,

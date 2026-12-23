@@ -78,6 +78,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeReviewerAgent,
     changeCare,
     changeReviewerModel,
+    changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
     startRemoveProject,
@@ -178,6 +179,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     settingError: projectSettingError,
     onCareChange: changeCare,
     onReviewerModelChange: changeReviewerModel,
+    onBuilderModelChange: changeBuilderModel,
   };
 
   const remembered = {

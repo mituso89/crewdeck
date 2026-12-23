@@ -158,7 +158,7 @@ function InfoTab({
       <dd>
         {session ? (
           <span className="mono">
-            {session.agent} &middot; {session.model}
+            {session.agent} &middot; {session.usedModel ?? session.model}
             {session.mode ? ` · ${session.mode}` : ""} &middot; {session.state}
           </span>
         ) : (

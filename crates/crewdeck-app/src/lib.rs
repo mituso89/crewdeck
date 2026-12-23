@@ -23,9 +23,10 @@ use crewdeck_types::{
     Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
     NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
     RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -362,6 +363,14 @@ pub async fn set_project_reviewer_model(
     input: SetProjectReviewerModel,
 ) -> Result<SettingsView, CommandError> {
     crewdeck_core::set_reviewer_model(&state.store, input.project_id, input.model).await?;
+    settings(state).await
+}
+
+pub async fn set_project_builder_model(
+    state: &AppState,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    crewdeck_core::set_builder_model(&state.store, input.project_id, input.model).await?;
     settings(state).await
 }
 
@@ -1007,6 +1016,14 @@ async fn set_project_care_command(
     set_project_care(&state, input).await
 }
 
+#[tauri::command(rename = "set_project_builder_model")]
+async fn set_project_builder_model_command(
+    state: tauri::State<'_, AppState>,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    set_project_builder_model(&state, input).await
+}
+
 #[tauri::command(rename = "set_project_reviewer_model")]
 async fn set_project_reviewer_model_command(
     state: tauri::State<'_, AppState>,
@@ -1353,6 +1370,7 @@ pub fn run() -> Result<(), StartupError> {
             remove_project_command,
             set_project_care_command,
             set_project_reviewer_model_command,
+            set_project_builder_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
             allow_and_remember_command,

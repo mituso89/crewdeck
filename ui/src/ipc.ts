@@ -32,6 +32,7 @@ import type {
   SetKeyBindings,
   SetProjectAgent,
   SetProjectCare,
+  SetProjectBuilderModel,
   SetProjectReviewerModel,
   SetReviewerAgent,
   SetSchedulePaused,
@@ -240,6 +241,10 @@ export function setProjectAgent(input: SetProjectAgent): Promise<SettingsView> {
 
 export function setProjectCare(input: SetProjectCare): Promise<SettingsView> {
   return invoke<SettingsView>("set_project_care", { input });
+}
+
+export function setProjectBuilderModel(input: SetProjectBuilderModel): Promise<SettingsView> {
+  return invoke<SettingsView>("set_project_builder_model", { input });
 }
 
 export function setProjectReviewerModel(input: SetProjectReviewerModel): Promise<SettingsView> {

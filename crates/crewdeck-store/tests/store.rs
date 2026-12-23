@@ -141,6 +141,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "projects",
             "remembered_commands",
             "schedules",
+            "session_models",
             "task_attachments",
             "task_events",
             "tasks",
@@ -5229,7 +5230,8 @@ async fn a_restarted_session_keeps_the_exact_model_only_when_its_agent_reports_i
                 .unwrap()
                 .session_model_identities(task.id)
                 .unwrap()
-                .remove(&id)
+                .get(&id)
+                .cloned()
         };
 
         writer

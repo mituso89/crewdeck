@@ -27,6 +27,7 @@ export interface AgentSession {
   taskId: TaskId;
   agent: AgentKind;
   model: string;
+  usedModel?: string | null;
   mode?: string | null;
   acpSessionId: string;
   worktreePath?: string | null;
@@ -272,6 +273,7 @@ export interface Project {
   care: CareLevel;
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
+  claudeBuilderModel?: string | null;
   crewAgent: AgentKind;
   createdAtMs: number;
 }
@@ -371,6 +373,11 @@ export interface SetKeyBindings {
 export interface SetProjectAgent {
   projectId: ProjectId;
   agent: AgentKind;
+}
+
+export interface SetProjectBuilderModel {
+  projectId: ProjectId;
+  model?: string | null;
 }
 
 export interface SetProjectCare {

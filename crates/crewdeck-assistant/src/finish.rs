@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
@@ -7,8 +6,8 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
 use crewdeck_types::{
-    AgentSession, AgentSessionId, Card, CardId, CardShape, CareLevel, DecisionOption,
-    LocalMergeAction, Project, ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    AgentSession, Card, CardId, CardShape, CareLevel, DecisionOption, LocalMergeAction, Project,
+    ProjectId, SessionModels, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
     verified_review_at,
 };
 
@@ -114,7 +113,7 @@ struct LocalState {
     sessions: Vec<AgentSession>,
     cards: Vec<Card>,
     events: Vec<TaskEvent>,
-    model_identities: HashMap<AgentSessionId, String>,
+    model_identities: SessionModels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

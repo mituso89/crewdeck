@@ -95,6 +95,13 @@
         "model": {
           "type": "string"
         },
+        "usedModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "mode": {
           "type": [
             "string",
@@ -1343,6 +1350,12 @@
             "null"
           ]
         },
+        "claudeBuilderModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "crewAgent": {
           "$ref": "#/$defs/AgentKind"
         },
@@ -1701,6 +1714,23 @@
       "required": [
         "projectId",
         "agent"
+      ]
+    },
+    "SetProjectBuilderModel": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId"
       ]
     },
     "SetProjectCare": {

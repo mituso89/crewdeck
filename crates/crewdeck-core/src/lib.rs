@@ -698,6 +698,27 @@ pub async fn set_reviewer_model(
         .map_err(|error| command_error(&error))
 }
 
+pub async fn set_project_builder_model(
+    store: &Arc<Store>,
+    path: &Path,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    set_builder_model(store, project.id, model).await
+}
+
+pub async fn set_builder_model(
+    store: &Arc<Store>,
+    project_id: ProjectId,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    store
+        .writer()
+        .set_project_builder_model(project_id, model)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
 async fn registered_project(
     store: &Arc<Store>,
     repo_path: &str,

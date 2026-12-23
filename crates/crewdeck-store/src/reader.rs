@@ -118,7 +118,7 @@ impl Reader {
     pub fn session_model_identities(
         &self,
         task_id: TaskId,
-    ) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+    ) -> Result<crewdeck_types::SessionModels> {
         queries::session_model_identities(&self.conn, task_id)
     }
 

@@ -3,20 +3,19 @@ use std::str::FromStr;
 use crewdeck_types::{
     AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
     DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    KeyBinding, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    KeyBinding, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId,
+    SessionModels, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
 
-const PROJECT_COLUMNS: &str =
-    "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms";
+const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms, claude_builder_model";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose, remember_command";
-const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms";
+const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
 
@@ -102,6 +101,7 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         reviewer_model: row.get(5)?,
         crew_agent: parse(row, 6)?,
         created_at_ms: row.get(7)?,
+        claude_builder_model: row.get(8)?,
     })
 }
 
@@ -179,6 +179,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<AgentSession> {
         role: parse(row, 8)?,
         worker_location: parse(row, 9)?,
         created_at_ms: row.get(10)?,
+        used_model: row.get(11)?,
     })
 }
 
@@ -404,26 +405,40 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
     collect(conn, &sql, [task_id.to_string()], session_row)
 }
 
-pub fn session_model_identities(
-    conn: &Connection,
-    task_id: TaskId,
-) -> Result<std::collections::HashMap<AgentSessionId, String>> {
+pub fn session_model_identities(conn: &Connection, task_id: TaskId) -> Result<SessionModels> {
+    let mut models = SessionModels::default();
     let mut statement = conn.prepare(
-        "SELECT id, resolved_model FROM agent_sessions WHERE task_id = ?1 AND resolved_model IS NOT NULL",
+        "SELECT id, resolved_model, model_refused FROM agent_sessions WHERE task_id = ?1",
     )?;
     let rows = statement.query_map([task_id.to_string()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            parse(row, 0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
     })?;
-    let mut identities = std::collections::HashMap::new();
+    for row in rows {
+        let (id, model, refused) = row?;
+        if let Some(model) = model {
+            models.set_current(id, model);
+        }
+        if refused {
+            models.mark_refused(id);
+        }
+    }
+    let mut statement = conn.prepare(
+        "SELECT session_models.session_id, session_models.model FROM session_models
+         JOIN agent_sessions ON agent_sessions.id = session_models.session_id
+         WHERE agent_sessions.task_id = ?1 ORDER BY session_models.rowid",
+    )?;
+    let rows = statement.query_map([task_id.to_string()], |row| {
+        Ok((parse(row, 0)?, row.get::<_, String>(1)?))
+    })?;
     for row in rows {
         let (id, model) = row?;
-        identities.insert(
-            id.parse::<AgentSessionId>()
-                .map_err(|error| Error::Corrupt(format!("session id {id}: {error}")))?,
-            model,
-        );
+        models.add_earlier(id, model);
     }
-    Ok(identities)
+    Ok(models)
 }
 
 pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {

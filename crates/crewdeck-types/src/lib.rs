@@ -46,9 +46,10 @@ pub use remembered::{
     command_path_parts,
 };
 pub use review::{
-    BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
-    builder_session, can_run_limited, latest_review, latest_review_at, latest_review_request,
-    reports_model_each_turn, reviewer_agent, same_model, verified_review_at,
+    BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels,
+    builder_model_identity, builder_session, built_with_model, can_run_limited, latest_review,
+    latest_review_at, latest_review_request, names_claude_model, reports_model_each_turn,
+    reviewer_agent, same_model, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
@@ -59,8 +60,8 @@ pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MO
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
     NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetWorkerLocation,
-    SettingsView,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

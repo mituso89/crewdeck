@@ -18,7 +18,7 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, workerLocation: "local", crewAgent: "devin", createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", crewAgent: "devin", createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
@@ -28,6 +28,7 @@ const review: ProjectReviewProps = {
   settingError: null,
   onCareChange: noop,
   onReviewerModelChange: noop,
+  onBuilderModelChange: noop,
 };
 
 const statuses: AgentStatusView[] = [

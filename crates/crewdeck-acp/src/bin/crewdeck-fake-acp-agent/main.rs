@@ -407,8 +407,13 @@ async fn main() -> FakeResult<()> {
                         .cloned();
                     shared.lock().await.chosen_model = Some(resolved.unwrap_or(chosen));
                 }
+                let refusal = message["params"]["value"]
+                    .as_str()
+                    .filter(|_| message["params"]["configId"] == "model")
+                    .and_then(|model| script["refusedModels"].get(model));
                 if let Some(id) = message.get("id")
-                    && let Some(error) = script.pointer("/setConfigOption/error")
+                    && let Some(error) =
+                        refusal.or_else(|| script.pointer("/setConfigOption/error"))
                 {
                     send(&outgoing, error_message(id, error));
                 } else if let Some(id) = message.get("id")
@@ -470,7 +475,16 @@ async fn main() -> FakeResult<()> {
             "session/prompt" => {
                 let prompted = shared.lock().await.session_id.clone();
                 send_init(&shared, &outgoing, &prompted, "turnInit").await;
-                if let Some(id) = message.get("id").cloned() {
+                let chosen = shared.lock().await.chosen_model.clone();
+                let chosen = chosen.as_ref().and_then(Value::as_str).unwrap_or("");
+                if let Some(used) = script["answeredBy"].get(chosen) {
+                    send(&outgoing, answering_model_message(&prompted, used));
+                }
+                if let Some(error) = script["refusedTurns"].get(chosen)
+                    && let Some(id) = message.get("id")
+                {
+                    send(&outgoing, error_message(id, error));
+                } else if let Some(id) = message.get("id").cloned() {
                     start_prompt(
                         id,
                         Arc::clone(&shared),
@@ -873,6 +887,12 @@ async fn run_steps(
                         Ok(Err(_)) => {}
                     }
                 }
+            }
+            "answeringModel" => {
+                send(
+                    &drive.outgoing,
+                    answering_model_message(session_id, &step["model"]),
+                );
             }
             "sleepMs" => {
                 let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(0);
@@ -1537,6 +1557,18 @@ fn update_message(session_id: &str, update: &Value) -> Value {
 
 fn result_message(id: &Value, result: &Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
+fn answering_model_message(session_id: &str, model: &Value) -> Value {
+    json!({
+        "jsonrpc":"2.0",
+        "method":"_claude/sdkMessage",
+        "params":{"sessionId":session_id,"message":{
+            "type":"assistant",
+            "parent_tool_use_id":null,
+            "message":{"model":model},
+        }},
+    })
 }
 
 fn error_message(id: &Value, error: &Value) -> Value {

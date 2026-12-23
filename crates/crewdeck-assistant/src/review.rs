@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 use crewdeck_acp::{AgentRuntime, Error as AcpError, ModelOption};
@@ -8,8 +7,9 @@ use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
-    SessionRole, SessionState, Task, builder_model_identity, latest_review_request, reviewer_agent,
-    same_model, verified_review_at,
+    SessionModels, SessionRole, SessionState, Task, TaskEventKind, builder_model_identity,
+    built_with_model, latest_review_request, names_claude_model, reviewer_agent, same_model,
+    verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
     project: &'a Project,
     sessions: &'a [AgentSession],
     events: &'a [crewdeck_types::TaskEvent],
-    model_identities: &'a HashMap<AgentSessionId, String>,
+    model_identities: &'a SessionModels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,7 @@ where
         project: &'a Project,
         sessions: &'a [AgentSession],
         events: &'a [crewdeck_types::TaskEvent],
-        model_identities: &'a HashMap<AgentSessionId, String>,
+        model_identities: &'a SessionModels,
     ) -> Self {
         Self {
             crew,
@@ -153,10 +153,18 @@ where
             .map(str::trim)
             .filter(|model| !model.is_empty());
         let is_builder =
-            |model: &str| builder_model.is_some_and(|builder| same_model(builder, model));
-        let mut fallback = configured
-            .filter(|model| is_builder(model))
-            .map(|_| PinFallback::IsBuilder);
+            |model: &str| built_with_model(self.sessions, self.model_identities, model);
+        let failed = self.failed_reviewers(&head);
+        let mut fallback = configured.and_then(|pin| {
+            if is_builder(pin) {
+                return Some(PinFallback::IsBuilder);
+            }
+            failed
+                .replaced
+                .iter()
+                .find(|(asked, _)| same_model(asked, pin))
+                .map(|(_, used)| PinFallback::Replaced((*used).to_owned()))
+        });
         let mut advertised = Vec::new();
         if configured.is_none() || fallback.is_some() || reviewer_agent == AgentKind::Claude {
             advertised = self.advertised_models(reviewer_agent).await?;
@@ -164,18 +172,26 @@ where
         if fallback.is_none()
             && reviewer_agent == AgentKind::Claude
             && configured.is_some_and(|pin| {
-                !advertised
-                    .iter()
-                    .any(|model| model.id == pin || model.resolved_model.as_deref() == Some(pin))
+                !names_claude_model(pin)
+                    && !advertised.iter().any(|model| {
+                        model.id == pin || model.resolved_model.as_deref() == Some(pin)
+                    })
             })
         {
             fallback = Some(PinFallback::NotOffered(reviewer_agent));
         }
         let pinned = configured.filter(|_| fallback.is_none());
         let mut automatic = pinned.is_none();
-        advertised = automatic_order(reviewer_agent, advertised);
+        let usable = |mut models: Vec<ModelOption>| {
+            models.retain(|model| {
+                let identity = model_identity(model);
+                !is_builder(identity) && !failed.includes(identity)
+            });
+            automatic_order(reviewer_agent, models)
+        };
+        advertised = usable(advertised);
         let mut candidates = reviewer_model_candidates(builder_model, pinned, &advertised)
-            .map_err(|error| with_settings_fix(error, builder_model))?;
+            .map_err(|error| with_settings_fix(error, builder_model, false))?;
         let mut index = 0;
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
@@ -209,6 +225,10 @@ where
             {
                 Ok(session) => session,
                 Err(error) => {
+                    if automatic && was_refused(&error) {
+                        index += 1;
+                        continue;
+                    }
                     if !matches!(&error, CrewError::ReviewerModelIsBuilder { .. }) {
                         return Err(match configured.filter(|_| !automatic) {
                             Some(pin) if reviewer_did_not_start(&error) => with_settings_fix(
@@ -218,6 +238,7 @@ where
                                     error_chain(&error)
                                 ),
                                 builder_model,
+                                true,
                             ),
                             _ => map_crew_error(error),
                         });
@@ -228,12 +249,9 @@ where
                     }
                     automatic = true;
                     fallback = Some(PinFallback::IsBuilder);
-                    advertised = automatic_order(
-                        reviewer_agent,
-                        self.advertised_models(reviewer_agent).await?,
-                    );
+                    advertised = usable(self.advertised_models(reviewer_agent).await?);
                     candidates = reviewer_model_candidates(builder_model, None, &advertised)
-                        .map_err(|error| with_settings_fix(error, builder_model))?
+                        .map_err(|error| with_settings_fix(error, builder_model, false))?
                         .into_iter()
                         .filter(|candidate| Some(candidate.as_str()) != configured)
                         .collect();
@@ -270,8 +288,62 @@ where
             }
             return Ok(GateOutcome::Waiting(waiting));
         }
-        Err(with_settings_fix(NO_DIFFERENT_MODEL_ERROR, builder_model))
+        Err(with_settings_fix(
+            NO_DIFFERENT_MODEL_ERROR,
+            builder_model,
+            false,
+        ))
     }
+
+    fn failed_reviewers(&self, head: &str) -> FailedReviewers<'a> {
+        let mut failed = FailedReviewers::default();
+        for event in self.events {
+            let TaskEventKind::ReviewRequested {
+                session_id,
+                request,
+            } = &event.kind
+            else {
+                continue;
+            };
+            if request.head != head {
+                continue;
+            }
+            if self.model_identities.was_refused(session_id) {
+                failed.refused.push(&request.reviewer_model);
+            }
+            if let Some(used) = self.model_identities.get(session_id)
+                && built_with_model(self.sessions, self.model_identities, used)
+            {
+                failed.replaced.push((&request.reviewer_model, used));
+            }
+        }
+        failed
+    }
+}
+
+#[derive(Default)]
+struct FailedReviewers<'a> {
+    refused: Vec<&'a str>,
+    replaced: Vec<(&'a str, &'a str)>,
+}
+
+impl FailedReviewers<'_> {
+    fn includes(&self, model: &str) -> bool {
+        self.refused
+            .iter()
+            .chain(self.replaced.iter().map(|(asked, _)| asked))
+            .any(|asked| same_model(asked, model))
+    }
+}
+
+fn was_refused(error: &CrewError) -> bool {
+    matches!(
+        error,
+        CrewError::Agent {
+            source: AcpError::ModelRefused { .. },
+            ..
+        }
+    )
 }
 
 fn reviewer_did_not_start(error: &CrewError) -> bool {
@@ -289,6 +361,7 @@ fn reviewer_did_not_start(error: &CrewError) -> bool {
 
 enum PinFallback {
     IsBuilder,
+    Replaced(String),
     NotOffered(AgentKind),
 }
 
@@ -296,6 +369,9 @@ impl PinFallback {
     fn note(&self, pinned: &str) -> String {
         let reason = match self {
             Self::IsBuilder => "resolves to the builder model".to_owned(),
+            Self::Replaced(used) => {
+                format!("was answered by {used}, which built the work")
+            }
             Self::NotOffered(agent) => format!("is not offered by {}", agent.title()),
         };
         format!("the pinned reviewer model {pinned} {reason}; automatic selection was used")
@@ -335,12 +411,18 @@ const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model
 fn with_settings_fix(
     error: impl std::fmt::Display,
     builder_model: Option<&str>,
+    pinned: bool,
 ) -> AssistantToolError {
     let other_than = builder_model
         .map(|model| format!(" other than the builder model {model}"))
         .unwrap_or_default();
+    let automatic = if pinned {
+        "set Reviewer model back to Automatic (or run `crewdeck-cli reviewer-model auto` in the project), "
+    } else {
+        ""
+    };
     AssistantToolError::Refused(format!(
-        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can pick a Reviewer model{other_than}, or set Care to Quick if no other model is offered there, and then tell you to continue"
+        "{error}; the task stays open; tell the user with post_card that in Settings > Projects, on this project's row, they can {automatic}pick a Reviewer model{other_than}, or set Care to Quick if no other model is offered there, and then tell you to continue"
     ))
 }
 

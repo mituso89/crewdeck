@@ -16,6 +16,7 @@ const project: Project = {
   repoPath: "/repos/crewdeck",
   care: "default",
   reviewerModel: null,
+  claudeBuilderModel: null,
   workerLocation: "local",
   crewAgent: "devin",
   createdAtMs: 0,

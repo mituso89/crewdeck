@@ -15,6 +15,7 @@ pub struct Project {
     pub care: CareLevel,
     pub worker_location: WorkerLocation,
     pub reviewer_model: Option<String>,
+    pub claude_builder_model: Option<String>,
     pub crew_agent: AgentKind,
     pub created_at_ms: i64,
 }
@@ -139,6 +140,7 @@ mod tests {
             repo_path: "/repo".to_owned(),
             care: CareLevel::Default,
             reviewer_model: None,
+            claude_builder_model: None,
             crew_agent: AgentKind::Devin,
             worker_location: WorkerLocation::Local,
             created_at_ms: 0,

@@ -145,9 +145,39 @@ Use Claude crews only on projects you trust.
 
 The Agents section also has model pickers.
 In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
+To choose the model of Claude builders or of reviewers, use the project's row in Settings > Projects; see [Choosing a Claude model](#choosing-a-claude-model).
 On Devin, the assistant uses Devin's default model.
 On Claude, it uses `sonnet`.
-Local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+Local Devin builders use `swe-2`, Claude builders use `opus` unless the project has another model, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+
+### Choosing a Claude model
+
+Each project can set the model of its Claude builders and of its reviewer.
+Both start as `Automatic`, which is what crewdeck did before these choices existed: `opus` for a Claude builder, and a model different from the builder's for the reviewer.
+
+1. Open Settings > Projects and find the project.
+2. Set **Crew agent** to Claude to see **Claude builder model**.
+   **Reviewer model** is there for every crew agent.
+3. Pick a model from the list, or choose `Type a model name…`, type the full name, such as `claude-opus-5-6`, and choose `Save`.
+
+The list shows what the installed Claude offers.
+A short name such as `opus` means the version that the installed Claude Code gives to that name, so it can move to a newer version when Claude Code is updated.
+The Claude Code that crewdeck starts, 2.1.341, runs Opus 5.5 for `opus` and Sonnet 5.5 for `sonnet`, and does not list Opus 5.6.
+Type `claude-opus-5-6` to ask for Opus 5.6.
+Anthropic recommends Claude Code 2.1.354 or later for Opus 5.6 and Sonnet 5.6; the older one runs them with its general settings for a model it does not know, such as a lower output limit.
+`fable` runs only when you pick or type it.
+
+A change applies to the next crewmate or review that starts.
+A running crewmate keeps its model, also after crewdeck restarts.
+The task record and the short task summary show the model that Claude reports it is using.
+
+When Claude does not accept the model, for example because your account cannot use it, crewdeck names the model and says how to go back to `Automatic`:
+
+- If Claude refuses it at the start, no crewmate is started and the task waits.
+- If Claude refuses it later, the crewmate stops and crewdeck keeps its message without counting the attempt.
+  Change the model, then tell the assistant to continue: the same crewmate gets the kept message on the new model.
+
+The rules for reviewers are in [Review](#review).
 
 ## Adding a project
 
@@ -787,7 +817,11 @@ On Claude, crewdeck compares the exact model Claude reports when it runs, not a 
 Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count as the same model.
 Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
 It never chooses `fable` by itself, but you can pick it.
-If the reviewer model you picked resolves to the builder's model when the review starts, or Claude does not offer it, crewdeck uses automatic selection for that review instead and posts a note to the task.
+A model that built any part of the task cannot review it, also when a later builder used another model.
+If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
+It does the same for a picked name that is not a Claude model when Claude runs the review.
+If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
+If automatic selection meets a model your account cannot use, the next review tries another one.
 If the model you picked cannot start on the reviewer's agent, for example a Claude model after the reviewer moved to Devin, crewdeck keeps your choice and the review does not run until you change it.
 When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
@@ -799,12 +833,13 @@ When the review cannot run, the assistant tells you with a card, and you can fix
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
 The list shows the models offered by the agent that runs the review.
-It leaves out the model the project's local builders use: `swe-2` for Devin projects and `opus` for Claude projects.
+It leaves out the model the project's local builders use: `swe-2` for Devin projects, and `opus` or the chosen **Claude builder model** for Claude projects.
+When Claude runs the review you can also type a full model name; see [Choosing a Claude model](#choosing-a-claude-model).
 For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.
-The crew agent can also be changed with `crewdeck-cli`.
+The crew agent and the Claude builder model can also be changed with `crewdeck-cli`.
 Replace `opus` in the example with a different model offered by the agent that runs the review.
 The examples use `crewdeck-cli` as the command name.
 That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
@@ -821,6 +856,8 @@ crewdeck-cli care --project /path/to/repo quick
 crewdeck-cli care --project /path/to/repo default
 crewdeck-cli reviewer-model --project /path/to/repo opus
 crewdeck-cli reviewer-model --project /path/to/repo auto
+crewdeck-cli builder-model --project /path/to/repo claude-opus-5-6
+crewdeck-cli builder-model --project /path/to/repo auto
 crewdeck-cli crew-agent --project /path/to/repo claude
 crewdeck-cli crew-agent --project /path/to/repo
 ```
@@ -1025,7 +1062,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The Windows installer is unsigned, so SmartScreen can warn.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builder shell commands are not confined by crewdeck.
-- Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
+- Agent model choices in Settings > Agents are saved, but v0.2 does not use them for the assistant or crewmates; the model choices in Settings > Projects are used.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.

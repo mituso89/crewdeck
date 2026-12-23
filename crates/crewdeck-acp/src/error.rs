@@ -44,6 +44,12 @@ pub enum Error {
         message: String,
         details: Option<String>,
     },
+    #[error("{agent} did not accept the model {model}: {reason}")]
+    ModelRefused {
+        agent: AgentKind,
+        model: String,
+        reason: String,
+    },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

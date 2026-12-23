@@ -124,7 +124,10 @@ async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
                         }
                     }
                 },
-                "emitRawSDKMessages": [{"type": "system", "subtype": "init"}]
+                "emitRawSDKMessages": [
+                    {"type": "system", "subtype": "init"},
+                    {"type": "assistant"}
+                ]
             }
         })
     );
