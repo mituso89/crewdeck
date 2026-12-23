@@ -1,5 +1,6 @@
 mod card;
 mod clock;
+mod direction;
 mod event;
 mod ids;
 mod inbox;
@@ -14,8 +15,11 @@ mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
-pub use ids::{AgentSessionId, CardId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId};
+pub use ids::{
+    AgentSessionId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId, TaskId, TimerId,
+};
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
     AnswerCard, CommandError, Conversation, Exchange, NotificationsChanged, Snapshot, StartupView,

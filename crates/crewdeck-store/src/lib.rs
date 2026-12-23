@@ -1,3 +1,4 @@
+mod directions;
 mod error;
 mod migrations;
 mod queries;
@@ -16,6 +17,7 @@ use crewdeck_types::{
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
+pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;

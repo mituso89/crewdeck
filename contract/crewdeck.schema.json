@@ -2,6 +2,27 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "crewdeck contract",
   "$defs": {
+    "AddDirection": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
     "AddProject": {
       "type": "object",
       "properties": {
@@ -389,6 +410,45 @@
         "id",
         "label"
       ]
+    },
+    "Direction": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/DirectionId"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "DirectionId": {
+      "type": "string",
+      "format": "uuid"
     },
     "Exchange": {
       "type": "object",
@@ -2218,6 +2278,31 @@
     "TimerId": {
       "type": "string",
       "format": "uuid"
+    },
+    "UpdateDirection": {
+      "type": "object",
+      "properties": {
+        "directionId": {
+          "$ref": "#/$defs/DirectionId"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "directionId",
+        "text"
+      ]
     },
     "Weekday": {
       "type": "string",

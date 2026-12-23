@@ -132,6 +132,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "assistant_actions",
             "assistant_session",
             "cards",
+            "directions",
             "inbox_messages",
             "key_bindings",
             "key_hints",
