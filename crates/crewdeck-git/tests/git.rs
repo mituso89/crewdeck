@@ -2620,6 +2620,25 @@ async fn remove_review_checkout_only_removes_owned_review_checkouts() {
     assert!(task.path.exists());
 }
 
+#[tokio::test]
+async fn a_review_checkout_whose_removal_was_cut_off_is_removed() {
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-one", &fixture.head())
+        .await
+        .unwrap();
+    fs::remove_file(checkout.join(".git")).unwrap();
+
+    fixture.git.remove_review_checkout(&checkout).await.unwrap();
+
+    assert!(!checkout.exists());
+    let listed = git_command(&fixture.repo, &argv!["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("review-one"));
+}
+
 fn drop_origin(repo: &Path) {
     let _ = git_command(repo, &argv!["remote", "remove", "origin"])
         .output()
