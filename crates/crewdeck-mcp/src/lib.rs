@@ -1,4 +1,5 @@
 mod assistant;
+mod shell_folders;
 mod tools;
 mod validate;
 
@@ -8,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{Request, Response, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
@@ -26,6 +27,7 @@ use uuid::Uuid;
 pub use assistant::{
     AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
 };
+pub use shell_folders::ShellFolders;
 pub use validate::{
     BODY_MAX_BYTES, CardError, OPTION_ID_MAX_CHARS, OPTION_LABEL_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, REASON_MAX_CHARS, TITLE_MAX_CHARS,
@@ -37,6 +39,7 @@ pub fn crew_tool_names() -> Vec<String> {
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
+const SHELL_REPORT_PATH: &str = "/hooks/shell";
 const SESSION_KEY_BYTES: usize = 32;
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -118,12 +121,13 @@ impl fmt::Debug for SessionKey {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Caller {
     pub(crate) grant: GrantId,
     pub(crate) task_id: TaskId,
     pub(crate) session_id: Option<AgentSessionId>,
     pub(crate) role: SessionRole,
+    pub(crate) shell_folders: Arc<ShellFolders>,
 }
 
 pub struct AssistantGrant {
@@ -162,6 +166,8 @@ pub struct SessionGrant {
     pub task_id: TaskId,
     pub session_id: Option<AgentSessionId>,
     pub url: String,
+    pub shell_report_url: String,
+    pub shell_folders: Arc<ShellFolders>,
     key: SessionKey,
 }
 
@@ -284,6 +290,11 @@ impl McpServer {
         let router = axum::Router::new()
             .route_service("/mcp", service)
             .route_service("/mcp/assistant", assistant_service)
+            .route(
+                SHELL_REPORT_PATH,
+                axum::routing::post(shell_folders::receive)
+                    .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES)),
+            )
             .layer(axum::middleware::from_fn_with_state(
                 Arc::clone(&registry),
                 authorize,
@@ -362,6 +373,7 @@ impl McpServer {
         }
         let key = SessionKey::mint()?;
         let grant = GrantId::new();
+        let shell_folders = Arc::new(ShellFolders::default());
         self.registry.insert(
             &key,
             GrantCaller::Task(Caller {
@@ -369,6 +381,7 @@ impl McpServer {
                 task_id,
                 session_id,
                 role,
+                shell_folders: Arc::clone(&shell_folders),
             }),
         );
         Ok(SessionGrant {
@@ -376,6 +389,8 @@ impl McpServer {
             task_id,
             session_id,
             url: self.url(),
+            shell_report_url: format!("http://{}{SHELL_REPORT_PATH}", self.addr),
+            shell_folders,
             key,
         })
     }
@@ -419,6 +434,9 @@ async fn authorize(
     };
     match (request.uri().path(), caller) {
         ("/mcp", GrantCaller::Task(caller)) => {
+            request.extensions_mut().insert(caller);
+        }
+        (SHELL_REPORT_PATH, GrantCaller::Task(caller)) if caller.role == SessionRole::Builder => {
             request.extensions_mut().insert(caller);
         }
         ("/mcp/assistant", GrantCaller::Assistant { backend, .. }) => {

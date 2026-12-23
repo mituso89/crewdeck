@@ -22,6 +22,7 @@ struct State {
     saved: HashMap<String, Value>,
     log_path: String,
     session_cwd: PathBuf,
+    session_hooks: Value,
     limited_tools: Option<Vec<Value>>,
     reports_init: bool,
     chosen_model: Option<Value>,
@@ -207,6 +208,7 @@ async fn main() -> FakeResult<()> {
         saved: HashMap::new(),
         log_path: log_path.clone(),
         session_cwd: PathBuf::from("."),
+        session_hooks: Value::Null,
         limited_tools: None,
         reports_init: false,
         chosen_model: None,
@@ -690,6 +692,10 @@ async fn remember_session_request(shared: &Shared, message: &Value) {
     if let Some(cwd) = message.pointer("/params/cwd").and_then(Value::as_str) {
         state.session_cwd = PathBuf::from(cwd);
     }
+    state.session_hooks = message
+        .pointer("/params/_meta/claudeCode/options/settings/hooks")
+        .cloned()
+        .unwrap_or(Value::Null);
 }
 
 async fn route_response(shared: &Shared, log: &Log, message: &Value) -> std::io::Result<()> {
@@ -1016,6 +1022,14 @@ async fn run_steps(
                         .insert(save_as.to_owned(), output.structured);
                 }
             }
+            "shellHook" => {
+                let statuses =
+                    tokio::time::timeout(STEP_TIMEOUT, run_shell_hook(&drive.shared, step))
+                        .await
+                        .map_err(|_elapsed| step_timeout("shellHook"))?
+                        .map_err(std::io::Error::other)?;
+                append_log(&drive.log, &json!({"type":"shellHook","statuses":statuses}))?;
+            }
             "exit" => {
                 let once = step.get("once").and_then(Value::as_bool) == Some(true);
                 let log_path = drive.shared.lock().await.log_path.clone();
@@ -1179,6 +1193,46 @@ async fn run_mcp_call(shared: &Shared, step: &Value) -> McpCallOutput {
         )),
         Err(message) => mcp_failure(&message),
     }
+}
+
+async fn run_shell_hook(shared: &Shared, step: &Value) -> Result<Vec<u16>, String> {
+    let (hooks, session_cwd, session_id) = {
+        let state = shared.lock().await;
+        (
+            state.session_hooks.clone(),
+            state.session_cwd.clone(),
+            state.session_id.clone(),
+        )
+    };
+    let folder = step.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let body = json!({
+        "session_id":session_id,
+        "cwd":session_cwd.join(folder),
+        "hook_event_name":"PreToolUse",
+        "permission_mode":"default",
+        "tool_name":"Bash",
+        "tool_input":step.get("toolInput").cloned().unwrap_or_else(|| json!({})),
+        "tool_use_id":step.get("toolUseId").cloned().unwrap_or(Value::Null),
+    });
+    let mut statuses = Vec::new();
+    for group in hooks["PreToolUse"].as_array().into_iter().flatten() {
+        if group["matcher"] != "Bash" {
+            continue;
+        }
+        for hook in group["hooks"].as_array().into_iter().flatten() {
+            let (Some("http"), Some(url)) = (hook["type"].as_str(), hook["url"].as_str()) else {
+                continue;
+            };
+            let headers = hook["headers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect::<Vec<_>>();
+            statuses.push(post_json(url, &headers, &body).await?.status);
+        }
+    }
+    Ok(statuses)
 }
 
 fn mcp_failure(message: &str) -> McpCallOutput {

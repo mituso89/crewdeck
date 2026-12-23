@@ -63,6 +63,7 @@ async fn live_claude_prompt_returns_end_turn_and_token_usage() {
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
@@ -103,6 +104,7 @@ async fn live_claude_rejecting_permission_prevents_the_gate_file() {
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
@@ -141,6 +143,7 @@ async fn live_claude_read_inside_the_worktree_requests_permission() {
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: BuiltInTools::Enabled,
             review_only: false,
             placement: Placement::Local,
@@ -262,6 +265,7 @@ async fn try_every_tool(review_only: bool, default_mode: Option<&str>) -> (Vec<S
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: if review_only {
                 BuiltInTools::Enabled
             } else {
@@ -374,6 +378,7 @@ async fn live_claude_assistant_gets_a_picture_and_takes_file_text_as_plain_text(
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: BuiltInTools::Disabled,
             review_only: false,
             placement: Placement::Local,
