@@ -5,6 +5,7 @@ use crewdeck_types::TaskId;
 
 use crate::guard::{Setting, Settings, quoted, started_in};
 use crate::process::{self, Executed, argv};
+use crate::settings::names_a_program;
 use crate::{Error, Git, Result, comparable_path};
 
 const LFS_COMMANDS: [&str; 8] = [
@@ -29,9 +30,9 @@ pub(crate) struct Driver {
 impl Driver {
     pub(crate) fn all(configured: &[Setting], lfs_is_installed: bool) -> Vec<Self> {
         let mut drivers = Vec::<Self>::new();
-        let lfs_is_changed = configured
-            .iter()
-            .any(|setting| setting.of_task && setting.key.starts_with("lfs."));
+        let lfs_is_changed = configured.iter().any(|setting| {
+            setting.of_task && setting.key.starts_with("lfs.") && names_a_program(&setting.key)
+        });
         for setting in configured {
             let Some((name, key)) = setting
                 .key

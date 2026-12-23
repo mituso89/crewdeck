@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::filters::Driver;
 use crate::process::{self, Executed, Place, argv};
+use crate::settings::{has_partial_clone, is_harmless, is_include, names_a_program};
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
 const NO_HOOKS: &str = "/dev/null";
@@ -15,8 +16,6 @@ const TASK_FOLDER_SETTINGS: [(&str, &str); 7] = [
     ("merge.verifySignatures", "false"),
     ("log.showSignature", "false"),
 ];
-const PROGRAM_SETTINGS: &str = r"^(filter\..*\.(clean|smudge|process)|lfs\.(standalonetransferagent|(extension|customtransfer|.*\.standalonetransferagent)(\..*)?)|hook\..*\.(command|event)|credential\.(.*\.)?helper|core\.sshcommand)$";
-const PROJECT_PROGRAM_SETTINGS: &str = r"^(core\.(hookspath|fsmonitor|sshcommand)|filter\..*\.(clean|smudge|process)|hook\..*\.command|credential\.(.*\.)?helper)$";
 const STARTS_NOTHING: [&str; 5] = [
     "check-ref-format",
     "config",
@@ -48,6 +47,12 @@ impl Git {
         let (place, args) = self.guard(dir, args).await?;
         let output = process::execute(&place, args, environment).await?;
         self.stopped_by_filter(dir, &output, &place.refused_filters)?;
+        if place.is_offline()
+            && !output.status.success()
+            && let Some(detail) = output.missing_data()
+        {
+            return Err(Error::GitDataMissing { detail });
+        }
         Ok(output)
     }
 
@@ -74,8 +79,8 @@ impl Git {
             .crew_folder(dir)
             .ok_or_else(|| Error::Invalid(format!("{} is not a task folder", dir.display())))?;
         let place = self.linked_place(&folder)?;
-        let mut settings = self.task_settings(&place, &folder).await?.0;
-        let configured = configured(&place, PROGRAM_SETTINGS, true).await?;
+        let configured = self.accepted(&place, &folder).await?;
+        let mut settings = self.task_settings(&configured, &folder).await?.0;
         for driver in self.drivers(&configured).await? {
             settings.extend(driver.switched_off());
             settings.push((
@@ -83,7 +88,7 @@ impl Git {
                 "false".to_owned(),
             ));
         }
-        process::execute(&place.with_settings(settings), args, &[])
+        process::execute(&place.with_settings(settings).offline(), args, &[])
             .await?
             .require_success()
     }
@@ -91,9 +96,9 @@ impl Git {
     pub(crate) async fn refused_drivers(&self, dir: &Path) -> Result<Vec<String>> {
         let configured = match self.crew_folder(dir) {
             Some(folder) if dir != self.repo() => {
-                configured(&self.linked_place(&folder)?, PROGRAM_SETTINGS, true).await?
+                self.accepted(&self.linked_place(&folder)?, &folder).await?
             }
-            _ => configured(&Place::trusted(dir), PROGRAM_SETTINGS, false).await?,
+            _ => configured(&Place::trusted(dir), false).await?,
         };
         Ok(self
             .drivers(&configured)
@@ -140,7 +145,44 @@ impl Git {
     }
 
     pub(crate) async fn run_network(&self, args: Vec<OsString>) -> Result<Executed> {
-        process::run_network(&self.project_place(self.repo()).await?, args).await
+        let limit = Some(process::NETWORK_TIMEOUT);
+        process::run_network(&self.project_place(self.repo()).await?, args, limit).await
+    }
+
+    pub async fn require_origin(&self) -> Result<()> {
+        self.run(self.repo(), argv!["remote", "get-url", "origin"])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn push_branch(&self, branch: &str) -> Result<()> {
+        let args = argv!["push", "--set-upstream", "origin", branch.to_owned()];
+        process::run_network(&self.project_place(self.repo()).await?, args, None).await?;
+        Ok(())
+    }
+
+    pub async fn project_environment(&self) -> Result<Vec<(String, OsString)>> {
+        Ok(self.project_place(self.repo()).await?.into_environment())
+    }
+
+    pub(crate) async fn fetch_missing_files_of(&self, commits: &[&str]) -> Result<()> {
+        if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
+            return Ok(());
+        }
+        for commit in commits {
+            self.run_network(argv![
+                "diff",
+                "--shortstat",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "HEAD",
+                (*commit).to_owned(),
+                "--",
+            ])
+            .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn add_with_project_hooks(&self, args: Vec<OsString>) -> Result<Executed> {
@@ -149,12 +191,12 @@ impl Git {
             .await?
             .require_success()?;
         let hooks = resolve_git_path(self.repo(), &crate::stdout_line(hooks)?);
-        let configured = configured(&place, PROGRAM_SETTINGS, false).await?;
+        let configured = configured(&place, false).await?;
         let mut settings = self.project_folder_settings(&configured, self.repo())?;
         settings.retain(|(key, _)| !key.starts_with("hook."));
         settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
         settings.push(("core.fsmonitor".to_owned(), "false".to_owned()));
-        settings.extend(self.project_settings(&place).await?);
+        settings.extend(self.project_settings(&configured)?);
         process::execute(&place.with_settings(settings), args, &[])
             .await?
             .require_success()
@@ -169,14 +211,16 @@ impl Git {
                 args.insert(1, "--ignore-submodules=dirty".into());
             }
             let place = self.linked_place(&folder)?;
-            let (settings, refused) = self.task_settings(&place, &folder).await?;
-            return Ok((with_refused(place.with_settings(settings), refused), args));
+            let configured = self.accepted(&place, &folder).await?;
+            let (settings, refused) = self.task_settings(&configured, &folder).await?;
+            let place = place.with_settings(settings).offline();
+            return Ok((with_refused(place, refused), args));
         }
         if command == "merge" || command == "status" {
             let place = Place::trusted(dir);
-            let mut settings = self.project_settings(&place).await?;
+            let configured = configured(&place, false).await?;
+            let mut settings = self.project_settings(&configured)?;
             let mut refused = Vec::new();
-            let configured = configured(&place, PROGRAM_SETTINGS, false).await?;
             for driver in self.drivers(&configured).await? {
                 if driver.is_refused() {
                     settings.extend(driver.settings(self.repo()));
@@ -187,7 +231,7 @@ impl Git {
         }
         if command != "worktree" {
             let place = if STARTS_NOTHING.iter().any(|name| command == *name) {
-                Place::trusted(dir)
+                Place::trusted(dir).offline()
             } else {
                 self.project_place(dir).await?
             };
@@ -200,12 +244,16 @@ impl Git {
             .filter(|folder| folder.is_dir());
         let (settings, refused) = match folder {
             Some(folder) => {
-                self.task_settings(&self.linked_place(&folder)?, &folder)
+                let configured = self.accepted(&self.linked_place(&folder)?, &folder).await?;
+                self.task_settings(&configured, &folder).await?
+            }
+            None => {
+                self.task_settings(&configured(&place, false).await?, dir)
                     .await?
             }
-            None => self.task_settings(&place, dir).await?,
         };
-        Ok((with_refused(place.with_settings(settings), refused), args))
+        let place = place.with_settings(settings).offline();
+        Ok((with_refused(place, refused), args))
     }
 
     pub(crate) fn crew_folder(&self, dir: &Path) -> Option<PathBuf> {
@@ -222,7 +270,7 @@ impl Git {
 
     async fn project_place(&self, dir: &Path) -> Result<Place> {
         let place = Place::trusted(dir);
-        let settings = self.project_settings(&place).await?;
+        let settings = self.project_settings(&configured(&place, false).await?)?;
         Ok(if settings.is_empty() {
             place
         } else {
@@ -230,18 +278,24 @@ impl Git {
         })
     }
 
-    async fn project_settings(&self, place: &Place) -> Result<Settings> {
+    fn project_settings(&self, configured: &[Setting]) -> Result<Settings> {
         let mut settings = Settings::new();
-        for Setting { key, value, .. } in configured(place, PROJECT_PROGRAM_SETTINGS, false).await?
-        {
-            if !self.names_a_task_folder(&value) {
+        for Setting { key, value, .. } in configured {
+            let named = !is_harmless(key)
+                && (self.names_a_task_folder(value)
+                    || key.starts_with("url.") && self.names_a_task_folder(key));
+            if !named {
                 continue;
             }
+            let key = key.clone();
             settings.push(match key.as_str() {
                 "core.hookspath" => (key, NO_HOOKS.to_owned()),
                 "core.fsmonitor" => (key, "false".to_owned()),
                 _ if key.starts_with("hook.") => (
-                    format!("{}enabled", key.trim_end_matches("command")),
+                    format!(
+                        "{}.enabled",
+                        key.rsplit_once('.').map_or("hook", |(name, _)| name)
+                    ),
                     "false".to_owned(),
                 ),
                 _ => return Err(Error::ProgramInTaskFolder { setting: key }),
@@ -285,11 +339,46 @@ impl Git {
         Ok(Place::linked(folder, git_dir))
     }
 
-    async fn task_settings(&self, place: &Place, folder: &Path) -> Result<(Settings, Vec<String>)> {
-        let configured = configured(place, PROGRAM_SETTINGS, folder != self.repo()).await?;
-        let mut settings = self.project_folder_settings(&configured, folder)?;
+    async fn accepted(&self, place: &Place, folder: &Path) -> Result<Vec<Setting>> {
+        let configured = configured(place, true).await?;
+        let unknown = configured
+            .iter()
+            .filter(|setting| {
+                setting.of_task
+                    && !is_harmless(&setting.key)
+                    && !is_include(&setting.key)
+                    && !names_a_program(&setting.key)
+                    && !TASK_FOLDER_SETTINGS
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(&setting.key))
+            })
+            .collect::<Vec<_>>();
+        if unknown.is_empty() {
+            return Ok(configured);
+        }
+        let project = self::configured(&Place::trusted(self.repo()), false).await?;
+        let own = unknown.iter().find(|setting| {
+            !project
+                .iter()
+                .any(|known| known.key == setting.key && known.value == setting.value)
+        });
+        match own {
+            Some(setting) => Err(Error::TaskSettingRefused {
+                setting: setting.key.clone(),
+                path: folder.to_path_buf(),
+            }),
+            None => Ok(configured),
+        }
+    }
+
+    async fn task_settings(
+        &self,
+        configured: &[Setting],
+        folder: &Path,
+    ) -> Result<(Settings, Vec<String>)> {
+        let mut settings = self.project_folder_settings(configured, folder)?;
         let mut refused = Vec::new();
-        for driver in self.drivers(&configured).await? {
+        for driver in self.drivers(configured).await? {
             settings.extend(driver.settings(self.repo()));
             if driver.is_refused() {
                 refused.push(driver.name);
@@ -305,12 +394,15 @@ impl Git {
         let mut helpers = Settings::new();
         let mut helper_of_task = false;
         let mut ssh_of_task = false;
+        let mut askpass_of_task = false;
         let project = quoted(self.repo());
         for Setting {
             key,
             value,
             of_task,
         } in configured
+            .iter()
+            .filter(|setting| names_a_program(&setting.key))
         {
             let (section, last) = (
                 key.split('.').next().unwrap_or_default(),
@@ -323,6 +415,7 @@ impl Git {
             if *of_task && section != "hook" {
                 helper_of_task |= section == "credential";
                 ssh_of_task |= last == "sshcommand";
+                askpass_of_task |= last == "askpass";
                 continue;
             }
             if section != "hook" && self.names_a_task_folder(value) {
@@ -339,6 +432,7 @@ impl Git {
                     Some(command) => format!("!{}", started_as_project(&project, command)),
                     None => value.clone(),
                 })),
+                (_, "askpass") => settings.push(owned(value.clone())),
                 (_, "sshcommand") => {
                     settings.push(owned(if self.names_a_relative_file(value, folder) {
                         started_as_project(&project, value)
@@ -351,6 +445,10 @@ impl Git {
         }
         if ssh_of_task && !settings.iter().any(|(key, _)| key == "core.sshcommand") {
             settings.push(("core.sshcommand".to_owned(), "ssh".to_owned()));
+        }
+        if askpass_of_task && !settings.iter().any(|(key, _)| key == "core.askpass") {
+            let own = std::env::var("SSH_ASKPASS").unwrap_or_default();
+            settings.push(("core.askpass".to_owned(), own));
         }
         if helper_of_task || helpers.iter().any(|(_, value)| value.starts_with('!')) {
             settings.push(("credential.helper".to_owned(), String::new()));
@@ -370,34 +468,35 @@ fn with_refused(mut place: Place, refused: Vec<String>) -> Place {
     place
 }
 
-async fn configured(place: &Place, names: &str, in_task: bool) -> Result<Vec<Setting>> {
+async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
     let output = process::execute(
         place,
-        argv!["config", "--show-scope", "--null", "--get-regexp", names],
+        argv!["config", "--list", "--show-scope", "--null"],
         &[],
     )
-    .await?;
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    let output = output.require_success()?;
-    let text = String::from_utf8(output.stdout).map_err(|error| {
-        Error::MalformedOutput(format!("a git program setting was not UTF-8: {error}"))
-    })?;
-    let fields = text.split('\0').collect::<Vec<_>>();
-    Ok(fields
+    .await?
+    .require_success()?;
+    let fields = output.stdout.split(|byte| *byte == 0).collect::<Vec<_>>();
+    fields
         .as_chunks::<2>()
         .0
         .iter()
         .map(|[scope, entry]| {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-            Setting {
+            let text = String::from_utf8_lossy(entry);
+            let (key, value) = text.split_once('\n').unwrap_or((&text, ""));
+            let of_task = in_task && *scope == b"worktree";
+            if (of_task || names_a_program(key)) && std::str::from_utf8(entry).is_err() {
+                return Err(Error::MalformedOutput(format!(
+                    "the git setting `{key}` was not UTF-8"
+                )));
+            }
+            Ok(Setting {
                 key: key.to_owned(),
                 value: value.to_owned(),
-                of_task: in_task && *scope == "worktree",
-            }
+                of_task,
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn plain(value: &str) -> String {

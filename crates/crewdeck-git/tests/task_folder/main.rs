@@ -3,6 +3,7 @@
 mod filters;
 mod layouts;
 mod records;
+mod remotes;
 mod support;
 
 use std::fs;

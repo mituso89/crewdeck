@@ -4,6 +4,7 @@ mod file_diff;
 mod filters;
 mod guard;
 mod process;
+mod settings;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -206,6 +207,7 @@ impl Git {
         self.validate_base(base).await?;
         let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
         if is_task_branch(base) {
+            self.fetch_missing_files_of(&[&start]).await?;
             self.refuse_filters_of(&[&start])
                 .await
                 .work_in(|| format!("the work is still in the branch {base}"))?;
@@ -235,6 +237,7 @@ impl Git {
                     Self::kept_ref(saved.from_task_id)
                 )
             })?;
+        self.fetch_missing_files_of(&[&start]).await?;
         self.create_worktree_at(task_id, &saved.base, base_commit, Some(start))
             .await
     }
@@ -385,6 +388,7 @@ impl Git {
         if path.exists() {
             return Err(Error::ReviewCheckoutExists(path));
         }
+        self.fetch_missing_files_of(&[head]).await?;
         std::fs::create_dir_all(self.reviews_dir())?;
         self.run(
             &self.repo,
@@ -527,6 +531,7 @@ impl Git {
         let log_range = format!("{base}..{head}");
         self.write_review_diff(
             dir,
+            &[base, head],
             argv![
                 "diff",
                 "--no-ext-diff",
@@ -580,8 +585,15 @@ impl Git {
         })
     }
 
-    async fn write_review_diff(&self, dir: &Path, args: Vec<OsString>, path: &Path) -> Result<()> {
+    async fn write_review_diff(
+        &self,
+        dir: &Path,
+        commits: &[&str],
+        args: Vec<OsString>,
+        path: &Path,
+    ) -> Result<()> {
         let file = std::fs::File::create(path)?;
+        self.fetch_missing_files_of(commits).await?;
         self.execute_to_file(dir, review_command(args), file)
             .await?
             .require_success()?;
@@ -1154,8 +1166,9 @@ impl Git {
                 if empty {
                     std::fs::remove_dir(&path)?;
                 } else {
-                    if let Err(error @ Error::FilterNotRun { .. }) =
-                        self.refuse_filters_in(&path, &[]).await
+                    if let Err(
+                        error @ (Error::FilterNotRun { .. } | Error::TaskSettingRefused { .. }),
+                    ) = self.refuse_filters_in(&path, &[]).await
                     {
                         return Err(error);
                     }
@@ -1951,6 +1964,7 @@ impl Git {
         let base_head = self.require_base_head(base).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         if head != base_head {
+            self.fetch_missing_files_of(&[&base_head]).await?;
             self.refuse_filters_in(&worktree.path, &[&head, &base_head])
                 .await?;
             let files = self.dirty_files(&worktree.path).await?;
@@ -2045,6 +2059,7 @@ impl Git {
             return Ok(SyncOutcome::Unchanged);
         }
         if self.is_ancestor(&worktree.path, &head, fetched).await? {
+            self.fetch_missing_files_of(&[fetched]).await?;
             self.refuse_filters_in(&worktree.path, &[&head, fetched])
                 .await?;
             self.run(
@@ -2071,6 +2086,7 @@ impl Git {
         if !rebased {
             return Ok(SyncOutcome::Diverged { local: head });
         }
+        self.fetch_missing_files_of(&[fetched]).await?;
         self.refuse_filters_in(&worktree.path, &[&head, fetched])
             .await?;
         let files = self.dirty_files(&worktree.path).await?;

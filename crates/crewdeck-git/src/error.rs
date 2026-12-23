@@ -58,9 +58,18 @@ pub enum Error {
     )]
     GitLinkReplaced { path: PathBuf },
     #[error(
-        "the Git setting `{setting}` starts a program from a task folder, so crewdeck did not use Git; nothing was changed; remove or correct that setting in the project folder and try again"
+        "the Git setting `{setting}` names something in a task folder, so crewdeck did not use Git; nothing was changed; remove or correct that setting in the project folder and try again"
     )]
     ProgramInTaskFolder { setting: String },
+    #[error(
+        "the task folder {} has its own Git setting `{setting}`, which crewdeck does not accept there; nothing was changed and the work is still in that folder; if you do not need the setting, remove it from the project folder with `git -C \"{}\" config --worktree --unset-all {setting}` and try again",
+        .path.display(), .path.display()
+    )]
+    TaskSettingRefused { setting: String, path: PathBuf },
+    #[error(
+        "some Git data of this task is missing on this computer, and crewdeck does not fetch it from inside a task folder; no work was removed; finish this task by hand (Git says: {detail})"
+    )]
+    GitDataMissing { detail: String },
     #[error(
         "this project uses a Git filter crewdeck will not run; finish this task by hand (the filter is `{filter}`; {work})"
     )]

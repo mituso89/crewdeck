@@ -24,6 +24,22 @@ impl Executed {
         }
     }
 
+    pub(crate) fn missing_data(&self) -> Option<String> {
+        const REPORTS: [&str; 7] = [
+            "unable to read tree",
+            "unable to read sha1",
+            "missing blob object",
+            "missing tree object",
+            "bad object",
+            "bad tree object",
+            "lazy fetching disabled",
+        ];
+        self.stderr
+            .lines()
+            .find(|line| REPORTS.iter().any(|report| line.contains(report)))
+            .map(str::to_owned)
+    }
+
     pub(crate) fn failure(&self) -> Error {
         Error::Git {
             command: self.command.clone(),
@@ -60,7 +76,7 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 const STDERR_LIMIT: usize = 64 * 1024;
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct Place {
     dir: PathBuf,
@@ -86,6 +102,24 @@ impl Place {
             ],
             refused_filters: Vec::new(),
         }
+    }
+
+    pub(crate) fn offline(mut self) -> Self {
+        self.environment.extend([
+            ("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()),
+            ("GIT_NO_LAZY_FETCH".to_owned(), "1".into()),
+        ]);
+        self
+    }
+
+    pub(crate) fn is_offline(&self) -> bool {
+        self.environment
+            .iter()
+            .any(|(name, _)| name == "GIT_NO_LAZY_FETCH")
+    }
+
+    pub(crate) fn into_environment(self) -> Vec<(String, OsString)> {
+        self.environment
     }
 
     pub(crate) fn with_settings(mut self, settings: Vec<(String, String)>) -> Self {
@@ -344,28 +378,28 @@ pub(crate) async fn run_streamed(
     Ok(())
 }
 
-pub(crate) async fn run_network(place: &Place, args: Vec<OsString>) -> Result<Executed> {
+pub(crate) async fn run_network(
+    place: &Place,
+    args: Vec<OsString>,
+    limit: Option<Duration>,
+) -> Result<Executed> {
     let command_text = display_command(&args);
     let ssh = batch_ssh_command(place).await?;
     let environment = ssh
         .as_deref()
         .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
-    match tokio::time::timeout(
-        NETWORK_TIMEOUT,
-        execute(place, args, environment.as_slice()),
-    )
-    .await
-    {
-        Ok(result) => {
-            let mut executed = result?;
-            executed.stderr = without_url_userinfo(&executed.stderr);
-            executed.require_success()
-        }
-        Err(_) => Err(Error::NetworkTimeout {
-            command: command_text,
-            seconds: NETWORK_TIMEOUT.as_secs(),
-        }),
-    }
+    let running = execute(place, args, environment.as_slice());
+    let mut executed = match limit {
+        None => running.await?,
+        Some(limit) => tokio::time::timeout(limit, running)
+            .await
+            .map_err(|_elapsed| Error::NetworkTimeout {
+                command: command_text,
+                seconds: limit.as_secs(),
+            })??,
+    };
+    executed.stderr = without_url_userinfo(&executed.stderr);
+    executed.require_success()
 }
 
 fn without_url_userinfo(text: &str) -> String {
