@@ -2,6 +2,7 @@
 
 mod filters;
 mod layouts;
+mod records;
 mod support;
 
 use std::fs;
