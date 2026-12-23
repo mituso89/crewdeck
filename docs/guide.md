@@ -328,7 +328,7 @@ Three small buttons beside the pager switch how the deck is shown:
 - The conversation shows your messages, the assistant's replies, the cards, and your answers as one thread with day and time dividers. Click a card that is still waiting to open it.
 
 Cards grow with the window height, so most of them can be read without scrolling.
-The expand button maximizes the card to fill the window while its text keeps a readable width.
+The expand button, or Ctrl+I, maximizes the card to fill the window while its text keeps a readable width.
 A long card title is cut to two lines until you maximize the card.
 The expand button again, or Escape, returns it to its usual size.
 
@@ -392,8 +392,25 @@ When independent review ran, the review summary comes before those facts.
 What landing and discarding do is explained at the end of the card.
 When the work cannot land until its branch is rebased, the card starts with that reason.
 
-Before choosing, you can inspect the committed work with git in the project repository.
-Use the branch name shown on the card:
+Below its text, the card shows two lines:
+
+- The review findings: how many there are, and the first one with its place. `No findings` means the reviewer reported none, and `No review of this commit` means that nobody reviewed the exact commit on the card. Findings of an older commit are never shown.
+- The change: how many files it touches, with the lines added and removed. A file whose name suggests secrets, such as `.env` or `.npmrc`, is named here, so you notice it before landing.
+
+Press `See the change`, or Ctrl+I, to make the card large.
+The large card lists every finding in the reviewer's words, and every changed file with the kind of change and its line counts.
+Renamed, deleted and binary files are marked as such.
+Click a file, or move to it with Tab and press Enter, to open its diff beside the list.
+Escape or `Close diff` closes the diff, and Escape again returns the card to its usual size.
+`Land`, `Discard` and their keys work the same at both sizes.
+
+The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` would add to the target branch.
+They compare the start and the end of the work: a file that one commit adds and a later commit removes again is not listed, although both commits land.
+crewdeck ignores settings in the repository that would hide a file from a diff or run a program to show it.
+Control characters and characters that reverse the reading direction are shown by name, such as `U+202E`, so text cannot pretend to be something else.
+Large changes are cut: the list shows up to 300 files, with possible secret files first, and a diff shows up to 3,000 lines, 512 KB of text and 2,000 bytes of each line.
+The card says when something is cut and how much.
+For the rest, use git in the project repository with the branch name shown on the card:
 
 ```sh
 git log --stat <target-branch>..<task-branch>
@@ -467,15 +484,16 @@ These are the default keys:
 | Ctrl+1 to Ctrl+9 | Answer the visible card with that numbered option |
 | Ctrl+Shift+] | Show the next card |
 | Ctrl+Shift+[ | Show the previous card |
+| Ctrl+I | Maximize or restore the shown card; on a merge card this shows the change |
 | Ctrl+D | Put the shown card aside |
 | Alt+1 | View cards as a list |
 | Alt+2 | View cards one at a time |
 | Alt+3 | View the conversation |
 | Ctrl+B | Open or close the task board |
 | Ctrl+, | Open Settings |
-| Escape | Go back from the Discard question, close an overlay or Settings, or remove focus from an input |
+| Escape | Go back from the Discard question, close a diff, close an overlay or Settings, or remove focus from an input |
 
-Folding the docks, maximizing a card, opening schedules and closing Settings have no key by default; run them from command search.
+Folding the docks, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
 Other keys reach the field as usual.

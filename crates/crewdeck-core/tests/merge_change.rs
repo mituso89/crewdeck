@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, FileChange, MergeFiles,
-    ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskId, TaskState,
-    WorkerLocation,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, DiffLineKind, FileChange,
+    MergeFileRequest, MergeFiles, ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole,
+    SessionState, TaskId, TaskState, WorkerLocation,
 };
 
 struct Fixture {
@@ -313,4 +313,64 @@ async fn a_change_that_cannot_be_read_says_why() {
         .await
         .unwrap_err();
     assert!(error.message.contains("git"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn the_diff_of_a_listed_file_comes_from_the_commits_on_the_card() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| {
+            std::fs::write(repo.join("kept.txt"), "one\n2\n").unwrap();
+            std::fs::write(repo.join(".env"), "KEY=1\n").unwrap();
+        })
+        .await;
+    std::fs::write(fixture.repo.path().join("kept.txt"), "later\n").unwrap();
+    let files = fixture.files(card).await;
+    let mut shown = Vec::new();
+    for file in &files.files {
+        let input = MergeFileRequest {
+            card_id: card,
+            index: file.index,
+        };
+        let diff = crewdeck_core::merge_file_diff(&fixture.fixture.store, input)
+            .await
+            .unwrap();
+        let lines = diff
+            .lines
+            .into_iter()
+            .filter(|line| line.kind != DiffLineKind::Hunk)
+            .map(|line| (line.kind, line.text))
+            .collect::<Vec<_>>();
+        shown.push((file.path.as_str(), lines));
+    }
+    let line = |kind, text: &str| (kind, text.to_owned());
+    assert_eq!(
+        shown,
+        [
+            (".env", vec![line(DiffLineKind::Added, "KEY=1")]),
+            (
+                "kept.txt",
+                vec![
+                    line(DiffLineKind::Context, "one"),
+                    line(DiffLineKind::Removed, "two"),
+                    line(DiffLineKind::Added, "2"),
+                ]
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_file_outside_the_change_has_no_diff() {
+    let fixture = RepoFixture::new().await;
+    let card = fixture
+        .card_for(|repo| std::fs::write(repo.join("new.txt"), "x\n").unwrap())
+        .await;
+    for (card_id, index) in [(card, 1), (CardId::new(), 0)] {
+        let input = MergeFileRequest { card_id, index };
+        let error = crewdeck_core::merge_file_diff(&fixture.fixture.store, input)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("not part of the change"));
+    }
 }

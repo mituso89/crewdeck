@@ -15,7 +15,10 @@ mod settings;
 mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
-pub use change::{FileChange, FileNote, MergeFile, MergeFiles, MergeReview};
+pub use change::{
+    DiffLine, DiffLineKind, FileChange, FileNote, MergeFile, MergeFileDiff, MergeFileRequest,
+    MergeFiles, MergeReview,
+};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};

@@ -4,15 +4,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { MergeFile, MergeFiles, MergeReview } from "@contract";
+import type { DiffLine, MergeFile, MergeFileDiff, MergeFiles, MergeReview } from "@contract";
 
-import { mergeFiles, mergeReview } from "./ipc";
+import { mergeFileDiff, mergeFiles, mergeReview } from "./ipc";
 import { MergeChange } from "./MergeChange";
 
 vi.mock("./ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ipc")>()),
   mergeReview: vi.fn(),
   mergeFiles: vi.fn(),
+  mergeFileDiff: vi.fn(),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +40,22 @@ const files: MergeFiles = {
     file(2, "z/.env", { change: "added", secret: true }),
     file(0, "a<b>.ts", { change: "renamed", oldPath: "old\u202e.ts", note: "nowExecutable" }),
     file(1, "logo.png", { change: "deleted", binary: true }),
+  ],
+};
+
+function line(kind: DiffLine["kind"], text = "", cutCharacters = 0): DiffLine {
+  return { kind, text, cutCharacters };
+}
+
+const diff: MergeFileDiff = {
+  shownLines: 3,
+  totalLines: 3,
+  lines: [
+    line("hunk", "@@ -10,2 +12,2 @@ fn a()"),
+    line("context", "\tkept"),
+    line("removed", "<script>old</script>"),
+    line("added", "new \u202e }"),
+    line("noNewline"),
   ],
 };
 
@@ -69,6 +86,7 @@ beforeEach(() => {
   opens = 0;
   vi.mocked(mergeReview).mockResolvedValue(review);
   vi.mocked(mergeFiles).mockResolvedValue(files);
+  vi.mocked(mergeFileDiff).mockResolvedValue(diff);
 });
 
 afterEach(() => {
@@ -146,6 +164,20 @@ describe("changed files on the merge card", () => {
     expect(document.activeElement).toBe(container.querySelector(".change-open"));
   });
 
+  it("moves focus into the change when a key makes the card large, but never out of a field", async () => {
+    await render(false);
+    await render(true);
+    expect(document.activeElement?.className).toBe("change-side");
+    await render(false);
+    expect(document.activeElement).toBe(container.querySelector(".change-open"));
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    field.focus();
+    await render(true);
+    expect(document.activeElement).toBe(field);
+    field.remove();
+  });
+
   it("shows each file with its kind, old name and counts as plain text", async () => {
     await render(true);
     const rows = [...container.querySelectorAll(".file-row")].map((entry) => entry.textContent);
@@ -170,5 +202,76 @@ describe("changed files on the merge card", () => {
     vi.mocked(mergeFiles).mockRejectedValue(new Error("bad object"));
     await render(large);
     expect(container.textContent).toContain("The files could not be read: bad object");
+  });
+});
+
+describe("the diff of one file", () => {
+  async function open(index: number) {
+    await render(true);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-file="${index}"]`)?.click();
+    });
+  }
+
+  it("loads only when asked and shows numbered lines as plain text", async () => {
+    await render(true);
+    expect(mergeFileDiff).not.toHaveBeenCalled();
+    await open(0);
+    expect(vi.mocked(mergeFileDiff).mock.calls).toEqual([["card-1", 0]]);
+    const rows = [...container.querySelectorAll(".diff-line")].map((row) =>
+      [...row.children].map((part) => part.textContent).join("|"),
+    );
+    expect(rows).toEqual([
+      "|||@@ -10,2 +12,2 @@ fn a()",
+      "10|12||\tkept",
+      "11||-|<script>old</script>",
+      "|13|+|new U+202E }",
+      "|||No line break at the end of the file",
+    ]);
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("del")?.textContent).toContain("old");
+    expect(container.querySelector("ins")?.textContent).toContain("new");
+    expect(container.querySelector<HTMLElement>(".change-main")?.hidden).toBe(true);
+  });
+
+  it("moves focus into the diff and back to the file on Escape without closing the card", async () => {
+    await open(0);
+    expect(document.activeElement?.className).toBe("diff-body");
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    window.removeEventListener("keydown", reached);
+    expect(reached).not.toHaveBeenCalled();
+    expect(container.querySelector(".diff")).toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.file).toBe("0");
+    expect(container.querySelector<HTMLElement>(".change-main")?.hidden).toBe(false);
+  });
+
+  it("says plainly what is cut and how much", async () => {
+    vi.mocked(mergeFileDiff).mockResolvedValue({
+      shownLines: 3000,
+      totalLines: 12000,
+      lines: [line("added", "xxx", 88000)],
+    });
+    await open(0);
+    const cuts = [...container.querySelectorAll(".diff .change-cut")].map((part) => part.textContent);
+    expect(cuts).toEqual([
+      "Cut: 3,000 of 12,000 lines of this diff are shown, 9,000 are not. 1 long line is cut where marked.",
+      "Cut: 3,000 of 12,000 lines of this diff are shown, 9,000 are not. 1 long line is cut where marked.",
+    ]);
+    expect(container.querySelector(".diff-cut")?.textContent).toContain("88,000 more characters cut");
+  });
+
+  it("explains a binary file, an unchanged file and a failed read", async () => {
+    vi.mocked(mergeFileDiff).mockResolvedValue({ shownLines: 0, totalLines: 0, lines: [] });
+    await open(1);
+    expect(container.querySelector(".diff")?.textContent).toContain("binary file, so there is no text to show");
+    await open(0);
+    expect(container.querySelector(".diff")?.textContent).toContain("content of this file did not change");
+    vi.mocked(mergeFileDiff).mockRejectedValue(new Error("bad object"));
+    await open(2);
+    expect(container.querySelector(".diff")?.textContent).toContain("The diff could not be read: bad object");
   });
 });

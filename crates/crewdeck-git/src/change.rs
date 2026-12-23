@@ -80,7 +80,7 @@ fn is_object_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn empty_tree(id: &str) -> Result<&'static str> {
+pub(crate) fn empty_tree(id: &str) -> Result<&'static str> {
     if !is_object_id(id) {
         return Err(Error::Invalid(format!("`{id}` is not a full commit id")));
     }
@@ -91,7 +91,7 @@ fn empty_tree(id: &str) -> Result<&'static str> {
     })
 }
 
-fn empty_tree_matches(expected: &'static str, id: &str) -> Result<()> {
+pub(crate) fn empty_tree_matches(expected: &'static str, id: &str) -> Result<()> {
     if empty_tree(id)? == expected {
         Ok(())
     } else {
@@ -101,7 +101,7 @@ fn empty_tree_matches(expected: &'static str, id: &str) -> Result<()> {
     }
 }
 
-fn guarded(args: Vec<OsString>) -> Vec<OsString> {
+pub(crate) fn guarded(args: Vec<OsString>) -> Vec<OsString> {
     let mut command = argv![
         "--no-pager",
         "--no-replace-objects",
@@ -122,7 +122,7 @@ fn guarded(args: Vec<OsString>) -> Vec<OsString> {
     command
 }
 
-fn guarded_environment(empty_tree: &'static str) -> [(&'static str, &'static OsStr); 4] {
+pub(crate) fn guarded_environment(empty_tree: &'static str) -> [(&'static str, &'static OsStr); 4] {
     [
         ("GIT_ATTR_SOURCE", OsStr::new(empty_tree)),
         ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),

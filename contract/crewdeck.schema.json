@@ -411,6 +411,37 @@
         "label"
       ]
     },
+    "DiffLine": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DiffLineKind"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cutCharacters": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "cutCharacters"
+      ]
+    },
+    "DiffLineKind": {
+      "type": "string",
+      "enum": [
+        "hunk",
+        "context",
+        "added",
+        "removed",
+        "noNewline"
+      ]
+    },
     "Direction": {
       "type": "object",
       "properties": {
@@ -932,6 +963,49 @@
         "added",
         "removed",
         "secret"
+      ]
+    },
+    "MergeFileDiff": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          }
+        },
+        "shownLines": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "totalLines": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "lines",
+        "shownLines",
+        "totalLines"
+      ]
+    },
+    "MergeFileRequest": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "cardId",
+        "index"
       ]
     },
     "MergeFiles": {

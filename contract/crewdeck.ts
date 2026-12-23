@@ -101,6 +101,14 @@ export interface DecisionOption {
   recommended?: boolean;
 }
 
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+  cutCharacters: number;
+}
+
+export type DiffLineKind = "hunk" | "context" | "added" | "removed" | "noNewline";
+
 export interface Direction {
   id: DirectionId;
   projectId?: ProjectId | null;
@@ -178,6 +186,17 @@ export interface MergeFile {
   added: number;
   removed: number;
   secret: boolean;
+}
+
+export interface MergeFileDiff {
+  lines: DiffLine[];
+  shownLines: number;
+  totalLines: number;
+}
+
+export interface MergeFileRequest {
+  cardId: CardId;
+  index: number;
 }
 
 export interface MergeFiles {

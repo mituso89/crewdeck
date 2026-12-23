@@ -1,5 +1,6 @@
 mod change;
 mod error;
+mod file_diff;
 mod process;
 
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use error::{Error, Result};
+pub use file_diff::DiffLimits;
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";

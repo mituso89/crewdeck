@@ -7,11 +7,11 @@ use std::process::ExitCode;
 use crewdeck_types::{
     AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
     AnswerCard, Card, CommandError, Conversation, CreateSchedule, Direction, InboxMessage,
-    KeyBinding, KeyboardView, MergeFiles, MergeReview, NotificationsChanged, Project,
-    RemoveProject, Schedule, SetAgentModel, SetAppSwitch, SetKeyBindings, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetSchedulePaused, SetWorkerLocation, SettingsView,
-    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
-    TaskStartedAgain, Timer, UpdateDirection,
+    KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview,
+    NotificationsChanged, Project, RemoveProject, Schedule, SetAgentModel, SetAppSwitch,
+    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetSchedulePaused,
+    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
+    Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -123,6 +123,8 @@ fn schema_document() -> Value {
     generator.subschema_for::<UpdateDirection>();
     generator.subschema_for::<MergeReview>();
     generator.subschema_for::<MergeFiles>();
+    generator.subschema_for::<MergeFileRequest>();
+    generator.subschema_for::<MergeFileDiff>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

@@ -1,4 +1,6 @@
-use crewdeck_types::{CardId, CommandError, MergeFiles, MergeReview};
+use crewdeck_types::{
+    CardId, CommandError, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview,
+};
 
 use crate::AppState;
 
@@ -30,4 +32,19 @@ pub(crate) async fn merge_files_command(
     card_id: CardId,
 ) -> Result<Option<MergeFiles>, CommandError> {
     merge_files(&state, card_id).await
+}
+
+pub async fn merge_file_diff(
+    state: &AppState,
+    input: MergeFileRequest,
+) -> Result<MergeFileDiff, CommandError> {
+    crewdeck_core::merge_file_diff(&state.store, input).await
+}
+
+#[tauri::command(rename = "merge_file_diff")]
+pub(crate) async fn merge_file_diff_command(
+    state: tauri::State<'_, AppState>,
+    input: MergeFileRequest,
+) -> Result<MergeFileDiff, CommandError> {
+    merge_file_diff(&state, input).await
 }

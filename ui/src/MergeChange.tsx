@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { MergeFiles, MergeReview } from "@contract";
 
 import { mergeFiles, mergeReview } from "./ipc";
+import { MergeFileDiff } from "./MergeFileDiff";
 import { filesCount, LineCounts, MergeFileList, secretSummary } from "./MergeFileList";
 import { FindingPlace, findingsSummary, MergeFindings } from "./MergeFindings";
 import { ariaKeys, KeyTip, useShortcuts } from "./Shortcuts";
@@ -85,17 +86,29 @@ export function MergeChange({
 }) {
   const review = useLoaded(mergeReview, cardId);
   const files = useLoaded(mergeFiles, cardId);
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+  const openFile =
+    maximized && files.state === "ready" ? files.value?.files.find((file) => file.index === openIndex) : undefined;
   const root = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
+  const wasMaximized = useRef(maximized);
   const local = !(review.state === "ready" && review.value === null);
 
   useEffect(() => {
-    if (!opened.current) {
+    if (wasMaximized.current === maximized) {
       return;
     }
-    opened.current = maximized;
-    root.current?.querySelector<HTMLElement>(maximized ? ".change-side" : ".change-open")?.focus();
+    wasMaximized.current = maximized;
+    if (opened.current || document.activeElement === null || document.activeElement === document.body) {
+      root.current?.querySelector<HTMLElement>(maximized ? ".change-side" : ".change-open")?.focus();
+    }
+    opened.current = false;
   }, [maximized]);
+
+  const closeDiff = () => {
+    root.current?.querySelector<HTMLElement>(`[data-file="${openIndex}"]`)?.focus();
+    setOpenIndex(null);
+  };
 
   return (
     <div ref={root} className={maximized ? "change large" : "change"}>
@@ -106,7 +119,13 @@ export function MergeChange({
           ) : (
             <FindingsLine review={review} />
           )}
-          {files.state === "ready" && files.value && <MergeFileList files={files.value} />}
+          {files.state === "ready" && files.value && (
+            <MergeFileList
+              files={files.value}
+              openIndex={openIndex}
+              onOpen={(index) => (index === openIndex ? closeDiff() : setOpenIndex(index))}
+            />
+          )}
           {files.state === "loading" && <p className="faint">Reading the change{"\u2026"}</p>}
           {files.state === "failed" && (
             <p className="error">
@@ -115,7 +134,10 @@ export function MergeChange({
           )}
         </div>
       )}
-      <div className="change-main">{children}</div>
+      <div className="change-main" hidden={openFile !== undefined}>
+        {children}
+      </div>
+      {openFile && <MergeFileDiff key={openFile.index} cardId={cardId} file={openFile} onClose={closeDiff} />}
       {!maximized && local && (
         <>
           <FindingsLine review={review} />

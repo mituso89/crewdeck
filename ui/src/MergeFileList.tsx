@@ -17,7 +17,7 @@ const noteWords: Record<FileNote, string> = {
   submodule: "submodule",
 };
 
-export const SECRET_WORDS = "may hold secrets";
+const SECRET_WORDS = "may hold secrets";
 
 export function number(value: number): string {
   return value.toLocaleString("en-US");
@@ -42,7 +42,7 @@ export function LineCounts({ added, removed }: { added: number; removed: number 
   );
 }
 
-export function fileFacts(file: MergeFile): string {
+function fileFacts(file: MergeFile): string {
   return [changeWords[file.change], file.binary ? "binary" : null, file.note ? noteWords[file.note] : null]
     .filter((word) => word !== null)
     .join(" · ");
@@ -61,30 +61,44 @@ export function FilePath({ file }: { file: MergeFile }) {
   );
 }
 
-function FileRow({ file }: { file: MergeFile }) {
+export function FileFacts({ file }: { file: MergeFile }) {
   return (
-    <>
-      <FilePath file={file} />
-      <span className="file-facts">
-        <span>{fileFacts(file)}</span>
-        {!file.binary && <LineCounts added={file.added} removed={file.removed} />}
-        {file.secret && <span className="file-secret">{SECRET_WORDS}</span>}
-      </span>
-    </>
+    <span className="file-facts">
+      <span>{fileFacts(file)}</span>
+      {!file.binary && <LineCounts added={file.added} removed={file.removed} />}
+      {file.secret && <span className="file-secret">{SECRET_WORDS}</span>}
+    </span>
   );
 }
 
-export function MergeFileList({ files }: { files: MergeFiles }) {
+export function MergeFileList({
+  files,
+  openIndex,
+  onOpen,
+}: {
+  files: MergeFiles;
+  openIndex: number | null;
+  onOpen: (index: number) => void;
+}) {
   const left = files.total - files.files.length;
   return (
-    <section className="change-files" aria-label="Changed files" tabIndex={0}>
+    <section className="change-files" aria-label="Changed files">
       <h4>
         {filesCount(files.total)} changed <LineCounts added={files.added} removed={files.removed} />
       </h4>
       <ul>
         {files.files.map((file) => (
-          <li key={file.index} className="file-row">
-            <FileRow file={file} />
+          <li key={file.index}>
+            <button
+              type="button"
+              className="file-row"
+              data-file={file.index}
+              aria-expanded={file.index === openIndex}
+              onClick={() => onOpen(file.index)}
+            >
+              <FilePath file={file} />
+              <FileFacts file={file} />
+            </button>
           </li>
         ))}
       </ul>

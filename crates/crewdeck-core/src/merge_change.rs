@@ -2,17 +2,22 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_git::{ChangedFile, FileVersion, Git};
+use crewdeck_git::{ChangedFile, DiffLimits, FileVersion, Git};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    CardId, CommandError, FileNote, MergeFile, MergeFiles, MergeReview, TaskEvent, TaskEventKind,
-    latest_review_at,
+    CardId, CommandError, FileNote, MergeFile, MergeFileDiff, MergeFileRequest, MergeFiles,
+    MergeReview, TaskEvent, TaskEventKind, latest_review_at,
 };
 
 use crate::read;
 
 const MAX_FILES: usize = 300;
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+const DIFF_LIMITS: DiffLimits = DiffLimits {
+    lines: 3_000,
+    bytes: 512 * 1024,
+    line_bytes: 2_000,
+};
 
 pub async fn merge_review(
     store: &Arc<Store>,
@@ -75,6 +80,27 @@ pub async fn merge_files(
         secrets: count(secrets),
         files,
     }))
+}
+
+pub async fn merge_file_diff(
+    store: &Arc<Store>,
+    input: MergeFileRequest,
+) -> Result<MergeFileDiff, CommandError> {
+    let missing = || CommandError {
+        message: "this file is not part of the change on this card".to_owned(),
+    };
+    let offer = offer(store, input.card_id).await?.ok_or_else(missing)?;
+    in_time(async {
+        let (git, files) = changed_files(&offer).await?;
+        let file = usize::try_from(input.index)
+            .ok()
+            .and_then(|index| files.get(index))
+            .ok_or_else(missing)?;
+        git.file_diff(file, DIFF_LIMITS)
+            .await
+            .map_err(|error| git_error(&error))
+    })
+    .await
 }
 
 struct Offer {

@@ -691,6 +691,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .line-counts .added { color: var(--accent); }
 .line-counts .removed { color: var(--danger); }
 .file-secret { color: var(--hot); }
+.change-line .file-secret { margin-right: 6px; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -738,7 +739,15 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   display: block;
   width: 100%;
   padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
+.file-row:hover, .file-row[aria-expanded="true"] { background: var(--high); }
+.file-row:focus-visible { outline-offset: -1px; }
 .change-files li + li { border-top: 1px solid var(--line); }
 .file-path {
   display: block;
@@ -754,7 +763,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   color: var(--muted);
 }
 .change-cut { color: var(--hot); font-size: 12.5px; }
-.change-files:focus-visible,
 .change-findings:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -773,6 +781,58 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.change-main[hidden] { display: none; }
+.diff {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.diff-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+.diff-head .file-path { flex: 0 1 auto; min-width: 0; }
+.diff-head .file-facts { flex: 1; }
+.diff-head .btn { flex: none; }
+.diff-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.diff-body:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.diff-body > p { margin: 0; padding: 8px 12px; }
+.diff-lines { font-size: 12px; line-height: 1.5; }
+.diff-line { display: flex; }
+.diff-line.added { background: var(--accent-tint); }
+.diff-line.removed { background: rgba(255,107,82,.12); }
+.diff-line.hunk { color: var(--faint); background: var(--high); }
+.diff-number {
+  flex: none;
+  width: 5ch;
+  padding-right: 1ch;
+  text-align: right;
+  color: var(--faint);
+  user-select: none;
+}
+.diff-sign { flex: none; width: 2ch; text-align: center; color: var(--muted); }
+.diff-text {
+  flex: 1;
+  min-width: 0;
+  padding-right: 14px;
+  text-decoration: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.diff-cut { color: var(--hot); }
 .hidden-char {
   font: 500 .85em "IBM Plex Mono", ui-monospace, monospace;
   color: var(--hot);
