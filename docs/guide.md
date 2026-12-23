@@ -145,8 +145,6 @@ Use Claude crews only on projects you trust.
 
 Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
 
-The Agents section also has model pickers.
-In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
 To choose the model of Claude builders or of reviewers, use the project's row in Settings > Projects; see [Choosing a Claude model](#choosing-a-claude-model).
 On Devin, the assistant uses Devin's default model.
 On Claude, it uses `sonnet`.
@@ -166,7 +164,7 @@ The list shows what the installed Claude offers.
 A short name such as `opus` means the version that the installed Claude Code gives to that name, so it can move to a newer version when Claude Code is updated.
 The Claude Code that crewdeck starts, 2.1.341, runs Opus 5.5 for `opus` and Sonnet 5.5 for `sonnet`, and does not list Opus 5.6.
 Type `claude-opus-5-6` to ask for Opus 5.6.
-Anthropic recommends Claude Code 2.1.354 or later for Opus 5.6 and Sonnet 5.6; the older one runs them with its general settings for a model it does not know, such as a lower output limit.
+Anthropic recommends Claude Code 2.1.354 or later for Opus 5.6 and Sonnet 5.6; until crewdeck starts such a version, a typed Opus 5.6 works with the general settings Claude Code uses for a model it does not know, such as a lower output limit.
 `fable` runs only when you pick or type it.
 
 A change applies to the next crewmate or review that starts.
@@ -1096,7 +1094,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
-- Agent model choices in Settings > Agents are saved, but v0.2 does not use them for the assistant or crewmates; the model choices in Settings > Projects are used.
+- The model of the assistant and of Devin and Codex builders cannot be chosen.
 - Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.

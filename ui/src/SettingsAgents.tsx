@@ -9,8 +9,6 @@ import {
   anthropicKeyCopy,
   assistantAgentCopy,
   limitedAgents,
-  modelChoices,
-  modelPickerDisabled,
   reviewerAgentCopy,
   statusForAgent,
 } from "./settingsState";
@@ -46,20 +44,14 @@ export function AgentRow({
   agent,
   status,
   checking,
-  savedModel,
-  onModelChange,
   onCopyCommand,
 }: {
   agent: AgentKind;
   status: AgentStatusView | null;
   checking: boolean;
-  savedModel: string | null;
-  onModelChange: (agent: AgentKind, value: string) => void;
   onCopyCommand: (command: string) => void;
 }) {
   const chip = agentStatusChip(agent, status?.status ?? null, checking);
-  const choices = modelChoices(savedModel, status?.models ?? [], !checking && status !== null);
-  const disabled = modelPickerDisabled(status, checking, savedModel);
   const copy = agentCopy(agent, status, checking);
   return (
     <SettingsRow
@@ -74,24 +66,6 @@ export function AgentRow({
         </span>
       }
       sentence={copy.sentence}
-      control={
-        <>
-          <span className="control-label">Model</span>
-          <SettingsSelect
-            value={savedModel ?? ""}
-            disabled={disabled}
-            className="model-select"
-            ariaLabel={`${agentTitle(agent)} model`}
-            onChange={(value) => onModelChange(agent, value)}
-          >
-            {choices.map((choice) => (
-              <option key={choice.value ?? "default"} value={choice.value ?? ""} title={choice.description ?? undefined}>
-                {choice.label}
-              </option>
-            ))}
-          </SettingsSelect>
-        </>
-      }
     >
       {!checking && status?.programPath && (
         <div className="agent-path mono" title={status.programPath}>
@@ -205,10 +179,8 @@ export interface AgentsSectionProps {
   seats: SeatProps;
   statuses: AgentStatusView[] | null;
   checking: boolean;
-  savedModels: Partial<Record<AgentKind, string | null>>;
   keyState: KeyState | null;
   keyError: string | null;
-  onModelChange: (agent: AgentKind, value: string) => void;
   onCopyCommand: (command: string) => void;
   onRemoveKey: () => void;
 }
@@ -220,8 +192,6 @@ export function AgentsSection(props: AgentsSectionProps) {
       agent={agent}
       status={statusForAgent(props.statuses, agent)}
       checking={props.checking}
-      savedModel={props.savedModels[agent] ?? null}
-      onModelChange={props.onModelChange}
       onCopyCommand={props.onCopyCommand}
     />
   );

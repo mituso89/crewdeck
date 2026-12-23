@@ -1637,23 +1637,6 @@
         "closed"
       ]
     },
-    "SetAgentModel": {
-      "type": "object",
-      "properties": {
-        "agent": {
-          "$ref": "#/$defs/AgentKind"
-        },
-        "model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "agent"
-      ]
-    },
     "SetAppSwitch": {
       "type": "object",
       "properties": {
@@ -1823,12 +1806,6 @@
             }
           ]
         },
-        "agentModels": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AgentModel"
-          }
-        },
         "projects": {
           "type": "array",
           "items": {
@@ -1888,7 +1865,6 @@
         }
       },
       "required": [
-        "agentModels",
         "projects",
         "rememberedCommands",
         "crewModels",

@@ -111,7 +111,7 @@ describe("model choices", () => {
         { id: "beta", name: "Beta" },
       ], true),
     ).toEqual([
-      { value: null, label: "Agent default" },
+      { value: null, label: "Automatic" },
       { value: "alpha", label: "Alpha", description: "First" },
       { value: "beta", label: "Beta", description: undefined },
     ]);
@@ -124,7 +124,7 @@ describe("model choices", () => {
 
   it("does not call a saved model not offered before a check has returned", () => {
     expect(modelChoices("sonnet", [], false)).toEqual([
-      { value: null, label: "Agent default" },
+      { value: null, label: "Automatic" },
       { value: "sonnet", label: "sonnet" },
     ]);
   });

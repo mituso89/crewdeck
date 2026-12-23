@@ -11,7 +11,6 @@ import {
   rememberCommand,
   removeAnthropicKey,
   removeProject,
-  setAgentModel,
   setAppSwitch,
   setAssistantAgent,
   setProjectAgent,
@@ -85,13 +84,6 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   const reportActionError = useCallback((cause: unknown) => {
     setActionError(errorText(cause));
   }, []);
-
-  const changeModel = useCallback(
-    (agent: AgentKind, value: string) => {
-      setAgentModel({ agent, model: value || null }).then(applyView).catch(reportActionError);
-    },
-    [applyView, reportActionError],
-  );
 
   const changeAssistantAgent = useCallback(
     (agent: AgentKind) => {
@@ -247,14 +239,6 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     void navigator.clipboard.writeText(command);
   }, []);
 
-  const savedModels = useMemo(() => {
-    const models: Partial<Record<AgentKind, string | null>> = {};
-    for (const model of view?.agentModels ?? []) {
-      models[model.agent] = model.model;
-    }
-    return models;
-  }, [view]);
-
   return {
     view,
     actionError,
@@ -263,9 +247,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     removeState,
     projectSettingError,
     keyError,
-    savedModels,
     reload,
-    changeModel,
     changeAssistantAgent,
     changeReviewerAgent,
     changeSwitch,

@@ -443,22 +443,6 @@ impl Writer {
         .await
     }
 
-    pub async fn set_agent_model(&self, agent: AgentKind, model: Option<String>) -> Result<()> {
-        let model = model.and_then(|model| {
-            let model = model.trim().to_owned();
-            (!model.is_empty()).then_some(model)
-        });
-        self.write(move |tx, _now| {
-            tx.execute(
-                "INSERT INTO agent_settings (agent, model) VALUES (?1, ?2)
-                 ON CONFLICT (agent) DO UPDATE SET model = excluded.model",
-                params![agent.as_str(), model],
-            )?;
-            Ok(())
-        })
-        .await
-    }
-
     pub async fn set_notify_cards(&self, on: bool) -> Result<()> {
         self.write(move |tx, _now| {
             tx.execute(

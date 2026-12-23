@@ -59,9 +59,9 @@ pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credenti
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAppSwitch, SetAssistantAgent, SetProjectAgent,
+    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

@@ -56,6 +56,7 @@ const REAL_ROWS: &str = r#"
         ('018f3f3c-7f42-7000-8000-000000000003', '018f3f3c-7f42-7000-8000-000000000002', 'claude', 'opus', 'ask', 'acp-1', '/work/1', 'active', 'builder', 'local', 1, 'claude-opus-5-5'),
         ('018f3f3c-7f42-7000-8000-000000000004', '018f3f3c-7f42-7000-8000-000000000002', 'devin', 'swe-2-1', NULL, 'acp-2', '/work/2', 'closed', 'reviewer', 'local', 2, 'swe-2-1'),
         ('018f3f3c-7f42-7000-8000-000000000005', '018f3f3c-7f42-7000-8000-000000000002', 'claude', 'opus', NULL, 'acp-3', NULL, 'closed', 'builder', 'local', 3, 'opus');
+    INSERT INTO agent_settings (agent, model) VALUES ('claude', 'fable'), ('devin', 'swe-2'), ('codex', NULL);
     INSERT INTO task_events (task_id, at_ms, body)
     VALUES ('018f3f3c-7f42-7000-8000-000000000002', 1, '{"type":"sessionRecorded","sessionId":"018f3f3c-7f42-7000-8000-000000000003"}');
     INSERT INTO inbox_messages (id, recipient_kind, recipient_session_id, body, created_at_ms)
@@ -97,6 +98,23 @@ async fn an_upgrade_leaves_every_project_on_automatic_and_keeps_its_rows() {
         assert_eq!(project.claude_builder_model, None);
         assert_eq!(project.reviewer_model.as_deref(), Some("sonnet"));
         assert_eq!(project.crew_agent, crew_agent);
+
+        let kept: Vec<(String, Option<String>)> = Connection::open(&path)
+            .unwrap()
+            .prepare("SELECT agent, model FROM agent_settings ORDER BY agent")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            kept,
+            [
+                ("claude".to_owned(), Some("fable".to_owned())),
+                ("codex".to_owned(), None),
+                ("devin".to_owned(), Some("swe-2".to_owned())),
+            ]
+        );
 
         let task_id: TaskId = TASK.parse().unwrap();
         assert_eq!(

@@ -165,7 +165,6 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   view = {
     anthropicKey: null,
-    agentModels: [],
     assistantAgent: "devin",
     reviewerAgent: null,
     projects: [project],
@@ -419,6 +418,21 @@ describe("project worker location", () => {
 
     await choose("harbor crew agent", "devin");
     expect(offersLocation()).toBe(true);
+  });
+});
+
+describe("model choices in Agents", () => {
+  it("leaves the choice of a model to the project rows", async () => {
+    await openSection("Agents");
+    for (const agent of ["Devin", "Claude", "Codex"]) {
+      expect(container.querySelector(`[aria-label="${agent} model"]`)).toBeNull();
+    }
+    expect([...container.querySelectorAll("select")].map((found) => found.getAttribute("aria-label"))).toEqual([
+      "Assistant agent",
+      "Reviewer agent",
+    ]);
+    await openSection("Projects");
+    expect(select("harbor reviewer model").disabled).toBe(false);
   });
 });
 

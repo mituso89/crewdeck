@@ -21,7 +21,6 @@ pub struct AgentModel {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
-    pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
     pub remembered_commands: Vec<RememberedCommand>,
     pub crew_models: Vec<AgentModel>,
@@ -124,13 +123,6 @@ pub struct SetProjectAgent {
 pub struct SetWorkerLocation {
     pub project_id: ProjectId,
     pub worker_location: WorkerLocation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SetAgentModel {
-    pub agent: AgentKind,
-    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

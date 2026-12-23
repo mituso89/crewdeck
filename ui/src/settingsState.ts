@@ -263,7 +263,7 @@ export function settingRowSpecs({
   );
   for (const agent of agentKinds) {
     const status = statusForAgent(statuses, agent);
-    const keywords = ["agent", "model", "sign in", "install"];
+    const keywords = ["agent", "sign in", "install"];
     if (status?.programPath) {
       keywords.push(status.programPath);
     }
@@ -347,7 +347,7 @@ export function modelChoices(
   offered: AgentModelOption[],
   checked: boolean,
 ): ModelChoice[] {
-  const choices: ModelChoice[] = [{ value: null, label: "Agent default" }];
+  const choices: ModelChoice[] = [{ value: null, label: "Automatic" }];
   for (const model of offered) {
     choices.push({ value: model.id, label: model.name, description: model.description });
   }
@@ -378,8 +378,7 @@ function automaticModelChoices(
   checked: boolean,
 ): ModelChoice[] {
   const typed = !!saved && modelNameParts(saved).some((part) => claudeNames.includes(part));
-  const [, ...models] = modelChoices(saved, offered, checked && !typed);
-  return [{ value: null, label: "Automatic" }, ...models];
+  return modelChoices(saved, offered, checked && !typed);
 }
 
 export function reviewerModelChoices(

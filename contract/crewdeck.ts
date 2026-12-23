@@ -351,11 +351,6 @@ export type SessionRole = "builder" | "reviewer";
 
 export type SessionState = "active" | "dead" | "closed";
 
-export interface SetAgentModel {
-  agent: AgentKind;
-  model?: string | null;
-}
-
 export interface SetAppSwitch {
   switch: AppSwitch;
   on: boolean;
@@ -406,7 +401,6 @@ export interface SetWorkerLocation {
 
 export interface SettingsView {
   anthropicKey?: KeyState | null;
-  agentModels: AgentModel[];
   projects: Project[];
   rememberedCommands: RememberedCommand[];
   crewModels: AgentModel[];

@@ -12,9 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewdeck_types::{
-    AgentKind, AgentModel, CardPurpose, Clock, InboxMessageId, SystemClock, TaskId,
-};
+use crewdeck_types::{AgentKind, CardPurpose, Clock, InboxMessageId, SystemClock, TaskId};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tokio::sync::watch;
 
@@ -33,7 +31,6 @@ const BUSY_RETRY: Duration = Duration::from_millis(5);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSettings {
     pub claude_api_key_was_chosen: bool,
-    pub agent_models: Vec<AgentModel>,
     pub assistant_agent: Option<AgentKind>,
     pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,

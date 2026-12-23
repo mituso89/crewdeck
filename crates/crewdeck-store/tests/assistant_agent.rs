@@ -85,7 +85,17 @@ async fn an_upgrade_keeps_existing_users_on_devin_and_leaves_new_ones_unset() {
             let settings = store.reader().unwrap().settings().unwrap();
             assert_eq!(settings.assistant_agent, expected, "{migrations} {rows:?}");
             assert_eq!(settings.reviewer_agent, None);
-            assert_eq!(settings.agent_models[1].model.as_deref(), Some("opus"));
+            assert_eq!(
+                Connection::open(&path)
+                    .unwrap()
+                    .query_row(
+                        "SELECT model FROM agent_settings WHERE agent = 'claude'",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .unwrap(),
+                "opus"
+            );
             assert!(settings.notify_cards && settings.stay_awake);
             store.close().await;
         }

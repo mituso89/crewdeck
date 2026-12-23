@@ -28,7 +28,6 @@ const harbor: Project = {
 
 const view: SettingsView = {
   anthropicKey: null,
-  agentModels: [],
   projects: [harbor],
   rememberedCommands: [],
   crewModels: [],

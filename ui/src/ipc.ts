@@ -26,7 +26,6 @@ import type {
   ProjectCommand,
   RemoveProject,
   Schedule,
-  SetAgentModel,
   SetAppSwitch,
   SetAssistantAgent,
   SetKeyBindings,
@@ -189,10 +188,6 @@ export function deleteDirection(directionId: string): Promise<Direction[]> {
 
 export function settings(): Promise<SettingsView> {
   return invoke<SettingsView>("settings");
-}
-
-export function setAgentModel(input: SetAgentModel): Promise<SettingsView> {
-  return invoke<SettingsView>("set_agent_model", { input });
 }
 
 export function setAssistantAgent(input: SetAssistantAgent): Promise<SettingsView> {

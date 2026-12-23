@@ -1,10 +1,10 @@
 use std::str::FromStr;
 
 use crewdeck_types::{
-    AgentKind, AgentModel, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape,
-    DecisionOption, Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient,
-    KeyBinding, KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId,
-    SessionModels, Task, TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, DecisionOption,
+    Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, KeyBinding,
+    KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId, SessionModels, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -808,25 +808,8 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
         [],
         |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?, row.get(3)?, row.get(4)?)),
     )?;
-    let mut statement = conn.prepare("SELECT agent, model FROM agent_settings")?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let agent_models = AgentKind::ALL
-        .into_iter()
-        .map(|agent| {
-            let model = rows
-                .iter()
-                .find(|(stored, _)| stored == agent.as_str())
-                .and_then(|(_, model)| model.clone());
-            AgentModel { agent, model }
-        })
-        .collect();
     Ok(StoredSettings {
         claude_api_key_was_chosen,
-        agent_models,
         assistant_agent,
         reviewer_agent,
         notify_cards,

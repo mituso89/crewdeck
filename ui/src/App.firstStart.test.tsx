@@ -83,7 +83,6 @@ const task: Task = {
 
 const settingsView: SettingsView = {
   anthropicKey: null,
-  agentModels: [],
   projects: [],
   rememberedCommands: [],
   crewModels: [],
