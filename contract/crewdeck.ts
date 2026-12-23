@@ -164,8 +164,10 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
+export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
+
 export interface NotificationsChanged {
-  unavailable: boolean;
+  problem?: NotificationProblem | null;
 }
 
 export interface Project {
@@ -288,7 +290,8 @@ export interface SettingsView {
   crewModels: AgentModel[];
   notifyCards: boolean;
   stayAwake: boolean;
-  notificationsUnavailable: boolean;
+  notificationProblem?: NotificationProblem | null;
+  insideWsl: boolean;
 }
 
 export interface Snapshot {

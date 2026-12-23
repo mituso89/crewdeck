@@ -2,8 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSession, Card, CardId, InboxMessage, InboxMessageId, Project, ProjectId, Task, TaskEvent,
-    TaskId,
+    AgentSession, Card, CardId, InboxMessage, InboxMessageId, NotificationProblem, Project,
+    ProjectId, Task, TaskEvent, TaskId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,7 +92,7 @@ pub struct StoreChanged {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationsChanged {
-    pub unavailable: bool,
+    pub problem: Option<NotificationProblem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

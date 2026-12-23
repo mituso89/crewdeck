@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, KeyState, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, KeyState, NotificationProblem, Project } from "@contract";
 
 export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents";
 
@@ -51,8 +51,23 @@ export const notifyCardsCopy: RowCopy = {
   sentence: "Shows a system notification when a card needs your answer and the crewdeck window is not in front.",
 };
 
-export const notificationsUnavailableNote =
-  "crewdeck could not reach a notification service on this computer, so cards show only in the crewdeck window.";
+export const notificationProblemNotes: Record<NotificationProblem, string> = {
+  noService:
+    "crewdeck could not reach a notification service on this computer, so cards show only in the crewdeck window.",
+  interopOff:
+    "Notifications cannot reach Windows because this WSL system is set not to start Windows programs. Cards show only in the crewdeck window.",
+  windowsDriveMissing:
+    "Notifications cannot reach Windows because crewdeck found no Windows drive with Windows PowerShell in this WSL system. Cards show only in the crewdeck window.",
+  noWindowsDesktop:
+    "Notifications cannot reach Windows because this WSL system was not started from the Windows desktop. Start crewdeck from a WSL terminal that you opened on the desktop. Until then, cards show only in the crewdeck window.",
+  turnedOffInWindows:
+    "Notifications cannot reach Windows because they are turned off there, for all apps or for Windows PowerShell, which sends them for crewdeck. Cards show only in the crewdeck window.",
+  windowsFailed:
+    "Notifications cannot reach Windows because Windows PowerShell, which sends them for crewdeck, could not run, did not answer in time or reported an error. Cards show only in the crewdeck window.",
+};
+
+export const stayAwakeInWslNote =
+  "crewdeck runs inside WSL, so it cannot keep Windows awake. Windows can still go to sleep while a crewmate works.";
 
 export const stayAwakeCopy: RowCopy = {
   title: "Stay awake while the crew works",

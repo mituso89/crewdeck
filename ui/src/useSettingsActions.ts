@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, NotificationsChanged, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -21,7 +21,7 @@ import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type Proje
 
 export function useSettingsActions() {
   const [loadedView, setView] = useState<SettingsView | null>(null);
-  const [notificationsUnavailable, setNotificationsUnavailable] = useState<boolean | null>(null);
+  const [notificationChange, setNotificationChange] = useState<NotificationsChanged | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [newProjectPath, setNewProjectPath] = useState("");
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
@@ -33,7 +33,7 @@ export function useSettingsActions() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const reportError = (cause: unknown) => setActionError(errorText(cause));
-    onNotificationsChanged(({ unavailable }) => setNotificationsUnavailable(unavailable))
+    onNotificationsChanged(setNotificationChange)
       .then((off) => {
         if (disposed) {
           off();
@@ -53,8 +53,8 @@ export function useSettingsActions() {
 
   const view = useMemo(
     () =>
-      loadedView && notificationsUnavailable !== null ? { ...loadedView, notificationsUnavailable } : loadedView,
-    [loadedView, notificationsUnavailable],
+      loadedView && notificationChange ? { ...loadedView, notificationProblem: notificationChange.problem } : loadedView,
+    [loadedView, notificationChange],
   );
 
   const applyView = useCallback((next: SettingsView) => {

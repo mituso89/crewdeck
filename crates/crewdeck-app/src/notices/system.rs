@@ -56,9 +56,9 @@ mod bus {
                 Some(connection) => connection,
                 None => self
                     .connect()
-                    .map_err(|error| NoticeError(error.to_string()))?,
+                    .map_err(|error| NoticeError::no_service(&error))?,
             };
-            call(&connection, "Notify", body).map_err(|error| NoticeError(error.to_string()))?;
+            call(&connection, "Notify", body).map_err(|error| NoticeError::no_service(&error))?;
             *slot = Some(connection);
             Ok(())
         }
@@ -78,7 +78,7 @@ mod bus {
             Some(
                 self.connect()
                     .and_then(|connection| call(&connection, "GetServerInformation", &()))
-                    .map_err(|error| NoticeError(error.to_string())),
+                    .map_err(|error| NoticeError::no_service(&error)),
             )
         }
 
@@ -116,7 +116,7 @@ mod native {
         notification
             .show()
             .map(drop)
-            .map_err(|error| NoticeError(error.to_string()))
+            .map_err(|error| NoticeError::no_service(&error))
     }
 
     #[cfg(windows)]
@@ -127,7 +127,7 @@ mod native {
         notification
             .show()
             .map(drop)
-            .map_err(|error| NoticeError(error.to_string()))
+            .map_err(|error| NoticeError::no_service(&error))
     }
 
     #[cfg(windows)]
