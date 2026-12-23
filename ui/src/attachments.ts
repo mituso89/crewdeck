@@ -47,6 +47,9 @@ export function detectType(bytes: Uint8Array): AttachmentType | null {
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) {
     return "image/jpeg";
   }
+  if (textOf(bytes) !== null && !bytes.some(isBinaryByte)) {
+    return "text/plain";
+  }
   if (
     startsWith(bytes, [0x47, 0x49, 0x46, 0x38]) &&
     (bytes[4] === 0x37 || bytes[4] === 0x39) &&
@@ -57,7 +60,7 @@ export function detectType(bytes: Uint8Array): AttachmentType | null {
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) {
     return "image/webp";
   }
-  return textOf(bytes) !== null && !bytes.some(isBinaryByte) ? "text/plain" : null;
+  return null;
 }
 
 export function sizeLabel(bytes: number): string {

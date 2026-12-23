@@ -63,8 +63,10 @@ describe("detectType", () => {
   it("goes by content, not by name", () => {
     expect(detectType(bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))).toBe("image/png");
     expect(detectType(bytes(0xff, 0xd8, 0xff, 0xe0))).toBe("image/jpeg");
-    expect(detectType(ascii("GIF89a"))).toBe("image/gif");
-    expect(detectType(ascii("RIFF0000WEBPVP8 "))).toBe("image/webp");
+    expect(detectType(ascii("GIF89a\u0001\u0000"))).toBe("image/gif");
+    expect(detectType(ascii("RIFF\u0010\u0000\u0000\u0000WEBPVP8 "))).toBe("image/webp");
+    expect(detectType(ascii("GIF89a is a format"))).toBe("text/plain");
+    expect(detectType(ascii("RIFFlog WEBP notes"))).toBe("text/plain");
     expect(detectType(ascii("<svg onload='x()'/>"))).toBe("text/plain");
     expect(detectType(ascii("\u001b[31mred\u001b[0m\ttab\r\n"))).toBe("text/plain");
   });

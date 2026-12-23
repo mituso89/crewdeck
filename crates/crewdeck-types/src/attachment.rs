@@ -61,12 +61,12 @@ impl AttachmentType {
             Some(Self::Png)
         } else if content.starts_with(&[0xff, 0xd8, 0xff]) {
             Some(Self::Jpeg)
+        } else if is_plain_text(content) {
+            Some(Self::Text)
         } else if content.starts_with(b"GIF87a") || content.starts_with(b"GIF89a") {
             Some(Self::Gif)
         } else if content.starts_with(b"RIFF") && content.get(8..12) == Some(b"WEBP") {
             Some(Self::Webp)
-        } else if is_plain_text(content) {
-            Some(Self::Text)
         } else {
             None
         }
@@ -223,7 +223,9 @@ mod tests {
                 Some(AttachmentType::Png),
             ),
             (b"\xff\xd8\xff\xe0", Some(AttachmentType::Jpeg)),
-            (b"GIF89a", Some(AttachmentType::Gif)),
+            (b"GIF89a\x01\0\x01\0", Some(AttachmentType::Gif)),
+            (b"GIF89a is a format", Some(AttachmentType::Text)),
+            (b"RIFFlog WEBP notes", Some(AttachmentType::Text)),
             (webp, Some(AttachmentType::Webp)),
             (b"RIFF\x10\0\0\0WAVE", None),
             ("caf\u{e9}\n\tok".as_bytes(), Some(AttachmentType::Text)),
