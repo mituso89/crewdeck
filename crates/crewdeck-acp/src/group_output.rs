@@ -1,37 +1,66 @@
 use std::io;
-use std::process::Output;
+use std::process::{Output, Stdio};
 
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command};
 
 pub(crate) async fn group_output(command: &mut Command) -> io::Result<Output> {
     #[cfg(unix)]
     command.process_group(0);
-    let child = command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    #[cfg(unix)]
-    let mut group = ProcessGroup(child.id());
-    let output = child.wait_with_output().await;
-    #[cfg(unix)]
-    if output.is_ok() {
-        group.0 = None;
-    }
-    output
+    owned_output(command).await
 }
 
 #[cfg(unix)]
-struct ProcessGroup(Option<u32>);
+pub(crate) async fn login_shell_output(command: &mut Command) -> io::Result<Output> {
+    let has_terminal = std::fs::File::open("/dev/tty").is_ok();
+    if !has_terminal {
+        command.process_group(0);
+    }
+    owned_output(command).await
+}
+
+async fn owned_output(command: &mut Command) -> io::Result<Output> {
+    let mut leader = GroupLeader(
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?,
+    );
+    let (stdout, stderr) = tokio::try_join!(
+        read_all(leader.0.stdout.take()),
+        read_all(leader.0.stderr.take())
+    )?;
+    let status = leader.0.wait().await?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+struct GroupLeader(Child);
 
 #[cfg(unix)]
-impl Drop for ProcessGroup {
+impl Drop for GroupLeader {
     fn drop(&mut self) {
-        if let Some(leader) = self
+        let unreaped = self
             .0
+            .id()
             .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw)
+            .and_then(rustix::process::Pid::from_raw);
+        if let Some(leader) = unreaped
+            && leader != rustix::process::getpgrp()
         {
+            let _ = self.0.start_kill();
             let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
         }
     }
@@ -39,7 +68,7 @@ impl Drop for ProcessGroup {
 
 #[cfg(unix)]
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::time::Duration;
 
@@ -54,7 +83,7 @@ mod tests {
         !stat.trim().is_empty() && !stat.trim().starts_with('Z')
     }
 
-    async fn child_pid(file: &Path) -> String {
+    pub(crate) async fn child_pid(file: &Path) -> String {
         loop {
             if let Ok(pid) = std::fs::read_to_string(file)
                 && pid.ends_with('\n')
@@ -63,6 +92,16 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    pub(crate) async fn assert_ends(pid: &str) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while running(pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the child process is still running");
     }
 
     #[tokio::test]
@@ -83,12 +122,6 @@ mod tests {
             }
         };
 
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while running(&pid) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the child process is still running");
+        assert_ends(&pid).await;
     }
 }
