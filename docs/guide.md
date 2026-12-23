@@ -497,13 +497,13 @@ Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
 
-A crewmate cannot answer your cards or change your settings with `crewdeck-cli`.
+A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
 crewdeck refuses such a command without a card, and `crewdeck-cli` itself refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
 This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
 
-**A command that you allow still runs as you.**
+**A command that you allow, now or by remembering it, still runs as you.**
 It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.
-The rule above stops `crewdeck-cli` from being used by the crew; it is not a wall around a program that you allowed.
+The rule above stops `crewdeck-cli` from being used by the crew; it is not a wall around a program that you allowed once or that runs without a card because you remembered it.
 
 ### Remembered commands
 
@@ -948,7 +948,16 @@ Programs that a crewmate puts into a task folder never run because of that:
   A new task folder is prepared from the target branch with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
 - Git filters, such as Git LFS, keep working.
   A filter that starts a program from the project uses the one in your project folder, never the one in the task folder.
-  If the program is missing in your project folder, Git stops with an error that names the file, instead of treating the file as changed.
+  The content always comes from the task folder: a filter that opens its file by name (`%f`) is given the task's version of that file.
+  Such a filter runs in a short-lived view of your project folder, so it can be slower than others.
+  If crewdeck cannot make sure that a filter reads the task's file, it stops and says so; on Windows this is the case for every filter with `%f`, except Git LFS and formatters that use the name only, such as `--stdin-filepath %f`.
+- A task can change the program or the settings file that a filter uses.
+  crewdeck does not start that version, so it cannot always tell whether a file is finished.
+  It then stops, names the file that differs, and changes nothing.
+  Ask the crewmate to run `git status` in the task folder and to commit what it lists; after that, crewdeck can go on without the filter.
+  If you discard instead, crewdeck keeps the unfinished files exactly as they are in the folder, without the filter.
+- Filters, sign-in helpers and SSH commands from the task's own Git settings (`git config --worktree`) are never started.
+  For a filter, crewdeck stops and says so.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
 - The same holds for a Git setting of the project that names a program inside a task folder.
   Hooks and file monitors from there are ignored; for a filter, a sign-in helper or an SSH command, crewdeck stops and names the setting to correct.
@@ -958,7 +967,8 @@ Your work stays in the folder.
 To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair <task folder>` in the project folder, and try again.
 
 These rules are for the Git commands that crewdeck starts.
-They do not limit what a crewmate's own commands do after you allow them, and your project's own hooks and filters can start any program they name.
+They do not limit what a crewmate's own commands do after you allow or remember them, and your project's own hooks and filters can start any program they name.
+A hook or a filter program that a task changed becomes part of your project when you land that task, and is used from then on, also for that landing itself.
 
 ## What workers can read
 
