@@ -201,7 +201,8 @@ impl BuilderPermissions {
             && located
             && self.cards.offered_allow(request)
             && is_shell_tool(self.agent, call, request)
-            && check_rememberable(command).is_ok())
+            && check_rememberable(command).is_ok()
+            && self.scope.command_stays_inside(command))
         .then(|| command.clone())
     }
 
@@ -1827,7 +1828,58 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_remembered_command_that_names_a_secret_is_still_refused() {
+    async fn commands_outside_the_known_forms_get_no_remember_choice() {
+        let fixture = remembering_fixture().await;
+        for command in [
+            "rm -rf sub",
+            "cp a b",
+            "cat .npmrc",
+            "printenv",
+            "grep -r TOKEN .",
+            "npm ci",
+            "npm --silent ci",
+            "pytest ../../../../other",
+        ] {
+            let offered = remember_offer_on_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(offered, None, "{command}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_projects_test_lint_and_build_can_be_remembered_from_the_card() {
+        let fixture = remembering_fixture().await;
+        for command in [
+            "make test",
+            "make lint",
+            "make build",
+            "npm run build:prod",
+            "go test ./...",
+            "pytest tests/test_a.py::test_one",
+        ] {
+            let offered = remember_offer_on_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(offered.as_deref(), Some(command));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_credential_file_as_argument_gets_a_plain_card() {
+        let fixture = Fixture::new(Some("registry.conf")).await;
+        let request =
+            shell_request(serde_json::json!({"command":"./scripts/test.sh --file=registry.conf"}));
+        assert_eq!(remember_offer_on_card(&fixture, request).await, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remembered_command_whose_path_now_links_elsewhere_is_not_allowed() {
         let fixture = remembering_fixture().await;
         let project_id = fixture
             .store
@@ -1836,14 +1888,30 @@ mod builder_credential_tests {
             .projects()
             .expect("projects")[0]
             .id;
-        std::fs::write(fixture.worktree.join(".env"), "TOKEN=secret\n").expect("env");
-        for command in ["cat .env", "cat ./.env"] {
+        for command in ["./sub/outside.sh", "./sub/secret.sh"] {
             fixture
                 .store
                 .writer()
                 .remember_command(project_id, command.to_owned())
                 .await
                 .expect("remember");
+        }
+        let outside = fixture.data_container.join("outside.sh");
+        std::fs::write(&outside, "").expect("outside");
+        std::os::unix::fs::symlink(&outside, fixture.worktree.join("sub/outside.sh"))
+            .expect("outside link");
+        let secret = fixture.worktree.join(".env");
+        std::fs::write(&secret, "TOKEN=secret\n").expect("env");
+        std::os::unix::fs::symlink(&secret, fixture.worktree.join("sub/secret.sh"))
+            .expect("secret link");
+
+        let offered = remember_offer_on_card(
+            &fixture,
+            shell_request(serde_json::json!({"command":"./sub/outside.sh"})),
+        )
+        .await;
+        assert_eq!(offered, None);
+        for command in ["./sub/secret.sh", "cat .env", "cat ./.env"] {
             assert_rejected_without_card(
                 &fixture,
                 shell_request(serde_json::json!({"command":command})),

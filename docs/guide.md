@@ -362,7 +362,7 @@ Choose `Reject` to refuse it.
 Both buttons always look the same, because crewdeck does not recommend an answer.
 There is no choice that allows everything.
 
-When a shell command is simple enough, the card also has a quieter `Allow and remember for this project` choice below the two buttons, next to the exact command.
+When a shell command is a known test, lint, format check, type check or build, the card also has a quieter `Allow and remember for this project` choice below the two buttons, next to the exact command.
 It has no number key and is never highlighted.
 See [Remembered commands](#remembered-commands).
 
@@ -391,18 +391,48 @@ Deleting works at once, also for a crewmate that is already running: its next re
 The match is exact, character by character, including spaces.
 One more argument, other quoting or a trailing character is a different command and gets a card.
 
-Some commands always get a card and cannot be remembered:
+Only these commands can be remembered.
+Every other command gets a card with `Allow once` and `Reject` only.
+
+| Program | Accepted forms |
+| --- | --- |
+| `cargo` | `test`, `clippy`, `check`, `build`, `fmt --check`, `fmt --all --check` |
+| `make`, `just`, `rake` | a target name, such as `make test` |
+| `npm`, `pnpm`, `yarn` | `test`, `run <script>` |
+| `bun` | `test` |
+| `go` | `test`, `vet`, `build`, with packages written as `.` or `./...` |
+| `deno` | `test`, `lint`, `check`, `fmt --check`, with files written as `./<path>` |
+| `node` | `--test` |
+| `pytest`, `mypy`, `flake8` | with files or folders, also as `python -m <name>` |
+| `ruff`, `black` | `ruff check`, `ruff format --check`, `black --check`, also as `python -m <name>` |
+| `python` | `-m unittest` |
+| `eslint`, `prettier`, `tsc`, `jest`, `vitest` | `eslint`, `prettier --check`, `tsc`, `jest`, `vitest run` |
+| `rspec`, `rubocop` | with files or folders |
+| `gradle`, `gradlew` | the tasks `test`, `check`, `lint`, `build`, `assemble` and `classes`, also as `:app:test` |
+| `mvn`, `mvnw` | `test`, `verify`, `compile`, `package` |
+| `dotnet` | `test`, `build` |
+| A script in the project | a relative path with a `/`, such as `./scripts/test.sh` |
+
+`bundle exec`, `uv run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `rye run` are accepted directly before one of these forms.
+
+The form is read strictly:
+
+- The program and its subcommand come first. `npm --silent test` and `make -C ui test` get a plain card.
+- Only a few common flags are known, such as `--locked` for `cargo` and `-x` for `pytest`. Any other flag gets a plain card, for example one that changes the folder or configuration, such as `--prefix`, `--config` or `--manifest-path`. A script in the project can have any flag.
+- Short aliases, such as `npm t`, are not accepted.
+
+These always get a card, also inside an accepted form:
 
 - Anything other than plain letters, digits, spaces and `_-./:=@+,`. This leaves out quotes, variables, pipes, redirection, `;`, `&`, several lines and wildcards.
 - A variable set before the program, such as `CI=1 npm test`.
-- Shells, and programs that start other commands, such as `bash`, `env`, `xargs`, `find` and `sudo`.
-- `git`, because it can push, change history and run configured programs.
-- Programs that use the network or other machines, such as `curl`, `ssh`, `gh` and `docker`, and any command with a network address in it.
-- Interpreters without a script file or module, such as `python -c` or `node -e`.
-- Commands that publish, install or fetch packages, such as `npm publish`, `npm install` and `npx`.
+- A network address.
+- A path outside the project, an absolute path or one with `..`, and a credential file such as `.npmrc`. This also holds for the value in `--flag=value` and for a link that leads out of the project.
+- Words that publish, install or fetch packages, such as `npm run deploy` and `npm ci`.
+- A project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network.
 - A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
 
-These checks read only the command text.
+The same check runs each time, so a saved command that no longer passes also gets a card.
+It reads the command text and the paths in it, not what the command does.
 A script with a harmless name can still do any of these things.
 
 The secret-file rules come first: a command that plainly names a secret path is refused even when it is remembered.

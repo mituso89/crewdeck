@@ -366,6 +366,11 @@ async fn unsafe_commands_and_unknown_projects_are_refused() {
         "bash x.sh",
         "git push",
         "npm publish",
+        "npm --silent ci",
+        "rm -rf sub",
+        "cat .npmrc",
+        "printenv",
+        "pytest /home/u/other",
     ] {
         let error = writer
             .remember_command(task.project_id, command.to_owned())
@@ -379,6 +384,23 @@ async fn unsafe_commands_and_unknown_projects_are_refused() {
         .unwrap_err();
     assert!(matches!(error, Error::NotFound { .. }), "{error}");
     assert!(commands(&store).is_empty());
+}
+
+#[tokio::test]
+async fn a_saved_command_that_no_longer_passes_the_check_is_not_allowed() {
+    let (dir, store) = open();
+    let task = new_task(&store, "/repos/harbor").await;
+    let session = builder(&store, &task).await;
+    let conn = Connection::open(dir.path().join("crewdeck.db")).unwrap();
+    conn.execute(
+        "INSERT INTO remembered_commands (project_id, command, created_at_ms) VALUES (?1, ?2, 1)",
+        [task.project_id.to_string().as_str(), "rm -rf sub"],
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(commands(&store).len(), 1);
+    assert!(!allowed(&store, &session, "rm -rf sub").await);
+    assert!(recorded(&store, &task).is_empty());
 }
 
 const BEFORE_REMEMBERED_COMMANDS: [&str; 24] = [

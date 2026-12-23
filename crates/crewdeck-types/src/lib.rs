@@ -10,6 +10,7 @@ mod project;
 mod remembered;
 mod review;
 mod schedule;
+mod secret_names;
 mod session;
 mod settings;
 mod task;
@@ -30,6 +31,7 @@ pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
+    command_path_parts,
 };
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
@@ -40,6 +42,7 @@ pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
     parse_time,
 };
+pub use secret_names::{is_env_file_name, is_package_credential_file_name};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,

@@ -1,9 +1,10 @@
 use std::fmt;
+use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CardId, ProjectId};
+use crate::{CardId, ProjectId, is_env_file_name, is_package_credential_file_name};
 
 const MAX_COMMAND_LENGTH: usize = 300;
 const WORD_PUNCTUATION: &str = "_-./:=@+,";
@@ -79,8 +80,7 @@ const REMOTE_PACKAGES: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "pip", "pip3", "gem", "twine", "flit", "brew", "apt",
     "apt-get", "dnf", "yum", "pacman", "apk", "snap", "flatpak", "winget", "choco", "scoop",
 ];
-const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
-const PYTHON_INLINE_MODULES: &[&str] = &["code", "pdb", "timeit", "http", "ensurepip"];
+const PYTHON_MODULES: &[&str] = &["pytest", "mypy", "ruff", "black", "flake8"];
 const RUNNERS: &[(&str, &str)] = &[
     ("bundle", "exec"),
     ("uv", "run"),
@@ -134,6 +134,233 @@ const PUBLISHING_WORDS: &[&str] = &[
 ];
 const PUBLISHING_SUBCOMMANDS: &[&str] = &["ci", "i", "exec", "x", "get", "init", "create"];
 
+#[derive(Clone, Copy)]
+enum Operands {
+    None,
+    Files,
+    Local,
+    Names,
+    Tasks,
+}
+
+struct Options {
+    flags: &'static [&'static str],
+    valued: &'static [&'static str],
+}
+
+struct Form {
+    programs: &'static [&'static str],
+    words: &'static [&'static str],
+    options: Options,
+    passed: Options,
+    operands: Operands,
+}
+
+const NO_OPTIONS: Options = Options {
+    flags: &[],
+    valued: &[],
+};
+const CARGO_OPTIONS: Options = Options {
+    flags: &[
+        "--locked",
+        "--offline",
+        "--frozen",
+        "--workspace",
+        "--all",
+        "--all-targets",
+        "--all-features",
+        "--no-default-features",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--benches",
+        "--doc",
+        "--release",
+        "--no-run",
+        "--no-fail-fast",
+        "--keep-going",
+        "--verbose",
+        "-v",
+        "--quiet",
+        "-q",
+    ],
+    valued: &[
+        "--package",
+        "-p",
+        "--exclude",
+        "--features",
+        "-F",
+        "--bin",
+        "--test",
+        "--example",
+        "--bench",
+        "--profile",
+        "--jobs",
+        "-j",
+    ],
+};
+const TEST_BINARY_OPTIONS: Options = Options {
+    flags: &[
+        "--nocapture",
+        "--ignored",
+        "--include-ignored",
+        "--exact",
+        "--show-output",
+    ],
+    valued: &["--test-threads", "--skip"],
+};
+const LINT_LEVEL_OPTIONS: Options = Options {
+    flags: &[],
+    valued: &["-D", "-W", "-A", "-F"],
+};
+const GO_OPTIONS: Options = Options {
+    flags: &["-v", "-race", "-short", "-cover", "-failfast"],
+    valued: &["-run", "-count", "-timeout", "-p"],
+};
+const PYTEST_OPTIONS: Options = Options {
+    flags: &[
+        "-x",
+        "--exitfirst",
+        "-v",
+        "-vv",
+        "--verbose",
+        "-q",
+        "--quiet",
+        "-s",
+        "--lf",
+        "--ff",
+    ],
+    valued: &["-k", "-m", "-n", "--maxfail", "--tb"],
+};
+const UNITTEST_OPTIONS: Options = Options {
+    flags: &["-v", "-q", "-f", "-b"],
+    valued: &["-k"],
+};
+const TSC_OPTIONS: Options = Options {
+    flags: &["--noEmit", "--strict", "-b", "--build"],
+    valued: &[],
+};
+const ESLINT_OPTIONS: Options = Options {
+    flags: &["--quiet"],
+    valued: &["--max-warnings"],
+};
+const JEST_OPTIONS: Options = Options {
+    flags: &["--ci", "--runInBand", "--coverage"],
+    valued: &[],
+};
+const VITEST_OPTIONS: Options = Options {
+    flags: &["--coverage"],
+    valued: &[],
+};
+const STRICT_OPTION: Options = Options {
+    flags: &["--strict"],
+    valued: &[],
+};
+const DOTNET_OPTIONS: Options = Options {
+    flags: &["--no-restore", "--no-build"],
+    valued: &["--configuration", "-c"],
+};
+
+const fn form(
+    programs: &'static [&'static str],
+    words: &'static [&'static str],
+    options: Options,
+    operands: Operands,
+) -> Form {
+    Form {
+        programs,
+        words,
+        options,
+        passed: NO_OPTIONS,
+        operands,
+    }
+}
+
+const fn passing(form: Form, passed: Options) -> Form {
+    Form { passed, ..form }
+}
+
+const FORMS: &[Form] = &[
+    passing(
+        form(&["cargo"], &["test"], CARGO_OPTIONS, Operands::Files),
+        TEST_BINARY_OPTIONS,
+    ),
+    passing(
+        form(&["cargo"], &["clippy"], CARGO_OPTIONS, Operands::None),
+        LINT_LEVEL_OPTIONS,
+    ),
+    form(&["cargo"], &["check"], CARGO_OPTIONS, Operands::None),
+    form(&["cargo"], &["build"], CARGO_OPTIONS, Operands::None),
+    form(&["cargo"], &["fmt", "--check"], NO_OPTIONS, Operands::None),
+    form(
+        &["cargo"],
+        &["fmt", "--all", "--check"],
+        NO_OPTIONS,
+        Operands::None,
+    ),
+    form(&["make", "just", "rake"], &[], NO_OPTIONS, Operands::Names),
+    form(
+        &["npm", "pnpm", "yarn", "bun"],
+        &["test"],
+        NO_OPTIONS,
+        Operands::Files,
+    ),
+    form(
+        &["npm", "pnpm", "yarn"],
+        &["run"],
+        NO_OPTIONS,
+        Operands::Names,
+    ),
+    form(&["go"], &["test"], GO_OPTIONS, Operands::Local),
+    form(&["go"], &["vet"], NO_OPTIONS, Operands::Local),
+    form(&["go"], &["build"], NO_OPTIONS, Operands::Local),
+    form(&["deno"], &["test"], NO_OPTIONS, Operands::Local),
+    form(&["deno"], &["lint"], NO_OPTIONS, Operands::Local),
+    form(&["deno"], &["check"], NO_OPTIONS, Operands::Local),
+    form(&["deno"], &["fmt", "--check"], NO_OPTIONS, Operands::Local),
+    form(&["node"], &["--test"], NO_OPTIONS, Operands::Files),
+    form(&["pytest"], &[], PYTEST_OPTIONS, Operands::Files),
+    form(
+        &["python"],
+        &["-m", "unittest"],
+        UNITTEST_OPTIONS,
+        Operands::Files,
+    ),
+    form(&["mypy"], &[], STRICT_OPTION, Operands::Files),
+    form(&["ruff"], &["check"], NO_OPTIONS, Operands::Files),
+    form(
+        &["ruff"],
+        &["format", "--check"],
+        NO_OPTIONS,
+        Operands::Files,
+    ),
+    form(
+        &["black", "prettier"],
+        &["--check"],
+        NO_OPTIONS,
+        Operands::Files,
+    ),
+    form(
+        &["flake8", "rspec", "rubocop"],
+        &[],
+        NO_OPTIONS,
+        Operands::Files,
+    ),
+    form(&["tsc"], &[], TSC_OPTIONS, Operands::None),
+    form(&["eslint"], &[], ESLINT_OPTIONS, Operands::Files),
+    form(&["jest"], &[], JEST_OPTIONS, Operands::Files),
+    form(&["vitest"], &["run"], VITEST_OPTIONS, Operands::Files),
+    form(&["gradle", "gradlew"], &[], NO_OPTIONS, Operands::Tasks),
+    form(&["mvn", "mvnw"], &["test"], NO_OPTIONS, Operands::None),
+    form(&["mvn", "mvnw"], &["verify"], NO_OPTIONS, Operands::None),
+    form(&["mvn", "mvnw"], &["compile"], NO_OPTIONS, Operands::None),
+    form(&["mvn", "mvnw"], &["package"], NO_OPTIONS, Operands::None),
+    form(&["dotnet"], &["test"], DOTNET_OPTIONS, Operands::Files),
+    form(&["dotnet"], &["build"], DOTNET_OPTIONS, Operands::Files),
+];
+const GRADLE_TASKS: &[&str] = &["test", "check", "lint", "build", "assemble", "classes"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RememberedCommand {
@@ -163,8 +390,9 @@ pub enum CommandRefusal {
     Character(char),
     Environment,
     Address(String),
+    Path(String),
     Program(String),
-    InlineCode(String),
+    Unrecognised(String),
     Publishing(String),
 }
 
@@ -185,9 +413,14 @@ impl fmt::Display for CommandRefusal {
                 f,
                 "{name} can run other commands, reach the network or change more than this project."
             ),
-            Self::InlineCode(name) => {
-                write!(f, "{name} is accepted only with a script file or a module.")
-            }
+            Self::Path(word) => write!(
+                f,
+                "{word} points outside this project or names a credential file."
+            ),
+            Self::Unrecognised(name) => write!(
+                f,
+                "{name} is not used here in a form crewdeck knows as a test, lint, format check, type check or build."
+            ),
             Self::Publishing(word) => {
                 write!(f, "\"{word}\" can publish, install or fetch packages.")
             }
@@ -223,8 +456,37 @@ pub fn check_rememberable(command: &str) -> Result<(), CommandRefusal> {
     {
         return Err(CommandRefusal::Address(address.to_owned()));
     }
+    if let Some(word) = command
+        .split_ascii_whitespace()
+        .find(|word| path_parts(word).any(leaves_project_or_names_credentials))
+    {
+        return Err(CommandRefusal::Path(word.to_owned()));
+    }
     let arguments = words.collect::<Vec<_>>();
-    check_program(&program_name(first), &arguments)
+    check_program(first, &arguments)
+}
+
+pub fn command_path_parts(command: &str) -> impl Iterator<Item = &str> {
+    command.split_ascii_whitespace().flat_map(path_parts)
+}
+
+fn path_parts(word: &str) -> impl Iterator<Item = &str> {
+    let glued = word
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+        .and_then(|rest| rest.get(1..));
+    word.split(['=', ':'])
+        .chain(word.split(['=', ':', ',', '@']))
+        .chain(glued)
+        .filter(|part| !part.is_empty())
+}
+
+fn leaves_project_or_names_credentials(part: &str) -> bool {
+    let path = Path::new(part);
+    part.starts_with('/')
+        || part.split('/').any(|component| component == "..")
+        || is_env_file_name(path)
+        || is_package_credential_file_name(path)
 }
 
 fn plain_character(ch: char) -> bool {
@@ -245,7 +507,16 @@ fn program_name(word: &str) -> String {
         .unwrap_or(name)
 }
 
-fn check_program(name: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
+fn check_program(word: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
+    let in_project = word.contains('/');
+    let base = program_name(word);
+    let name = if is_python(&base) {
+        "python"
+    } else if in_project {
+        base.as_str()
+    } else {
+        word
+    };
     let never = [
         SHELLS,
         SHELL_WORDS,
@@ -254,33 +525,20 @@ fn check_program(name: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
         NETWORK,
         REMOTE_PACKAGES,
     ];
-    if name.is_empty() || name == "git" || never.iter().any(|group| group.contains(&name)) {
-        return Err(CommandRefusal::Program(name.to_owned()));
-    }
-    if RUNNERS
-        .iter()
-        .any(|(runner, subcommand)| *runner == name && arguments.first() == Some(subcommand))
+    if base.is_empty() || base == "git" || never.iter().any(|group| group.contains(&base.as_str()))
     {
-        return match arguments.get(1) {
-            Some(inner) if !inner.starts_with('-') => {
-                check_program(&program_name(inner), &arguments[2..])
-            }
-            _ => Err(CommandRefusal::Program(name.to_owned())),
-        };
+        return Err(CommandRefusal::Program(word.to_owned()));
     }
-    if is_python(name) {
-        return check_python(name, arguments);
-    }
-    if name == "bun" && arguments.first().is_some_and(|word| word.starts_with('-'))
-        || name == "go" && arguments.iter().any(|word| word.contains('@'))
+    let runner = RUNNERS.iter().find(|(runner, _)| *runner == name);
+    if let (Some((_, subcommand)), [first, inner, rest @ ..]) = (runner, arguments)
+        && first == subcommand
     {
-        return Err(CommandRefusal::InlineCode(name.to_owned()));
+        return check_program(inner, rest);
     }
-    if INTERPRETERS.contains(&name) {
-        check_script_argument(name, arguments)?;
-    }
-    if PACKAGE_MANAGERS.contains(&name) && arguments.is_empty() {
-        return Err(CommandRefusal::Publishing(name.to_owned()));
+    if let ("python", ["-m", module, rest @ ..]) = (name, arguments)
+        && PYTHON_MODULES.contains(module)
+    {
+        return check_program(module, rest);
     }
     let subcommand = arguments
         .first()
@@ -289,10 +547,91 @@ fn check_program(name: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
         word.split(':')
             .any(|part| PUBLISHING_WORDS.contains(&part.to_ascii_lowercase().as_str()))
     });
-    match subcommand.or(anywhere) {
-        Some(word) => Err(CommandRefusal::Publishing((*word).to_owned())),
-        None => Ok(()),
+    if let Some(word) = subcommand.or(anywhere) {
+        return Err(CommandRefusal::Publishing((*word).to_owned()));
     }
+    let mut forms = FORMS
+        .iter()
+        .filter(|form| form.programs.contains(&name))
+        .peekable();
+    let project_script = in_project
+        && !word.starts_with('-')
+        && forms.peek().is_none()
+        && runner.is_none()
+        && name != "python"
+        && !INTERPRETERS.contains(&name);
+    if project_script || forms.any(|form| form.accepts(arguments)) {
+        Ok(())
+    } else {
+        Err(CommandRefusal::Unrecognised(word.to_owned()))
+    }
+}
+
+impl Form {
+    fn accepts(&self, arguments: &[&str]) -> bool {
+        let Some(rest) = arguments.strip_prefix(self.words) else {
+            return false;
+        };
+        let (own, passed) = match rest.iter().position(|word| *word == "--") {
+            Some(index) => (&rest[..index], &rest[index + 1..]),
+            None => (rest, &rest[rest.len()..]),
+        };
+        let mut operands = Vec::new();
+        self.options.read(own, &mut operands)
+            && self.passed.read(passed, &mut operands)
+            && self.operands.accept(&operands)
+    }
+}
+
+impl Options {
+    fn read<'a>(&self, words: &[&'a str], operands: &mut Vec<&'a str>) -> bool {
+        let mut words = words.iter().copied();
+        while let Some(word) = words.next() {
+            if !word.starts_with('-') {
+                operands.push(word);
+                continue;
+            }
+            if self.flags.contains(&word) {
+                continue;
+            }
+            let (flag, value) = match word.split_once('=') {
+                Some((flag, value)) => (flag, Some(value)),
+                None => (word, words.next()),
+            };
+            if !self.valued.contains(&flag) || !value.is_some_and(plain_value) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Operands {
+    fn accept(self, operands: &[&str]) -> bool {
+        operands.iter().all(|word| plain_value(word))
+            && match self {
+                Self::None => operands.is_empty(),
+                Self::Files => true,
+                Self::Local => operands
+                    .iter()
+                    .all(|word| *word == "." || word.starts_with("./")),
+                Self::Names => operands
+                    .first()
+                    .is_some_and(|name| *name != "env" && !name.contains('/')),
+                Self::Tasks => {
+                    !operands.is_empty()
+                        && operands.iter().all(|word| {
+                            word.rsplit(':')
+                                .next()
+                                .is_some_and(|task| GRADLE_TASKS.contains(&task))
+                        })
+                }
+            }
+    }
+}
+
+fn plain_value(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with(['-', '@']) && !word.contains('=')
 }
 
 fn is_python(name: &str) -> bool {
@@ -300,40 +639,6 @@ fn is_python(name: &str) -> bool {
         name.strip_prefix(prefix)
             .is_some_and(|version| version.chars().all(|ch| ch.is_ascii_digit() || ch == '.'))
     }) || name == "py"
-}
-
-fn check_python(name: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
-    if arguments.first() != Some(&"-m") {
-        return check_script_argument(name, arguments);
-    }
-    let Some((module, rest)) = arguments[1..].split_first() else {
-        return Err(CommandRefusal::InlineCode(name.to_owned()));
-    };
-    let package = module
-        .split('.')
-        .next()
-        .unwrap_or(module)
-        .to_ascii_lowercase();
-    if module.starts_with('-') || PYTHON_INLINE_MODULES.contains(&package.as_str()) {
-        return Err(CommandRefusal::InlineCode(name.to_owned()));
-    }
-    check_program(&package, rest)
-}
-
-fn check_script_argument(name: &str, arguments: &[&str]) -> Result<(), CommandRefusal> {
-    let allowed = match arguments {
-        ["--test", files @ ..] if matches!(name, "node" | "nodejs") => {
-            files.iter().all(|file| !file.starts_with('-'))
-        }
-        ["test" | "lint" | "check" | "fmt", ..] if name == "deno" => true,
-        [] => false,
-        [script, ..] => name != "deno" && !script.starts_with('-') && !script.contains(':'),
-    };
-    if allowed {
-        Ok(())
-    } else {
-        Err(CommandRefusal::InlineCode(name.to_owned()))
-    }
 }
 
 #[cfg(test)]
@@ -346,18 +651,26 @@ mod tests {
             "npm test",
             "npm run lint",
             "npm run build:prod",
-            "pnpm --filter @scope/app test",
-            "yarn lint",
             "cargo test --locked",
             "cargo clippy --locked --all-targets -- -D warnings",
             "cargo build --release",
-            "make check",
+            "make test",
+            "make lint",
+            "make build",
+            "cargo test -p crewdeck-types some_test -- --nocapture --test-threads=1",
+            "cargo fmt --check",
+            "npm run lint -- src/a.ts",
+            "pnpm run typecheck",
+            "yarn run test",
+            "pytest tests/test_a.py::test_one --maxfail=1",
+            "python -m unittest discover",
+            "node_modules/.bin/eslint src",
+            "tsc --noEmit",
+            "mvn verify",
             "./gradlew :app:test",
             "./scripts/test.sh",
             "python -m pytest -x tests/unit",
-            "python3.12 tests/run.py",
             "node --test tests/a.test.js",
-            "node scripts/check.mjs",
             "go test ./...",
             "deno test",
             "cargo test  spaced",
@@ -365,7 +678,6 @@ mod tests {
             "uv run pytest -x",
             "poetry run python -m pytest",
             "bun test",
-            "go run ./cmd/check",
         ] {
             assert_eq!(check_rememberable(command), Ok(()), "{command}");
         }
@@ -461,7 +773,6 @@ mod tests {
     fn programs_that_run_other_commands_or_leave_the_project_are_refused() {
         for command in [
             "bash script.sh",
-            "/bin/sh script.sh",
             "BASH.exe script.sh",
             "pwsh -File a.ps1",
             "env npm test",
@@ -472,17 +783,14 @@ mod tests {
             "doas npm test",
             "git push",
             "git status",
-            "/usr/bin/git push origin main",
             "curl example.invalid",
             "uv run curl example.invalid",
-            "uv run --with x pytest",
             "bundle exec bash x.sh",
             "ssh host",
             "gh pr create",
             "docker run x",
             "npx eslint .",
             "pip install x",
-            "python -m pip download x",
             "source env.sh",
             ". env.sh",
             "eval x",
@@ -497,7 +805,134 @@ mod tests {
     }
 
     #[test]
-    fn interpreters_are_refused_without_a_script_or_module() {
+    fn paths_outside_the_project_and_credential_files_are_refused() {
+        for command in [
+            "/bin/sh script.sh",
+            "/usr/bin/make test",
+            "../other/test.sh",
+            "./scripts/../../test.sh",
+            "rm -rf /home/u/other",
+            "cp -r /home/u/x .",
+            "cat .npmrc",
+            "cat .env",
+            "pytest /home/u/other",
+            "pytest ../other",
+            "pytest sub/..",
+            "pytest --rootdir=/home/u/other",
+            "pytest --rootdir=../other",
+            "./scripts/test.sh --config=../other",
+            "./scripts/test.sh -C/home/u/other",
+            "./scripts/test.sh -I../other",
+            "./scripts/test.sh @/home/u/args",
+            "./scripts/test.sh a,../b",
+            "./scripts/test.sh --file=config/.npmrc",
+            "./scripts/test.sh .env.local",
+            "./scripts/test.sh C:/other",
+        ] {
+            assert!(
+                matches!(check_rememberable(command), Err(CommandRefusal::Path(_))),
+                "{command}: {:?}",
+                check_rememberable(command)
+            );
+        }
+    }
+
+    #[test]
+    fn programs_and_forms_that_are_not_listed_are_refused() {
+        for command in [
+            "rm -rf sub",
+            "cp a b",
+            "mv a b",
+            "cat notes.txt",
+            "printenv",
+            "grep -r TOKEN .",
+            "rg TOKEN",
+            "tar cf x.tar .",
+            "dd if=a of=b",
+            "chmod 777 a",
+            "unknown-tool test",
+            "make",
+            "make -C sub test",
+            "make -f other.mk test",
+            "make test SHELL=./x",
+            "just sub/test",
+            "npm run",
+            "npm run env",
+            "npm t",
+            "npm it",
+            "npm clean-install",
+            "npm install-test",
+            "npm --silent test",
+            "npm --silent ci",
+            "npm --silent exec x",
+            "npm --prefix ui i left-pad",
+            "pnpm -r exec curl example.com",
+            "uv --quiet run curl example.com",
+            "npm --prefix ui test",
+            "npm test --prefix ui",
+            "npm test --script-shell=./x",
+            "npm test -- --config other.js",
+            "pnpm --filter app test",
+            "pnpm -r test",
+            "yarn",
+            "yarn --frozen-lockfile",
+            "yarn lint",
+            "bun run ls",
+            "cargo",
+            "cargo run",
+            "cargo t",
+            "cargo --config x.toml test",
+            "cargo test --config x.toml",
+            "cargo test --manifest-path sub/Cargo.toml",
+            "cargo test --manifest-path=sub/Cargo.toml",
+            "cargo build --target-dir sub",
+            "cargo clippy -- -C linker=x",
+            "cargo clippy -- @args",
+            "cargo test -p",
+            "cargo test --locked=x",
+            "cargo fmt",
+            "go run ./cmd/check",
+            "go test -exec ./x ./...",
+            "go test -C sub ./...",
+            "go test example.invalid/x@latest",
+            "pytest -c other.ini",
+            "pytest -p plugin",
+            "pytest @args.txt",
+            "eslint --config other.js .",
+            "eslint --fix .",
+            "ruff check --fix .",
+            "tsc -p other.json",
+            "deno check jsr:x",
+            "./gradlew run",
+            "./gradlew -I x.gradle test",
+            "./node_modules/.bin/npm --prefix ui test",
+            "mvn exec:java",
+            "mvn -f sub test",
+            "uv sync",
+            "./uv sync",
+            "uv --quiet run pytest",
+            "uv --offline run python script.py",
+            "uv tool run x",
+            "uv run",
+            "uv run cat notes.txt",
+            "uv run --with y pytest",
+            "python -m pip list",
+            "python tests/run.py",
+            "node scripts/check.mjs",
+        ] {
+            assert!(
+                matches!(
+                    check_rememberable(command),
+                    Err(CommandRefusal::Unrecognised(_))
+                ),
+                "{command}: {:?}",
+                check_rememberable(command)
+            );
+        }
+    }
+
+    #[test]
+    fn interpreters_are_refused_with_inline_or_remote_code() {
         for command in [
             "python",
             "python -c pass",
@@ -522,7 +957,7 @@ mod tests {
             assert!(
                 matches!(
                     check_rememberable(command),
-                    Err(CommandRefusal::InlineCode(_))
+                    Err(CommandRefusal::Unrecognised(_))
                 ),
                 "{command}: {:?}",
                 check_rememberable(command)
@@ -557,8 +992,8 @@ mod tests {
             "npm ci",
             "npm i left-pad",
             "npm exec x",
+            "./node_modules/.bin/npm ci",
             "pnpm dlx x",
-            "yarn",
             "yarn add x",
             "cargo publish",
             "cargo install x",
