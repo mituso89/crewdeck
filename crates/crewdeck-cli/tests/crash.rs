@@ -4,6 +4,7 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+mod processes;
 mod support;
 
 use std::path::Path;
@@ -99,36 +100,10 @@ fn wait_for_file(path: &Path, description: &str) {
 }
 
 fn agent_pids(dir: &Path) -> Vec<u64> {
-    let mut pids = Vec::new();
-    for log in ["assistant.jsonl", "crew.jsonl"] {
-        for line in read_log_lines(&dir.join(log)) {
-            if line["type"] == "start"
-                && let Some(pid) = line["pid"].as_u64()
-                && !pids.contains(&pid)
-            {
-                pids.push(pid);
-            }
-        }
-    }
-    pids
-}
-
-fn process_running(pid: u64) -> bool {
-    let pid_text = pid.to_string();
-    if cfg!(windows) {
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid_text}"), "/NH"])
-            .output()
-            .expect("run tasklist");
-        String::from_utf8_lossy(&output.stdout).contains(&pid_text)
-    } else {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid_text])
-            .output()
-            .expect("run ps");
-        let stat = String::from_utf8_lossy(&output.stdout);
-        output.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
-    }
+    ["assistant.jsonl", "crew.jsonl"]
+        .into_iter()
+        .flat_map(|log| processes::agent_pids(&dir.join(log)))
+        .collect()
 }
 
 fn kill_core(core: &mut support::CoreRun, dir: &Path) {
@@ -140,7 +115,7 @@ fn kill_core(core: &mut support::CoreRun, dir: &Path) {
         let running: Vec<u64> = pids
             .iter()
             .copied()
-            .filter(|pid| process_running(*pid))
+            .filter(|pid| processes::process_running(*pid))
             .collect();
         if running.is_empty() {
             return;
