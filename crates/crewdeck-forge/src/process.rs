@@ -28,29 +28,27 @@ pub(crate) struct Executed {
 }
 
 pub(crate) async fn execute(
-    program: &str,
     dir: &Path,
     args: &[OsString],
     search_path: Option<&OsStr>,
-    disable_gh_prompts: bool,
+    environment: Vec<(String, OsString)>,
 ) -> std::io::Result<Executed> {
-    let command = display_command(program, args);
+    let command = display_command("gh", args);
     let mut process = match search_path {
         Some(path) => {
-            let mut process = tokio::process::Command::new(resolve(program, path)?);
+            let mut process = tokio::process::Command::new(resolve("gh", path)?);
             process.env("PATH", path);
             process
         }
-        None => tokio::process::Command::new(program),
+        None => tokio::process::Command::new("gh"),
     };
     for name in REPOSITORY_ENV {
         process.env_remove(name);
     }
     process.env("GIT_TERMINAL_PROMPT", "0");
     process.env("LC_ALL", "C");
-    if disable_gh_prompts {
-        process.env("GH_PROMPT_DISABLED", "1");
-    }
+    process.env("GH_PROMPT_DISABLED", "1");
+    process.envs(environment);
     let output = process
         .current_dir(dir)
         .args(args)

@@ -93,10 +93,11 @@ struct OpenMergeCard {
 impl Forge {
     #[must_use]
     pub fn new(store: Arc<Store>, worktrees_dir: impl Into<PathBuf>) -> Self {
+        let worktrees_dir = worktrees_dir.into();
         Self {
             store,
-            worktrees_dir: worktrees_dir.into(),
-            gh: gh::Gh::with_search_path(None),
+            gh: gh::Gh::new(worktrees_dir.clone(), None),
+            worktrees_dir,
         }
     }
 
@@ -106,10 +107,11 @@ impl Forge {
         worktrees_dir: impl Into<PathBuf>,
         search_path: impl Into<OsString>,
     ) -> Self {
+        let worktrees_dir = worktrees_dir.into();
         Self {
             store,
-            worktrees_dir: worktrees_dir.into(),
-            gh: gh::Gh::with_search_path(Some(search_path.into())),
+            gh: gh::Gh::new(worktrees_dir.clone(), Some(search_path.into())),
+            worktrees_dir,
         }
     }
 
@@ -135,8 +137,8 @@ impl Forge {
             });
         }
         let repo = git.repo();
-        git::ensure_origin(repo).await?;
-        git::push_branch(repo, &worktree.branch).await?;
+        git::ensure_origin(&git).await?;
+        git::push_branch(&git, &worktree.branch).await?;
         let existing = self
             .gh
             .list_open(repo, &worktree.branch, &worktree.base)
