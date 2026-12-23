@@ -274,7 +274,7 @@ impl Command {
 async fn execute(cli: Cli) -> Result<(), String> {
     if cli.command.acts_as_user() && std::env::var_os(AGENT_SESSION_VAR).is_some() {
         return Err(
-            "this command acts as the user, so the assistant and crewmates cannot use it; the user can run it in their own terminal"
+            "this command acts as the user, so the assistant and crewmates are not allowed to use it; the user can run it in their own terminal"
                 .to_owned(),
         );
     }
@@ -1658,4 +1658,58 @@ fn clean_line(text: &str) -> String {
 
 fn one_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+    use crewdeck_types::{
+        CLI_READ_COMMANDS, CLI_READ_WITHOUT_VALUE_COMMANDS, CLI_SCHEDULE_READ_COMMAND,
+    };
+
+    use super::Cli;
+
+    fn acts_as_user(path: &[&str], command: &clap::Command, all_values: bool) -> bool {
+        let mut line = vec!["crewdeck-cli".to_owned()];
+        line.extend(path.iter().map(|name| (*name).to_owned()));
+        for argument in command.get_arguments() {
+            if argument.is_required_set() || all_values && argument.is_positional() {
+                line.extend(argument.get_long().map(|name| format!("--{name}")));
+                line.push("x".to_owned());
+            }
+        }
+        let cli = Cli::try_parse_from(&line).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        cli.command.acts_as_user()
+    }
+
+    #[test]
+    fn the_shared_lists_name_exactly_the_commands_that_only_read() {
+        let cli = Cli::command();
+        let mut names = Vec::new();
+        for command in cli.get_subcommands() {
+            let name = command.get_name();
+            names.push(name);
+            if name == "schedule" {
+                for action in command.get_subcommands() {
+                    let acts = acts_as_user(&[name, action.get_name()], action, false);
+                    assert_eq!(acts, action.get_name() != CLI_SCHEDULE_READ_COMMAND);
+                }
+                continue;
+            }
+            let reads = CLI_READ_COMMANDS.contains(&name);
+            let reads_without_value = CLI_READ_WITHOUT_VALUE_COMMANDS.contains(&name);
+            assert_eq!(acts_as_user(&[name], command, true), !reads, "{name}");
+            assert_eq!(
+                acts_as_user(&[name], command, false),
+                !reads && !reads_without_value,
+                "{name}"
+            );
+        }
+        for name in CLI_READ_COMMANDS
+            .iter()
+            .chain(&CLI_READ_WITHOUT_VALUE_COMMANDS)
+        {
+            assert!(names.contains(name), "{name}");
+        }
+    }
 }

@@ -65,6 +65,10 @@ pub use settings::{
 pub use task::{Task, TaskState, UnknownVariant};
 
 pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";
+pub const CLI_READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
+pub const CLI_READ_WITHOUT_VALUE_COMMANDS: [&str; 3] =
+    ["crew-agent", "assistant-agent", "reviewer-agent"];
+pub const CLI_SCHEDULE_READ_COMMAND: &str = "list";
 
 #[cfg(feature = "crash-points")]
 pub fn crash_point(name: &str) {

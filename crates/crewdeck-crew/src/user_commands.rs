@@ -1,9 +1,12 @@
+use crewdeck_types::{
+    CLI_READ_COMMANDS, CLI_READ_WITHOUT_VALUE_COMMANDS, CLI_SCHEDULE_READ_COMMAND,
+};
+
 use crate::read_scope::{
     shell_assignment, shell_command_words, shell_executable, shell_script_argument, shell_segments,
 };
 
 const CLI: &str = "crewdeck-cli";
-const READ_ONLY: [&str; 4] = ["tasks", "task", "cards", "help"];
 const VALUE_OPTIONS: [&str; 2] = ["--project", "--data-dir"];
 const SCRIPT_DEPTH: usize = 16;
 const SHELL_WORDS: [&str; 13] = [
@@ -202,11 +205,13 @@ fn acting_arguments(arguments: &[&str], more_from_input: bool) -> bool {
         return more_from_input;
     };
     match *command {
-        "schedule" => positional.get(1).is_none_or(|action| *action != "list"),
-        "crew-agent" | "assistant-agent" | "reviewer-agent" => {
+        "schedule" => positional
+            .get(1)
+            .is_none_or(|action| *action != CLI_SCHEDULE_READ_COMMAND),
+        command if CLI_READ_WITHOUT_VALUE_COMMANDS.contains(&command) => {
             positional.len() > 1 || more_from_input
         }
-        command if READ_ONLY.contains(&command) => false,
+        command if command == "help" || CLI_READ_COMMANDS.contains(&command) => false,
         command => {
             command.contains('$')
                 || command
