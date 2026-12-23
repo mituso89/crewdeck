@@ -212,6 +212,26 @@ describe("project in the message box", () => {
     expect(named()).toBe("alpha");
   });
 
+  it("closes on a second click where a mouse press would take focus off the button", async () => {
+    await start(snap([alpha, beta]));
+    const click = async () => {
+      const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      await act(async () => {
+        if (picker()!.dispatchEvent(press)) {
+          picker()!.blur();
+        }
+      });
+      await act(async () => picker()!.click());
+      return press.defaultPrevented;
+    };
+    expect(await click()).toBe(true);
+    expect(options()).toHaveLength(2);
+    expect(document.activeElement).toBe(picker());
+    expect(await click()).toBe(true);
+    expect(options()).toHaveLength(0);
+    expect(named()).toBe("alpha");
+  });
+
   it("keeps plain keys in the picker away from the app's single key commands", async () => {
     await start(snap([alpha, beta]));
     const heard = vi.fn();

@@ -98,6 +98,7 @@ function ProjectPicker({ projects, project, label, field, onChoose }: PickerProp
         aria-controls={MENU_ID}
         aria-activedescendant={open ? optionId(active.id) : undefined}
         aria-describedby={MESSAGE_PROJECT_ID}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => (open ? setOpen(false) : show())}
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
