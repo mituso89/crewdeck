@@ -1059,7 +1059,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew agent, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the crew, assistant, and reviewer agents, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
@@ -1068,5 +1068,4 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 
 The full reference is [the CLI reference](cli.md).
 The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent` without an agent value are read-only and also work while the desktop app owns the folder.
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, and the other `schedule` commands need the running CLI control API, so they do not work while the desktop app owns the folder.
+[The process model](cli.md#process-model) lists which commands need that running core and which only read, so they also work while the desktop app owns the folder.
