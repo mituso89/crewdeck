@@ -17,6 +17,9 @@ import type {
   Direction,
   InboxMessage,
   KeyboardView,
+  MergeFileDiff,
+  MergeFiles,
+  MergeReview,
   NotificationsChanged,
   PictureSupport,
   RemoveProject,
@@ -109,6 +112,18 @@ export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => voi
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function mergeReview(cardId: string): Promise<MergeReview | null> {
+  return invoke<MergeReview | null>("merge_review", { cardId });
+}
+
+export function mergeFiles(cardId: string): Promise<MergeFiles | null> {
+  return invoke<MergeFiles | null>("merge_files", { cardId });
+}
+
+export function mergeFileDiff(cardId: string, index: number): Promise<MergeFileDiff> {
+  return invoke<MergeFileDiff>("merge_file_diff", { input: { cardId, index } });
 }
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {
