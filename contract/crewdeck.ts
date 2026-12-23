@@ -164,6 +164,12 @@ export interface KeyboardView {
 
 export type LocalMergeAction = "land" | "discard";
 
+export interface MergeReview {
+  head: string;
+  reviewed: boolean;
+  findings: ReviewFinding[];
+}
+
 export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
 
 export interface NotificationsChanged {

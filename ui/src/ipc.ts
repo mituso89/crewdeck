@@ -12,6 +12,7 @@ import type {
   Direction,
   InboxMessage,
   KeyboardView,
+  MergeReview,
   NotificationsChanged,
   RemoveProject,
   Schedule,
@@ -79,6 +80,10 @@ export function submitText(input: SubmitText): Promise<InboxMessage> {
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function mergeReview(cardId: string): Promise<MergeReview | null> {
+  return invoke<MergeReview | null>("merge_review", { cardId });
 }
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {

@@ -643,6 +643,85 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 }
 
+.change {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.change-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.change-line {
+  margin: 8px 0 0;
+  min-height: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-line b { color: var(--text); font-weight: 500; }
+.change .faint { color: var(--faint); }
+.change .error { color: var(--danger); }
+.card.merge.maximized > :not(.row) { width: 100%; }
+.card.merge.maximized .card-frame { max-width: 720px; }
+.change.large {
+  flex-direction: row;
+  gap: 20px;
+}
+.change-side {
+  width: min(380px, 38%);
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.change-side h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.change-side p { margin: 0; }
+.change-findings {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 13px;
+}
+.change-findings:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.change-findings ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.change-findings li { padding: 8px 6px 8px 0; }
+.change-findings li + li { border-top: 1px solid var(--line); }
+.finding-head { overflow-wrap: anywhere; }
+.finding-place { font-size: 12px; color: var(--muted); }
+.finding-note {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hidden-char {
+  font: 500 .85em "IBM Plex Mono", ui-monospace, monospace;
+  color: var(--hot);
+  background: rgba(255,162,87,.12);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
 .reply {
   margin-top: 14px;
   height: 38px;

@@ -1,4 +1,5 @@
 mod card;
+mod change;
 mod clock;
 mod direction;
 mod event;
@@ -14,6 +15,7 @@ mod settings;
 mod task;
 
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
+pub use change::MergeReview;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
@@ -29,8 +31,8 @@ pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use project::{CareLevel, Project, WorkerLocation};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, builder_model_identity,
-    builder_session, latest_review, latest_review_request, reviewer_agent_for_builder,
-    verified_review_at,
+    builder_session, latest_review, latest_review_at, latest_review_request,
+    reviewer_agent_for_builder, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,

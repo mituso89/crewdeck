@@ -858,6 +858,28 @@
         "discard"
       ]
     },
+    "MergeReview": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "reviewed": {
+          "type": "boolean"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          }
+        }
+      },
+      "required": [
+        "head",
+        "reviewed",
+        "findings"
+      ]
+    },
     "NotificationProblem": {
       "type": "string",
       "enum": [
