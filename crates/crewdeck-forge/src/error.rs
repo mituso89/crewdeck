@@ -150,28 +150,40 @@ impl Error {
 
     pub(crate) fn proves_merge_was_not_applied(&self) -> bool {
         match self {
-            Self::GhMissing { .. }
-            | Self::NotSignedIn { .. }
-            | Self::RateLimited { .. }
-            | Self::NotPermitted { .. } => true,
-            Self::Gh { stderr, .. } => {
-                let lower = stderr.to_ascii_lowercase();
-                !lower.contains("something went wrong")
-                    && !lower.contains("in progress")
-                    && [
-                        "is not mergeable",
-                        "(mergepullrequest)",
-                        "head branch was modified",
-                        "http 405",
-                        "http 409",
-                        "http 422",
-                    ]
-                    .iter()
-                    .any(|mark| lower.contains(mark))
-            }
+            Self::GhMissing { .. } => true,
+            Self::Gh { stderr, .. } | Self::NotPermitted { stderr } => is_known_refusal(stderr),
             _ => false,
         }
     }
+}
+
+fn is_known_refusal(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    let has = |marks: &[&str]| marks.iter().any(|mark| lower.contains(mark));
+    let unclear = has(&[
+        "something went wrong",
+        "internal server error",
+        "already in progress",
+        "timeout",
+        "timed out",
+        "http 401",
+        "http 422",
+        "http 5",
+    ]);
+    let required_check = lower.contains("required status check")
+        && has(&["expected", "failing", "failed", "pending", "in progress"]);
+    !unclear
+        && (required_check
+            || has(&[
+                "is not mergeable",
+                "head branch was modified",
+                "approving review is required",
+                "approving reviews are required",
+                "does not have the correct permissions",
+                "must have push access",
+                "must have admin",
+                "resource not accessible",
+            ]))
 }
 
 fn is_offline(lower: &str) -> bool {

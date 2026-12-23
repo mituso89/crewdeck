@@ -1346,7 +1346,11 @@ async fn a_definite_refusal_from_github_allows_a_new_card_and_a_new_press() {
     for message in [
         "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
         "GraphQL: Pull Request is not mergeable (mergePullRequest)",
-        "HTTP 403: API rate limit exceeded",
+        "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)",
+        "GraphQL: Required status check \"test\" is in progress. (mergePullRequest)",
+        "GraphQL: tester does not have the correct permissions to execute `MergePullRequest` (mergePullRequest)",
+        "HTTP 403: Resource not accessible by personal access token",
+        "X Pull request acme/demo#1 is not mergeable: the base branch policy prohibits the merge.",
     ] {
         let fixture = Fixture::new();
         let (task, _, _) = fixture.open_pr().await;
@@ -1375,10 +1379,24 @@ async fn an_ambiguous_github_error_is_not_taken_as_a_refusal() {
     for message in [
         "GraphQL: Something went wrong while executing your query (mergePullRequest)",
         "GraphQL: Merge already in progress (mergePullRequest)",
+        "GraphQL: Internal server error (mergePullRequest)",
+        "GraphQL: Timeout on validation of query (mergePullRequest)",
+        "GraphQL: A text nobody has seen before (mergePullRequest)",
+        "HTTP 401: Bad credentials",
+        "HTTP 403: Forbidden",
+        "HTTP 403: API rate limit exceeded",
+        "HTTP 405: Method Not Allowed",
+        "HTTP 409: Conflict",
+        "HTTP 422: Validation Failed",
+        "HTTP 500: Internal Server Error",
         "HTTP 502: Bad Gateway",
+        "HTTP 504: Gateway Timeout",
+        "Post \"https://api.github.com/graphql\": unexpected EOF",
+        "not json at all",
+        "",
     ] {
         let fixture = Fixture::new();
-        let (task, _, _) = fixture.open_pr().await;
+        let (task, head, _) = fixture.open_pr().await;
         let card = fixture.card(task.id).await;
         fixture.set("fail", json!({ "pr merge": message }));
 
@@ -1388,10 +1406,28 @@ async fn an_ambiguous_github_error_is_not_taken_as_a_refusal() {
             matches!(outcome, MergeOutcome::Unclear { .. }),
             "{message}: {outcome:?}"
         );
-        assert_eq!(
-            option_ids(&fixture.card(task.id).await)[0],
-            CHECK_AGAIN_OPTION_ID
+        fixture.set("fail", json!({}));
+        for _ in 0..2 {
+            let open = fixture.card(task.id).await;
+            assert_eq!(
+                option_ids(&open),
+                [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID],
+                "{message}"
+            );
+            fixture.press(open.id, CHECK_AGAIN_OPTION_ID).await;
+        }
+
+        fixture.set_pr("state", Value::from("MERGED"));
+        let finished = fixture.forge.refresh(task.id).await.unwrap();
+        assert!(
+            matches!(
+                &finished,
+                Some(MergeCardOutcome::Finish(ending))
+                    if ending.kind == EndingKind::Merged && ending.head == head
+            ),
+            "{message}: {finished:?}"
         );
+        assert_eq!(fixture.merges_sent(), 1, "{message}");
     }
 }
 

@@ -6116,6 +6116,11 @@ async fn a_second_merge_is_refused_by_the_store_until_the_first_is_settled() {
         .record_pull_request_merge_refused(task.id, first, url, "head", None, "refused")
         .await
         .unwrap();
+    let error = writer
+        .record_pull_request_merge_sent(task.id, first, url, "head")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already sent"), "{error}");
     writer
         .record_pull_request_merge_sent(task.id, second, url, "head")
         .await

@@ -331,6 +331,18 @@ impl FakeGh {
             .expect("gh state json")
     }
 
+    pub fn set(&self, field: &str, value: Value) {
+        let mut state = self.state();
+        state[field] = value;
+        std::fs::write(&self.state, state.to_string()).expect("gh state");
+    }
+
+    pub fn set_pr(&self, field: &str, value: Value) {
+        let mut state = self.state();
+        state["prs"][0][field] = value;
+        std::fs::write(&self.state, state.to_string()).expect("gh state");
+    }
+
     fn commands(&self, name: &str) -> usize {
         read_log_lines(&self.log)
             .iter()
@@ -1992,6 +2004,64 @@ fn pull_request_crash_after_recording_the_merge_does_not_send_it_again() {
 #[test]
 fn pull_request_crash_after_the_cleanup_still_finishes_the_task() {
     a_crash_while_merging_finishes_with_one_merge("assistant.pull-request.after-cleanup");
+}
+
+fn kill_while_gh_is_merging(mode: &str, reached: &str) -> (CrashFixture, support::CoreRun) {
+    let (fixture, mut core) = start_pull_request_task("no.crash.point");
+    let card = wait_for_merge_card(&fixture.data);
+    fixture.gh().set("mergeMode", Value::from(mode));
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "merge",
+    );
+    wait_for(
+        || {
+            fixture.gh().commands("merge") == 1
+                && fixture.gh().state()["prs"][0]["state"] == reached
+        },
+        "gh to be working on the merge",
+    );
+    kill_core(&mut core, fixture.dir.path());
+    drop(core);
+    fixture.gh().set("mergeMode", Value::from("merges"));
+    let core = fixture.restart(
+        &fixture.assistant_script(&json!([
+            immediate_turn(),
+            immediate_turn(),
+            immediate_turn()
+        ])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    (fixture, core)
+}
+
+#[test]
+fn pull_request_kill_while_gh_works_finishes_a_merge_that_reached_github() {
+    let (fixture, core) = kill_while_gh_is_merging("mergesThenHangs", "MERGED");
+    wait_task_done(&fixture);
+    assert_eq!(fixture.gh().commands("merge"), 1);
+    drop(core);
+}
+
+#[test]
+fn pull_request_kill_while_gh_works_never_sends_an_open_merge_again() {
+    let (fixture, core) = kill_while_gh_is_merging("hangsWithoutMerging", "OPEN");
+    wait_for(
+        || open_card(&fixture).is_some(),
+        "a card that explains the unclear merge",
+    );
+    let card = open_card(&fixture).expect("open card");
+    assert_eq!(card["shape"]["options"][0]["id"], "check-again", "{card}");
+    fixture.gh().set_pr("state", Value::from("MERGED"));
+    answer(
+        &fixture.data,
+        card["id"].as_str().expect("card id"),
+        "check-again",
+    );
+    wait_task_done(&fixture);
+    assert_eq!(fixture.gh().commands("merge"), 1);
+    drop(core);
 }
 
 #[test]

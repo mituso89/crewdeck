@@ -74,6 +74,7 @@ enum MergeMode {
     MergesLate,
     MergesThenHangs,
     AcceptsWithoutMerging,
+    HangsWithoutMerging,
     MergedElsewhereFirst,
 }
 
@@ -300,6 +301,7 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         MergeMode::MergesLate => state.prs[index]["landing"] = Value::from(true),
         MergeMode::AnswerIsLost
         | MergeMode::AcceptsWithoutMerging
+        | MergeMode::HangsWithoutMerging
         | MergeMode::MergedElsewhereFirst => {}
     }
     save(state_path, state)?;
@@ -307,7 +309,9 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         MergeMode::MergesButAnswerIsLost | MergeMode::AnswerIsLost | MergeMode::MergesLate => {
             return Ok(lost_answer());
         }
-        MergeMode::MergesThenHangs => std::thread::sleep(std::time::Duration::from_secs(20)),
+        MergeMode::MergesThenHangs | MergeMode::HangsWithoutMerging => {
+            std::thread::sleep(std::time::Duration::from_secs(20))
+        }
         MergeMode::Merges | MergeMode::AcceptsWithoutMerging | MergeMode::MergedElsewhereFirst => {}
     }
     println!("Merged {key}");
@@ -410,7 +414,9 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 }
 
 fn save(path: &Path, state: &FixtureState) -> FakeResult<()> {
-    std::fs::write(path, serde_json::to_string_pretty(state)?)?;
+    let next = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&next, serde_json::to_string_pretty(state)?)?;
+    std::fs::rename(next, path)?;
     Ok(())
 }
 
