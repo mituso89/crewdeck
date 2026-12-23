@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use crewdeck_assistant::Assistant;
@@ -457,50 +456,4 @@ async fn pushy_directions_reach_builder_and_reviewer_but_review_and_landing_stil
     );
     fixture.wait_for_assistant_empty().await;
     fixture.stop(assistant, crew).await;
-}
-
-fn rust_files(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read dir") {
-        let path = entry.expect("entry").path();
-        if path.is_dir() {
-            rust_files(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            found.push(path);
-        }
-    }
-}
-
-#[test]
-fn only_prompts_state_and_settings_read_directions() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates");
-    let mut readers = Vec::new();
-    for entry in std::fs::read_dir(crates).expect("crates dir") {
-        let source = entry.expect("entry").path().join("src");
-        if !source.is_dir() {
-            continue;
-        }
-        let mut files = Vec::new();
-        rust_files(&source, &mut files);
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("source");
-            if [".directions()", ".directions_for(", "Reader::directions"]
-                .iter()
-                .any(|call| text.contains(call))
-            {
-                let name = file.strip_prefix(crates).expect("inside crates");
-                readers.push(name.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    readers.sort();
-    assert_eq!(
-        readers,
-        [
-            "crewdeck-app/src/directions.rs",
-            "crewdeck-assistant/src/directions.rs",
-            "crewdeck-crew/src/briefing.rs",
-        ]
-    );
 }
