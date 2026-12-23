@@ -6,7 +6,9 @@ import {
   addProject,
   chooseProjectFolder,
   errorText,
+  forgetCommand,
   onNotificationsChanged,
+  rememberCommand,
   removeAnthropicKey,
   removeProject,
   setAgentModel,
@@ -123,46 +125,60 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   );
 
   const applyProjectSetting = useCallback(
-    (project: Project, pending: Promise<SettingsView>) => {
+    (project: Project, pending: Promise<SettingsView>): Promise<boolean> =>
       pending
         .then((next) => {
           applyView(next);
           setProjectSettingError(null);
+          return true;
         })
         .catch((cause: unknown) => {
           setProjectSettingError({ projectId: project.id, message: errorText(cause) });
-        });
-    },
+          return false;
+        }),
     [applyView],
   );
 
   const changeProjectAgent = useCallback(
     (project: Project, agent: AgentKind) => {
-      applyProjectSetting(project, setProjectAgent({ projectId: project.id, agent }));
+      void applyProjectSetting(project, setProjectAgent({ projectId: project.id, agent }));
     },
     [applyProjectSetting],
   );
 
   const changeCare = useCallback(
     (project: Project, care: CareLevel) => {
-      applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
+      void applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
     },
     [applyProjectSetting],
   );
 
   const changeReviewerModel = useCallback(
     (project: Project, model: string | null) => {
-      applyProjectSetting(project, setProjectReviewerModel({ projectId: project.id, model }));
+      void applyProjectSetting(project, setProjectReviewerModel({ projectId: project.id, model }));
     },
     [applyProjectSetting],
   );
 
   const changeWorkerLocation = useCallback(
     (project: Project, location: string) => {
-      applyProjectSetting(
+      void applyProjectSetting(
         project,
         setProjectWorkerLocation({ projectId: project.id, workerLocation: location as WorkerLocation }),
       );
+    },
+    [applyProjectSetting],
+  );
+
+  const rememberProjectCommand = useCallback(
+    (project: Project, command: string) =>
+      applyProjectSetting(project, rememberCommand({ projectId: project.id, command })),
+    [applyProjectSetting],
+  );
+
+  const forgetProjectCommand = useCallback(
+    (project: Project, command: string) => {
+      void applyProjectSetting(project, forgetCommand({ projectId: project.id, command }));
     },
     [applyProjectSetting],
   );
@@ -215,6 +231,8 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     confirmRemoveProject,
     changeCare,
     changeReviewerModel,
+    rememberProjectCommand,
+    forgetProjectCommand,
     startRemoveProject,
     cancelRemoveProject,
     removeKey,

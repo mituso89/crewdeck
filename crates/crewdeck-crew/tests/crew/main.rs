@@ -10,6 +10,7 @@ mod cloud;
 mod directions;
 mod lifecycle;
 mod permissions;
+mod remembered;
 mod reports;
 mod spawn;
 mod steering;

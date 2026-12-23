@@ -29,6 +29,7 @@ const view: SettingsView = {
   anthropicKey: null,
   agentModels: [],
   projects: [harbor],
+  rememberedCommands: [],
   crewModels: [],
   notifyCards: true,
   stayAwake: true,

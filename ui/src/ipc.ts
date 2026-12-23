@@ -6,6 +6,7 @@ import type {
   AddProject,
   AgentKind,
   AgentStatusView,
+  AllowAndRemember,
   AnswerCard,
   AttachmentContent,
   Card,
@@ -22,6 +23,7 @@ import type {
   MergeReview,
   NotificationsChanged,
   PictureSupport,
+  ProjectCommand,
   RemoveProject,
   Schedule,
   SetAgentModel,
@@ -112,6 +114,18 @@ export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => voi
 
 export function answerCard(input: AnswerCard): Promise<Card> {
   return invoke<Card>("answer_card", { input });
+}
+
+export function allowAndRemember(input: AllowAndRemember): Promise<Card> {
+  return invoke<Card>("allow_and_remember", { input });
+}
+
+export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("remember_command", { input });
+}
+
+export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
+  return invoke<SettingsView>("forget_command", { input });
 }
 
 export function mergeReview(cardId: string): Promise<MergeReview | null> {

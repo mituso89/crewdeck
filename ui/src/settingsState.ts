@@ -215,6 +215,8 @@ export function settingRowSpecs({ projects, anthropicKey, statuses, checking }: 
         "default",
         "review",
         "reviewer model",
+        "remembered commands",
+        "permission",
         ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
       ],
     });

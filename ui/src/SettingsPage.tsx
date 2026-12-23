@@ -107,6 +107,8 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     confirmRemoveProject,
     changeCare,
     changeReviewerModel,
+    rememberProjectCommand,
+    forgetProjectCommand,
     startRemoveProject,
     cancelRemoveProject,
     removeKey,
@@ -163,8 +165,15 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     onReviewerModelChange: changeReviewerModel,
   };
 
+  const remembered = {
+    commands: view?.rememberedCommands ?? [],
+    onRemember: rememberProjectCommand,
+    onForget: forgetProjectCommand,
+  };
+
   const projectRowProps = {
     review,
+    remembered,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -326,6 +335,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
                   projects={view.projects}
                   removeState={removeState}
                   review={review}
+                  remembered={remembered}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}
                   statuses={statuses}

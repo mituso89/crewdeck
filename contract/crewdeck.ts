@@ -50,6 +50,10 @@ export interface AgentStatusView {
   installCommand?: string | null;
 }
 
+export interface AllowAndRemember {
+  cardId: CardId;
+}
+
 export interface AnswerCard {
   cardId: CardId;
   optionId?: string | null;
@@ -81,6 +85,7 @@ export interface Card {
   bodyHtml: string;
   shape: CardShape;
   purpose: CardPurpose;
+  rememberCommand?: string | null;
   createdAtMs: number;
   resolvedAtMs?: number | null;
 }
@@ -271,7 +276,18 @@ export interface Project {
   createdAtMs: number;
 }
 
+export interface ProjectCommand {
+  projectId: ProjectId;
+  command: string;
+}
+
 export type ProjectId = string;
+
+export interface RememberedCommand {
+  projectId: ProjectId;
+  command: string;
+  createdAtMs: number;
+}
 
 export interface RemoveProject {
   projectId: ProjectId;
@@ -377,6 +393,7 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   agentModels: AgentModel[];
   projects: Project[];
+  rememberedCommands: RememberedCommand[];
   crewModels: AgentModel[];
   notifyCards: boolean;
   stayAwake: boolean;
@@ -451,6 +468,7 @@ export type TaskEventKind =
   | { type: "startedAgain"; saved: SavedStart }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "agentSelfApprovalConfigured" }
+  | { type: "rememberedCommandAllowed"; sessionId: AgentSessionId; command: string }
   | { type: "sessionResumed"; sessionId: AgentSessionId }
   | { type: "assistantSessionStartedFresh" }
   | { type: "sessionSettingsChanged"; sessionId: AgentSessionId; model: string; mode?: string | null }

@@ -283,6 +283,11 @@ impl ReadScope {
         self.secret_path_in_command_state(command, &mut directories, 0)
     }
 
+    pub(crate) fn command_stays_inside(&self, command: &str) -> bool {
+        crewdeck_types::command_path_parts(command)
+            .all(|part| self.classify(Path::new(part)).0 == Access::Inside)
+    }
+
     fn secret_path_in_command_state(
         &self,
         command: &str,

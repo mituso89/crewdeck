@@ -26,6 +26,7 @@ import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } fr
 import { aboveInput, type Receipt } from "./exchange";
 import type { GlanceSource } from "./glance";
 import {
+  allowAndRemember,
   answerCard,
   conversation,
   createSchedule,
@@ -300,25 +301,17 @@ export function App() {
   const keyOfTaskId = useCallback((taskId: string): string => keysByTaskId.get(taskId) ?? "??", [keysByTaskId]);
   const keyOfTask = useCallback((task: Task): string => keyOfTaskId(task.id), [keyOfTaskId]);
 
-  const answer = useCallback(
-    (card: Card, optionId: string | null) => {
+  const resolveCard = useCallback(
+    (card: Card, label: string | null, send: () => Promise<Card>) => {
       if (answering.current) {
         return;
       }
-      const sentNote =
-        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
-          ? reply.text.trim() || null
-          : null;
       answering.current = true;
       setLeavingCard(card);
       dispatchDeck({ type: "leave", id: card.id });
-      const label =
-        card.shape.kind === "decision"
-          ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
-          : null;
       const task = tasksById.get(card.taskId);
       const leave = new Promise((resolve) => window.setTimeout(resolve, 200));
-      Promise.all([answerCard({ cardId: card.id, optionId, note: sentNote }), leave])
+      Promise.all([send(), leave])
         .then(() => {
           if (label !== null && task) {
             setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false, atMs: Date.now() });
@@ -342,7 +335,29 @@ export function App() {
           setLeavingCard(null);
         });
     },
-    [tasksById, keyOfTask, reply, refresh],
+    [tasksById, keyOfTask, refresh],
+  );
+
+  const answer = useCallback(
+    (card: Card, optionId: string | null) => {
+      const sentNote =
+        cardAcceptsNote(card) && reply !== null && reply.cardId === card.id
+          ? reply.text.trim() || null
+          : null;
+      const label =
+        card.shape.kind === "decision"
+          ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
+          : null;
+      resolveCard(card, label, () => answerCard({ cardId: card.id, optionId, note: sentNote }));
+    },
+    [reply, resolveCard],
+  );
+
+  const allowRemembered = useCallback(
+    (card: Card) => {
+      resolveCard(card, "Allow and remember for this project", () => allowAndRemember({ cardId: card.id }));
+    },
+    [resolveCard],
   );
 
   const choose = useCallback(
@@ -864,6 +879,7 @@ export function App() {
               onAnswer={choose}
               onConfirm={confirmDiscard}
               onKeep={() => setConfirmingId(null)}
+              onAllowAndRemember={allowRemembered}
               onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
               onPutAside={() => putAside(shownCard.id)}
             />

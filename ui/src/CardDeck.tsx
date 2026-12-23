@@ -7,6 +7,7 @@ import { cardAcceptsNote } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
 import { MergeChange } from "./MergeChange";
 import { decisionOptions } from "./options";
+import { RememberChoice } from "./RememberChoice";
 import { ariaKeys, KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
@@ -25,6 +26,7 @@ interface CardDeckProps {
   onAnswer: (card: Card, optionId: string | null) => void;
   onConfirm: (card: Card) => void;
   onKeep: () => void;
+  onAllowAndRemember: (card: Card) => void;
   onToggleMaximize: () => void;
   onPutAside: () => void;
 }
@@ -118,6 +120,7 @@ export function CardDeck({
   onAnswer,
   onConfirm,
   onKeep,
+  onAllowAndRemember,
   onToggleMaximize,
   onPutAside,
 }: CardDeckProps) {
@@ -271,6 +274,9 @@ export function CardDeck({
             </button>
           )}
         </div>
+        {isDecision && card.purpose === "permission" && card.rememberCommand && (
+          <RememberChoice command={card.rememberCommand} onRemember={() => onAllowAndRemember(card)} />
+        )}
       </article>
     </>
   );

@@ -14,6 +14,7 @@ use process::argv;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use change::{ChangedFile, FileVersion, LineCounts};
+pub use crewdeck_types::{is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
 pub use file_diff::DiffLimits;
 
@@ -70,32 +71,9 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
-pub fn is_env_file_name(path: &Path) -> bool {
-    let Some(base) = file_name_without_stream(path) else {
-        return false;
-    };
-    base == ".env" || base.starts_with(".env.")
-}
-
-pub fn is_package_credential_file_name(path: &Path) -> bool {
-    let Some(base) = file_name_without_stream(path) else {
-        return false;
-    };
-    matches!(
-        base.as_str(),
-        ".npmrc" | ".yarnrc.yml" | ".pypirc" | ".netrc" | ".git-credentials"
-    )
-}
-
 #[must_use]
 pub fn is_secret_file_name(path: &Path) -> bool {
     is_env_file_name(path) || is_package_credential_file_name(path)
-}
-
-fn file_name_without_stream(path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy().to_lowercase();
-    let base = name.split_once(':').map_or(name.as_str(), |(base, _)| base);
-    Some(base.to_owned())
 }
 
 pub fn has_stream_suffix(path: &Path) -> bool {

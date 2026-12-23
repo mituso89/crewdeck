@@ -8,7 +8,9 @@ use crewdeck_acp::{
     PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
 };
 use crewdeck_store::Store;
-use crewdeck_types::{AgentSessionId, CardId, CardShape, DecisionOption};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, check_rememberable,
+};
 
 use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
 
@@ -121,11 +123,87 @@ fn confined_path(workspace: &Path, checkout: &Path, diff: &Path, path: &Path) ->
 pub(crate) struct BuilderPermissions {
     scope: ReadScope,
     cards: CardPermissions,
+    agent: AgentKind,
+}
+
+fn is_shell_tool(
+    agent: AgentKind,
+    call: &crewdeck_acp::ToolCallInfo,
+    request: &PermissionRequest,
+) -> bool {
+    let name = call.name.as_deref();
+    match agent {
+        AgentKind::Claude => name == Some("Bash"),
+        AgentKind::Devin => {
+            matches!(name, None | Some("exec"))
+                && request
+                    .rule
+                    .as_deref()
+                    .is_some_and(|rule| rule == "exec" || rule.starts_with("Exec("))
+        }
+        AgentKind::Codex => false,
+    }
+}
+
+fn plain_shell_field(
+    key: &str,
+    value: &serde_json::Value,
+    in_worktree: &impl Fn(&Path) -> bool,
+) -> bool {
+    match key {
+        "command" => value.is_string(),
+        "description" => value.is_null() || value.is_string(),
+        "timeout" => value.is_null() || value.is_number(),
+        "run_in_background" => value.is_null() || value.as_bool() == Some(false),
+        "workdir" | "cwd" => {
+            value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|path| in_worktree(Path::new(path)))
+        }
+        _ => false,
+    }
 }
 
 impl BuilderPermissions {
-    pub(crate) fn new(scope: ReadScope, cards: CardPermissions) -> Self {
-        Self { scope, cards }
+    pub(crate) fn new(scope: ReadScope, cards: CardPermissions, agent: AgentKind) -> Self {
+        Self {
+            scope,
+            cards,
+            agent,
+        }
+    }
+
+    fn rememberable_command(
+        &self,
+        call: &crewdeck_acp::ToolCallInfo,
+        request: &PermissionRequest,
+        commands: &[String],
+    ) -> Option<String> {
+        let [command] = commands else {
+            return None;
+        };
+        let reported = call.raw_input.as_ref()?.as_object()?;
+        let exact = reported.get("command")?.as_str()? == command
+            && request.command.as_ref().is_none_or(|meta| meta == command);
+        let root = self.scope.classify(&self.scope.worktree);
+        let in_worktree =
+            |path: &Path| root.0 == Access::Inside && self.scope.classify(path) == root;
+        let plain = reported
+            .iter()
+            .all(|(key, value)| plain_shell_field(key, value, &in_worktree));
+        let located = call
+            .locations
+            .iter()
+            .all(|path| self.scope.classify(path).0 == Access::Inside);
+        (exact
+            && plain
+            && located
+            && self.cards.offered_allow(request)
+            && is_shell_tool(self.agent, call, request)
+            && check_rememberable(command).is_ok()
+            && self.scope.command_stays_inside(command))
+        .then(|| command.clone())
     }
 
     async fn scan_content(&self, classified: &[(Access, PathBuf)]) -> ContentSearchScan {
@@ -188,6 +266,12 @@ impl BuilderPermissions {
             if let Some(path) = secret {
                 tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder shell secret path rejected");
                 return PermissionDecision::RejectOnce;
+            }
+            if let Some(command) = self.rememberable_command(call, &request, &commands) {
+                if self.cards.allow_remembered(&command).await {
+                    return PermissionDecision::AllowOnce;
+                }
+                return self.cards.ask(request, None, Some(command)).await;
             }
             return self.cards.decide_inner(request).await;
         }
@@ -636,6 +720,30 @@ impl CardPermissions {
         request: PermissionRequest,
         note: Option<&str>,
     ) -> PermissionDecision {
+        self.ask(request, note, None).await
+    }
+
+    async fn allow_remembered(&self, command: &str) -> bool {
+        match self
+            .store
+            .writer()
+            .allow_remembered_command(self.session_id, command.to_owned())
+            .await
+        {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                tracing::warn!(%error, session_id = %self.session_id, "remembered command lookup failed");
+                false
+            }
+        }
+    }
+
+    async fn ask(
+        &self,
+        request: PermissionRequest,
+        note: Option<&str>,
+        remember_command: Option<String>,
+    ) -> PermissionDecision {
         let offered_allow = self.offered_allow(&request);
         let own_tool = request
             .rule
@@ -668,7 +776,14 @@ impl CardPermissions {
         let card = self
             .store
             .writer()
-            .request_permission_card(self.session_id, card_id, title, body, options)
+            .request_command_permission_card(
+                self.session_id,
+                card_id,
+                title,
+                body,
+                options,
+                remember_command,
+            )
             .await;
         if let Err(error) = card {
             expiry.disarm();
@@ -1151,7 +1266,7 @@ mod builder_credential_tests {
                 #[cfg(unix)]
                 home,
                 data_container,
-                permissions: BuilderPermissions::new(scope, cards),
+                permissions: BuilderPermissions::new(scope, cards, AgentKind::Devin),
             }
         }
     }
@@ -1522,6 +1637,288 @@ mod builder_credential_tests {
             answer_card_and_finish(&fixture, content_search_request_at(&container), "allow").await;
         assert_eq!(decision, PermissionDecision::RejectOnce);
     }
+
+    const REMEMBERED: &str = "cargo test --locked";
+
+    fn shell_request(raw_input: serde_json::Value) -> PermissionRequest {
+        PermissionRequest {
+            tool_call_id: "exec-1".to_owned(),
+            tool_call: Some(ToolCallInfo {
+                tool_call_id: "exec-1".to_owned(),
+                title: "Run tests".to_owned(),
+                name: Some("exec".to_owned()),
+                kind: ToolKind::Execute,
+                status: ToolStatus::Pending,
+                raw_input: Some(raw_input),
+                locations: Vec::new(),
+            }),
+            command: None,
+            rule: Some("Exec(cargo)".to_owned()),
+            options: offered_options(),
+        }
+    }
+
+    async fn remembering_fixture() -> Fixture {
+        let fixture = Fixture::new(None).await;
+        std::fs::create_dir(fixture.worktree.join("sub")).expect("sub");
+        let project_id = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .task(fixture.task_id)
+            .expect("task")
+            .expect("task row")
+            .project_id;
+        fixture
+            .store
+            .writer()
+            .remember_command(project_id, REMEMBERED.to_owned())
+            .await
+            .expect("remember");
+        fixture
+    }
+
+    async fn assert_allowed_without_card(fixture: &Fixture, request: PermissionRequest) {
+        let decision =
+            tokio::time::timeout(Duration::from_secs(5), fixture.permissions.decide(request))
+                .await
+                .expect("a remembered command waited for a card");
+        assert_eq!(decision, PermissionDecision::AllowOnce);
+    }
+
+    async fn remember_offer_on_card(
+        fixture: &Fixture,
+        request: PermissionRequest,
+    ) -> Option<String> {
+        let described = format!("{request:?}");
+        let deciding = fixture.permissions.decide(request);
+        tokio::pin!(deciding);
+        let mut changes = fixture.store.subscribe_cards();
+        let card = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let open = fixture
+                    .store
+                    .reader()
+                    .expect("reader")
+                    .open_cards()
+                    .expect("cards");
+                if let Some(card) = open.into_iter().next() {
+                    return card;
+                }
+                tokio::select! {
+                    changed = changes.changed() => changed.expect("card watch closed"),
+                    outcome = &mut deciding => {
+                        panic!("decided without a card: {outcome:?} for {described}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for permission card");
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, "reject", None)
+            .await
+            .expect("answer");
+        let decision = tokio::time::timeout(Duration::from_secs(5), deciding)
+            .await
+            .expect("decision");
+        assert_eq!(decision, PermissionDecision::RejectOnce);
+        card.remember_command
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remembered_command_is_allowed_only_as_reported_in_the_worktree() {
+        let fixture = remembering_fixture().await;
+        let worktree = fixture.worktree.to_string_lossy().into_owned();
+        for raw in [
+            serde_json::json!({"command":REMEMBERED}),
+            serde_json::json!({"command":REMEMBERED,"workdir":worktree}),
+            serde_json::json!({"command":REMEMBERED,"cwd":"."}),
+            serde_json::json!({"command":REMEMBERED,"description":"Run tests","timeout":1000}),
+        ] {
+            assert_allowed_without_card(&fixture, shell_request(raw)).await;
+        }
+        let mut same_in_both = shell_request(serde_json::json!({"command":REMEMBERED}));
+        same_in_both.command = Some(REMEMBERED.to_owned());
+        assert_allowed_without_card(&fixture, same_in_both).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn near_misses_of_a_remembered_command_get_a_card() {
+        let fixture = remembering_fixture().await;
+        for (command, rememberable) in [
+            ("cargo test --locked -p x", true),
+            ("cargo test", true),
+            ("cargo  test --locked", true),
+            ("cargo test --locked ", false),
+            (" cargo test --locked", false),
+            ("cargo test --locked;", false),
+            ("cargo test --locked\n", false),
+            ("cargo test --locked\nid", false),
+            ("cargo test \"--locked\"", false),
+            ("cargo test '--locked'", false),
+            ("c\u{430}rgo test --locked", false),
+            ("cargo\u{a0}test --locked", false),
+        ] {
+            let offered = remember_offer_on_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(
+                offered.as_deref(),
+                rememberable.then_some(command),
+                "{command:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unclear_or_changed_requests_for_a_remembered_command_get_a_plain_card() {
+        let fixture = remembering_fixture().await;
+        let outside = fixture.data_container.to_string_lossy().into_owned();
+        for raw in [
+            serde_json::json!({"command":["cargo","test","--locked"]}),
+            serde_json::json!({"command":["bash","-lc",REMEMBERED]}),
+            serde_json::json!({"command":REMEMBERED,"workdir":outside}),
+            serde_json::json!({"command":REMEMBERED,"workdir":"sub"}),
+            serde_json::json!({"command":REMEMBERED,"workdir":["."]}),
+            serde_json::json!({"command":REMEMBERED,"env":{"RUSTC_WRAPPER":"x"}}),
+            serde_json::json!({"command":REMEMBERED,"environment":{}}),
+            serde_json::json!({"command":REMEMBERED,"run_in_background":true}),
+            serde_json::json!({"command":REMEMBERED,"dangerouslyDisableSandbox":true}),
+        ] {
+            let offered = remember_offer_on_card(&fixture, shell_request(raw.clone())).await;
+            assert_eq!(offered, None, "{raw}");
+        }
+
+        assert_rejected_without_card(
+            &fixture,
+            shell_request(serde_json::json!({"command":REMEMBERED,"cwd":".."})),
+        )
+        .await;
+
+        let plain = || shell_request(serde_json::json!({"command":REMEMBERED}));
+        let mut two_reports = plain();
+        two_reports.command = Some("cargo test".to_owned());
+        let mut only_meta = plain();
+        only_meta.command = Some(REMEMBERED.to_owned());
+        only_meta.tool_call.as_mut().expect("call").raw_input = None;
+        let mut other_tool = plain();
+        other_tool.tool_call.as_mut().expect("call").name = Some("mcp__x__run".to_owned());
+        let mut other_rule = plain();
+        other_rule.rule = Some("mcp__x__run".to_owned());
+        let mut other_kind = plain();
+        other_kind.tool_call.as_mut().expect("call").kind = ToolKind::Other;
+        let mut located_outside = plain();
+        located_outside.tool_call.as_mut().expect("call").locations =
+            vec![fixture.data_container.clone()];
+        for request in [
+            two_reports,
+            only_meta,
+            other_tool,
+            other_rule,
+            other_kind,
+            located_outside,
+        ] {
+            assert_eq!(remember_offer_on_card(&fixture, request).await, None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commands_outside_the_known_forms_get_no_remember_choice() {
+        let fixture = remembering_fixture().await;
+        for command in [
+            "rm -rf sub",
+            "cp a b",
+            "cat .npmrc",
+            "printenv",
+            "grep -r TOKEN .",
+            "npm ci",
+            "npm --silent ci",
+            "pytest ../../../../other",
+        ] {
+            let offered = remember_offer_on_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(offered, None, "{command}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_projects_test_lint_and_build_can_be_remembered_from_the_card() {
+        let fixture = remembering_fixture().await;
+        for command in [
+            "make test",
+            "make lint",
+            "make build",
+            "npm run build:prod",
+            "go test ./...",
+            "pytest tests/test_a.py::test_one",
+        ] {
+            let offered = remember_offer_on_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(offered.as_deref(), Some(command));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_credential_file_as_argument_gets_a_plain_card() {
+        let fixture = Fixture::new(Some("registry.conf")).await;
+        let request =
+            shell_request(serde_json::json!({"command":"./scripts/test.sh --file=registry.conf"}));
+        assert_eq!(remember_offer_on_card(&fixture, request).await, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remembered_command_whose_path_now_links_elsewhere_is_not_allowed() {
+        let fixture = remembering_fixture().await;
+        let project_id = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .projects()
+            .expect("projects")[0]
+            .id;
+        for command in ["./sub/outside.sh", "./sub/secret.sh"] {
+            fixture
+                .store
+                .writer()
+                .remember_command(project_id, command.to_owned())
+                .await
+                .expect("remember");
+        }
+        let outside = fixture.data_container.join("outside.sh");
+        std::fs::write(&outside, "").expect("outside");
+        std::os::unix::fs::symlink(&outside, fixture.worktree.join("sub/outside.sh"))
+            .expect("outside link");
+        let secret = fixture.worktree.join(".env");
+        std::fs::write(&secret, "TOKEN=secret\n").expect("env");
+        std::os::unix::fs::symlink(&secret, fixture.worktree.join("sub/secret.sh"))
+            .expect("secret link");
+
+        let offered = remember_offer_on_card(
+            &fixture,
+            shell_request(serde_json::json!({"command":"./sub/outside.sh"})),
+        )
+        .await;
+        assert_eq!(offered, None);
+        for command in ["./sub/secret.sh", "cat .env", "cat ./.env"] {
+            assert_rejected_without_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1708,6 +2105,19 @@ mod reviewer_tests {
         command: Option<&str>,
     ) -> PermissionDecision {
         permissions.decide(request(kind, command)).await
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_is_refused_a_command_a_builder_could_remember() {
+        let fixture = checkout();
+        let mut request = request(ToolKind::Execute, Some("cargo test --locked"));
+        request.rule = Some("Exec(cargo)".to_owned());
+        request.tool_call.as_mut().expect("tool call").raw_input =
+            Some(serde_json::json!({"command":"cargo test --locked"}));
+        assert_eq!(
+            reviewer(&fixture.root).decide(request).await,
+            PermissionDecision::RejectOnce
+        );
     }
 
     #[tokio::test]

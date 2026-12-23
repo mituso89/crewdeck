@@ -453,11 +453,94 @@ The body can also show the agent's own title for the action and the file locatio
 Choose `Allow once` to allow only that action.
 Choose `Reject` to refuse it.
 Both buttons always look the same, because crewdeck does not recommend an answer.
-There is no always-allow choice in crewdeck.
+There is no choice that allows everything.
+
+When a shell command is a known test, lint, format check, type check or build, the card also has a quieter `Allow and remember for this project` choice below the two buttons, next to the exact command.
+It has no number key and is never highlighted.
+See [Remembered commands](#remembered-commands).
 
 Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
+
+### Remembered commands
+
+A remembered command runs without a card, for one project, every time a crewmate asks for exactly that command.
+Use it for commands you would always allow, such as the project's test, lint and build.
+
+**A remembered command also runs code the crewmate has just written.**
+`npm test` runs whatever the tests and scripts contain at that moment, so a remembered command is as powerful as that code.
+Do not remember a command you would not run on the crewmate's unreviewed work.
+
+Only you can add one:
+
+- On a permission card, choose `Allow and remember for this project`.
+- In Settings > Projects, type the exact command under `Remembered commands` and press `Add`.
+
+Agents, repository files and command output cannot add, suggest or change one.
+The same list in Settings > Projects shows every remembered command and deletes it.
+Deleting works at once, also for a crewmate that is already running: its next request gets a card.
+
+The match is exact, character by character, including spaces.
+One more argument, other quoting or a trailing character is a different command and gets a card.
+
+Only these commands can be remembered.
+Every other command gets a card with `Allow once` and `Reject` only.
+
+| Program | Accepted forms |
+| --- | --- |
+| `cargo` | `test`, `clippy`, `check`, `build`, `fmt --check`, `fmt --all --check` |
+| `make`, `just`, `rake` | a target name, such as `make test` |
+| `npm`, `pnpm` | `test`, `run <script>` |
+| `yarn` | `test`, `run <script>` without arguments, because `yarn run` can also start an installed program |
+| `bun` | `test` |
+| `go` | `test`, `vet`, `build`, with packages written as `.` or `./...` |
+| `deno` | `test`, `lint`, `check`, `fmt --check`, with files written as `./<path>` |
+| `node` | `--test` |
+| `pytest`, `mypy`, `flake8` | with files or folders, also as `python -m <name>` |
+| `ruff`, `black` | `ruff check`, `ruff format --check`, `black --check`, also as `python -m <name>` |
+| `python` | `-m unittest` |
+| `eslint`, `prettier`, `tsc`, `jest`, `vitest` | `eslint`, `prettier --check`, `tsc`, `jest`, `vitest run` |
+| `rspec`, `rubocop` | with files or folders |
+| `gradle`, `gradlew` | the tasks `test`, `check`, `lint`, `build`, `assemble` and `classes`, also as `:app:test` |
+| `mvn`, `mvnw` | `test`, `verify`, `compile`, `package` |
+| `dotnet` | `test`, `build` |
+| A script in the project | a relative path with a `/`, such as `./scripts/test.sh`. A path through `node_modules`, `venv`, `env`, `vendor` or a folder that starts with a dot is not a project script |
+
+`bundle exec`, `uv run`, `poetry run`, `pipenv run`, `pdm run`, `hatch run` and `rye run` are accepted directly before one of these forms.
+
+An installed tool named by its path, such as `node_modules/.bin/eslint src`, is accepted only in the form listed for that tool.
+
+The form is read strictly:
+
+- The program and its subcommand come first. `npm --silent test` and `make -C ui test` get a plain card.
+- Only a few common flags are known, such as `--locked` for `cargo` and `-x` for `pytest`. Any other flag gets a plain card, for example one that changes the folder or configuration, such as `--prefix`, `--config` or `--manifest-path`. A script in the project can have any flag.
+- Short aliases, such as `npm t`, are not accepted.
+
+These always get a card, also inside an accepted form:
+
+- Anything other than plain letters, digits, spaces and `_-./:=@+,`. This leaves out quotes, variables, pipes, redirection, `;`, `&`, several lines and wildcards.
+- A variable set before the program, such as `CI=1 npm test`.
+- A network address.
+- A path outside the project, an absolute path or one with `..`, and a credential file such as `.npmrc`. This also holds for the value in `--flag=value` and for a link that leads out of the project.
+- Subcommands, targets, package scripts and project scripts named with a word that publishes, installs or fetches, such as `npm ci`, `make deploy-prod`, `npm run release-all` and `./scripts/deploy.sh`. The arguments of package scripts and project scripts are checked too. Test filters and the values of known flags are not, so `cargo test login` and `dotnet build -c Release` are accepted.
+- A target, package script or project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network, such as `cross-env`.
+- A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
+
+The same check runs each time, so a saved command that no longer passes also gets a card.
+It reads the command text and the paths in it, not what the command does.
+A script with a harmless name can still do any of these things.
+
+The secret-file rules come first: a command that plainly names a secret path is refused even when it is remembered.
+Every command allowed this way is recorded in the task's activity as `Allowed without a card`, with the command.
+crewdeck passes a one-time allow to the agent each time and never changes the agent's own settings.
+
+Remembered commands work for local Devin and Claude crewmates.
+Codex crewmates still ask every time, because Codex asks when it wants to run a command outside its own sandbox.
+Reviewers and Devin cloud workers never use them.
+
+Removing a project deletes its remembered commands, also when you add the same folder again later.
+A project belongs to its folder path: if you rename or move the folder and add it again, it is a new project with no remembered commands.
 
 ### Merge cards
 
@@ -833,7 +916,7 @@ A content search over a folder that contains one of these package-manager creden
 A content search can also produce a card when crewdeck cannot fully check the folder for secret files.
 For a content search outside the worktree, crewdeck checks the folder after you allow the card and still refuses the search when that check finds protected files.
 
-Shell commands, edits, and web access still produce permission cards.
+Shell commands, edits, and web access still produce permission cards, except for [remembered commands](#remembered-commands).
 A shell command that plainly names a secret path is refused without a card.
 This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
 Read each permission card before allowing it.
