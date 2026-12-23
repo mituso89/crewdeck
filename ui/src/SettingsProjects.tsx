@@ -98,7 +98,7 @@ export function ProjectRow({
       <SettingsRow
         key={project.id}
         title={`Remove ${project.name} from crewdeck?`}
-        sentence="The folder and its files stay on disk."
+        sentence="The folder and its files stay on disk. Its directions stop applying and come back if you add the project again."
         error={removeState.error}
         control={
           <>
