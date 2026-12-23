@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agents, keyboard,
-    mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project, set_agent_model,
-    set_key_bindings, set_project_agent, set_project_care, set_project_reviewer_model,
-    set_project_worker_location, settings,
+    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agent, check_agents,
+    first_start, keyboard, mark_key_learned, mark_key_shown, remove_anthropic_key, remove_project,
+    set_agent_model, set_key_bindings, set_project_agent, set_project_care,
+    set_project_reviewer_model, set_project_worker_location, settings,
 };
 use crewdeck_types::{
     AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState, RemoveProject,
@@ -387,6 +387,60 @@ async fn set_project_worker_location_round_trips_through_settings() {
     .await
     .unwrap_err();
     assert!(missing.message.contains("not found"), "{}", missing.message);
+    state.store.close().await;
+}
+
+#[tokio::test]
+async fn first_start_ends_for_good_with_the_first_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = script(Some("authenticated"), model_select());
+    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+    assert!(first_start(&state).await.unwrap());
+
+    state
+        .store
+        .writer()
+        .record_assistant_session(AgentKind::Devin, "session-1".to_owned())
+        .await
+        .unwrap();
+    assert!(first_start(&state).await.unwrap());
+
+    let repo = git_repo(dir.path());
+    let added = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!first_start(&state).await.unwrap());
+
+    remove_project(
+        &state,
+        RemoveProject {
+            project_id: added.projects[0].id,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!first_start(&state).await.unwrap());
+    state.store.close().await;
+}
+
+#[tokio::test]
+async fn check_agent_starts_only_the_agent_it_was_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = script(Some("authenticated"), model_select());
+    let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+
+    let devin = check_agent(&state, AgentKind::Devin).await;
+
+    assert_eq!(devin.agent, AgentKind::Devin);
+    assert_eq!(devin.status, AgentStatus::SignedIn, "{devin:?}");
+    assert!(dir.path().join("devin-log.jsonl").exists());
+    assert!(!dir.path().join("claude-log.jsonl").exists());
+    assert!(!dir.path().join("codex-log.jsonl").exists());
     state.store.close().await;
 }
 

@@ -244,8 +244,13 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   box-shadow: 0 0 32px rgba(127,220,255,.22), 0 0 0 1px var(--accent);
   border-color: var(--accent);
 }
-.input.add-project { align-items: center; text-align: left; }
-.input.add-project:hover { color: var(--text); }
+.btn.add-project {
+  position: absolute;
+  left: 50%;
+  bottom: 73px;
+  transform: translateX(-50%);
+}
+.first-start ~ .add-project { display: none; }
 .input textarea {
   flex: 1;
   min-width: 0;
@@ -2497,4 +2502,98 @@ button:focus-visible > .tip,
   margin-top: 8px;
   font-size: 12.5px;
   color: var(--hot);
+}
+
+.first-start {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  bottom: calc(158px + var(--input-grow, 0px));
+  transform: translateX(-50%);
+  width: min(600px, 88%);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  z-index: 5;
+}
+.first-start > :first-child { margin-top: auto; }
+.first-start > :last-child { margin-bottom: auto; }
+.first-start h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -.02em;
+  text-align: center;
+  outline: none;
+}
+.first-start p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+}
+.first-start .first-start-intro {
+  margin-top: 4px;
+  font-size: 13.5px;
+  text-align: center;
+}
+.first-start ol {
+  margin-top: 16px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+.first-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 16px;
+}
+.first-step + .first-step { border-top: 1px solid var(--line); }
+.first-step-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--edge);
+  border-radius: 99px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.first-step-mark.done {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.first-step-main {
+  flex: 1;
+  min-width: 0;
+}
+.first-step-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.first-step h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.first-step-action {
+  flex: none;
+  align-self: center;
+}
+.first-step-choices {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.btn[aria-disabled="true"] {
+  opacity: .45;
+  cursor: not-allowed;
 }

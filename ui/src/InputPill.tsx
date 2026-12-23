@@ -68,7 +68,7 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
 
   if (!project || !projectLabel) {
     return (
-      <button type="button" className="input add-project" onClick={onAddProject}>
+      <button type="button" className="btn primary add-project" onClick={onAddProject}>
         Add a project to start
       </button>
     );
