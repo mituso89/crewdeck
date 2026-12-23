@@ -5,6 +5,7 @@
 )]
 
 mod agents;
+mod attachments;
 mod cloud;
 mod directions;
 mod lifecycle;

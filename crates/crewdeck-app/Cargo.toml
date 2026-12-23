@@ -21,6 +21,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
+base64.workspace = true
 crewdeck-acp.workspace = true
 crewdeck-core.workspace = true
 crewdeck-git.workspace = true
@@ -36,6 +37,7 @@ tauri = { version = "2.13", features = [] }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+gtk = "0.19"
 zbus = "5.19"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

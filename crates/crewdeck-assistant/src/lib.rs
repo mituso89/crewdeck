@@ -152,6 +152,8 @@ pub enum Error {
     Mcp(#[from] crewdeck_mcp::Error),
     #[error(transparent)]
     Agent(#[from] crewdeck_acp::Error),
+    #[error("the attachments of a message could not be read: {0}")]
+    Attachments(#[source] crewdeck_crew::Error),
     #[error("the assistant seat task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
 }

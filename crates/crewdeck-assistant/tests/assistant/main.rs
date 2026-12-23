@@ -4,6 +4,7 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+mod attachments;
 mod behavior;
 mod directions;
 mod finish;

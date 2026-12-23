@@ -10,8 +10,8 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, AuthState, AuthStatusRequest, CancelNotification, ClientCapabilities,
     CloseSessionRequest, ContentBlock, DeleteSessionRequest, FileSystemCapabilities, HttpHeader,
-    Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp, Meta,
-    NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
+    ImageContent, Implementation, InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp,
+    Meta, NewSessionRequest, PermissionOption, PermissionOptionKind as WirePermissionOptionKind,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
@@ -19,6 +19,8 @@ use agent_client_protocol::v1::schema::{
     TextContent, ToolCall as WireToolCall, ToolCallUpdate as WireToolCallUpdate, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -30,9 +32,9 @@ use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Placement, Result, SessionEvent, SignInState, StartRequest, Started,
-    StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage,
-    UsageSnapshot,
+    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, SignInState,
+    StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind, ToolStatus,
+    TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -94,9 +96,17 @@ pub enum CloseOutcome {
 pub trait AgentSession: Send + Sync {
     fn acp_session_id(&self) -> &str;
 
-    fn prompt(&self, text: String) -> impl Future<Output = Result<TurnOutcome>> + Send;
+    fn accepts_pictures(&self) -> bool;
 
-    fn steer(&self, text: String) -> impl Future<Output = Result<TurnOutcome>> + Send;
+    fn prompt(
+        &self,
+        prompt: impl Into<Prompt> + Send,
+    ) -> impl Future<Output = Result<TurnOutcome>> + Send;
+
+    fn steer(
+        &self,
+        prompt: impl Into<Prompt> + Send,
+    ) -> impl Future<Output = Result<TurnOutcome>> + Send;
 
     fn cancel(&self) -> impl Future<Output = Result<()>> + Send;
 
@@ -533,7 +543,9 @@ async fn check_connected(
     let agent_info = initialize
         .agent_info
         .unwrap_or_else(|| Implementation::new("unknown", "unknown"));
+    let accepts_pictures = initialize.agent_capabilities.prompt_capabilities.image;
     Ok(CheckReport {
+        accepts_pictures,
         agent: AgentInfo {
             name: agent_info.name,
             title: agent_info.title,
@@ -953,6 +965,7 @@ pub struct AcpSession {
     profile: AgentProfile,
     shared: Arc<Shared>,
     close_supported: bool,
+    accepts_pictures: bool,
     close_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     connection_task: SharedConnectionTask,
     prompt_calls: Arc<AtomicUsize>,
@@ -973,12 +986,16 @@ impl AgentSession for AcpSession {
         &self.session_id
     }
 
-    async fn prompt(&self, text: String) -> Result<TurnOutcome> {
-        self.prompt_text(text).await
+    fn accepts_pictures(&self) -> bool {
+        self.accepts_pictures
     }
 
-    async fn steer(&self, text: String) -> Result<TurnOutcome> {
-        self.prompt_text(text).await
+    async fn prompt(&self, prompt: impl Into<Prompt> + Send) -> Result<TurnOutcome> {
+        self.send_prompt(prompt.into()).await
+    }
+
+    async fn steer(&self, prompt: impl Into<Prompt> + Send) -> Result<TurnOutcome> {
+        self.send_prompt(prompt.into()).await
     }
 
     async fn cancel(&self) -> Result<()> {
@@ -1083,13 +1100,18 @@ impl AcpSession {
         }
     }
 
-    async fn prompt_text(&self, text: String) -> Result<TurnOutcome> {
+    async fn send_prompt(&self, prompt: Prompt) -> Result<TurnOutcome> {
         self.check_open()?;
+        if prompt.has_picture() && !self.accepts_pictures {
+            return Err(Error::PicturesNotAccepted {
+                agent: self.profile.agent,
+            });
+        }
         let call_index = self.prompt_calls.fetch_add(1, Ordering::SeqCst);
         let acu_generation = mutex_lock(&self.shared.latest_acu_cost).0;
         let request = self.cx.send_request(PromptRequest::new(
             self.session_id.clone(),
-            vec![ContentBlock::Text(TextContent::new(text))],
+            prompt.0.into_iter().map(content_block).collect(),
         ));
         let response = request.block_task().await;
         let response = response.map_err(|error| {
@@ -1108,6 +1130,19 @@ impl AcpSession {
             stop_reason: stop_reason(response.stop_reason),
             usage: response.usage.as_ref().map(|usage| turn_usage(usage, acu)),
         })
+    }
+}
+
+fn content_block(part: PromptPart) -> ContentBlock {
+    match part {
+        PromptPart::Text(text) => ContentBlock::Text(TextContent::new(text)),
+        PromptPart::Picture {
+            media_type,
+            content,
+        } => ContentBlock::Image(ImageContent::new(
+            BASE64.encode(content),
+            media_type.as_str(),
+        )),
     }
 }
 
@@ -1271,6 +1306,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         .iter()
         .map(auth_method)
         .collect::<Vec<_>>();
+    let accepts_pictures = initialize.agent_capabilities.prompt_capabilities.image;
     let close_supported = initialize
         .agent_capabilities
         .session_capabilities
@@ -1329,6 +1365,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         profile,
         shared,
         close_supported,
+        accepts_pictures,
         close_tx,
         connection_task,
         prompt_calls: Arc::new(AtomicUsize::new(0)),

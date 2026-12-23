@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crewdeck_acp::{
     AcpRuntime, AgentInfo, AgentProfile, AgentRuntime, AgentSession, CheckReport, CheckRequest,
-    CloseOutcome, Launch, StartRequest, Started, SteerMode, TurnOutcome,
+    CloseOutcome, Launch, Prompt, StartRequest, Started, SteerMode, TurnOutcome,
 };
 use crewdeck_crew::{CrewRuntime, CrewRuntimes, ResumeOutcome};
 use crewdeck_store::Store;
@@ -486,12 +486,16 @@ impl AgentSession for HeldSession {
         "held-session"
     }
 
-    async fn prompt(&self, _text: String) -> crewdeck_acp::Result<TurnOutcome> {
+    fn accepts_pictures(&self) -> bool {
+        false
+    }
+
+    async fn prompt(&self, _prompt: impl Into<Prompt> + Send) -> crewdeck_acp::Result<TurnOutcome> {
         std::future::pending().await
     }
 
-    async fn steer(&self, text: String) -> crewdeck_acp::Result<TurnOutcome> {
-        self.prompt(text).await
+    async fn steer(&self, prompt: impl Into<Prompt> + Send) -> crewdeck_acp::Result<TurnOutcome> {
+        self.prompt(prompt).await
     }
 
     async fn cancel(&self) -> crewdeck_acp::Result<()> {
@@ -630,6 +634,7 @@ impl WaitingCrewmate {
             SubmitText {
                 project_id: project.id,
                 text: "add hello.txt".to_owned(),
+                attachments: Vec::new(),
             },
         )
         .await

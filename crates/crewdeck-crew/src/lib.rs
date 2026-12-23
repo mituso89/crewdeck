@@ -1,4 +1,5 @@
 mod agent_config;
+mod attachments;
 mod briefing;
 mod cloud;
 mod driver;
@@ -20,16 +21,19 @@ use crewdeck_acp::{
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
-use crewdeck_store::{AssistantAction, NewAgentSession, Store};
+use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, InboxMessage, InboxMessageId,
-    InboxRecipient, Project, ReviewRequest, SessionRole, SessionState, Task, TaskEvent, TaskId,
-    TaskState, WorkerLocation, reviewer_agent_for_builder, saved_start,
+    AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
+    InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, picture_refusal,
+    reviewer_agent_for_builder, saved_start,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use agent_config::project_configures_agent_approval;
+use attachments::has_picture;
+pub use attachments::{AttachmentReader, attachment_label, attachment_parts};
 use cloud::CloudSync;
 use driver::{Claim, DriverParts, LiveMap, LiveSession, Registry, Reservation, Reserve, Slot};
 pub use error::{Error, Result, error_chain};
@@ -109,6 +113,7 @@ pub struct SpawnRequest {
     pub base: String,
     pub mode: Option<String>,
     pub prompt: String,
+    pub attachments: Vec<AttachmentId>,
 }
 
 pub type CrewRecovery = (AgentSessionId, TaskId, ResumeOutcome);
@@ -285,6 +290,10 @@ where
             self.inner.config.worktrees_dir.clone(),
         );
         let cloud = worker_location == WorkerLocation::Cloud;
+        let sends_picture = has_picture(&self.attachments(&request.attachments).await?);
+        if sends_picture && let Some(reason) = picture_refusal(agent, worker_location, None) {
+            return Err(Error::PicturesRefused(reason));
+        }
         let cloud_repo = if cloud {
             match git.remote_repo_id().await {
                 Ok(repo) => Some(repo),
@@ -379,6 +388,19 @@ where
             self.inner.mcp.revoke(grant.id);
             return Err(Error::AgentModelUnknown { session_id });
         }
+        let accepts_pictures = started.session.accepts_pictures();
+        if !cloud {
+            self.remember_picture_support(agent, accepts_pictures).await;
+        }
+        if sends_picture
+            && let Some(reason) = picture_refusal(agent, worker_location, Some(accepts_pictures))
+        {
+            if let Err(close_error) = started.session.close().await {
+                tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after picture refusal failed");
+            }
+            self.inner.mcp.revoke(grant.id);
+            return Err(Error::PicturesRefused(reason));
+        }
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -396,7 +418,10 @@ where
                     role: SessionRole::Builder,
                     worker_location,
                 },
-                prompt,
+                MessageContent {
+                    text: prompt,
+                    attachments: request.attachments,
+                },
                 assistant_action,
             )
             .await;
@@ -730,6 +755,22 @@ where
             });
         }
         request.reviewer_model = reviewer_model.clone();
+        let content = match self.task_attachments(task_id).await {
+            Ok(attachments) => {
+                review_content(prompt, attachments, started.session.accepts_pictures())
+            }
+            Err(error) => {
+                if let Err(close_error) = self
+                    .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
+                    .await
+                {
+                    tracing::warn!(%close_error, session_id = %session_id, "review agent cleanup after attachment read failure failed");
+                }
+                self.cleanup_review_startup(task_id, session_id, &git, &checkout, Some(grant.id))
+                    .await;
+                return Err(error);
+            }
+        };
         let row = self
             .inner
             .store
@@ -776,7 +817,7 @@ where
         if let Err(error) = self
             .inner
             .inbox
-            .post_user_text(InboxRecipient::CrewSession { session_id }, prompt)
+            .post_user_text(InboxRecipient::CrewSession { session_id }, content)
             .await
         {
             let close_result = self
@@ -831,7 +872,7 @@ where
     pub async fn steer(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        text: impl Into<MessageContent>,
     ) -> Result<InboxMessage> {
         self.steer_with_action(session_id, text, None).await
     }
@@ -839,17 +880,31 @@ where
     pub async fn steer_with_action(
         &self,
         session_id: AgentSessionId,
-        text: impl Into<String>,
+        content: impl Into<MessageContent>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<InboxMessage> {
+        let content = content.into();
         let session = self.session_row(session_id).await?;
         if session.state == SessionState::Closed {
             return Err(Error::SessionClosed(session_id));
         }
+        if has_picture(&self.attachments(&content.attachments).await?) {
+            let live = match driver::lock(&self.inner.live).sessions.get(&session_id) {
+                Some(Slot::Live(live)) => Some(live.session.accepts_pictures()),
+                _ => None,
+            };
+            let accepts = match live {
+                Some(accepts) => Some(accepts),
+                None => self.picture_support(session.agent).await?,
+            };
+            if let Some(reason) = picture_refusal(session.agent, session.worker_location, accepts) {
+                return Err(Error::PicturesRefused(reason));
+            }
+        }
         Ok(self
             .inner
             .inbox
-            .steer_crew_session_with_action(session_id, text, assistant_action)
+            .steer_crew_session_with_action(session_id, content, assistant_action)
             .await?)
     }
 
@@ -1242,6 +1297,10 @@ where
                 return Err(error.into());
             }
         }
+        if row.worker_location == WorkerLocation::Local {
+            self.remember_picture_support(row.agent, started.session.accepts_pictures())
+                .await;
+        }
         let mut result = row.clone();
         started
             .session
@@ -1508,6 +1567,47 @@ where
             store.reader()?.has_acknowledged_inbox_message(&recipient)
         })
         .await??)
+    }
+
+    async fn attachments(&self, ids: &[AttachmentId]) -> Result<Vec<Attachment>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = Arc::clone(&self.inner.store);
+        let ids = ids.to_vec();
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.attachments(&ids)).await??)
+    }
+
+    async fn task_attachments(&self, task_id: TaskId) -> Result<Vec<Attachment>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(
+            tokio::task::spawn_blocking(move || store.reader()?.task_attachments(task_id))
+                .await??,
+        )
+    }
+
+    async fn picture_support(&self, agent: AgentKind) -> Result<Option<bool>> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(tokio::task::spawn_blocking(move || store.reader()?.picture_support(agent)).await??)
+    }
+
+    async fn remember_picture_support(&self, agent: AgentKind, accepts: bool) {
+        if self
+            .picture_support(agent)
+            .await
+            .is_ok_and(|known| known == Some(accepts))
+        {
+            return;
+        }
+        if let Err(error) = self
+            .inner
+            .store
+            .writer()
+            .record_picture_support(agent, accepts)
+            .await
+        {
+            tracing::warn!(%error, %agent, "picture support could not be recorded");
+        }
     }
 
     async fn start_fresh(
@@ -2202,6 +2302,34 @@ fn in_cloud(start: StartRequest, repo: String) -> StartRequest {
         mcp_servers: Vec::new(),
         placement: Placement::Cloud { repo },
         ..start
+    }
+}
+
+fn review_content(
+    prompt: String,
+    attachments: Vec<Attachment>,
+    accepts_pictures: bool,
+) -> MessageContent {
+    let (shown, hidden) = attachments
+        .into_iter()
+        .partition::<Vec<_>, _>(|attachment| {
+            accepts_pictures || !attachment.media_type.is_picture()
+        });
+    let text = if hidden.is_empty() {
+        prompt
+    } else {
+        let names = hidden
+            .iter()
+            .map(attachment_label)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{prompt}\n\nThe crewmate also got pictures that you cannot see, because your agent does not accept them: {names}. Say in your summary that you did not see them, and do not judge what depends on them."
+        )
+    };
+    MessageContent {
+        text,
+        attachments: shown.into_iter().map(|attachment| attachment.id).collect(),
     }
 }
 

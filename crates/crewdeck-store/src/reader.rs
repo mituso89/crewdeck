@@ -10,7 +10,7 @@ use rusqlite::Connection;
 
 use crate::{
     AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings,
-    WaitingCard, queries,
+    WaitingCard, attachments, queries,
 };
 
 #[derive(Debug)]
@@ -179,6 +179,7 @@ impl Reader {
                 .into_iter()
                 .map(|task| task.id)
                 .collect(),
+            attachments: attachments::of_task(&tx, task_id)?,
         };
         tx.commit()?;
         Ok(Some(record))

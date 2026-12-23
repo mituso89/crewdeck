@@ -4,6 +4,7 @@ use crate::support::{
     wait_for_process_exit, wait_for_turn,
 };
 use crewdeck_crew::{CrewEvent, ReviewSpawn};
+use crewdeck_store::AttachmentFile;
 use crewdeck_types::{
     AgentSessionId, CardShape, DecisionOption, InboxMessageBody, ReviewRequest, ReviewVerdict,
     SessionRole, SessionState, TaskEventKind, TaskState,
@@ -1848,4 +1849,78 @@ async fn models_returns_the_models_advertised_by_the_agent_check() {
     assert!(!cwd.starts_with(fixture.dir.path().join("agent-state")));
     assert!(!cwd.exists(), "the model check state was removed");
     fixture.stop(supervisor).await;
+}
+
+async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["initialize"]["image"] = json!(accepts_pictures);
+    fixture.rewrite_script(&script);
+    let head = git_output(&fixture.dir.path().join("repo"), &["rev-parse", "HEAD"]);
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message_with_files(
+            fixture.task.project_id,
+            "look".to_owned(),
+            vec![
+                AttachmentFile {
+                    name: "shot.png".to_owned(),
+                    content: b"\x89PNG\r\n\x1a\npixels".to_vec(),
+                },
+                AttachmentFile {
+                    name: "notes.md".to_owned(),
+                    content: b"notes".to_vec(),
+                },
+            ],
+        )
+        .await
+        .expect("post");
+    let (task, _) = writer
+        .create_task_from_message(fixture.task.project_id, "job", "brief", message.id, None)
+        .await
+        .expect("task");
+    let mut fixture = fixture;
+    fixture.task = task;
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let prompt = fixture
+        .log_lines()
+        .into_iter()
+        .filter(|line| line["message"]["method"] == "session/prompt")
+        .find_map(|line| line["message"]["params"]["prompt"].as_array().cloned())
+        .expect("reviewer prompt");
+    supervisor.close(session.id).await.expect("close");
+    fixture.stop(supervisor).await;
+    prompt
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_gets_the_files_of_the_task() {
+    let prompt = reviewer_prompt(true).await;
+    assert!(prompt.iter().any(|part| part["type"] == "image"));
+    assert!(prompt.iter().any(|part| part["text"] == "notes"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_that_cannot_see_a_picture_is_told_which_one() {
+    let prompt = reviewer_prompt(false).await;
+    assert!(prompt.iter().all(|part| part["type"] == "text"));
+    assert!(prompt.iter().any(|part| part["text"] == "notes"));
+    let text = prompt[0]["text"].as_str().expect("text");
+    assert!(
+        text.contains("pictures that you cannot see") && text.contains("\"shot.png\""),
+        "{text}"
+    );
 }

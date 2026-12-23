@@ -869,6 +869,7 @@ name = "crewdeck-acp"
 version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.23.1",
  "crewdeck-mcp",
  "crewdeck-store",
  "crewdeck-types",
@@ -883,12 +884,14 @@ dependencies = [
 name = "crewdeck-app"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-core",
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
+ "gtk",
  "keepawake",
  "keyring",
  "notify-rust",
@@ -952,6 +955,7 @@ dependencies = [
 name = "crewdeck-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-crew",

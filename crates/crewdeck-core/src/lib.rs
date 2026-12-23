@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime};
 pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
@@ -11,12 +13,12 @@ pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
-use crewdeck_store::{Error as StoreError, Reader, Store};
+use crewdeck_store::{AttachmentFile, Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AgentKind, AgentModel, AnswerCard, Card, CardShape, CommandError, Conversation, CreateSchedule,
-    InboxMessage, ProjectId, SavedStart, Schedule, ScheduleId, SessionRole, SessionState,
-    SetSchedulePaused, Snapshot, SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord,
-    TaskStartedAgain, TaskState,
+    AgentKind, AgentModel, AnswerCard, AttachmentContent, AttachmentId, Card, CardShape,
+    CommandError, Conversation, CreateSchedule, InboxMessage, NewAttachment, ProjectId, SavedStart,
+    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
+    SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
 use tokio::sync::broadcast;
 
@@ -533,18 +535,56 @@ pub async fn submit_text(
     input: SubmitText,
 ) -> Result<(InboxMessage, i64), CommandError> {
     let text = input.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && input.attachments.is_empty() {
         return Err(CommandError {
             message: "text must not be empty".to_owned(),
         });
     }
+    let files = input
+        .attachments
+        .into_iter()
+        .map(attachment_file)
+        .collect::<Result<Vec<_>, _>>()?;
     let message = store
         .writer()
-        .post_user_message(input.project_id, text)
+        .post_user_message_with_files(input.project_id, text.to_owned(), files)
         .await
         .map_err(|error| command_error(&error))?;
     let last_seq = read(store, Reader::last_seq).await?;
     Ok((message, last_seq))
+}
+
+fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
+    let content = BASE64
+        .decode(&attachment.base64)
+        .map_err(|error| CommandError {
+            message: format!(
+                "\"{}\" could not be read: {error}",
+                attachment_name(&attachment.name)
+            ),
+        })?;
+    Ok(AttachmentFile {
+        name: attachment.name,
+        content,
+    })
+}
+
+pub async fn attachment_content(
+    store: &Arc<Store>,
+    id: AttachmentId,
+) -> Result<AttachmentContent, CommandError> {
+    let (attachment, content) = read(store, move |reader| {
+        let attachment = reader.attachments(&[id])?.pop();
+        Ok((attachment, reader.attachment_content(id)?))
+    })
+    .await?;
+    let attachment = attachment.ok_or_else(|| CommandError {
+        message: format!("attachment {id} not found"),
+    })?;
+    Ok(AttachmentContent {
+        attachment,
+        base64: content.map(|content| BASE64.encode(content)),
+    })
 }
 
 pub async fn answer_card(
