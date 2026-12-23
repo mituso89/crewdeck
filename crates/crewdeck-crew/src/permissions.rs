@@ -1883,6 +1883,27 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_report_never_allows_a_command_that_acts_as_the_user() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.agent = AgentKind::Claude;
+        fixture
+            .permissions
+            .shell_folders
+            .report("exec-1".to_owned(), fixture.worktree.clone());
+        let deciding = fixture
+            .permissions
+            .decide(claude_shell_request("crewdeck-cli answer 0190 allow"));
+        let decision = tokio::time::timeout(Duration::from_secs(10), deciding).await;
+        assert_eq!(decision, Ok(PermissionDecision::RejectOnce));
+        let cards = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .cards(fixture.task_id);
+        assert_eq!(cards.expect("cards"), []);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_folder_report_never_replaces_the_exact_match() {
         let mut fixture = remembering_fixture().await;
         fixture.permissions.agent = AgentKind::Claude;
