@@ -1,5 +1,6 @@
 mod change;
 mod error;
+mod fetches;
 mod file_diff;
 mod filters;
 mod guard;
@@ -20,6 +21,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
+pub use fetches::{end_fetching_missing_files, stop_fetching_missing_files};
 pub use file_diff::DiffLimits;
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";

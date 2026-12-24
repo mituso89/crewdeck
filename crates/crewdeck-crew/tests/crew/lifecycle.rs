@@ -1117,3 +1117,66 @@ async fn recover_after_restart_drops_replayed_history_from_the_reply() {
     );
     fixture.stop(supervisor).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_running_fetch_of_missing_files() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let repo = fixture.dir.path().join("repo");
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let silent = format!("git://{}/r.git", listener.local_addr().expect("address"));
+    std::fs::write(repo.join("missing.txt"), "missing\n").expect("write");
+    run(&["add", "missing.txt"]);
+    let tree = run(&["write-tree"]);
+    let author = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let commit = [&author[..], &["commit-tree", "-m", "next", &tree]].concat();
+    let next = run(&commit);
+    let blob = run(&["rev-parse", ":missing.txt"]);
+    run(&["rm", "-q", "--cached", "missing.txt"]);
+    for (key, value) in [
+        ("remote.origin.url", silent.as_str()),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"),
+    ] {
+        run(&["config", key, value]);
+    }
+    let object = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    std::fs::rename(object, fixture.dir.path().join("object")).expect("remove object");
+    let git = crewdeck_git::Git::new(&repo, supervisor.worktrees_dir());
+    let fetching = tokio::spawn(async move { git.create_review_checkout("review", &next).await });
+    let accepted = tokio::task::spawn_blocking(move || listener.accept());
+    let (mut connection, _) = tokio::time::timeout(std::time::Duration::from_secs(20), accepted)
+        .await
+        .expect("fetch started")
+        .expect("join")
+        .expect("accept");
+
+    supervisor.shutdown().await;
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), fetching)
+        .await
+        .expect("the fetch ended")
+        .expect("join")
+        .expect_err("stopped");
+    assert!(
+        matches!(error, crewdeck_git::Error::MissingFilesStopped),
+        "{error}"
+    );
+    if cfg!(unix) {
+        let ended = tokio::task::spawn_blocking(move || {
+            connection.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+            std::io::copy(&mut connection, &mut std::io::sink())
+        });
+        ended.await.expect("join").expect("the fetch let go");
+    }
+    fixture.stop(supervisor).await;
+}

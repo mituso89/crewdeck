@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::fetches::RunningFetch;
 use crate::filters::Driver;
 use crate::process::{self, Executed, Place, argv};
 use crate::settings::{
@@ -172,6 +173,7 @@ impl Git {
         if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
             return Ok(());
         }
+        let fetch = RunningFetch::of(self.worktrees());
         for commit in commits {
             let args = argv![
                 "diff",
@@ -185,14 +187,17 @@ impl Git {
             ];
             let place = self.project_place(self.repo()).await?.ended_as_a_group();
             let limit = Some(process::MISSING_FILES_TIMEOUT);
-            process::run_network(&place, args, limit)
-                .await
-                .map_err(|error| match error {
-                    Error::NetworkTimeout { seconds, .. } => Error::MissingFilesTimeout {
-                        minutes: seconds / 60,
-                    },
-                    error => error,
-                })?;
+            tokio::select! {
+                biased;
+                () = fetch.stopped() => return Err(Error::MissingFilesStopped),
+                fetched = process::run_network(&place, args, limit) => fetched,
+            }
+            .map_err(|error| match error {
+                Error::NetworkTimeout { seconds, .. } => Error::MissingFilesTimeout {
+                    minutes: seconds / 60,
+                },
+                error => error,
+            })?;
         }
         Ok(())
     }

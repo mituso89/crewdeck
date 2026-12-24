@@ -332,14 +332,30 @@ async fn fetching_missing_files_may_take_longer_than_a_minute_but_not_forever() 
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn a_dropped_fetch_of_missing_files_ends_every_program_it_started() {
-    let fixture = Fixture::new();
-    let (_, next) = commit_without_its_files(&fixture).await;
+async fn hanging_fetch(
+    fixture: &Fixture,
+    fetch: &mut (impl Future<Output = Result<std::path::PathBuf, Error>> + Unpin),
+) -> String {
     let started = fixture.temp.path().join("started");
     let pack = format!("echo $$ > '{}'; exec sleep 600", started.display());
     fixture.script(&fixture.repo, "ignored/pack", "project", &pack);
-    let is_running = |pid: &str| {
+    let pid = async {
+        loop {
+            match fs::read_to_string(&started) {
+                Ok(pid) if pid.ends_with('\n') => return pid.trim().to_owned(),
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    };
+    tokio::select! {
+        ended = fetch => panic!("{ended:?}"),
+        pid = pid => pid,
+    }
+}
+
+#[cfg(unix)]
+async fn ends(pid: &str) {
+    let is_running = || {
         let output = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", pid])
             .output()
@@ -347,25 +363,63 @@ async fn a_dropped_fetch_of_missing_files_ends_every_program_it_started() {
         let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         !state.is_empty() && !state.starts_with('Z')
     };
-    let pid = tokio::select! {
-        ended = fixture.git.create_review_checkout("review", &next) => Err(ended),
-        pid = async {
-            loop {
-                match fs::read_to_string(&started) {
-                    Ok(pid) if pid.ends_with('\n') => return pid.trim().to_owned(),
-                    _ => tokio::time::sleep(Duration::from_millis(5)).await,
-                }
-            }
-        } => Ok(pid),
-    };
-    let pid = pid.unwrap();
-
     let ended = tokio::time::timeout(Duration::from_secs(10), async {
-        while is_running(&pid) {
+        while is_running() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
     assert!(ended.await.is_ok(), "{pid} still runs");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_fetch_of_missing_files_ends_every_program_it_started() {
+    let fixture = Fixture::new();
+    let (_, next) = commit_without_its_files(&fixture).await;
+    let mut fetch = Box::pin(fixture.git.create_review_checkout("review", &next));
+    let pid = hanging_fetch(&fixture, &mut fetch).await;
+
+    drop(fetch);
+
+    ends(&pid).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fetch_of_missing_files_that_takes_too_long_ends_every_program_it_started() {
+    let fixture = Fixture::new();
+    let (_, next) = commit_without_its_files(&fixture).await;
+    let mut fetch = Box::pin(fixture.git.create_review_checkout("review", &next));
+    let pid = hanging_fetch(&fixture, &mut fetch).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(31)).await;
+    tokio::time::resume();
+    let error = fetch.await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::MissingFilesTimeout { .. }),
+        "{error}"
+    );
+    ends(&pid).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stopped_fetch_of_missing_files_ends_only_in_its_own_data_folder() {
+    let fixture = Fixture::new();
+    let (_, next) = commit_without_its_files(&fixture).await;
+    let mut fetch = Box::pin(fixture.git.create_review_checkout("review", &next));
+    let pid = hanging_fetch(&fixture, &mut fetch).await;
+
+    crewdeck_git::end_fetching_missing_files(&fixture.temp.path().join("other")).await;
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut fetch).await;
+    assert!(early.is_err(), "{early:?}");
+    crewdeck_git::stop_fetching_missing_files(fixture.git.worktrees());
+    let error = fetch.await.unwrap_err();
+
+    assert!(matches!(error, Error::MissingFilesStopped), "{error}");
+    ends(&pid).await;
 }
 
 async fn refusal(fixture: &Fixture, worktree: &TaskWorktree) -> String {

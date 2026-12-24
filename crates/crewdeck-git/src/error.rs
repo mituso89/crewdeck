@@ -28,6 +28,10 @@ pub enum Error {
         "fetching the files that this partial clone does not have yet took longer than {minutes} minutes, so crewdeck stopped it; no work was removed; check the network and the access to origin, and try again"
     )]
     MissingFilesTimeout { minutes: u64 },
+    #[error(
+        "crewdeck is closing, so it stopped fetching the files that this partial clone does not have yet; no work was removed; try again after the next start"
+    )]
+    MissingFilesStopped,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]
