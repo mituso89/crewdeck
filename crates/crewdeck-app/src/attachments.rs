@@ -22,7 +22,8 @@ const PASTED_PICTURE: &str = "Pasted picture";
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
 const PASTE_KEPT: Duration = Duration::from_secs(10);
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
-const PASTE_MISSING: &str = "crewdeck reads a picture from the clipboard only right after you paste with the keyboard or the menu. Paste it again.";
+const PASTE_MISSING: &str =
+    "crewdeck reads a picture from the clipboard only right after you paste. Paste it again.";
 const DROP_KEPT: Duration = Duration::from_secs(10);
 const DROP_READ_LIMIT: Duration = Duration::from_secs(20);
 const DROP_MISSED: &str =
@@ -351,18 +352,20 @@ mod linux {
 
     use gtk::gdk::{Atom, ModifierType, SELECTION_CLIPBOARD, keys::constants};
     use gtk::gio::SimpleAction;
-    use gtk::glib::Propagation;
-    use gtk::prelude::{Cast, DragContextExtManual, IsA, ObjectExt, TextViewExt, WidgetExt};
+    use gtk::glib::{Propagation, dgettext};
+    use gtk::prelude::{ActionExt, DragContextExtManual, IsA, ObjectExt, TextViewExt, WidgetExt};
     use gtk::{Clipboard, TextView};
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot::Sender;
-
-    use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItemExt, WebView, WebViewExt};
+    use webkit2gtk::{
+        ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt, WebView, WebViewExt,
+    };
 
     use super::{DroppedPaths, Pastes};
 
     pub(super) const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(10);
     const AS_COPIED: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+    const WEBKIT_TEXTS: &str = "WebKitGTK-4.1";
 
     pub(super) fn watch_own_drags(page: &impl IsA<gtk::Widget>, app: &AppHandle) {
         let drops = app.clone();
@@ -399,17 +402,33 @@ mod linux {
             }
             Propagation::Proceed
         });
-        page.connect_context_menu(move |_, menu, _, _| {
-            for item in menu.items() {
-                if matches!(
-                    item.stock_action(),
-                    ContextMenuAction::Paste | ContextMenuAction::PasteAsPlainText
-                ) && let Some(Ok(action)) = item
-                    .gaction()
-                    .map(|action| action.downcast::<SimpleAction>())
+        page.connect_button_press_event({
+            let by_middle_click = pasted.clone();
+            move |_, click| {
+                if click.button() == gtk::gdk::BUTTON_MIDDLE {
+                    by_middle_click();
+                }
+                Propagation::Proceed
+            }
+        });
+        page.connect_context_menu(move |page, menu, _, _| {
+            for (position, item) in (0..).zip(menu.items()) {
+                if item.stock_action() == ContextMenuAction::Paste
+                    && let Some(paste) = item.gaction()
                 {
-                    let from_menu = pasted.clone();
-                    action.connect_activate(move |_, _| from_menu());
+                    let watched = SimpleAction::new("crewdeck-paste", None);
+                    watched.set_enabled(paste.is_enabled());
+                    let (page, from_menu) = (page.clone(), pasted.clone());
+                    watched.connect_activate(move |_, _| {
+                        from_menu();
+                        page.execute_editing_command("Paste");
+                    });
+                    let label = dgettext(Some(WEBKIT_TEXTS), "_Paste");
+                    menu.remove(&item);
+                    menu.insert(
+                        &ContextMenuItem::from_gaction(&watched, &label, None),
+                        position,
+                    );
                 }
             }
             false

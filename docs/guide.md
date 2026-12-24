@@ -328,7 +328,7 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 
 Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
-If that clean-up fails, for example because the disk is full, crewdeck keeps working and tries again with your next message or the next start.
+If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
 When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
 Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
