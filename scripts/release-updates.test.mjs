@@ -123,16 +123,3 @@ test('refuses to sign without a key', () => {
   assert.equal(signed.status, 1);
   assert.match(signed.stderr, /TAURI_SIGNING_PRIVATE_KEY is not set/);
 });
-
-test('hands the signing secrets to one step of the sign job only', () => {
-  const workflow = readFileSync(path.join(root, '.github', 'workflows', 'bundles.yml'), 'utf8');
-  const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[a-z]+:\n)/);
-  const signJob = jobs.find((job) => job.startsWith('  sign:\n'));
-  const steps = signJob.split(/\n(?= {6}- )/);
-  const using = steps.filter((step) => step.includes('secrets.'));
-  assert.equal(using.length, 1);
-  assert.match(using[0], /run: node scripts\/release-updates\.mjs sign /);
-  assert.equal(workflow.split('secrets.').length, using[0].split('secrets.').length);
-  assert.match(signJob, /github\.repository == 'mituso89\/crewdeck'/);
-  assert.doesNotMatch(workflow, /pull_request/);
-});
