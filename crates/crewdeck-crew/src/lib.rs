@@ -1547,6 +1547,9 @@ where
                 tracing::warn!(%error, session_id = %session_id, "session driver join failed");
             }
         }
+        if reviewer {
+            remove_review_leftovers(session_id).await;
+        }
         if let Err(error) = self
             .expire_permission_cards(session_id, PERMISSION_ENDED_AT_STOP)
             .await
@@ -2174,6 +2177,7 @@ where
         task_id: TaskId,
         session_id: AgentSessionId,
     ) -> Result<()> {
+        remove_review_leftovers(session_id).await;
         let state = remove_controlled_state_dir("review", session_id).await;
         let removal = git
             .remove_review_checkout(checkout)
@@ -2333,6 +2337,16 @@ async fn remove_controlled_state_dir(prefix: &str, id: AgentSessionId) -> Result
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+async fn remove_review_leftovers(session_id: AgentSessionId) {
+    let removed = match controlled_state_path("review", session_id) {
+        Ok(dir) => crewdeck_acp::remove_claude_leftovers(&dir, &dir).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = removed {
+        tracing::warn!(%error, session_id = %session_id, "the Claude folder of a finished review was left in place");
     }
 }
 

@@ -1,3 +1,4 @@
+mod claude_folder;
 mod codex;
 mod devin_auth;
 mod error;
@@ -13,6 +14,7 @@ mod sandbox;
 mod test_script;
 mod types;
 
+pub use claude_folder::remove_claude_leftovers;
 pub use codex::{CODEX_CONFINED_MODE, CODEX_PERMISSION_PROFILE};
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
