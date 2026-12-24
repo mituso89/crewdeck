@@ -479,7 +479,7 @@ where
         Arc::clone(&mcp),
         crew_runtimes,
         CrewConfig {
-            worktrees_dir: dir.join("worktrees"),
+            worktrees_dir: worktrees_dir(dir),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
         },
@@ -845,8 +845,13 @@ pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskReco
         })
 }
 
+fn worktrees_dir(dir: &Path) -> PathBuf {
+    dir.join("worktrees")
+}
+
 pub async fn start_task_again(
     store: &Arc<Store>,
+    dir: &Path,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
     let (task, project, events) = read(store, move |reader| {
@@ -884,7 +889,7 @@ pub async fn start_task_again(
     let repo = crewdeck_git::repo_root(Path::new(&project.repo_path))
         .await
         .map_err(|error| cannot(&error))?;
-    let git = crewdeck_git::Git::new(repo, "");
+    let git = crewdeck_git::Git::new(repo, worktrees_dir(dir));
     git.require_base_head(&base)
         .await
         .map_err(|error| cannot(&error))?;

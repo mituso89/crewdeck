@@ -100,7 +100,7 @@ impl Fixture {
     }
 
     async fn refusal(&self) -> String {
-        let error = crewdeck_core::start_task_again(&self.store, self.task)
+        let error = crewdeck_core::start_task_again(&self.store, self.dir.path(), self.task)
             .await
             .unwrap_err();
         assert!(
@@ -121,12 +121,14 @@ impl Fixture {
 async fn a_discarded_task_starts_again_once() {
     let fixture = Fixture::new().await;
     fixture.discard().await;
-    let (first, _) = crewdeck_core::start_task_again(&fixture.store, fixture.task)
-        .await
-        .unwrap();
-    let (second, _) = crewdeck_core::start_task_again(&fixture.store, fixture.task)
-        .await
-        .unwrap();
+    let (first, _) =
+        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+            .await
+            .unwrap();
+    let (second, _) =
+        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+            .await
+            .unwrap();
     assert!(first.created);
     assert!(!second.created);
     assert_eq!(first.task.id, second.task.id);
@@ -200,11 +202,25 @@ async fn a_task_started_again_keeps_the_files_of_the_first_one() {
         .unwrap();
     fixture.task = task.id;
     fixture.discard().await;
-    let (again, _) = crewdeck_core::start_task_again(&fixture.store, fixture.task)
-        .await
-        .unwrap();
+    let (again, _) =
+        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+            .await
+            .unwrap();
     let reader = fixture.store.reader().unwrap();
     let files = reader.task_attachments(again.task.id).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files, reader.task_attachments(fixture.task).unwrap());
+}
+
+#[tokio::test]
+async fn a_project_setting_that_names_a_task_folder_stops_a_new_start() {
+    let fixture = Fixture::new().await;
+    fixture.discard().await;
+    let program = fixture.dir.path().join("worktrees").join("other/tool");
+    let program = program.to_string_lossy().replace('\\', "/");
+    git(&fixture.repo(), &["config", "core.sshCommand", &program]);
+
+    let message = fixture.refusal().await;
+
+    assert!(message.contains("core.sshcommand"), "{message}");
 }
