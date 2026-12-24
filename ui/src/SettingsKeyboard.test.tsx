@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { KeyBinding, SetKeyBindings } from "@contract";
 
-import { effectiveBindings } from "./bindings";
+import { effectiveBindings, typingSentence } from "./bindings";
 import type { StaticCommandId } from "./commands";
-import { KeyboardRow, ResetAllKeysButton } from "./SettingsKeyboard";
+import { KeyboardRow, KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { defaultShortcuts, ShortcutsContext, type ShortcutsValue } from "./Shortcuts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -156,5 +156,58 @@ describe("keyboard settings row", () => {
       bindings: [{ command: "tasks.toggle", keys: null }],
       reset: ["board.toggle"],
     });
+  });
+});
+
+describe("keyboard settings section", () => {
+  async function rule(overrides: KeyBinding[], platform: ShortcutsValue["platform"] = "other") {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const value = { ...shortcuts(overrides, () => Promise.resolve()), platform };
+    await act(async () => {
+      root?.render(
+        <ShortcutsContext.Provider value={value}>
+          <KeyboardSection />
+        </ShortcutsContext.Provider>,
+      );
+    });
+    return container.querySelector(".keyboard-rule")?.textContent;
+  }
+
+  it("says which shortcuts work while typing", async () => {
+    expect(await rule([])).toBe(
+      "While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and Ctrl+1 to Ctrl+9 work as shortcuts.",
+    );
+  });
+
+  it("uses the macOS key names", async () => {
+    expect(await rule([], "mac")).toBe(
+      "While you type in a text field, only Cmd+K, Cmd+L, Cmd+E and Cmd+1 to Cmd+9 work as shortcuts.",
+    );
+  });
+
+  it("follows changed and cleared keys", async () => {
+    expect(
+      await rule([
+        { command: "input.focus", keys: "Alt+M" },
+        { command: "card.reply", keys: null },
+        { command: "card.choose.3", keys: "Mod+J" },
+        { command: "board.toggle", keys: "Mod+L" },
+      ]),
+    ).toBe(
+      "While you type in a text field, only Ctrl+K, Alt+M, Ctrl+1, Ctrl+2, Ctrl+J and Ctrl+4 to Ctrl+9 work as shortcuts.",
+    );
+  });
+});
+
+describe("typing sentence", () => {
+  it("reads well with one key or none", () => {
+    expect(typingSentence(new Map([["search.open", "Mod+K"], ["board.toggle", "Mod+B"]]), "other")).toBe(
+      "While you type in a text field, only Ctrl+K works as a shortcut.",
+    );
+    expect(typingSentence(new Map([["board.toggle", "Mod+B"]]), "other")).toBe(
+      "While you type in a text field, no shortcuts work.",
+    );
   });
 });
