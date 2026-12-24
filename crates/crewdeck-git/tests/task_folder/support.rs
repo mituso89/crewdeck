@@ -287,3 +287,31 @@ pub(crate) fn use_git_lfs(fixture: &Fixture) {
         git(&fixture.repo, &["config", key, command]);
     }
 }
+
+#[cfg(unix)]
+pub(crate) async fn ends(pid: &str) {
+    let is_running = || {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while is_running() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert!(ended.await.is_ok(), "{pid} still runs");
+}
+
+#[cfg(unix)]
+pub(crate) async fn written_pid(started: &Path) -> String {
+    loop {
+        match fs::read_to_string(started) {
+            Ok(pid) if pid.ends_with('\n') => return pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(5)).await,
+        }
+    }
+}

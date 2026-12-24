@@ -185,6 +185,15 @@ impl Git {
         self.fetch_missing_files_between("HEAD", commits).await
     }
 
+    pub(crate) async fn fetch_if_possible(&self, commit: &str) -> Result<Option<Error>> {
+        match self.fetch_missing_files_of(&[commit]).await {
+            Err(error @ (Error::MissingFilesStopped | Error::MissingFilesTimeout { .. })) => {
+                Err(error)
+            }
+            fetched => Ok(fetched.err()),
+        }
+    }
+
     pub(crate) async fn fetch_missing_files_between(
         &self,
         start: &str,
@@ -222,7 +231,18 @@ impl Git {
         Ok(())
     }
 
-    pub(crate) async fn add_with_project_hooks(&self, args: Vec<OsString>) -> Result<Executed> {
+    pub(crate) async fn fetch_of_new_folder(&self) -> Result<Option<RunningFetch>> {
+        if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
+            return Ok(None);
+        }
+        RunningFetch::start(self.worktrees()).map(Some)
+    }
+
+    pub(crate) async fn add_with_project_hooks(
+        &self,
+        args: Vec<OsString>,
+        fetch: Option<&RunningFetch>,
+    ) -> Result<Executed> {
         let place = Place::trusted(self.repo());
         let hooks = self.project_hooks().await?;
         let configured = configured(&place, false).await?;
@@ -231,9 +251,16 @@ impl Git {
         settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
         settings.push(("core.fsmonitor".to_owned(), "false".to_owned()));
         settings.extend(self.project_settings(&configured)?);
-        process::execute(&place.with_settings(settings), args, &[])
-            .await?
-            .require_success()
+        let place = place.with_settings(settings);
+        let Some(fetch) = fetch else {
+            return process::execute(&place, args, &[]).await?.require_success();
+        };
+        let place = place.ended_as_a_group();
+        tokio::select! {
+            biased;
+            () = fetch.stopped() => Err(Error::MissingFilesStopped),
+            added = process::execute(&place, args, &[]) => added?.require_success(),
+        }
     }
 
     async fn project_hooks(&self) -> Result<PathBuf> {

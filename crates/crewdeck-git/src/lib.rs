@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
+use fetches::RunningFetch;
 pub use fetches::{
     allow_fetching_missing_files, end_fetching_missing_files, stop_fetching_missing_files,
 };
@@ -212,13 +213,16 @@ impl Git {
         let base = base.as_ref();
         self.validate_base(base).await?;
         let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
-        if is_task_branch(base) {
-            self.fetch_missing_files_of(&[&start]).await?;
-            self.refuse_filters_of(&[&start])
-                .await
-                .work_in(|| format!("the work is still in the branch {base}"))?;
+        if !is_task_branch(base) {
+            return self.create_worktree_at(task_id, base, start, None).await;
         }
-        self.create_worktree_at(task_id, base, start, None).await
+        let not_fetched = self.fetch_if_possible(&start).await?;
+        self.refuse_filters_of(&[&start])
+            .await
+            .work_in(|| format!("the work is still in the branch {base}"))?;
+        self.create_worktree_at(task_id, base, start, None)
+            .await
+            .map_err(|error| cause_of_missing_data(error, not_fetched))
     }
 
     pub async fn create_worktree_from_saved(
@@ -234,6 +238,7 @@ impl Git {
         let base_commit = self
             .rev_parse(&self.repo, &Self::base_ref(&saved.base))
             .await?;
+        let not_fetched = self.fetch_if_possible(&start).await?;
         self.refuse_filters_of(&[&base_commit, &start])
             .await
             .work_in(|| {
@@ -243,9 +248,9 @@ impl Git {
                     Self::kept_ref(saved.from_task_id)
                 )
             })?;
-        self.fetch_missing_files_of(&[&start]).await?;
         self.create_worktree_at(task_id, &saved.base, base_commit, Some(start))
             .await
+            .map_err(|error| cause_of_missing_data(error, not_fetched))
     }
 
     pub async fn saved_work(
@@ -364,9 +369,25 @@ impl Git {
             base_commit,
             saved_commit,
         };
+        let fetch = if is_task_branch(&base) {
+            None
+        } else {
+            self.fetch_of_new_folder().await?
+        };
         self.write_creation_record(task_id, &record).await?;
-        if let Err(err) = self.add_worktree(task_id, &path, &base, &record).await {
+        let added = self
+            .add_worktree(task_id, &path, &base, &record, fetch.as_ref())
+            .await;
+        if let Err(err) = added {
+            let is_removed = matches!(err, Error::MissingFilesStopped)
+                && self
+                    .remove_stopped_create(task_id, &path, &branch)
+                    .await
+                    .is_ok();
             self.cleanup_failed_create(&path, &branch, task_id).await;
+            if is_removed {
+                self.clear_creation_record(task_id).await?;
+            }
             return Err(err);
         }
         self.clear_creation_record(task_id).await?;
@@ -1286,6 +1307,7 @@ impl Git {
         path: &Path,
         base: &str,
         record: &WorktreeCreationRecord,
+        fetch: Option<&RunningFetch>,
     ) -> Result<()> {
         let branch = record.branch.as_str();
         let add = argv![
@@ -1299,7 +1321,7 @@ impl Git {
         if is_task_branch(base) {
             self.run(&self.repo, add).await?;
         } else {
-            self.add_with_project_hooks(add).await?;
+            self.add_with_project_hooks(add, fetch).await?;
         }
         if let Some(saved) = &record.saved_commit {
             self.run(path, argv!["reset", "--quiet", "--hard", saved.clone()])
@@ -1697,17 +1719,44 @@ impl Git {
     }
 
     async fn remove_task_folder(&self, path: &Path) -> Result<()> {
+        self.remove_verified_folder(path, false).await
+    }
+
+    async fn remove_verified_folder(&self, path: &Path, also_locked: bool) -> Result<()> {
         let git_dir = self.verified_place(path)?.git_dir();
-        if cfg!(unix) && !git_dir.join("locked").exists() {
+        if cfg!(unix) && (also_locked || !git_dir.join("locked").exists()) {
             remove_folder(path).await?;
             return remove_folder(&git_dir).await;
         }
-        self.run(
-            &self.repo,
-            argv!["worktree", "remove", "--force", path.to_path_buf()],
-        )
-        .await?;
+        let mut remove = argv!["worktree", "remove", "--force"];
+        if also_locked {
+            remove.push("--force".into());
+        }
+        remove.push(path.into());
+        self.run(&self.repo, remove).await?;
         Ok(())
+    }
+
+    async fn remove_stopped_create(
+        &self,
+        task_id: TaskId,
+        path: &Path,
+        branch: &str,
+    ) -> Result<()> {
+        ensure_worktree_path_is_not_symlink(task_id, path)?;
+        if !path.exists() {
+            return Ok(());
+        }
+        let checked_out = self
+            .run(path, argv!["symbolic-ref", "-q", "--short", "HEAD"])
+            .await?;
+        if stdout_line(checked_out)? != branch {
+            return Err(Error::NotOwned {
+                task_id,
+                reason: "another branch is checked out in the worktree".to_owned(),
+            });
+        }
+        self.remove_verified_folder(path, true).await
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
@@ -2586,6 +2635,13 @@ fn comparable_path(path: &Path) -> PathBuf {
         };
         missing.push(name.to_os_string());
         current = parent;
+    }
+}
+
+fn cause_of_missing_data(error: Error, not_fetched: Option<Error>) -> Error {
+    match error {
+        Error::GitDataMissing { .. } => not_fetched.unwrap_or(error),
+        error => error,
     }
 }
 
