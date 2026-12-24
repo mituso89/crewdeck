@@ -243,7 +243,8 @@ The review requirement described under `care` is checked again before `land` is 
 `crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
 To pick up discarded work again, use `Start again` in the desktop app; see [Starting a discarded task again](guide.md#starting-a-discarded-task-again).
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
-Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
+Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`.
+For what `discard` saves of the work that is not committed, see [Discard](guide.md#discard).
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
 Finishing a task locally does not support worktrees that use git submodules or contain a non-ignored embedded git repository yet.
 Settling such a task refuses before posting a merge card; if the submodule or embedded repository appears after the card is posted, `land` and `discard` refuse before changing anything.
