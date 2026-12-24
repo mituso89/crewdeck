@@ -139,3 +139,23 @@ async fn an_edit_made_during_a_discard_is_seen_next_to_a_file_that_does_not_foll
         assert_discarded(&fixture, &worktree, file, content).await;
     }
 }
+
+#[tokio::test]
+async fn a_discard_never_removes_edits_that_its_copy_does_not_have() {
+    for file in ["note.md", "work.txt"] {
+        let fixture = Fixture::new();
+        for key in ["core.splitIndex", "index.skipHash"] {
+            git(&fixture.repo, &["config", key, "true"]);
+        }
+        let worktree = fixture.task().await;
+        write(&worktree.path, file, "edit\n");
+
+        match discard(&fixture, &worktree).await {
+            Ok(report) => assert_eq!(saved(&fixture, &report, file), b"edit\n"),
+            Err(Error::WorktreeDirty { .. }) => {
+                assert_eq!(read(&worktree.path, file), "edit\n");
+            }
+            Err(error) => panic!("{file}: {error}"),
+        }
+    }
+}

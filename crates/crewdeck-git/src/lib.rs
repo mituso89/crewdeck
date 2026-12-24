@@ -1833,9 +1833,79 @@ impl Git {
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
-        let temporary_index = temporary.path().join("index");
-        self.copied_index(path, &temporary_index).await?;
-        let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        let index = temporary.path().join("index");
+        let misses_ignore_files = self.read_saved(path, saved, &index).await?;
+        let status = self
+            .run_with_env(
+                path,
+                argv![
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--no-renames",
+                    "-z"
+                ],
+                &[("GIT_INDEX_FILE", index.as_os_str())],
+            )
+            .await?;
+        let mut states: Vec<char> = parse_dirty_files(&status.stdout)?
+            .iter()
+            .map(|file| file.worktree_status)
+            .collect();
+        states.retain(|state| *state != ' ');
+        if states.iter().any(|state| !matches!(state, 'D' | 'M')) {
+            return Ok(SavedDifference::Content);
+        }
+        if states.contains(&'M') {
+            return self.saved_difference_as_in_task(path, saved).await;
+        }
+        if misses_ignore_files || !states.is_empty() {
+            return Ok(SavedDifference::MissingFiles);
+        }
+        Ok(SavedDifference::Nothing)
+    }
+
+    async fn saved_difference_as_in_task(
+        &self,
+        path: &Path,
+        saved: &str,
+    ) -> Result<SavedDifference> {
+        let temporary = tempfile::Builder::new()
+            .prefix("crewdeck-index-")
+            .tempdir()?;
+        let index = temporary.path().join("index");
+        self.copied_index(path, &index).await?;
+        let misses_ignore_files = self.read_saved(path, saved, &index).await?;
+        let environment = [("GIT_INDEX_FILE", index.as_os_str())];
+        self.run_with_env(path, argv!["add", "--all"], &environment)
+            .await?;
+        let changes = self
+            .run_with_env(
+                path,
+                argv![
+                    "diff-index",
+                    "--cached",
+                    "--name-status",
+                    "--no-renames",
+                    "-z",
+                    saved.to_owned(),
+                    "--",
+                ],
+                &environment,
+            )
+            .await?;
+        let mut states = changes.stdout.split(|byte| *byte == 0).step_by(2);
+        if states.any(|state| !matches!(state, b"" | b"D")) {
+            return Ok(SavedDifference::Content);
+        }
+        if misses_ignore_files || !changes.stdout.is_empty() {
+            return Ok(SavedDifference::MissingFiles);
+        }
+        Ok(SavedDifference::Nothing)
+    }
+
+    async fn read_saved(&self, path: &Path, saved: &str, index: &Path) -> Result<bool> {
+        let environment = [("GIT_INDEX_FILE", index.as_os_str())];
         self.run_with_env(
             path,
             argv!["read-tree", "--reset", saved.to_owned()],
@@ -1859,31 +1929,7 @@ impl Git {
         );
         self.run_with_env(path, use_saved_ignore_files, &environment)
             .await?;
-        self.run_with_env(path, argv!["add", "--all"], &environment)
-            .await?;
-        let changes = self
-            .run_with_env(
-                path,
-                argv![
-                    "diff-index",
-                    "--cached",
-                    "--name-status",
-                    "--no-renames",
-                    "-z",
-                    saved.to_owned(),
-                    "--",
-                ],
-                &environment,
-            )
-            .await?;
-        let mut states = changes.stdout.split(|byte| *byte == 0).step_by(2);
-        if states.any(|state| !matches!(state, b"" | b"D")) {
-            return Ok(SavedDifference::Content);
-        }
-        if !missing_ignore_files.stdout.is_empty() || !changes.stdout.is_empty() {
-            return Ok(SavedDifference::MissingFiles);
-        }
-        Ok(SavedDifference::Nothing)
+        Ok(!missing_ignore_files.stdout.is_empty())
     }
 
     async fn commit_tree(
