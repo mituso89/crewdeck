@@ -998,7 +998,7 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 ## Git in task folders
 
 crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, and to discard.
-Programs that a crewmate puts into a task folder do not run because of that, apart from two limits named at the end of this section, the filling of a new task folder and a program of a crewmate that is still running:
+Programs that a crewmate puts into a task folder do not run because of that, apart from three limits named at the end of this section: the filling of a new task folder, a program of a crewmate that is still running, and a setting of your project that points into a task folder in a way that crewdeck does not recognize:
 
 - No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
 - Your project's own hooks still run when crewdeck prepares a new task folder and when it lands work in your checkout.
@@ -1058,6 +1058,12 @@ To repair it, move the `.git` in the task folder somewhere else, run `git worktr
 A new task folder is filled with your project's own filters and hooks.
 If a crewmate changed the branch that the task starts from, these can start files from that branch, as before.
 This does not hold for a task that starts from another task's branch: crewdeck runs no hooks then, and refuses the start if a file uses a filter other than Git LFS.
+
+When a Git setting of your project names a program in a task folder, crewdeck does not let Git start it.
+It looks for the folder in the text of the setting, so it does not recognize every form: a shell command can build the path itself, and a path can be spelled unusually, for example when a folder name has a space directly before a `~`.
+Git then starts that program.
+A crewmate cannot bring this about alone: the setting must be in your project's own Git settings, written by you or by a command that you allowed or remembered.
+Ordinary settings do not point into a task folder.
 
 These limits remain for a program of a crewmate that is still running at that moment:
 
