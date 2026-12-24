@@ -179,11 +179,15 @@ async fn a_limited_session_turns_everything_off_when_new_and_when_loaded() {
         let loaded = session_requests(&lines, "session/load");
         assert_eq!(created.len(), 3);
         assert_eq!(loaded.len(), 1);
-        for (params, verbatim) in [
-            (&created[0], Value::Null),
-            (&created[1], json!(true)),
-            (&created[2], Value::Null),
-            (&loaded[0], json!(true)),
+        let saved = match limit {
+            Limit::NoTools => Value::Null,
+            Limit::ReadOnly => json!(false),
+        };
+        for (params, verbatim, saved) in [
+            (&created[0], Value::Null, &json!(false)),
+            (&created[1], json!(true), &saved),
+            (&created[2], Value::Null, &json!(false)),
+            (&loaded[0], json!(true), &saved),
         ] {
             let options = &params["_meta"]["claudeCode"]["options"];
             assert_eq!(options["tools"], tools);
@@ -193,6 +197,7 @@ async fn a_limited_session_turns_everything_off_when_new_and_when_loaded() {
             assert_eq!(options["settings"]["permissions"]["ask"], json!(["*"]));
             assert_eq!(options["settings"]["disableAllHooks"], json!(true));
             assert_eq!(options["verbatimPrompts"], verbatim);
+            assert_eq!(&options["persistSession"], saved);
         }
     }
 }

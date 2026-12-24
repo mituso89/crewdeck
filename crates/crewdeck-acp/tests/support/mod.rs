@@ -60,6 +60,10 @@ impl FakeFixture {
                 "CREWDECK_FAKE_ACP_LOG",
                 self.log.to_string_lossy().into_owned(),
             )
+            .env(
+                "CLAUDE_CONFIG_DIR",
+                self.dir.path().to_string_lossy().into_owned(),
+            )
     }
 
     pub fn start_request(&self, permissions: Arc<dyn PermissionHandler>) -> StartRequest {

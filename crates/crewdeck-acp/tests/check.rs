@@ -80,6 +80,26 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
+async fn claude_check_asks_claude_to_save_nothing() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime_for(AgentProfile::claude())
+        .check(check_request(&fixture))
+        .await
+        .unwrap();
+
+    let options = fixture
+        .log_lines()
+        .iter()
+        .find(|line| line["message"]["method"] == "session/new")
+        .map(|line| line["message"]["params"]["_meta"]["claudeCode"]["options"].clone())
+        .unwrap();
+    assert_eq!(options["persistSession"], json!(false));
+    assert_eq!(options["settings"]["autoMemoryEnabled"], json!(false));
+}
+
+#[tokio::test]
 async fn claude_check_blanks_a_stray_anthropic_key() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 

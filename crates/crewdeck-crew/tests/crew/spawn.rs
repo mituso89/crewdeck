@@ -683,7 +683,7 @@ fn aliased_model_script() -> serde_json::Value {
     script
 }
 
-async fn record_builder(fixture: &crate::support::Fixture) {
+pub(crate) async fn record_builder(fixture: &crate::support::Fixture) {
     record_builder_with(fixture, "opening prompt".into()).await;
 }
 
@@ -709,7 +709,7 @@ async fn record_builder_with(fixture: &crate::support::Fixture, opening_prompt: 
         .expect("builder session");
 }
 
-fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
+pub(crate) fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
     let session_id = AgentSessionId::new();
     let reviews = fixture.dir.path().join("worktrees").join("reviews");
     std::fs::create_dir_all(&reviews).expect("reviews dir");
