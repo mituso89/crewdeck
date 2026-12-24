@@ -512,7 +512,7 @@ It never updates to an older version.
 | Windows installer | Yes. crewdeck closes, the installer runs with a progress bar, and crewdeck opens again. |
 | macOS app | Yes, when crewdeck is in a folder that can be changed, such as Applications. Opened straight from the `.dmg`, it cannot update. |
 | Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
-| Unpacked AppImage, or a build of your own | No. The row says so and shows no button. |
+| Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
 
 crewdeck v0.2.0 has no updater, so the step from v0.2.0 to the next version is a normal download and install.
 

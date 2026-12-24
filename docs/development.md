@@ -79,6 +79,8 @@ npm test
 npm run build
 ```
 
+CI also runs the release script tests; see [Update signing](#update-signing).
+
 ## Run the app
 
 On Linux, including WSL2 with WSLg, one command builds and runs the app off-screen under `xvfb-run`.
@@ -141,7 +143,8 @@ Only the `Sign the update files` step of the `sign` job gets them, after all pac
 The next step checks each signature against the public key in the app before it writes `latest.json`, so a wrong key stops the release.
 
 `scripts/release-updates.mjs` does the signing and writes the file.
-Its tests make their own throwaway keys and run on every pull request:
+Its tests make their own throwaway keys and run in CI.
+They need the UI packages from `npm ci` in `ui/`; run them from the repository root:
 
 ```sh
 node --test scripts/*.test.mjs
