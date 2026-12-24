@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release:
+        description: Sign the update files and write latest.json, without publishing (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,6 +86,11 @@ jobs:
               ;;
             macos-universal)
               cp target/${{ matrix.target }}/release/bundle/dmg/*.dmg dist/
+              mkdir -p update check
+              archive="update/$(basename dist/*.dmg .dmg).app.tar.gz"
+              COPYFILE_DISABLE=1 tar -czf "$archive" -C target/${{ matrix.target }}/release/bundle/macos crewdeck.app
+              tar -xzf "$archive" -C check
+              codesign --verify --deep --strict check/crewdeck.app
               ;;
             windows-x86_64)
               cp target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe dist/
@@ -92,10 +102,57 @@ jobs:
           name: crewdeck-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: runner.os == 'macOS'
+        with:
+          name: crewdeck-update-macos
+          path: update/*
+          if-no-files-found: error
+
+  sign:
+    name: sign
+    needs: bundle
+    if: >-
+      github.repository == 'mituso89/crewdeck' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the signing tool
+        run: npm ci --ignore-scripts
+        working-directory: ui
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crewdeck-*
+          path: release
+          merge-multiple: true
+      - name: Read the app version
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Sign the update files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/release-updates.mjs sign release "$VERSION"
+      - name: Check the signatures and write latest.json
+        run: node scripts/release-updates.mjs manifest release "$VERSION"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crewdeck-update-manifest
+          path: release/latest.json
+          if-no-files-found: error
 
   release:
     name: release
-    needs: bundle
+    needs: [bundle, sign]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -126,7 +183,7 @@ jobs:
             echo "::error::Release notes $notes are missing"
             exit 1
           fi
-          expected="crewdeck_${version}_amd64.AppImage crewdeck_${version}_amd64.deb crewdeck_${version}_universal.dmg crewdeck_${version}_x64-setup.exe"
+          expected="crewdeck_${version}_amd64.AppImage crewdeck_${version}_amd64.deb crewdeck_${version}_universal.dmg crewdeck_${version}_universal.app.tar.gz crewdeck_${version}_x64-setup.exe latest.json"
           for file in $expected; do
             if [ ! -s "release/$file" ]; then
               echo "::error::Installer release/$file is missing"

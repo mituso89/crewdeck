@@ -83,3 +83,5 @@ jobs:
       - name: Test
         run: npm test
         working-directory: ui
+      - name: Test the release scripts
+        run: node --test scripts/*.test.mjs
