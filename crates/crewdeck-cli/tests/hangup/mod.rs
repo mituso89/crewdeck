@@ -1,10 +1,8 @@
 use std::fs::File;
 use std::process::{Child, Command, Stdio};
 
-use serde_json::json;
-
 use crate::processes::{agent_pids, process_running};
-use crate::support::{fake_agent_path, immediate_turn, wait_for, write_script};
+use crate::support::wait_for;
 
 const HANGING_STARTUP_FILE: &str = "sh -c 'echo $$ >> \"$HOME/children\"; exec sleep 600'\n";
 const LAUNCHER: &str = r#"trap : HUP
@@ -44,6 +42,10 @@ impl Run {
     #[cfg(target_os = "linux")]
     fn in_terminal(shell: &str, line: &str, with_agent: bool) -> Self {
         use std::io::Write;
+
+        use serde_json::json;
+
+        use crate::support::{fake_agent_path, immediate_turn, write_script};
 
         let home = home_with_a_hanging_startup_file();
         let mut command = command_in(&home, shell, "script");
