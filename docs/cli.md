@@ -55,7 +55,7 @@ Before the ready line it prints one line for each builder crewmate recovery outc
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
-On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
 
@@ -347,6 +347,8 @@ The token is never printed in command output or errors.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
+They wait up to 30 seconds for the answer, because the core may run Git first, and Git can be slow the first time it runs on a computer.
+When no answer comes, the one-line error says whether the time ran out or the connection failed.
 
 `tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.

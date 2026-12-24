@@ -1021,3 +1021,96 @@ fn finish_mode_goes_through_the_running_core() {
     );
     assert!(!stopped.status.success());
 }
+
+#[cfg(unix)]
+mod slow_git {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use crate::support::{
+        CoreRun, cli_command, init_repo, run_command, start_command, wait_for, wait_for_ready,
+    };
+
+    fn core_with_git(dir: &Path, body: &str) -> CoreRun {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let git = bin.join("git");
+        let path = std::env::var("PATH").expect("PATH");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n: > '{}'\nPATH='{path}'\n{body}\n",
+                dir.join("git-started").display()
+            ),
+        )
+        .expect("git script");
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut command = cli_command(&dir.join("data"));
+        command
+            .arg("run")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CREWDECK_ASSISTANT_COMMAND", r#"["/usr/bin/false"]"#)
+            .env("CREWDECK_CREW_COMMAND", r#"["/usr/bin/false"]"#);
+        let core = start_command(dir, command);
+        wait_for_ready(&core);
+        core
+    }
+
+    fn say(dir: &Path) -> std::process::Output {
+        let mut command = cli_command(&dir.join("data"));
+        command
+            .args(["say", "hello", "--project"])
+            .arg(dir.join("repo"));
+        run_command(command, crate::support::DEADLINE, "crewdeck-cli say")
+    }
+
+    #[test]
+    fn say_waits_for_a_core_whose_git_is_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(&dir.path().join("repo"));
+        let _core = core_with_git(dir.path(), "sleep 3\nexec git \"$@\"");
+
+        let output = say(dir.path());
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).starts_with("sent message "),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn a_quit_does_not_wait_for_a_stuck_request_and_say_names_the_lost_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(&dir.path().join("repo"));
+        let mut core = core_with_git(dir.path(), "exec sleep 25");
+        let folder = dir.path().to_path_buf();
+        let request = std::thread::spawn(move || say(&folder));
+        wait_for(|| dir.path().join("git-started").exists(), "the stuck git");
+
+        let started = Instant::now();
+        let mut interrupt = std::process::Command::new("kill");
+        interrupt.arg("-INT").arg(core.child.id().to_string());
+        assert!(
+            run_command(interrupt, crate::support::DEADLINE, "kill")
+                .status
+                .success()
+        );
+        let status = core.child.wait().unwrap();
+        let waited = started.elapsed();
+
+        assert!(status.success(), "{}", core.stderr());
+        assert!(waited < Duration::from_secs(15), "{waited:?}");
+        let output = request.join().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("the connection to the crewdeck core failed: "),
+            "{stderr}"
+        );
+    }
+}
