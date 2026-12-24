@@ -402,15 +402,6 @@ mod linux {
             }
             Propagation::Proceed
         });
-        page.connect_button_press_event({
-            let by_middle_click = pasted.clone();
-            move |_, click| {
-                if click.button() == gtk::gdk::BUTTON_MIDDLE {
-                    by_middle_click();
-                }
-                Propagation::Proceed
-            }
-        });
         page.connect_context_menu(move |page, menu, _, _| {
             for (position, item) in (0..).zip(menu.items()) {
                 if item.stock_action() == ContextMenuAction::Paste

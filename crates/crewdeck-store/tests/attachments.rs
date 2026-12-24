@@ -502,6 +502,12 @@ async fn a_task_keeps_files_up_to_its_total_limit_and_no_more() {
     assert_eq!(reader.tasks(fixture.project).unwrap().len(), 1);
 }
 
+const MOVING_PICTURES: [(&str, &[u8]); 3] = [
+    ("moving.png", include_bytes!("pictures/moving.png")),
+    ("moving.gif", include_bytes!("pictures/moving.gif")),
+    ("moving.webp", include_bytes!("pictures/moving.webp")),
+];
+
 fn pictures() -> Vec<(ImageFormat, Vec<u8>)> {
     let mut noise = 1_u32;
     let drawn = DynamicImage::ImageRgb8(RgbImage::from_fn(64, 64, |_, _| {
@@ -548,4 +554,34 @@ fn a_whole_picture_is_accepted_and_a_damaged_one_is_refused() {
     }
     assert_eq!(accepted, []);
     assert!(refused(b"\x89PNG\r\n\x1a\n\0filler bytes"));
+}
+
+#[test]
+fn a_moving_picture_cut_after_its_first_frame_is_refused() {
+    for (name, content) in MOVING_PICTURES {
+        assert!(check_attachment(name, content).is_ok(), "{name}");
+        let with_trailer = [content, b"trailer".as_slice()].concat();
+        assert!(check_attachment(name, &with_trailer).is_ok(), "{name}");
+        let accepted: Vec<usize> = (20..content.len())
+            .filter(|part| {
+                !matches!(
+                    check_attachment(name, &content[..*part]),
+                    Err(AttachmentError::Damaged(_))
+                )
+            })
+            .collect();
+        assert_eq!(accepted, [0; 0], "{name} of {} bytes", content.len());
+    }
+}
+
+#[test]
+fn a_gif_without_a_frame_is_refused() {
+    let empty = b"GIF89a\x01\0\x01\0\0\0\0;";
+    let with_trailer = [empty, b"trailer".as_slice()].concat();
+    for content in [empty.as_slice(), &with_trailer] {
+        assert!(matches!(
+            check_attachment("empty.gif", content),
+            Err(AttachmentError::Damaged(_))
+        ));
+    }
 }

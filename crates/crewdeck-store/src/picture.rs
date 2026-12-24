@@ -7,16 +7,10 @@ const DECODE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 const JPEG_START_BYTES: usize = 2;
 const JPEG_MARKER: u8 = 0xff;
 const JPEG_END: u8 = 0xd9;
-
-fn format(media_type: AttachmentType) -> Option<ImageFormat> {
-    match media_type {
-        AttachmentType::Png => Some(ImageFormat::Png),
-        AttachmentType::Jpeg => Some(ImageFormat::Jpeg),
-        AttachmentType::Gif => Some(ImageFormat::Gif),
-        AttachmentType::Webp => Some(ImageFormat::WebP),
-        AttachmentType::Text => None,
-    }
-}
+const PNG_START_BYTES: usize = 8;
+const GIF_START_BYTES: usize = 13;
+const RIFF_HEADER_BYTES: usize = 8;
+const WEBP_START_BYTES: usize = 12;
 
 fn jpeg_reaches_its_end(content: &[u8]) -> bool {
     let mut at = JPEG_START_BYTES;
@@ -41,11 +35,80 @@ fn jpeg_reaches_its_end(content: &[u8]) -> bool {
     false
 }
 
+fn four_bytes(content: &[u8], at: usize) -> Option<[u8; 4]> {
+    content.get(at..)?.first_chunk().copied()
+}
+
+fn png_end(content: &[u8]) -> Option<usize> {
+    let mut at = PNG_START_BYTES;
+    loop {
+        let length = usize::try_from(u32::from_be_bytes(four_bytes(content, at)?)).ok()?;
+        let kind = four_bytes(content, at + 4)?;
+        at = at.checked_add(length)?.checked_add(12)?;
+        if kind == *b"IEND" {
+            return (at <= content.len()).then_some(at);
+        }
+    }
+}
+
+fn gif_color_table_bytes(flags: u8) -> usize {
+    if flags & 0x80 == 0 {
+        0
+    } else {
+        3 << ((flags & 0x07) + 1)
+    }
+}
+
+fn gif_data_end(content: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let length = usize::from(*content.get(at)?);
+        at += 1 + length;
+        if length == 0 {
+            return Some(at);
+        }
+    }
+}
+
+fn gif_end(content: &[u8]) -> Option<usize> {
+    let mut at = GIF_START_BYTES + gif_color_table_bytes(*content.get(10)?);
+    let mut has_frame = false;
+    loop {
+        match *content.get(at)? {
+            0x21 => at = gif_data_end(content, at + 2)?,
+            0x2c => {
+                let colors = gif_color_table_bytes(*content.get(at + 9)?);
+                at = gif_data_end(content, at + 11 + colors)?;
+                has_frame = true;
+            }
+            0x3b => return has_frame.then_some(at + 1),
+            _ => return None,
+        }
+    }
+}
+
+fn webp_end(content: &[u8]) -> Option<usize> {
+    let size = usize::try_from(u32::from_le_bytes(four_bytes(content, 4)?)).ok()?;
+    let end = size.checked_add(RIFF_HEADER_BYTES)?;
+    let picture = content.get(..end)?;
+    let mut at = WEBP_START_BYTES;
+    while at < end {
+        let length = usize::try_from(u32::from_le_bytes(four_bytes(picture, at + 4)?)).ok()?;
+        at = at
+            .checked_add(length)?
+            .checked_add(RIFF_HEADER_BYTES + length % 2)?;
+    }
+    (at <= end.next_multiple_of(2)).then_some(end)
+}
+
 pub(crate) fn is_damaged(media_type: AttachmentType, content: &[u8]) -> bool {
-    let Some(format) = format(media_type) else {
-        return false;
+    let (format, reaches_its_end) = match media_type {
+        AttachmentType::Png => (ImageFormat::Png, png_end(content).is_some()),
+        AttachmentType::Jpeg => (ImageFormat::Jpeg, jpeg_reaches_its_end(content)),
+        AttachmentType::Gif => (ImageFormat::Gif, gif_end(content).is_some()),
+        AttachmentType::Webp => (ImageFormat::WebP, webp_end(content).is_some()),
+        AttachmentType::Text => return false,
     };
-    if format == ImageFormat::Jpeg && !jpeg_reaches_its_end(content) {
+    if !reaches_its_end {
         return true;
     }
     let mut limits = Limits::default();
