@@ -921,7 +921,11 @@ crewdeck asks you to confirm first; see [Merge cards](#merge-cards).
 
 The work is not lost.
 crewdeck keeps it at `refs/crewdeck/kept/<task-id>`.
-For Discard, tracked changes and new non-ignored files are saved there as a snapshot commit.
+For Discard, tracked changes and new non-ignored files are saved there as a snapshot commit, with two exceptions:
+
+- In a project with a sparse checkout, Discard does not save a changed file outside the checked-out folders.
+- An edit that Git was told not to show, for example with `assume-unchanged`, is not saved.
+
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
 
@@ -1000,6 +1004,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
   It waits up to 30 minutes for them, and a quit ends the fetch at once.
   In a partial clone with a sparse checkout, a review needs the network when files outside the checked-out folders are missing.
+  If the project also has a Git filter of its own, the same holds for Start again and for starting from another task's branch.
   On Windows, programs that Git started for the fetch can keep running after a quit.
   If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
