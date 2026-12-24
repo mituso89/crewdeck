@@ -413,6 +413,11 @@ where
             Some(attachments) => attachments,
             None => self.default_attachments(task_id, None).await?,
         };
+        let chosen = attachments.clone();
+        read_store(&self.store, move |reader| {
+            reader.check_task_room(task_id, &chosen)
+        })
+        .await?;
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew

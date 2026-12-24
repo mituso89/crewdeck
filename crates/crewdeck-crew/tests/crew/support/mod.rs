@@ -17,6 +17,7 @@ use tempfile::TempDir;
 use tokio::sync::broadcast;
 
 pub const TEST_START_MS: i64 = 10_000;
+pub const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
 
 pub struct Fixture {
     pub dir: TempDir,
