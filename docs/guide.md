@@ -987,13 +987,14 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 ## Git in task folders
 
 crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, and to discard.
-Programs that a crewmate puts into a task folder do not run because of that, apart from the first limit named at the end of this section:
+Programs that a crewmate puts into a task folder do not run because of that, apart from the first two limits named at the end of this section:
 
-- No Git hooks run when crewdeck uses Git in a task folder or in a review checkout.
+- No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
 - Your project's own hooks still run when crewdeck prepares a new task folder and when it lands work in your checkout.
-  A new task folder is prepared from the target branch with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
+  A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
+  A task that starts from another task's branch gets no hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
-  crewdeck runs no other Git filter for a task; see [Projects with other Git filters](#projects-with-other-git-filters).
+  crewdeck runs another Git filter only when it fills a new task folder; see [Projects with other Git filters](#projects-with-other-git-filters).
 - From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
   Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.
   For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
@@ -1041,6 +1042,10 @@ If the `.git` file of a task folder no longer points to the Git data that belong
 Your work stays in the folder; if an earlier removal of the folder stopped partway, some files in it are already gone.
 To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair` in the project folder, and try again.
 
+A new task folder is filled with your project's own filters and hooks.
+If a crewmate changed the branch that the task starts from, these can start files from that branch, as before.
+This does not hold for a task that starts from another task's branch: crewdeck runs no hooks then, and refuses the start if a file uses a filter other than Git LFS.
+
 These limits remain for a program of a crewmate that is still running at that moment:
 
 - crewdeck checks the Git settings of a folder just before it uses Git there.
@@ -1058,14 +1063,15 @@ A hook that a task changed becomes part of your project when you land that task,
 
 This is a known limit.
 Some projects use a Git filter other than Git LFS, for example to clean notebooks or to encrypt files.
-crewdeck does not run such a filter for a task, because a task can change what the filter does.
+Once a task has its folder, crewdeck does not run such a filter for it, because a task can change what the filter does.
 
 If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard or start the task again, and to take over its cloud work.
 Landing is also refused while the branch you land into still has such a file.
 crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
 The message also names the filter, the task, and the place where the work is.
 A filter that is only set up on your computer, but that no file of the task uses, does not matter.
-A new task folder from your target branch is still filled the way Git does it, with your filter.
+A new task folder is still filled the way Git does it, with your filter, unless the task starts from another task's branch.
+If a crewmate changed the branch that the task starts from, the filter can start files from that branch, as before.
 
 #### Finish such a task by hand
 
