@@ -185,6 +185,16 @@ impl Git {
         self.fetch_missing_files_between("HEAD", commits).await
     }
 
+    pub(crate) async fn fetch_missing_rules_of(&self, commits: &[&str]) -> Result<()> {
+        if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
+            return Ok(());
+        }
+        let no_files = argv!["hash-object", "-t", "tree", "--stdin"];
+        let no_files = crate::stdout_line(self.run(self.repo(), no_files).await?)?;
+        self.fetch_differences(&no_files, commits, &[":(glob)**/.gitattributes"])
+            .await
+    }
+
     pub(crate) async fn fetch_if_possible(&self, commit: &str) -> Result<Option<Error>> {
         match self.fetch_missing_files_of(&[commit]).await {
             Err(error @ (Error::MissingFilesStopped | Error::MissingFilesTimeout { .. })) => {
@@ -199,12 +209,15 @@ impl Git {
         start: &str,
         commits: &[&str],
     ) -> Result<()> {
-        if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
+        self.fetch_differences(start, commits, &[]).await
+    }
+
+    async fn fetch_differences(&self, start: &str, commits: &[&str], files: &[&str]) -> Result<()> {
+        let Some(fetch) = self.stoppable_fetch().await? else {
             return Ok(());
-        }
-        let fetch = RunningFetch::start(self.worktrees())?;
+        };
         for commit in commits {
-            let args = argv![
+            let mut args = argv![
                 "diff",
                 "--shortstat",
                 "--no-ext-diff",
@@ -214,6 +227,7 @@ impl Git {
                 (*commit).to_owned(),
                 "--",
             ];
+            args.extend(files.iter().map(OsString::from));
             let place = self.project_place(self.repo()).await?.ended_as_a_group();
             let limit = Some(process::MISSING_FILES_TIMEOUT);
             tokio::select! {
@@ -231,7 +245,7 @@ impl Git {
         Ok(())
     }
 
-    pub(crate) async fn fetch_of_new_folder(&self) -> Result<Option<RunningFetch>> {
+    pub(crate) async fn stoppable_fetch(&self) -> Result<Option<RunningFetch>> {
         if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
             return Ok(None);
         }

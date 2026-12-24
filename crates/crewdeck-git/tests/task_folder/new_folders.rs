@@ -189,9 +189,7 @@ mod quit {
         };
         let both = async { tokio::join!(quit, create) };
         let limit = Duration::from_secs(20);
-        tokio::time::timeout(limit, both)
-            .await
-            .expect("the quit ends the creation")
+        tokio::time::timeout(limit, both).await.unwrap()
     }
 
     fn assert_stopped(created: &Result<TaskWorktree, Error>) {
@@ -303,25 +301,39 @@ mod quit {
 
     #[tokio::test]
     async fn a_quit_ends_the_fetch_of_a_task_that_starts_again_in_a_project_with_a_filter() {
-        let clone = PartialClone::new(false);
-        let work = clone.add_branch("work", &[("new/.gitattributes", "*.txt -text\n")]);
-        git(&clone.repo, &["config", "filter.f.clean", "cat"]);
-        let earlier = TaskId::new();
-        git(&clone.repo, &["update-ref", &Git::kept_ref(earlier), &work]);
-        let saved = SavedStart {
-            from_task_id: earlier,
-            base: "main".to_owned(),
-            head: work.clone(),
-            start: work,
-        };
-        let started = hang_fetches(&clone);
-        let task = TaskId::new();
-        let create = clone.git.create_worktree_from_saved(task, &saved);
+        for missing_in in ["work", "next"] {
+            let clone = PartialClone::new(true);
+            let rule = ("out/.gitattributes", "*.txt -text\n");
+            let own = ("in/a.txt", "a2\n");
+            let files = |name| {
+                if missing_in == name {
+                    [own, rule]
+                } else {
+                    [own, own]
+                }
+            };
+            let work = clone.add_branch("work", &files("work"));
+            clone.add_branch("next", &files("next"));
+            git(&clone.repo, &["show", &format!("{work}:in/a.txt")]);
+            git(&clone.repo, &["config", "filter.f.clean", "cat"]);
+            let earlier = TaskId::new();
+            let kept = Git::kept_ref(earlier);
+            git(&clone.repo, &["update-ref", &kept, &work]);
+            let saved = SavedStart {
+                from_task_id: earlier,
+                base: "next".to_owned(),
+                head: work.clone(),
+                start: work,
+            };
+            let started = hang_fetches(&clone);
+            let task = TaskId::new();
+            let create = clone.git.create_worktree_from_saved(task, &saved);
 
-        let (pid, created) = quit_when(&started, &clone.git, create).await;
+            let (pid, created) = quit_when(&started, &clone.git, create).await;
 
-        assert_stopped(&created);
-        ends(&pid).await;
-        assert!(!clone.git.worktrees().join(task.to_string()).exists());
+            assert_stopped(&created);
+            ends(&pid).await;
+            assert!(!clone.git.worktrees().join(task.to_string()).exists());
+        }
     }
 }

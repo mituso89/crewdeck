@@ -231,6 +231,7 @@ impl Git {
         if refused.is_empty() {
             return Ok(());
         }
+        self.fetch_missing_rules_of(commits).await?;
         for commit in commits {
             self.stop_at_filters_of(self.repo(), commit, false, &refused)
                 .await?;

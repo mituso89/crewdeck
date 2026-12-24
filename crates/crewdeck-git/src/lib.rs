@@ -372,7 +372,7 @@ impl Git {
         let fetch = if is_task_branch(&base) {
             None
         } else {
-            self.fetch_of_new_folder().await?
+            self.stoppable_fetch().await?
         };
         self.write_creation_record(task_id, &record).await?;
         let added = self

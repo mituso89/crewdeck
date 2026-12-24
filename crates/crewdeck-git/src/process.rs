@@ -26,7 +26,7 @@ impl Executed {
     }
 
     pub(crate) fn missing_data(&self) -> Option<String> {
-        const REPORTS: [&str; 9] = [
+        const REPORTS: [&str; 10] = [
             "bad ref ",
             "Could not read ",
             "unable to read tree",
@@ -36,6 +36,7 @@ impl Executed {
             "bad object",
             "bad tree object",
             "lazy fetching disabled",
+            "from promisor remote",
         ];
         self.stderr
             .lines()
