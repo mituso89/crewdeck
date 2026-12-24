@@ -1019,6 +1019,12 @@ If your target branch is checked out in another folder, crewdeck still lands the
 - crewdeck does not land when that folder or its `.git` was replaced, or when another branch is checked out there by then.
   Your branches are not changed, and the message says how to repair the checkout.
 
+There is one known limit: crewdeck cannot land when your project folder is a linked checkout (`git worktree add`) of a Git submodule and the target branch is checked out in the submodule itself.
+crewdeck then says that the checkout was replaced, and the steps in that message do not help.
+Nothing is lost.
+To land, commit or put aside your own changes in the submodule folder, run `git switch --detach` there, and land the task again in crewdeck.
+Then run `git switch <target branch>` in the submodule folder to get the landed files.
+
 If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
 Your work stays in the folder; if an earlier removal of the folder stopped partway, some files in it are already gone.
 To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair` in the project folder, and try again.
@@ -1028,7 +1034,7 @@ These limits remain for a program of a crewmate that is still running at that mo
 - crewdeck checks the Git settings of a folder just before it uses Git there.
   Such a program, if it can write the Git settings of the project or of that folder, could add a filter in between, and Git would then start that filter.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
-  Work that was committed before you chose Discard is always kept.
+  What is committed on the task's branch when you choose Discard is always kept.
 - On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
   Git uses only the checked Git data also then, so no hooks or settings of the other folder are used.
 
