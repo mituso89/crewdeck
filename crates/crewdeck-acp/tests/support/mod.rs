@@ -49,8 +49,33 @@ impl FakeFixture {
         self.runtime_for(AgentProfile::devin())
     }
 
-    pub fn runtime_for(&self, mut profile: AgentProfile) -> AcpRuntime {
-        profile.launch = Launch::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent"));
+    pub fn wrapped_runtime(&self) -> AcpRuntime {
+        let agent = env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent");
+        let (name, contents) = if cfg!(windows) {
+            ("agent.cmd", format!("@echo off\r\n\"{agent}\" %*\r\n"))
+        } else {
+            ("agent", format!("#!/bin/sh\n\"{agent}\" \"$@\"\nexit $?\n"))
+        };
+        let wrapper = self.dir.path().join(name);
+        std::fs::write(&wrapper, contents).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        self.runtime_launched_as(AgentProfile::devin(), Launch::new(wrapper))
+    }
+
+    pub fn runtime_for(&self, profile: AgentProfile) -> AcpRuntime {
+        self.runtime_launched_as(
+            profile,
+            Launch::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent")),
+        )
+    }
+
+    fn runtime_launched_as(&self, mut profile: AgentProfile, launch: Launch) -> AcpRuntime {
+        profile.launch = launch;
         AcpRuntime::new(profile)
             .env(
                 "CREWDECK_FAKE_ACP_SCRIPT",

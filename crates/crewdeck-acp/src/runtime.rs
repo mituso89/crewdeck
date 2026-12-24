@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+#[cfg(not(windows))]
+use agent_client_protocol::AcpAgent as AgentProcess;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -19,7 +21,7 @@ use agent_client_protocol::v1::schema::{
     SetSessionTitleRequest, TextContent, ToolCall as WireToolCall,
     ToolCallUpdate as WireToolCallUpdate, Usage,
 };
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
+use agent_client_protocol::{AcpAgentConfig, Agent, Client};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
@@ -30,6 +32,8 @@ use crewdeck_types::{AgentKind, same_model};
 
 use crate::claude_folder::record_claude_folder;
 use crate::devin_auth::reports_signed_out;
+#[cfg(windows)]
+use crate::job_agent::JobAgent as AgentProcess;
 use crate::lockdown::{
     ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, SessionUse, ToolGuard, answering_model,
     claude_meta, mode_must_ask,
@@ -424,7 +428,7 @@ async fn connect_check(
         async |_notification: SessionNotification, _cx| Ok(()),
         agent_client_protocol::on_receive_notification!(),
     );
-    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     let connection_task = tokio::spawn(async move {
@@ -1557,7 +1561,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
             },
             agent_client_protocol::on_receive_request!(),
         );
-    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     *mutex_lock(&connection.task) = Some(tokio::spawn(async move {
