@@ -976,6 +976,7 @@ mod tests {
         connection_closed: watch::Sender<bool>,
         turn_finished: watch::Sender<bool>,
         agent_exited: bool,
+        answers_when_closed: bool,
     }
 
     impl FakeSession {
@@ -986,6 +987,7 @@ mod tests {
                 connection_closed: watch::Sender::new(false),
                 turn_finished: watch::Sender::new(false),
                 agent_exited,
+                answers_when_closed: false,
             }
         }
     }
@@ -1048,6 +1050,10 @@ mod tests {
         }
 
         async fn close(self) -> crewdeck_acp::Result<CloseOutcome> {
+            if self.answers_when_closed {
+                self.turn_finished.send_replace(true);
+                return Ok(CloseOutcome::Sent);
+            }
             self.connection_closed.send_replace(true);
             Ok(CloseOutcome::NotSent)
         }
@@ -1092,6 +1098,14 @@ mod tests {
 
     impl Fixture {
         async fn with_waiting_prompt(session: &FakeSession, earlier_attempts: u32) -> Self {
+            Self::with_waiting_prompt_as(SessionRole::Builder, session, earlier_attempts).await
+        }
+
+        async fn with_waiting_prompt_as(
+            role: SessionRole,
+            session: &FakeSession,
+            earlier_attempts: u32,
+        ) -> Self {
             let temp = tempfile::tempdir().expect("tempdir");
             let store = Arc::new(Store::open(temp.path().join("crewdeck.db")).expect("store"));
             let mcp = Arc::new(McpServer::start(Arc::clone(&store)).await.expect("mcp"));
@@ -1117,7 +1131,7 @@ mod tests {
                         mode: None,
                         acp_session_id: "fake-session".to_owned(),
                         worktree_path: None,
-                        role: SessionRole::Builder,
+                        role,
                         worker_location: crewdeck_types::WorkerLocation::Local,
                     },
                     "work".to_owned(),
@@ -1155,7 +1169,7 @@ mod tests {
                     .expect("earlier attempt");
             }
             let grant = mcp
-                .register_session(task.id, session_id, SessionRole::Builder)
+                .register_session(task.id, session_id, role)
                 .await
                 .expect("grant");
             let Reserve::Reserved(reservation) =
@@ -1181,7 +1195,7 @@ mod tests {
                     &grant,
                     Refusal::Detach,
                     DriverSetup {
-                        role: SessionRole::Builder,
+                        role,
                         steer: SteerMode::Merge,
                         cloud_sync: None,
                     },
@@ -1420,5 +1434,53 @@ mod tests {
         fixture.supervisor.shutdown().await;
 
         assert_eq!(fixture.message().delivery_attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn a_review_turn_that_ends_because_of_the_quit_is_not_finished() {
+        for run in 0..3 {
+            let mut session = FakeSession::new(false);
+            session.answers_when_closed = true;
+            let fixture = Fixture::with_waiting_prompt_as(SessionRole::Reviewer, &session, 0).await;
+            let write_lock =
+                rusqlite::Connection::open(fixture.temp.path().join("crewdeck.db")).expect("lock");
+            write_lock
+                .execute_batch("BEGIN IMMEDIATE")
+                .expect("hold the write lock");
+            fixture
+                .events
+                .send(SessionEvent::Model {
+                    model: "test-model".to_owned(),
+                })
+                .expect("a model report that keeps the driver busy");
+            tokio::task::yield_now().await;
+            let mut answered = session.turn_finished.subscribe();
+
+            tokio::join!(fixture.supervisor.shutdown(), async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    answered.wait_for(|answered| *answered),
+                )
+                .await;
+                write_lock
+                    .execute_batch("ROLLBACK")
+                    .expect("release the write lock");
+            });
+
+            assert_eq!(fixture.pending().len(), 1, "run {run}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_turn_that_finished_just_before_the_quit_stays_finished() {
+        for run in 0..3 {
+            let session = FakeSession::new(false);
+            let fixture = Fixture::with_waiting_prompt_as(SessionRole::Reviewer, &session, 0).await;
+
+            session.turn_finished.send_replace(true);
+            fixture.supervisor.shutdown().await;
+
+            assert!(fixture.pending().is_empty(), "run {run}");
+        }
     }
 }

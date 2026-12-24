@@ -442,6 +442,9 @@ impl Git {
         }
         let _writing = self.lock_writes().await?;
         let removal = if path.exists() {
+            if !path.join(".git").exists() {
+                tokio::fs::remove_dir_all(path).await?;
+            }
             Some(
                 self.run(
                     &self.repo,

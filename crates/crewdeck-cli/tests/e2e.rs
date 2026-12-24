@@ -1017,3 +1017,52 @@ async fn ctrl_c_while_the_assistant_is_starting_stops_the_core() {
     assert_eq!(crewmate.state(), SessionState::Active);
     crewmate.store.close().await;
 }
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_the_sign_in_check_hangs_ends_it_with_its_child_process() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agent");
+    let child = dir.path().join("child");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nsleep 600 &\necho $! > '{}'\nwait\n",
+            child.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = support::cli_command(&dir.path().join("data"));
+    command.arg("run").env(
+        "CREWDECK_ASSISTANT_COMMAND",
+        json!([program.to_string_lossy()]).to_string(),
+    );
+    let mut core = support::start_command(dir.path(), command);
+    wait_for(
+        || std::fs::read_to_string(&child).is_ok_and(|pid| pid.ends_with('\n')),
+        "the sign-in check to start",
+    );
+    let pid = std::fs::read_to_string(&child)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let asked = std::time::Instant::now();
+    let status = interrupt_core(&mut core);
+
+    assert!(status.success(), "{status}\n{}", core.stderr());
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(10),
+        "the quit waited for the check: {:?}",
+        asked.elapsed()
+    );
+    assert!(core.stdout().contains("crewdeck core stopped"));
+    wait_for(
+        || !processes::process_running(pid),
+        "the child process of the check to end",
+    );
+}
