@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -271,4 +271,70 @@ async fn an_edit_made_during_a_discard_without_edits_is_kept() {
         "{discarded:?}"
     );
     assert_eq!(fs::read_to_string(note).unwrap(), "late\n");
+}
+
+#[tokio::test]
+async fn a_review_checkout_is_only_removed_from_the_reviews_folder() {
+    let fixture = Fixture::new();
+    let head = head(&fixture.repo);
+    let review = fixture
+        .git
+        .create_review_checkout("review", &head)
+        .await
+        .unwrap();
+    let reviews = review.parent().unwrap();
+    let own = fixture.temp.path().join("own");
+    write(&own, "review/work.txt", "mine\n");
+    write(&own, "review.diff", "mine\n");
+    fs::rename(reviews, reviews.with_file_name("moved")).unwrap();
+    symlink(&own, reviews).unwrap();
+
+    let removed = fixture.git.remove_review_checkout(&review).await;
+
+    assert!(
+        matches!(removed, Err(Error::ReviewCheckoutNotOwned(_))),
+        "{removed:?}"
+    );
+    assert_eq!(read(&own, "review/work.txt"), "mine\n");
+    assert_eq!(read(&own, "review.diff"), "mine\n");
+}
+
+#[tokio::test]
+async fn a_removal_that_stops_halfway_says_what_is_left() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    write(&worktree.path, "closed/work.txt", "work\n");
+    let start = commit(&worktree.path, "work");
+    let closed = worktree.path.join("closed");
+    let mode = |mode| fs::set_permissions(&closed, PermissionsExt::from_mode(mode)).unwrap();
+    let discard = || {
+        let uncommitted = DiscardUncommitted::Yes;
+        fixture
+            .git
+            .discard_task(worktree.task_id, &start, uncommitted)
+    };
+    mode(0o555);
+    if fs::write(closed.join("probe"), "").is_ok() {
+        return;
+    }
+
+    let stopped = discard().await.unwrap_err();
+
+    let folder = worktree.path.to_string_lossy().into_owned();
+    assert!(stopped.to_string().contains(&folder), "{stopped}");
+    mode(0o755);
+    let _ = fs::remove_file(worktree.path.join(".git"));
+    let refused = discard().await.unwrap_err();
+    assert!(
+        matches!(refused, Error::GitLinkReplaced { .. }),
+        "{refused:?}"
+    );
+    let message = refused.to_string();
+    assert!(!message.contains("nothing was changed"), "{message}");
+    git(&fixture.repo, &["worktree", "repair"]);
+    discard().await.unwrap();
+    assert!(!worktree.path.exists());
+    let kept = format!("refs/crewdeck/kept/{}", worktree.task_id);
+    let work = git(&fixture.repo, &["show", &format!("{kept}:closed/work.txt")]);
+    assert_eq!(work, "work");
 }

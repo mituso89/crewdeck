@@ -443,11 +443,14 @@ impl Git {
             return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
         }
         let _writing = self.lock_writes().await?;
+        if self.task_path(path) != Some(comparable_path(path)) {
+            return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
+        }
         if path.exists() {
             if path.join(".git").exists() {
                 self.remove_task_folder(path).await?;
             } else {
-                tokio::fs::remove_dir_all(path).await?;
+                remove_folder(path).await?;
                 self.run(
                     &self.repo,
                     argv!["worktree", "remove", "--force", path.to_path_buf()],
@@ -1696,9 +1699,8 @@ impl Git {
     async fn remove_task_folder(&self, path: &Path) -> Result<()> {
         let git_dir = self.verified_place(path)?.git_dir();
         if cfg!(unix) && !git_dir.join("locked").exists() {
-            tokio::fs::remove_dir_all(path).await?;
-            tokio::fs::remove_dir_all(git_dir).await?;
-            return Ok(());
+            remove_folder(path).await?;
+            return remove_folder(&git_dir).await;
         }
         self.run(
             &self.repo,
@@ -2576,6 +2578,15 @@ fn comparable_path(path: &Path) -> PathBuf {
         missing.push(name.to_os_string());
         current = parent;
     }
+}
+
+async fn remove_folder(path: &Path) -> Result<()> {
+    tokio::fs::remove_dir_all(path)
+        .await
+        .map_err(|source| Error::FolderNotRemoved {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {

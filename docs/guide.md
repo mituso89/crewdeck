@@ -1020,15 +1020,15 @@ If your target branch is checked out in another folder, crewdeck still lands the
   Your branches are not changed, and the message says how to repair the checkout.
 
 If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
-Your work stays in the folder.
+Your work stays in the folder; if an earlier removal of the folder stopped partway, some files in it are already gone.
 To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair` in the project folder, and try again.
 
 These limits remain for a program of a crewmate that is still running at that moment:
 
 - crewdeck checks the Git settings of a folder just before it uses Git there.
-  If your project uses separate Git settings for each worktree (`extensions.worktreeConfig`), such a program could add a filter setting between the check and the use, and Git would then start that filter.
+  Such a program, if it can write the Git settings of the project or of that folder, could add a filter in between, and Git would then start that filter.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
-  Committed work is always kept.
+  Work that was committed before you chose Discard is always kept.
 - On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
   Git uses only the checked Git data also then, so no hooks or settings of the other folder are used.
 

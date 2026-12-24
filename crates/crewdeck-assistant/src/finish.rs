@@ -92,6 +92,7 @@ fn is_internal_git_error(error: &crewdeck_git::Error) -> bool {
         crewdeck_git::Error::Process { .. }
             | crewdeck_git::Error::Git { .. }
             | crewdeck_git::Error::Io(_)
+            | crewdeck_git::Error::FolderNotRemoved { .. }
             | crewdeck_git::Error::MalformedOutput(_)
             | crewdeck_git::Error::LandVerificationFailed { .. }
             | crewdeck_git::Error::CleanupIncomplete { .. }
