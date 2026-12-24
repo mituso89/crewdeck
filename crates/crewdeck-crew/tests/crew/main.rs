@@ -6,6 +6,7 @@
 
 mod agents;
 mod attachments;
+mod claude_folder;
 mod cloud;
 mod directions;
 mod lifecycle;

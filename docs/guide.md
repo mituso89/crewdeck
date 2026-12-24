@@ -147,6 +147,26 @@ Claude workers load your own and the project's Claude settings, and those settin
 One risk remains: a command could read the Claude login token from the running Claude process.
 Use Claude crews only on projects you trust.
 
+Claude Code saves its sessions in the `projects` folder of its config folder, which is `~/.claude` unless `CLAUDE_CONFIG_DIR` names another one.
+The assistant and Claude builders need their saved sessions to continue after a restart, so crewdeck leaves those alone.
+A review and a check of Claude or its models are never continued, so crewdeck asks Claude not to save them.
+Claude can still save a very large tool result during a review.
+crewdeck removes that review's folder when the review is over, or at the next start after a crash.
+It does so only when the folder did not exist before the review and is empty or holds nothing but saved tool results, and it never follows a link.
+Otherwise it leaves the folder in place.
+A folder can also stay when the computer restarts right after a crash.
+
+Earlier versions left a small folder for each review and model check, and crewdeck does not delete those.
+On Linux their names start with `-tmp-crewdeck-review-` or `-tmp-crewdeck-model-check-`; on macOS and Windows the first part of the name differs.
+The check in Settings > Agents left names that end with `-agent-check-claude-cwd` or `-agent-check-claude-pictures-cwd`.
+They are not needed any more.
+To remove them on Linux, quit crewdeck, look at the list, and then delete the folders you recognize:
+
+```sh
+ls -d ~/.claude/projects/-tmp-crewdeck-*
+rm -r ~/.claude/projects/-tmp-crewdeck-review-<id>
+```
+
 Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
 
 The Agents section also has model pickers.

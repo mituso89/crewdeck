@@ -38,6 +38,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
         init_repo(&repo);
+        std::fs::create_dir(dir.path().join("claude")).expect("claude dir");
         let script = dir.path().join("script.json");
         write_script(&script, &base_script(turns));
         let log = dir.path().join("fake.jsonl");
@@ -90,6 +91,14 @@ impl Fixture {
                 "CREWDECK_FAKE_ACP_LOG",
                 self.log.to_string_lossy().into_owned(),
             )
+            .env(
+                "CLAUDE_CONFIG_DIR",
+                self.claude_dir().to_string_lossy().into_owned(),
+            )
+    }
+
+    pub fn claude_dir(&self) -> PathBuf {
+        self.dir.path().join("claude")
     }
 
     pub fn crew_runtimes(&self) -> CrewRuntimes<AcpRuntime> {

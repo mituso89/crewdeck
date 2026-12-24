@@ -28,9 +28,11 @@ use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
+use crate::claude_folder::record_claude_folder;
 use crate::devin_auth::reports_signed_out;
 use crate::lockdown::{
-    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, ToolGuard, claude_meta, mode_must_ask,
+    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, SessionUse, ToolGuard, claude_meta,
+    mode_must_ask,
 };
 use crate::programs::resolve_launch;
 use crate::{
@@ -55,13 +57,13 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 fn session_meta(
     profile: &AgentProfile,
     guard: Option<&ToolGuard>,
-    start_check: bool,
+    session_use: SessionUse,
     shell_report: Option<&ShellReportSpec>,
 ) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
-    match claude_meta(guard, start_check, shell_report) {
+    match claude_meta(guard, session_use, shell_report) {
         Value::Object(meta) => Some(meta),
         _ => None,
     }
@@ -239,6 +241,9 @@ impl AcpRuntime {
             env.extend(
                 crate::codex::prepare_codex_launch(&req.state_dir, &req.cwd, &req.sandbox).await?,
             );
+        }
+        if self.profile.agent == AgentKind::Claude && req.review_only && acp_session_id.is_none() {
+            let _ = record_claude_folder(&env, &req.cwd, &req.state_dir).await;
         }
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -566,9 +571,12 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(
-                NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None, false, None)),
-            )
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(
+                &profile,
+                None,
+                SessionUse::ModelCheck,
+                None,
+            )))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1580,6 +1588,11 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     };
 
     let loading = load.is_some();
+    let session_use = if req.review_only {
+        SessionUse::Review
+    } else {
+        SessionUse::Resumable
+    };
     let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
@@ -1591,7 +1604,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                         .meta(session_meta(
                             &profile,
                             shared.guard.as_ref(),
-                            false,
+                            session_use,
                             req.shell_report.as_ref(),
                         )),
                 )
@@ -1614,7 +1627,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                         .meta(session_meta(
                             &profile,
                             shared.guard.as_ref(),
-                            false,
+                            session_use,
                             req.shell_report.as_ref(),
                         )),
                 )
@@ -1701,7 +1714,12 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
         cx.send_request(
             NewSessionRequest::new(req.cwd.clone())
                 .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                .meta(session_meta(profile, Some(guard), true, None)),
+                .meta(session_meta(
+                    profile,
+                    Some(guard),
+                    SessionUse::StartCheck,
+                    None,
+                )),
         )
         .block_task(),
         |error| startup_error("session/new", error, profile, true, auth_methods),
