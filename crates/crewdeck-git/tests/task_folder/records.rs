@@ -59,7 +59,7 @@ async fn a_task_branch_that_stands_for_another_branch_never_changes_that_branch(
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_link_file_that_is_a_pipe_does_not_block_crewdeck() {
     for name in ["gitdir", "commondir"] {
         let fixture = Fixture::new();
@@ -70,14 +70,22 @@ async fn a_link_file_that_is_a_pipe_does_not_block_crewdeck() {
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         let git = fixture.git.clone();
+        let (send, receive) = std::sync::mpsc::channel();
 
-        let mut looking = tokio::spawn(async move { git.inspect(&worktree).await });
-        let looked = tokio::time::timeout(std::time::Duration::from_secs(10), &mut looking).await;
+        let looking = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            send.send(runtime.block_on(git.inspect(&worktree))).unwrap();
+        });
+        let looked = receive.recv_timeout(std::time::Duration::from_secs(10));
         if looked.is_err() {
             std::fs::write(&pipe, "").unwrap();
         }
+        looking.join().unwrap();
 
-        let looked = looked.expect("crewdeck waited for the pipe").unwrap();
+        let looked = looked.expect("crewdeck waited for the pipe");
         assert!(
             matches!(looked, Err(Error::GitLinkReplaced { .. })),
             "{name}: {looked:?}"
