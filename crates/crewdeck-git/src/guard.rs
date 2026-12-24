@@ -5,7 +5,7 @@ use crate::fetches::RunningFetch;
 use crate::filters::{Driver, FilterSettings};
 use crate::process::{self, Executed, HeldFolder, Place, argv};
 use crate::settings::{
-    has_partial_clone, is_harmless, is_include, names_a_program, remedy, shown_name,
+    has_partial_clone, is_branch_note, is_harmless, is_include, names_a_program, remedy, shown_name,
 };
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
@@ -734,6 +734,7 @@ fn settings_naming(
     let mut settings = Settings::new();
     for Setting { key, value, .. } in configured {
         let named = !is_harmless(key)
+            && !is_branch_note(key)
             && (names_a_folder(value) || key.starts_with("url.") && names_a_folder(key));
         if !named {
             continue;
