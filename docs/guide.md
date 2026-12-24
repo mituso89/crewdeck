@@ -976,7 +976,7 @@ Programs that a crewmate puts into a task folder never run because of that:
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
   It waits up to 30 minutes for them, and a quit ends the fetch at once.
   On Windows, programs that Git started for the fetch can keep running after a quit.
-  If crewdeck does not quit but is ended by the system or crashes, the fetch can go on until it is done.
+  If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If Git data is still missing in the task folder, crewdeck stops and says so; see [If Git data is missing](#if-git-data-is-missing).
 - Git LFS is the exception: it can download its own files in a task folder, from the server that the project or the files of the task name, and your sign-in helper may be asked for it.
 - A Git setting of the project that names something inside a task folder is not used.
@@ -1135,6 +1135,7 @@ Start crewdeck again and tell the assistant that the task is done, or that it is
 crewdeck says "some Git data of this task is missing on this computer" when Git cannot read a part of the history or of the files that it saved.
 This is rare; it can happen after a disk error, or in a partial clone.
 crewdeck then changes nothing, and the files in the task folder are still there.
+If the message comes when a discarded task starts again, there is no task folder to copy: leave the saved work alone, do not remove its `refs/crewdeck/kept/<task id>`, and go on in a complete clone of the project.
 Do not use the steps for filters here: with missing data, a commit or a merge can fail, and removing the folder would then delete the only copy of the work.
 
 1. Ask the assistant to stop the crewmate of this task, and close crewdeck.
