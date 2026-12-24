@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crewdeck_git::{DiscardUncommitted, Git};
+use crewdeck_git::{DiscardUncommitted, Git, TaskWorktree};
 use crewdeck_types::{SavedStart, TaskId};
 use support::*;
 
@@ -196,10 +196,7 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
     }
 }
 
-#[tokio::test]
-async fn a_repository_nested_in_a_task_folder_never_runs_a_program() {
-    let fixture = Fixture::new();
-    let worktree = fixture.task().await;
+fn nested_repository(fixture: &Fixture, worktree: &TaskWorktree) -> PathBuf {
     let nested = worktree.path.join("nested");
     git(
         &worktree.path,
@@ -220,6 +217,14 @@ async fn a_repository_nested_in_a_task_folder_never_runs_a_program() {
             &format!("sh '{}'", program.to_string_lossy().replace('\\', "/")),
         ],
     );
+    nested
+}
+
+#[tokio::test]
+async fn a_repository_nested_in_a_task_folder_never_runs_a_program() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    let nested = nested_repository(&fixture, &worktree);
     let task_head = commit(&worktree.path, "work");
     let next = child_commit(&fixture.repo, &task_head);
     fixture.ran();
@@ -250,6 +255,47 @@ async fn a_repository_nested_in_a_task_folder_never_runs_a_program() {
         .discard(&worktree, DiscardUncommitted::Yes)
         .await;
     fixture.assert_quiet("discard");
+}
+
+#[tokio::test]
+async fn a_confirmed_discard_saves_work_beside_a_nested_repository_and_runs_nothing() {
+    for is_head in [true, false] {
+        let fixture = Fixture::new();
+        let worktree = fixture.task().await;
+        let nested = nested_repository(&fixture, &worktree);
+        let start = head(&worktree.path);
+        let mut earlier = commit(&worktree.path, "work");
+        quiet_git(&worktree.path, &["rm", "-q", "--cached", "nested"]);
+        if !is_head {
+            quiet_git(&worktree.path, &["reset", "-q", "--soft", &start]);
+            let tree = format!("{earlier}^{{tree}}");
+            let message = "crewdeck: tracked changes and new non-ignored files kept at discard";
+            earlier = quiet_git(
+                &fixture.repo,
+                &["commit-tree", "-p", &start, "-m", message, &tree],
+            );
+        }
+        write(&worktree.path, ".gitignore", "nested/\n");
+        let removing = format!("refs/crewdeck/removing/{}", worktree.task_id);
+        quiet_git(&fixture.repo, &["update-ref", &removing, &earlier]);
+        std::thread::sleep(Duration::from_millis(1100));
+        write(&nested, "file.txt", "two\n");
+        write(&worktree.path, "work.txt", "mine\n");
+        fixture.ran();
+
+        let report = fixture
+            .git
+            .discard(&worktree, DiscardUncommitted::Yes)
+            .await;
+
+        fixture.assert_quiet("discard");
+        let saved = report.unwrap().saved_head;
+        let file = format!("{saved}:work.txt");
+        assert_eq!(quiet_git(&fixture.repo, &["show", &file]), "mine");
+        let entries = quiet_git(&fixture.repo, &["ls-tree", "-r", &saved]);
+        assert!(!entries.contains("160000"), "{entries}");
+        assert!(!worktree.path.exists());
+    }
 }
 
 #[tokio::test]

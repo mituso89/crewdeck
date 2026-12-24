@@ -1401,6 +1401,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn work_beside_a_submodule_is_not_saved_and_runs_nothing() {
+        let temp = tempfile::tempdir().expect("folder");
+        let root = temp.path().canonicalize().expect("path");
+        let repo = root.join("project");
+        std::fs::create_dir(&repo).expect("repository");
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let folder = root.join("worktrees/task");
+        let path = folder.to_str().expect("text");
+        git_in(&repo, &["worktree", "add", "-q", "-b", "task", path]);
+        let nested = folder.join("nested");
+        std::fs::create_dir(&nested).expect("nested");
+        git_in(&nested, &["init", "-q", "-b", "main"]);
+        std::fs::write(nested.join("file.txt"), "one\n").expect("file");
+        std::fs::write(nested.join(".gitattributes"), "*.txt filter=own\n").expect("file");
+        git_in(&nested, &["add", "-A"]);
+        git_in(&nested, &["commit", "-q", "-m", "nested"]);
+        let ran = root.join("ran");
+        let program = format!("echo ran >> '{}'; cat", ran.display());
+        git_in(&nested, &["config", "filter.own.clean", &program]);
+        git_in(&folder, &["add", "-A"]);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(nested.join("file.txt"), "two\n").expect("file");
+        let _ = std::fs::remove_file(&ran);
+        let git = Git::new(&repo, root.join("worktrees"));
+        let worktree = crate::TaskWorktree {
+            task_id: crewdeck_types::TaskId::new(),
+            path: folder,
+            branch: "task".to_owned(),
+            base: "main".to_owned(),
+        };
+
+        let saved = git.snapshot(&worktree, "main").await;
+
+        assert!(
+            matches!(saved, Err(crate::Error::SubmodulesUnsupported { .. })),
+            "{saved:?}"
+        );
+        assert!(!ran.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_checkout_that_changed_after_its_check_is_refused() {
         use std::os::unix::fs::symlink;
 

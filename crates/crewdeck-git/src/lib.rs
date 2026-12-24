@@ -1002,7 +1002,7 @@ impl Git {
                 saved
             }
             _ if dirty_files.is_empty() => head.to_owned(),
-            _ => self.snapshot(&worktree.path, head).await?,
+            _ => self.snapshot(worktree, head).await?,
         };
         let kept = self.keep_head(worktree.task_id, &saved_head).await?;
         if artifacts.worktree_exists {
@@ -1564,14 +1564,9 @@ impl Git {
     }
 
     async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<()> {
-        let entries = self
-            .run(&worktree.path, argv!["ls-files", "--stage", "-z"])
-            .await?;
+        let has_submodules = self.index_has_submodules(&worktree.path, &[]).await?;
         let modules = self.submodule_modules(&worktree.path).await?;
-        if entries
-            .stdout
-            .split(|byte| *byte == 0)
-            .any(|entry| entry.starts_with(b"160000 "))
+        if has_submodules
             || self.gitmodules_declares_submodule(&worktree.path).await?
             || self
                 .referenced_submodule_cache(&worktree.path, &modules)
@@ -1588,6 +1583,20 @@ impl Git {
             });
         }
         Ok(())
+    }
+
+    async fn index_has_submodules(
+        &self,
+        dir: &Path,
+        environment: &[(&str, &OsStr)],
+    ) -> Result<bool> {
+        let entries = self
+            .run_with_env(dir, argv!["ls-files", "--stage", "-z"], environment)
+            .await?;
+        Ok(entries
+            .stdout
+            .split(|byte| *byte == 0)
+            .any(|entry| entry.starts_with(b"160000 ")))
     }
 
     async fn submodule_modules(&self, root: &Path) -> Result<PathBuf> {
@@ -1813,13 +1822,19 @@ impl Git {
         Ok(())
     }
 
-    async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
+    async fn snapshot(&self, worktree: &TaskWorktree, head: &str) -> Result<String> {
+        let path = &worktree.path;
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
         let temporary_index = temporary.path().join("index");
         self.copied_index(path, &temporary_index).await?;
         let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
+        if self.index_has_submodules(path, &environment).await? {
+            return Err(Error::SubmodulesUnsupported {
+                task_id: worktree.task_id,
+            });
+        }
         self.run_with_env(path, argv!["add", "--all"], &environment)
             .await?;
         let tree = stdout_line(
@@ -1835,7 +1850,9 @@ impl Git {
             .prefix("crewdeck-index-")
             .tempdir()?;
         let index = temporary.path().join("index");
-        let misses_ignore_files = self.read_saved(path, saved, &index).await?;
+        let Some(misses_ignore_files) = self.read_saved(path, saved, &index).await? else {
+            return Ok(SavedDifference::Content);
+        };
         let status = self
             .run_with_env(
                 path,
@@ -1876,7 +1893,9 @@ impl Git {
             .tempdir()?;
         let index = temporary.path().join("index");
         self.copied_index(path, &index).await?;
-        let misses_ignore_files = self.read_saved(path, saved, &index).await?;
+        let Some(misses_ignore_files) = self.read_saved(path, saved, &index).await? else {
+            return Ok(SavedDifference::Content);
+        };
         let environment = [("GIT_INDEX_FILE", index.as_os_str())];
         self.run_with_env(path, argv!["add", "--all"], &environment)
             .await?;
@@ -1905,7 +1924,7 @@ impl Git {
         Ok(SavedDifference::Nothing)
     }
 
-    async fn read_saved(&self, path: &Path, saved: &str, index: &Path) -> Result<bool> {
+    async fn read_saved(&self, path: &Path, saved: &str, index: &Path) -> Result<Option<bool>> {
         let environment = [("GIT_INDEX_FILE", index.as_os_str())];
         self.run_with_env(
             path,
@@ -1913,6 +1932,9 @@ impl Git {
             &environment,
         )
         .await?;
+        if self.index_has_submodules(path, &environment).await? {
+            return Ok(None);
+        }
         let missing_ignore_files = self
             .run_with_env(
                 path,
@@ -1930,7 +1952,7 @@ impl Git {
         );
         self.run_with_env(path, use_saved_ignore_files, &environment)
             .await?;
-        Ok(!missing_ignore_files.stdout.is_empty())
+        Ok(Some(!missing_ignore_files.stdout.is_empty()))
     }
 
     async fn commit_tree(
