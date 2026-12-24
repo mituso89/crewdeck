@@ -87,7 +87,7 @@ crewdeck first looks for each agent program on the `PATH` it inherited when the 
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
 A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
 The shell runs in a session of its own, so its startup files cannot use the terminal crewdeck was started from.
-A startup program that detaches itself can keep running; so can a hanging one when that terminal is closed before the two seconds are over.
+A startup program that detaches itself can keep running.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
