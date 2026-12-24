@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fetches::RunningFetch;
 use crate::filters::Driver;
-use crate::process::{self, Executed, Place, argv};
+use crate::process::{self, Executed, HeldFolder, Place, argv};
 use crate::settings::{
     has_partial_clone, is_harmless, is_include, names_a_program, remedy, shown_name,
 };
@@ -29,10 +29,17 @@ const STARTS_NOTHING: [&str; 5] = [
 
 pub(crate) type Settings = Vec<(String, String)>;
 
+#[derive(Debug, Clone)]
+pub(crate) struct Checkout {
+    path: PathBuf,
+    real_path: PathBuf,
+    git_dir: PathBuf,
+}
+
 enum Folder {
     Project,
-    Task(PathBuf),
-    OtherCheckout(PathBuf),
+    Task,
+    OtherCheckout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +92,9 @@ impl Git {
         dir: &Path,
         args: Vec<OsString>,
     ) -> Result<Executed> {
-        let folder = self
-            .crew_folder(dir)
-            .ok_or_else(|| Error::Invalid(format!("{} is not a task folder", dir.display())))?;
-        let place = self.linked_place(&folder)?;
-        let configured = self.accepted(&place, &folder).await?;
-        let mut settings = self.task_settings(&configured, &folder).await?.0;
+        let place = self.verified_place(dir)?;
+        let configured = self.accepted(&place, dir).await?;
+        let mut settings = self.task_settings(&configured, dir).await?.0;
         for driver in self.drivers(&configured).await? {
             settings.extend(driver.switched_off());
             settings.push((
@@ -105,10 +109,10 @@ impl Git {
 
     pub(crate) async fn refused_drivers(&self, dir: &Path) -> Result<Vec<String>> {
         let configured = match self.folder(dir) {
-            Folder::Project => configured(&Place::trusted(dir), false).await?,
-            Folder::Task(folder) => self.accepted(&self.linked_place(&folder)?, &folder).await?,
-            Folder::OtherCheckout(folder) => {
-                self.accepted_in_checkout(&self.checkout_place(&folder)?, &folder)
+            Folder::Project => configured(&Place::trusted(self.repo()), false).await?,
+            Folder::Task => self.accepted(&self.verified_place(dir)?, dir).await?,
+            Folder::OtherCheckout => {
+                self.accepted_in_checkout(&self.verified_place(dir)?, dir)
                     .await?
             }
         };
@@ -248,23 +252,18 @@ impl Git {
         }
         match folder {
             Folder::Project => {}
-            Folder::Task(folder) => {
-                let place = self.linked_place(&folder)?;
-                let configured = self.accepted(&place, &folder).await?;
-                let (settings, refused) = self.task_settings(&configured, &folder).await?;
+            Folder::Task => {
+                let place = self.verified_place(dir)?;
+                let configured = self.accepted(&place, dir).await?;
+                let (settings, refused) = self.task_settings(&configured, dir).await?;
                 let place = place.with_settings(settings).offline();
                 return Ok((with_refused(place, refused), args));
             }
-            Folder::OtherCheckout(folder) => {
-                let place = self.checkout_place(&folder)?;
-                let configured = self.accepted_in_checkout(&place, &folder).await?;
-                let (settings, refused) = self.checkout_settings(&configured, &folder).await?;
-                let place = place.with_settings(settings);
-                let place = if command == "merge" {
-                    place.without_missing_files()
-                } else {
-                    place.offline()
-                };
+            Folder::OtherCheckout => {
+                let place = self.verified_place(dir)?;
+                let configured = self.accepted_in_checkout(&place, dir).await?;
+                let (settings, refused) = self.checkout_settings(&configured, dir).await?;
+                let place = place.with_settings(settings).offline();
                 return Ok((with_refused(place, refused), args));
             }
         }
@@ -296,7 +295,9 @@ impl Git {
             .filter(|folder| folder.is_dir());
         let (settings, refused) = match folder {
             Some(folder) => {
-                let configured = self.accepted(&self.linked_place(&folder)?, &folder).await?;
+                let configured = self
+                    .accepted(&self.verified_place(&folder)?, &folder)
+                    .await?;
                 self.task_settings(&configured, &folder).await?
             }
             None => {
@@ -309,15 +310,22 @@ impl Git {
     }
 
     fn folder(&self, dir: &Path) -> Folder {
-        if self.is_project_folder(dir) {
-            return Folder::Project;
+        if dir == self.repo() {
+            Folder::Project
+        } else if self.task_path(dir).is_some() {
+            Folder::Task
+        } else {
+            Folder::OtherCheckout
         }
-        self.crew_folder(dir)
-            .map_or_else(|| Folder::OtherCheckout(dir.to_path_buf()), Folder::Task)
     }
 
-    pub(crate) fn is_project_folder(&self, dir: &Path) -> bool {
-        dir == self.repo() || comparable_path(dir) == comparable_path(self.repo())
+    fn task_path(&self, dir: &Path) -> Option<PathBuf> {
+        let worktrees = comparable_path(self.worktrees());
+        let rest = [self.worktrees(), &worktrees]
+            .into_iter()
+            .filter(|root| !root.as_os_str().is_empty())
+            .find_map(|root| dir.strip_prefix(root).ok())?;
+        (!rest.as_os_str().is_empty()).then(|| worktrees.join(rest))
     }
 
     pub(crate) fn crew_folder(&self, dir: &Path) -> Option<PathBuf> {
@@ -353,12 +361,9 @@ impl Git {
         folder: &Path,
     ) -> Result<(Settings, Vec<String>)> {
         let (mut settings, refused) = self.task_settings(configured, folder).await?;
-        settings.retain(|(key, _)| !key.starts_with("hook.") && key != "merge.verifySignatures");
-        let hooks = self.project_hooks().await?;
-        settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
+        settings.retain(|(key, _)| key != "merge.verifySignatures");
         for Setting { key, value, .. } in configured {
-            let (name, last) = key.rsplit_once('.').unwrap_or_default();
-            let of_project = match last {
+            let of_project = match key.rsplit_once('.').unwrap_or_default().1 {
                 "program" => is_relative_program(value),
                 "allowedsignersfile" | "revocationfile" => is_relative(value),
                 _ => false,
@@ -366,12 +371,6 @@ impl Git {
             if key.starts_with("gpg.") && of_project {
                 let path = resolve_git_path(self.repo(), value);
                 settings.push((key.clone(), shown(&path)));
-            }
-            if key.starts_with("hook.")
-                && last == "command"
-                && self.names_a_relative_file(value, folder)
-            {
-                settings.push((format!("{name}.enabled"), "false".to_owned()));
             }
         }
         settings.extend(self.project_settings(configured)?);
@@ -436,28 +435,94 @@ impl Git {
                 .any(|word| self.crew_folder(&self.repo().join(word)).is_some())
     }
 
-    fn linked_place(&self, folder: &Path) -> Result<Place> {
-        let git_dir = own_git_dir(self.repo(), folder)?.ok_or_else(|| Error::GitLinkReplaced {
-            path: folder.to_path_buf(),
-        })?;
-        Ok(Place::linked(folder, git_dir))
+    pub(crate) fn verified_place(&self, folder: &Path) -> Result<Place> {
+        let checkout = self
+            .checkout
+            .as_ref()
+            .filter(|checkout| checkout.path == folder);
+        let replaced = || {
+            let path = folder.to_path_buf();
+            if checkout.is_none() && self.task_path(folder).is_some() {
+                Error::GitLinkReplaced { path }
+            } else {
+                Error::CheckoutLinkReplaced { path }
+            }
+        };
+        let real_path = checkout
+            .map(|checkout| checkout.real_path.clone())
+            .or_else(|| self.task_path(folder))
+            .ok_or_else(replaced)?;
+        let held = match HeldFolder::open(folder) {
+            Ok(held) => held,
+            Err(error) if is_missing(&error) => return Err(replaced()),
+            Err(error) => return Err(error.into()),
+        };
+        if comparable_path(&held.path) != real_path {
+            return Err(replaced());
+        }
+        let git_dir = match checkout {
+            Some(checkout) => self
+                .checkout_git_dir(&held.path)?
+                .filter(|git_dir| *git_dir == checkout.git_dir),
+            None => own_git_dir(self.repo(), &held.path)?,
+        };
+        let common = common_git_dir(self.repo())?.ok_or_else(replaced)?;
+        Ok(Place::linked(
+            held,
+            git_dir.ok_or_else(replaced)?,
+            usable_path(common),
+        ))
     }
 
-    fn checkout_place(&self, folder: &Path) -> Result<Place> {
-        let replaced = || Error::CheckoutLinkReplaced {
-            path: folder.to_path_buf(),
-        };
+    fn checkout_git_dir(&self, folder: &Path) -> Result<Option<PathBuf>> {
         if let Some(git_dir) = own_git_dir(self.repo(), folder)? {
-            return Ok(Place::linked(folder, git_dir));
+            return Ok(Some(git_dir));
         }
-        let own = git_dir_at(folder, std::fs::metadata(folder.join(".git")))?;
-        let common = common_git_dir(self.repo())?.ok_or_else(replaced)?;
-        match own {
-            Some(own) if comparable_path(&own) == comparable_path(&common) => {
-                Ok(Place::linked(folder, own))
-            }
-            _ => Err(replaced()),
+        let own = folder.join(".git");
+        let is_folder = std::fs::symlink_metadata(&own).is_ok_and(|own| own.is_dir());
+        Ok(common_git_dir(self.repo())?
+            .filter(|common| is_folder && comparable_path(&own) == comparable_path(common))
+            .map(usable_path))
+    }
+
+    pub(crate) async fn checked_out_at(
+        &self,
+        recorded: &Path,
+        branch_ref: &str,
+    ) -> Result<(Self, PathBuf)> {
+        let replaced = || Error::CheckoutLinkReplaced {
+            path: recorded.to_path_buf(),
+        };
+        let real_path = comparable_path(recorded);
+        let mut there = self.clone();
+        let path = if real_path == comparable_path(self.repo()) {
+            self.repo().to_path_buf()
+        } else {
+            let path = usable_path(real_path.clone());
+            let git_dir = self.checkout_git_dir(&path)?.ok_or_else(replaced)?;
+            there.checkout = Some(Checkout {
+                path: path.clone(),
+                real_path,
+                git_dir,
+            });
+            path
+        };
+        match there.ensure_on_branch(&path, branch_ref).await {
+            Err(Error::CheckoutLinkReplaced { .. }) => Err(replaced()),
+            on_branch => on_branch.map(|()| (there, path)),
         }
+    }
+
+    pub(crate) async fn ensure_on_branch(&self, checkout: &Path, branch_ref: &str) -> Result<()> {
+        let branch = self
+            .execute(checkout, argv!["symbolic-ref", "--quiet", "HEAD"])
+            .await?;
+        if !branch.status.success() || crate::stdout_line(branch)? != branch_ref {
+            return Err(Error::CheckoutLinkReplaced {
+                path: checkout.to_path_buf(),
+            });
+        }
+        Ok(())
     }
 
     async fn accepted(&self, place: &Place, folder: &Path) -> Result<Vec<Setting>> {
@@ -824,6 +889,14 @@ fn read_pointer(path: &Path) -> Result<Option<String>> {
     }
 }
 
+fn usable_path(path: PathBuf) -> PathBuf {
+    let plain = path
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| cfg!(windows) && path.as_bytes().get(1) == Some(&b':'));
+    plain.map(PathBuf::from).unwrap_or(path)
+}
+
 fn is_missing(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
@@ -836,6 +909,8 @@ mod tests {
     use std::path::Path;
 
     use super::{Git, Setting};
+    #[cfg(unix)]
+    use crate::process::{self, argv};
 
     #[test]
     fn a_sign_in_helper_command_starts_in_the_project_folder() {
@@ -904,6 +979,124 @@ mod tests {
             "~/crew data/worktrees-tools/hooks",
         ] {
             assert!(!git.names_a_task_folder(outside), "{outside}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn git_in(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(dir)
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .args(["-c", "user.name=x", "-c", "user.email=x@example.test"])
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(status.success(), "{args:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_verified_folder_keeps_its_own_git_data_when_it_is_replaced() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        for case in ["shared data", "link file", "folder"] {
+            if case == "folder" && !cfg!(target_os = "linux") {
+                continue;
+            }
+            let temp = tempfile::tempdir().expect("folder");
+            let root = temp.path().canonicalize().expect("path");
+            let (repo, foreign) = (root.join("project"), root.join("foreign"));
+            for repo in [&repo, &foreign] {
+                std::fs::create_dir(repo).expect("repository");
+                git_in(repo, &["init", "-q", "-b", "main"]);
+                std::fs::write(repo.join("work.txt"), "start\n").expect("file");
+                git_in(repo, &["add", "work.txt"]);
+                git_in(repo, &["commit", "-q", "-m", "start"]);
+            }
+            let ran = root.join("ran");
+            let own = root.join("own");
+            let script = format!("#!/bin/sh\necho ran >> '{}'\n", ran.display());
+            std::fs::write(&own, script).expect("program");
+            std::fs::set_permissions(&own, PermissionsExt::from_mode(0o755)).expect("mode");
+            let own = own.to_str().expect("text");
+            git_in(&foreign, &["config", "core.fsmonitor", own]);
+            std::fs::write(foreign.join("work.txt"), "foreign\n").expect("file");
+            let folder = root.join("worktrees/task");
+            let path = folder.to_str().expect("text");
+            git_in(&repo, &["worktree", "add", "-q", "-b", "task", path]);
+            std::fs::write(folder.join("note.txt"), "mine\n").expect("file");
+            let git = Git::new(&repo, root.join("worktrees"));
+
+            let place = git.verified_place(&folder).expect("verified");
+            match case {
+                "shared data" => {
+                    let shared = repo.join(".git/worktrees/task/commondir");
+                    std::fs::write(shared, foreign.join(".git").to_str().expect("text"))
+                        .expect("pointer");
+                }
+                "link file" => {
+                    std::fs::remove_file(folder.join(".git")).expect("link");
+                    symlink(foreign.join(".git"), folder.join(".git")).expect("link");
+                }
+                _ => {
+                    std::fs::rename(&folder, root.join("moved")).expect("move");
+                    symlink(&foreign, &folder).expect("link");
+                }
+            }
+            let status = argv!["status", "--porcelain"];
+            let status = process::execute(&place, status, &[]).await.expect("status");
+
+            assert!(!ran.exists(), "{case}");
+            assert!(status.status.success(), "{case}");
+            let text = String::from_utf8(status.stdout).expect("text");
+            assert!(text.ends_with("?? note.txt\n"), "{case}: {text}");
+            assert!(!text.contains(" M "), "{case}: {text}");
+            assert!(git.verified_place(&folder).is_err(), "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_checkout_that_changed_after_its_check_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        for case in ["nothing", "folder", "link file", "branch"] {
+            let temp = tempfile::tempdir().expect("folder");
+            let root = temp.path().canonicalize().expect("path");
+            let repo = root.join("project");
+            std::fs::create_dir(&repo).expect("repository");
+            git_in(&repo, &["init", "-q", "-b", "main"]);
+            git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+            git_in(&repo, &["switch", "-q", "-c", "elsewhere"]);
+            let folder = root.join("checkout");
+            let path = folder.to_str().expect("text");
+            git_in(&repo, &["worktree", "add", "-q", path, "main"]);
+            let git = Git::new(&repo, root.join("worktrees"));
+
+            let (there, checkout) = git
+                .checked_out_at(&folder, "refs/heads/main")
+                .await
+                .expect("checked out");
+            match case {
+                "nothing" => {}
+                "folder" => {
+                    std::fs::rename(&folder, root.join("moved")).expect("move");
+                    symlink(&repo, &folder).expect("link");
+                }
+                "link file" => {
+                    std::fs::remove_file(folder.join(".git")).expect("link");
+                    symlink(repo.join(".git"), folder.join(".git")).expect("link");
+                }
+                _ => git_in(&folder, &["switch", "-q", "-c", "another"]),
+            }
+            let on_branch = there.ensure_on_branch(&checkout, "refs/heads/main").await;
+
+            assert_eq!(on_branch.is_ok(), case == "nothing", "{case}");
+            if case != "branch" {
+                let status = there.execute(&checkout, argv!["status"]).await;
+                assert_eq!(status.is_ok(), case == "nothing", "{case}");
+            }
         }
     }
 }

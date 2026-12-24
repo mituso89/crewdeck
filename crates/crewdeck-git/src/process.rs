@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
@@ -81,8 +82,42 @@ const STDERR_LIMIT: usize = 64 * 1024;
 pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MISSING_FILES_TIMEOUT: Duration = Duration::from_mins(30);
 
+pub(crate) struct HeldFolder {
+    pub(crate) path: PathBuf,
+    handle: Option<File>,
+}
+
+impl HeldFolder {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open(folder: &Path) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+
+        let handle = File::open(folder.join("."))?;
+        let held = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        let path = if held.is_dir() {
+            held
+        } else {
+            folder.to_path_buf()
+        };
+        Ok(Self {
+            path,
+            handle: Some(handle),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn open(folder: &Path) -> std::io::Result<Self> {
+        std::fs::metadata(folder.join("."))?;
+        Ok(Self {
+            path: folder.to_path_buf(),
+            handle: None,
+        })
+    }
+}
+
 pub(crate) struct Place {
     dir: PathBuf,
+    _handle: Option<File>,
     environment: Vec<(String, OsString)>,
     ends_as_a_group: bool,
     pub(crate) refused_filters: Vec<String>,
@@ -92,19 +127,23 @@ impl Place {
     pub(crate) fn trusted(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
+            _handle: None,
             environment: Vec::new(),
             ends_as_a_group: false,
             refused_filters: Vec::new(),
         }
     }
 
-    pub(crate) fn linked(dir: &Path, git_dir: PathBuf) -> Self {
+    pub(crate) fn linked(folder: HeldFolder, git_dir: PathBuf, common: PathBuf) -> Self {
+        let mut environment = vec![("GIT_WORK_TREE".to_owned(), ".".into())];
+        if git_dir != common {
+            environment.push(("GIT_COMMON_DIR".to_owned(), common.into_os_string()));
+        }
+        environment.push(("GIT_DIR".to_owned(), git_dir.into_os_string()));
         Self {
-            dir: dir.to_path_buf(),
-            environment: vec![
-                ("GIT_DIR".to_owned(), git_dir.into_os_string()),
-                ("GIT_WORK_TREE".to_owned(), dir.as_os_str().to_owned()),
-            ],
+            dir: folder.path,
+            _handle: folder.handle,
+            environment,
             ends_as_a_group: false,
             refused_filters: Vec::new(),
         }
@@ -123,14 +162,10 @@ impl Place {
     }
 
     pub(crate) fn offline(mut self) -> Self {
-        self.environment
-            .push(("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()));
-        self.without_missing_files()
-    }
-
-    pub(crate) fn without_missing_files(mut self) -> Self {
-        self.environment
-            .push(("GIT_NO_LAZY_FETCH".to_owned(), "1".into()));
+        self.environment.extend([
+            ("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()),
+            ("GIT_NO_LAZY_FETCH".to_owned(), "1".into()),
+        ]);
         self
     }
 
@@ -360,7 +395,7 @@ where
 pub(crate) async fn execute_to_file(
     place: &Place,
     args: Vec<OsString>,
-    stdout: std::fs::File,
+    stdout: File,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
     let mut child = command(place, &args)

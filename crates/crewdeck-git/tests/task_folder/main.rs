@@ -6,6 +6,8 @@ mod layouts;
 mod records;
 mod remotes;
 mod support;
+#[cfg(unix)]
+mod swaps;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -983,7 +983,7 @@ That kind of pull request is then managed outside crewdeck's built-in merge flow
 ## Git in task folders
 
 crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, and to discard.
-Programs that a crewmate puts into a task folder never run because of that:
+Programs that a crewmate puts into a task folder do not run because of that, apart from the first limit named at the end of this section:
 
 - No Git hooks run when crewdeck uses Git in a task folder or in a review checkout.
 - Your project's own hooks still run when crewdeck prepares a new task folder and when it lands work in your checkout.
@@ -1012,15 +1012,25 @@ Programs that a crewmate puts into a task folder never run because of that:
 Only the project folder that you added to crewdeck counts as your own checkout here.
 If your target branch is checked out in another folder, crewdeck still lands there, but with stricter rules:
 
-- The hooks are those of your project folder, also when the other folder has its own.
-  A hook that your Git settings start through a file with a relative path does not run there.
-- No file monitor runs there, and Git does not fetch missing files there; crewdeck fetches them in the project folder first.
+- No hooks and no file monitor run there, not even those of your project folder.
+- Git does not fetch missing files there; crewdeck fetches them in the project folder first.
 - crewdeck stops when that folder has its own Git setting that is not harmless, or when a setting of the project that could start a program names something in that folder.
   The message names the setting.
+- crewdeck does not land when that folder or its `.git` was replaced, or when another branch is checked out there by then.
+  Your branches are not changed, and the message says how to repair the checkout.
 
 If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
 Your work stays in the folder.
-To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair <task folder>` in the project folder, and try again.
+To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair` in the project folder, and try again.
+
+These limits remain for a program of a crewmate that is still running at that moment:
+
+- crewdeck checks the Git settings of a folder just before it uses Git there.
+  If your project uses separate Git settings for each worktree (`extensions.worktreeConfig`), such a program could add a filter setting between the check and the use, and Git would then start that filter.
+- When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
+  Committed work is always kept.
+- On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
+  Git uses only the checked Git data also then, so no hooks or settings of the other folder are used.
 
 These rules are for the Git commands that crewdeck starts.
 They do not limit what a crewmate's own commands do after you allow or remember them, and your project's own hooks can start any program they name.

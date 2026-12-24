@@ -61,12 +61,12 @@ pub enum Error {
     #[error("worktree for task {task_id} is not recognized as crewdeck-owned: {reason}")]
     NotOwned { task_id: TaskId, reason: String },
     #[error(
-        "the task folder {} no longer points to its own Git data, so crewdeck did not use Git there; nothing was changed and the work is still in that folder; move the `.git` in it somewhere else, run `git worktree repair` with that folder's path in the project folder, and try again",
+        "the task folder {} no longer points to its own Git data, so crewdeck did not use Git there; nothing was changed and the work is still in that folder; move the `.git` in it somewhere else, run `git worktree repair` in the project folder, and try again",
         .path.display()
     )]
     GitLinkReplaced { path: PathBuf },
     #[error(
-        "the folder {}, where the target branch is checked out, does not point to Git data of this project, so crewdeck did not use Git there; nothing was changed; repair or remove that checkout and try again",
+        "the folder {} is recorded as the place where the target branch is checked out, but that folder or the `.git` in it was replaced, or another branch is checked out there now, so crewdeck did not land; your branches were not changed; look at that folder: if a link stands in its place or in the place of its `.git`, move the link somewhere else and run `git worktree repair` in the project folder; if the folder is gone and you do not need it, run `git worktree prune` in the project folder instead; then try again",
         .path.display()
     )]
     CheckoutLinkReplaced { path: PathBuf },

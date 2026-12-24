@@ -35,23 +35,39 @@ fn assert_landed(checkout: &Path, done: &str) {
 }
 
 #[tokio::test]
-async fn landing_into_another_checkout_uses_the_hooks_of_the_project_folder() {
+async fn landing_into_another_checkout_runs_no_hooks() {
+    for hooks_path in [None, Some("tools/hooks")] {
+        let fixture = Fixture::new();
+        if let Some(hooks_path) = hooks_path {
+            git(&fixture.repo, &["config", "core.hooksPath", hooks_path]);
+        }
+        let (worktree, done) = finished_task(&fixture).await;
+        let checkout = other_checkout(&fixture);
+        hooks(&fixture, &checkout, "tools/hooks", "other checkout");
+        let of_project = hooks_path.unwrap_or(".git/hooks");
+        hooks(&fixture, &fixture.repo, of_project, "project folder");
+        git(&fixture.repo, &["config", "hook.own.event", "post-merge"]);
+        git(&fixture.repo, &["config", "hook.own.command", "tools/own"]);
+        fixture.script(&checkout, "tools/own", "other checkout", "true");
+        fixture.ran();
+
+        fixture.git.land(&worktree).await.unwrap();
+
+        fixture.assert_quiet("land");
+        assert_landed(&checkout, &done);
+    }
+}
+
+#[tokio::test]
+async fn landing_into_the_project_folder_still_runs_its_hooks() {
     let fixture = Fixture::new();
-    git(&fixture.repo, &["config", "core.hooksPath", "tools/hooks"]);
     let (worktree, done) = finished_task(&fixture).await;
-    let checkout = other_checkout(&fixture);
-    hooks(&fixture, &checkout, "tools/hooks", "other checkout");
-    hooks(&fixture, &fixture.repo, "tools/hooks", "project folder");
-    git(&fixture.repo, &["config", "hook.own.event", "post-merge"]);
-    git(&fixture.repo, &["config", "hook.own.command", "tools/own"]);
-    fixture.script(&checkout, "tools/own", "other checkout", "true");
+    hooks(&fixture, &fixture.repo, ".git/hooks", "own hook");
 
     fixture.git.land(&worktree).await.unwrap();
 
-    let ran = fixture.ran();
-    assert!(ran.contains("project folder"), "{ran}");
-    assert!(!ran.contains("other checkout"), "{ran}");
-    assert_landed(&checkout, &done);
+    assert!(fixture.ran().contains("own hook"));
+    assert_landed(&fixture.repo, &done);
 }
 
 #[tokio::test]
@@ -238,7 +254,7 @@ async fn an_ordinary_second_checkout_of_the_user_still_lands() {
 
     fixture.git.land(&worktree).await.unwrap();
 
-    assert!(fixture.ran().contains("own hook"));
+    fixture.assert_quiet("land");
     assert_landed(&checkout, &done);
     assert_eq!(read(&checkout, "notes.txt"), "not tracked\n");
 }
@@ -280,6 +296,6 @@ async fn a_linked_project_folder_lands_into_the_main_checkout() {
 
     own.land(&worktree).await.unwrap();
 
-    assert!(fixture.ran().contains("own hook"));
+    fixture.assert_quiet("land");
     assert_landed(&fixture.repo, &done);
 }

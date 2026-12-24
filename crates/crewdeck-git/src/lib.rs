@@ -180,6 +180,7 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
 pub struct Git {
     repo: PathBuf,
     worktrees: PathBuf,
+    checkout: Option<guard::Checkout>,
 }
 
 impl Git {
@@ -188,6 +189,7 @@ impl Git {
         Self {
             repo: repo.into(),
             worktrees: worktrees.into(),
+            checkout: None,
         }
     }
 
@@ -441,22 +443,17 @@ impl Git {
             return Err(Error::ReviewCheckoutNotOwned(path.to_path_buf()));
         }
         let _writing = self.lock_writes().await?;
-        let removal = if path.exists() {
-            if !path.join(".git").exists() {
+        if path.exists() {
+            if path.join(".git").exists() {
+                self.remove_task_folder(path).await?;
+            } else {
                 tokio::fs::remove_dir_all(path).await?;
-            }
-            Some(
                 self.run(
                     &self.repo,
                     argv!["worktree", "remove", "--force", path.to_path_buf()],
                 )
-                .await,
-            )
-        } else {
-            None
-        };
-        if let Some(removal) = removal {
-            removal?;
+                .await?;
+            }
         }
         let diff = reviews.join(format!("{}.diff", name.to_string_lossy()));
         match std::fs::remove_file(&diff) {
@@ -684,12 +681,13 @@ impl Git {
                 branch: worktree.branch.clone(),
             });
         }
-        if let Some(checkout) = self.base_checkout(&base_ref).await? {
-            if !self.is_project_folder(&checkout) {
+        if let Some(recorded) = self.base_checkout(&base_ref).await? {
+            let (there, checkout) = self.checked_out_at(&recorded, &base_ref).await?;
+            if checkout != self.repo {
                 self.fetch_missing_files_between(&base_ref, &[head]).await?;
             }
-            self.refuse_filters_updating(&checkout, head).await?;
-            let changed_files = self.tracked_changes(&checkout).await?;
+            there.refuse_filters_updating(&checkout, head).await?;
+            let changed_files = there.tracked_changes(&checkout).await?;
             if !changed_files.is_empty() {
                 return Err(Error::BaseCheckoutDirty {
                     base: worktree.base.clone(),
@@ -699,7 +697,8 @@ impl Git {
             }
             self.ensure_base_at(&worktree.base, &base_ref, pinned_base_head)
                 .await?;
-            let merged = self
+            there.ensure_on_branch(&checkout, &base_ref).await?;
+            let merged = there
                 .execute(
                     &checkout,
                     argv![
@@ -982,12 +981,6 @@ impl Git {
         };
         let kept = self.keep_head(worktree.task_id, &saved_head).await?;
         if artifacts.worktree_exists {
-            let mut remove = argv!["worktree", "remove"];
-            if uncommitted == DiscardUncommitted::Yes || artifacts.unreferenced_module_cache_present
-            {
-                remove.push("--force".into());
-            }
-            remove.push(worktree.path.clone().into());
             if uncommitted == DiscardUncommitted::Yes {
                 self.run(
                     &self.repo,
@@ -996,7 +989,19 @@ impl Git {
                 .await?;
                 crewdeck_types::crash_point("git.discard.before-remove");
             }
-            if let Err(error) = self.run(&self.repo, remove).await {
+            let is_saved = uncommitted == DiscardUncommitted::Yes
+                && self.saved_difference(&worktree.path, &saved_head).await?
+                    != SavedDifference::Content;
+            if !is_saved {
+                let files = self.dirty_files(&worktree.path).await?;
+                if uncommitted == DiscardUncommitted::Yes || !files.is_empty() {
+                    return Err(Error::WorktreeDirty {
+                        task_id: worktree.task_id,
+                        files,
+                    });
+                }
+            }
+            if let Err(error) = self.remove_task_folder(&worktree.path).await {
                 if uncommitted == DiscardUncommitted::Yes
                     && let Ok(SavedDifference::Nothing) =
                         self.saved_difference(&worktree.path, &saved_head).await
@@ -1189,16 +1194,10 @@ impl Git {
                                 .to_owned(),
                         });
                     }
-                    let removed = self
-                        .execute(&self.repo, argv!["worktree", "remove", path.clone()])
-                        .await?;
-                    if !removed.status.success() {
+                    if let Err(error) = self.remove_task_folder(&path).await {
                         return Err(Error::PartialCreateUnsafe {
                             task_id,
-                            reason: format!(
-                                "git could not remove the partial worktree: {}",
-                                removed.stderr.trim()
-                            ),
+                            reason: format!("git could not remove the partial worktree: {error}"),
                         });
                     }
                 }
@@ -1493,18 +1492,15 @@ impl Git {
                 reason: "the branch marker and recorded base are missing".to_owned(),
             });
         }
-        let unreferenced_module_cache_present = if worktree_exists {
+        if worktree_exists {
             self.verify_checked_out(worktree).await?;
-            self.ensure_no_submodules(worktree).await?
-        } else {
-            false
-        };
+            self.ensure_no_submodules(worktree).await?;
+        }
         Ok(TaskArtifacts {
             worktree_exists,
             branch_exists,
             marker_exists,
             base_recorded,
-            unreferenced_module_cache_present,
         })
     }
 
@@ -1541,12 +1537,11 @@ impl Git {
         })
     }
 
-    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<bool> {
+    async fn ensure_no_submodules(&self, worktree: &TaskWorktree) -> Result<()> {
         let entries = self
             .run(&worktree.path, argv!["ls-files", "--stage", "-z"])
             .await?;
         let modules = self.submodule_modules(&worktree.path).await?;
-        let module_cache_present = modules.is_dir();
         if entries
             .stdout
             .split(|byte| *byte == 0)
@@ -1566,7 +1561,7 @@ impl Git {
                 path,
             });
         }
-        Ok(module_cache_present)
+        Ok(())
     }
 
     async fn submodule_modules(&self, root: &Path) -> Result<PathBuf> {
@@ -1696,6 +1691,21 @@ impl Git {
             return Ok(Some(candidate.to_string_lossy().into_owned()));
         }
         Ok(None)
+    }
+
+    async fn remove_task_folder(&self, path: &Path) -> Result<()> {
+        let git_dir = self.verified_place(path)?.git_dir();
+        if cfg!(unix) && !git_dir.join("locked").exists() {
+            tokio::fs::remove_dir_all(path).await?;
+            tokio::fs::remove_dir_all(git_dir).await?;
+            return Ok(());
+        }
+        self.run(
+            &self.repo,
+            argv!["worktree", "remove", "--force", path.to_path_buf()],
+        )
+        .await?;
+        Ok(())
     }
 
     async fn dirty_files(&self, path: &Path) -> Result<Vec<DirtyFile>> {
@@ -2375,7 +2385,6 @@ struct TaskArtifacts {
     branch_exists: bool,
     marker_exists: bool,
     base_recorded: bool,
-    unreferenced_module_cache_present: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
