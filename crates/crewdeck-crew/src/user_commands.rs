@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crewdeck_types::{
     CLI_READ_COMMANDS, CLI_READ_WITHOUT_VALUE_COMMANDS, CLI_SCHEDULE_READ_COMMAND,
 };
@@ -8,7 +10,10 @@ use crate::read_scope::{
 
 const CLI: &str = "crewdeck-cli";
 const VALUE_OPTIONS: [&str; 2] = ["--project", "--data-dir"];
-const SCRIPT_DEPTH: usize = 16;
+const MAX_SCRIPTS: usize = 64;
+const MAX_SCRIPT_LETTERS: usize = 4_000_000;
+const MAX_LAUNCHED: usize = 2000;
+const ENV_VALUE_OPTIONS: [&str; 6] = ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"];
 const SHELL_WORDS: [&str; 9] = [
     "!", "if", "then", "else", "elif", "while", "until", "do", "coproc",
 ];
@@ -47,7 +52,7 @@ const LAUNCHERS: [(&str, &[&str], usize); 25] = [
         0,
     ),
     ("xvfb-run", &["-n", "-s", "-e", "-f", "-w"], 0),
-    ("env", &["-u", "--unset", "-C", "--chdir"], 0),
+    ("env", &ENV_VALUE_OPTIONS, 0),
     ("nohup", &[], 0),
     ("setsid", &[], 0),
     ("busybox", &[], 0),
@@ -90,33 +95,58 @@ const LAUNCHERS: [(&str, &[&str], usize); 25] = [
 ];
 
 pub(crate) fn acts_as_user(command: &str) -> bool {
-    acts_as_user_in(command, 0)
+    finds_user_command(command).unwrap_or(true)
 }
 
-fn acts_as_user_in(command: &str, depth: usize) -> bool {
-    depth < SCRIPT_DEPTH
-        && shell_segments(command).iter().any(|segment| {
-            let words = shell_words::split(segment)
+fn finds_user_command(command: &str) -> Option<bool> {
+    let mut scripts = vec![command.to_owned()];
+    let mut script_letters = 0;
+    let mut launched = 0;
+    let mut next = 0;
+    while next < scripts.len() {
+        for segment in shell_segments(&scripts[next]) {
+            let words = shell_words::split(&segment)
                 .unwrap_or_else(|_| segment.split_whitespace().map(str::to_owned).collect());
             let words = shell_command_words(&words);
-            let unescaped = segment.split_whitespace().collect::<Vec<_>>();
-            started(&words).iter().any(|start| {
-                starts_cli(start)
-                    || script(start).is_some_and(|script| acts_as_user_in(&script, depth + 1))
-            }) || started(&unescaped)
-                .iter()
-                .any(|start| start.words[0].contains('\\') && starts_cli(start))
-        })
+            for start in started(&words, &mut launched)? {
+                if starts_cli(&start) {
+                    return Some(true);
+                }
+                let Some(script) = script(&start).filter(|script| !scripts.contains(script)) else {
+                    continue;
+                };
+                script_letters += script.len();
+                if scripts.len() == MAX_SCRIPTS || script_letters > MAX_SCRIPT_LETTERS {
+                    return None;
+                }
+                scripts.push(script);
+            }
+            if segment.contains('\\') {
+                let unescaped = segment.split_whitespace().collect::<Vec<_>>();
+                if started(&unescaped, &mut launched)?
+                    .iter()
+                    .any(|start| start.words[0].contains('\\') && starts_cli(start))
+                {
+                    return Some(true);
+                }
+            }
+        }
+        next += 1;
+    }
+    Some(false)
 }
 
 struct Start<'a> {
     words: &'a [&'a str],
+    is_launched: bool,
     more_from_input: bool,
 }
 
-fn started<'a>(words: &'a [&'a str]) -> Vec<Start<'a>> {
+fn started<'a>(words: &'a [&'a str], launched: &mut usize) -> Option<Vec<Start<'a>>> {
     let mut starts = Vec::new();
+    let mut seen = HashSet::new();
     let mut open = vec![(words, false)];
+    let mut searched = [0; 2];
     while let Some((words, more_from_input)) = open.pop() {
         let Some(at) = words
             .iter()
@@ -127,14 +157,24 @@ fn started<'a>(words: &'a [&'a str]) -> Vec<Start<'a>> {
         let words = &words[at..];
         starts.push(Start {
             words,
+            is_launched: !seen.is_empty(),
             more_from_input,
         });
+        let mut launch = |words: &'a [&'a str], more_from_input| {
+            if seen.insert((words.len(), more_from_input)) {
+                *launched += 1;
+                open.push((words, more_from_input));
+            }
+            *launched <= MAX_LAUNCHED
+        };
         let program = file_name(words[0]);
         let arguments = &words[1..];
-        if program == "find" {
+        let searched = &mut searched[usize::from(more_from_input)];
+        if program == "find" && words.len() > *searched {
+            *searched = words.len();
             for (index, word) in arguments.iter().enumerate() {
-                if FIND_STARTS.contains(word) {
-                    open.push((&arguments[index + 1..], more_from_input));
+                if FIND_STARTS.contains(word) && !launch(&arguments[index + 1..], more_from_input) {
+                    return None;
                 }
             }
         }
@@ -142,10 +182,12 @@ fn started<'a>(words: &'a [&'a str]) -> Vec<Start<'a>> {
             LAUNCHERS.iter().find(|(launcher, ..)| *launcher == program)
         {
             let rest = after_options(arguments, value_options, *values);
-            open.push((rest, more_from_input || is_xargs(program)));
+            if !launch(rest, more_from_input || is_xargs(program)) {
+                return None;
+            }
         }
     }
-    starts
+    Some(starts)
 }
 
 fn after_options<'a>(
@@ -174,18 +216,25 @@ fn script(start: &Start<'_>) -> Option<String> {
     if *program == "eval" {
         return Some(arguments.join(" "));
     }
-    if program.contains(char::is_whitespace) {
+    if start.is_launched && program.contains(char::is_whitespace) {
         return Some(start.words.join(" "));
     }
     if file_name(program) == "env" {
-        return arguments.iter().enumerate().find_map(|(index, word)| {
-            if matches!(*word, "-S" | "--split-string") {
-                return arguments.get(index + 1).map(|script| (*script).to_owned());
-            }
-            word.strip_prefix("--split-string=")
-                .or_else(|| word.strip_prefix("-S"))
-                .map(str::to_owned)
-        });
+        let own = arguments.len() - after_options(arguments, &ENV_VALUE_OPTIONS, 0).len();
+        return arguments[..own]
+            .iter()
+            .enumerate()
+            .find_map(|(index, word)| {
+                let (script, rest) = if matches!(*word, "-S" | "--split-string") {
+                    (*arguments.get(index + 1)?, index + 2)
+                } else {
+                    let joined = word
+                        .strip_prefix("--split-string=")
+                        .or_else(|| word.strip_prefix("-S"))?;
+                    (joined, index + 1)
+                };
+                Some(format!("{script} {}", arguments[rest..].join(" ")))
+            });
     }
     shell_executable(program)
         .then(|| shell_script_argument(arguments))
@@ -344,6 +393,8 @@ mod tests {
             "time -p crewdeck-cli say hello",
             "env -- crewdeck-cli say hello",
             "env -S'crewdeck-cli say hello'",
+            "env -S crewdeck-cli say hello",
+            "env A=1 --split-string=crewdeck-cli say hello",
             "taskset -c 0 crewdeck-cli say hello",
             "watch 'crewdeck-cli say hello'",
             "flock lock -c 'crewdeck-cli say hello'",
@@ -402,9 +453,63 @@ mod tests {
             "time crewdeck-cli cards",
             "watch 'crewdeck-cli tasks'",
             "watch 'grep -rn crewdeck-cli docs'",
+            "env grep -S 'crewdeck-cli say hello' docs",
             "",
         ] {
             assert!(!acts_as_user(command), "{command}");
+        }
+    }
+
+    fn answers_in_time(command: String) -> bool {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(acts_as_user(&command)));
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("an answer in time")
+    }
+
+    #[test]
+    fn a_nested_command_is_decided_in_time() {
+        let mut chain = "crewdeck-cli tasks".to_owned();
+        for _ in 0..3 {
+            chain = format!("{}-S {}", "env ".repeat(100), shell_words::quote(&chain));
+        }
+        let mixed = "find -exec env timeout 5 xargs nice ";
+        for (command, is_refused) in [
+            ("find -exec ".repeat(40) + "ls", false),
+            ("find -exec ".repeat(40) + "crewdeck-cli say hello", true),
+            ("find -exec ".repeat(20_000) + "ls", true),
+            (mixed.repeat(40) + "ls", false),
+            (mixed.repeat(5_000) + "ls", true),
+            (chain, false),
+            ("env -S ".repeat(5_000) + "ls", true),
+            ("eval ".repeat(5_000) + "ls", true),
+            ("eval ".repeat(60) + &"a ".repeat(500_000), true),
+        ] {
+            let shown = command.chars().take(60).collect::<String>();
+            assert_eq!(answers_in_time(command), is_refused, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_long_ordinary_command_is_not_refused() {
+        let files = (0..20_000).map(|file| format!(" 'src/a file {file}.rs'"));
+        let files = files.collect::<String>();
+        let lines = (0..800).map(|line| {
+            format!(
+                "\"title of {line}\": \"text\",\nsudo install -m 644 a{line} b\n- run `env A={line} make`\nfind . -name {line} -exec ls {{}} \\;\n"
+            )
+        });
+        let document = format!("cat > notes.md <<'EOF'\n{}EOF\n", lines.collect::<String>());
+        for command in [
+            format!("git add{files}"),
+            format!("xargs -n 1 ls{files}"),
+            format!("bash -lc {}", shell_words::quote(&document)),
+            document,
+            "x".repeat(2_000_000),
+        ] {
+            let shown = command.chars().take(60).collect::<String>();
+            assert!(!answers_in_time(command), "{shown}");
         }
     }
 }
