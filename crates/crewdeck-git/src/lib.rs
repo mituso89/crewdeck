@@ -685,6 +685,9 @@ impl Git {
             });
         }
         if let Some(checkout) = self.base_checkout(&base_ref).await? {
+            if !self.is_project_folder(&checkout) {
+                self.fetch_missing_files_between(&base_ref, &[head]).await?;
+            }
             self.refuse_filters_updating(&checkout, head).await?;
             let changed_files = self.tracked_changes(&checkout).await?;
             if !changed_files.is_empty() {

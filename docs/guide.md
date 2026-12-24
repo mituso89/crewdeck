@@ -1009,6 +1009,15 @@ Programs that a crewmate puts into a task folder never run because of that:
 - A Git setting of the project that names something inside a task folder is not used.
   Hooks and file monitors from there are ignored; for any other setting that could start a program or reach a remote, crewdeck stops and names the setting to correct.
 
+Only the project folder that you added to crewdeck counts as your own checkout here.
+If your target branch is checked out in another folder, crewdeck still lands there, but with stricter rules:
+
+- The hooks are those of your project folder, also when the other folder has its own.
+  A hook that your Git settings start through a file with a relative path does not run there.
+- No file monitor runs there, and Git does not fetch missing files there; crewdeck fetches them in the project folder first.
+- crewdeck stops when that folder has its own Git setting that is not harmless, or when a setting of the project that could start a program names something in that folder.
+  The message names the setting.
+
 If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
 Your work stays in the folder.
 To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair <task folder>` in the project folder, and try again.

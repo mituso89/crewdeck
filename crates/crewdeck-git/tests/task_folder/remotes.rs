@@ -260,6 +260,25 @@ async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
 }
 
 #[tokio::test]
+async fn landing_into_another_checkout_fetches_missing_files_from_the_project_folder() {
+    let fixture = Fixture::new();
+    let (worktree, next) = commit_without_its_files(&fixture).await;
+    let checkout = fixture.temp.path().join("another checkout");
+    let path = checkout.to_string_lossy().into_owned();
+    git(&fixture.repo, &["switch", "-q", "-c", "elsewhere"]);
+    git(&fixture.repo, &["worktree", "add", "-q", &path, "main"]);
+    fixture.script(&checkout, "ignored/pack", "other checkout", "exit 1");
+    git(&worktree.path, &["update-ref", "HEAD", &next]);
+    fixture.ran();
+
+    fixture.git.land(&worktree).await.unwrap();
+
+    assert_eq!(fixture.ran(), "project\n");
+    assert_eq!(head(&checkout), next);
+    assert_eq!(read(&checkout, "cloud.txt"), "cloud\n");
+}
+
+#[tokio::test]
 async fn harmless_settings_of_a_task_folder_are_accepted() {
     let fixture = Fixture::new();
     git(

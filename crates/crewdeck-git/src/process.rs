@@ -123,10 +123,14 @@ impl Place {
     }
 
     pub(crate) fn offline(mut self) -> Self {
-        self.environment.extend([
-            ("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()),
-            ("GIT_NO_LAZY_FETCH".to_owned(), "1".into()),
-        ]);
+        self.environment
+            .push(("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()));
+        self.without_missing_files()
+    }
+
+    pub(crate) fn without_missing_files(mut self) -> Self {
+        self.environment
+            .push(("GIT_NO_LAZY_FETCH".to_owned(), "1".into()));
         self
     }
 

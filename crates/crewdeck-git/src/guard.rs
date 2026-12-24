@@ -29,6 +29,12 @@ const STARTS_NOTHING: [&str; 5] = [
 
 pub(crate) type Settings = Vec<(String, String)>;
 
+enum Folder {
+    Project,
+    Task(PathBuf),
+    OtherCheckout(PathBuf),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Setting {
     pub(crate) key: String,
@@ -98,11 +104,13 @@ impl Git {
     }
 
     pub(crate) async fn refused_drivers(&self, dir: &Path) -> Result<Vec<String>> {
-        let configured = match self.crew_folder(dir) {
-            Some(folder) if dir != self.repo() => {
-                self.accepted(&self.linked_place(&folder)?, &folder).await?
+        let configured = match self.folder(dir) {
+            Folder::Project => configured(&Place::trusted(dir), false).await?,
+            Folder::Task(folder) => self.accepted(&self.linked_place(&folder)?, &folder).await?,
+            Folder::OtherCheckout(folder) => {
+                self.accepted_in_checkout(&self.checkout_place(&folder)?, &folder)
+                    .await?
             }
-            _ => configured(&Place::trusted(dir), false).await?,
         };
         Ok(self
             .drivers(&configured)
@@ -170,6 +178,14 @@ impl Git {
     }
 
     pub(crate) async fn fetch_missing_files_of(&self, commits: &[&str]) -> Result<()> {
+        self.fetch_missing_files_between("HEAD", commits).await
+    }
+
+    pub(crate) async fn fetch_missing_files_between(
+        &self,
+        start: &str,
+        commits: &[&str],
+    ) -> Result<()> {
         if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
             return Ok(());
         }
@@ -181,7 +197,7 @@ impl Git {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
-                "HEAD",
+                start.to_owned(),
                 (*commit).to_owned(),
                 "--",
             ];
@@ -204,10 +220,7 @@ impl Git {
 
     pub(crate) async fn add_with_project_hooks(&self, args: Vec<OsString>) -> Result<Executed> {
         let place = Place::trusted(self.repo());
-        let hooks = process::execute(&place, argv!["rev-parse", "--git-path", "hooks"], &[])
-            .await?
-            .require_success()?;
-        let hooks = resolve_git_path(self.repo(), &crate::stdout_line(hooks)?);
+        let hooks = self.project_hooks().await?;
         let configured = configured(&place, false).await?;
         let mut settings = self.project_folder_settings(&configured, self.repo())?;
         settings.retain(|(key, _)| !key.starts_with("hook."));
@@ -219,19 +232,41 @@ impl Git {
             .require_success()
     }
 
+    async fn project_hooks(&self) -> Result<PathBuf> {
+        let place = Place::trusted(self.repo());
+        let hooks = process::execute(&place, argv!["rev-parse", "--git-path", "hooks"], &[])
+            .await?
+            .require_success()?;
+        Ok(resolve_git_path(self.repo(), &crate::stdout_line(hooks)?))
+    }
+
     async fn guard(&self, dir: &Path, mut args: Vec<OsString>) -> Result<(Place, Vec<OsString>)> {
         let command = args.first().cloned().unwrap_or_default();
-        if dir != self.repo()
-            && let Some(folder) = self.crew_folder(dir)
-        {
-            if command == "status" {
-                args.insert(1, "--ignore-submodules=dirty".into());
+        let folder = self.folder(dir);
+        if command == "status" && !matches!(folder, Folder::Project) {
+            args.insert(1, "--ignore-submodules=dirty".into());
+        }
+        match folder {
+            Folder::Project => {}
+            Folder::Task(folder) => {
+                let place = self.linked_place(&folder)?;
+                let configured = self.accepted(&place, &folder).await?;
+                let (settings, refused) = self.task_settings(&configured, &folder).await?;
+                let place = place.with_settings(settings).offline();
+                return Ok((with_refused(place, refused), args));
             }
-            let place = self.linked_place(&folder)?;
-            let configured = self.accepted(&place, &folder).await?;
-            let (settings, refused) = self.task_settings(&configured, &folder).await?;
-            let place = place.with_settings(settings).offline();
-            return Ok((with_refused(place, refused), args));
+            Folder::OtherCheckout(folder) => {
+                let place = self.checkout_place(&folder)?;
+                let configured = self.accepted_in_checkout(&place, &folder).await?;
+                let (settings, refused) = self.checkout_settings(&configured, &folder).await?;
+                let place = place.with_settings(settings);
+                let place = if command == "merge" {
+                    place.without_missing_files()
+                } else {
+                    place.offline()
+                };
+                return Ok((with_refused(place, refused), args));
+            }
         }
         if command == "merge" || command == "status" {
             let place = Place::trusted(dir);
@@ -273,6 +308,18 @@ impl Git {
         Ok((with_refused(place, refused), args))
     }
 
+    fn folder(&self, dir: &Path) -> Folder {
+        if self.is_project_folder(dir) {
+            return Folder::Project;
+        }
+        self.crew_folder(dir)
+            .map_or_else(|| Folder::OtherCheckout(dir.to_path_buf()), Folder::Task)
+    }
+
+    pub(crate) fn is_project_folder(&self, dir: &Path) -> bool {
+        dir == self.repo() || comparable_path(dir) == comparable_path(self.repo())
+    }
+
     pub(crate) fn crew_folder(&self, dir: &Path) -> Option<PathBuf> {
         if !dir.is_absolute() || self.worktrees().as_os_str().is_empty() {
             return None;
@@ -296,42 +343,82 @@ impl Git {
     }
 
     fn project_settings(&self, configured: &[Setting]) -> Result<Settings> {
-        let mut settings = Settings::new();
+        settings_naming(configured, |text| self.names_a_task_folder(text))
+            .map_err(|setting| Error::ProgramInTaskFolder { setting })
+    }
+
+    async fn checkout_settings(
+        &self,
+        configured: &[Setting],
+        folder: &Path,
+    ) -> Result<(Settings, Vec<String>)> {
+        let (mut settings, refused) = self.task_settings(configured, folder).await?;
+        settings.retain(|(key, _)| !key.starts_with("hook.") && key != "merge.verifySignatures");
+        let hooks = self.project_hooks().await?;
+        settings.push(("core.hooksPath".to_owned(), shown(&hooks)));
         for Setting { key, value, .. } in configured {
-            let named = !is_harmless(key)
-                && (self.names_a_task_folder(value)
-                    || key.starts_with("url.") && self.names_a_task_folder(key));
-            if !named {
-                continue;
+            let (name, last) = key.rsplit_once('.').unwrap_or_default();
+            let of_project = match last {
+                "program" => is_relative_program(value),
+                "allowedsignersfile" | "revocationfile" => is_relative(value),
+                _ => false,
+            };
+            if key.starts_with("gpg.") && of_project {
+                let path = resolve_git_path(self.repo(), value);
+                settings.push((key.clone(), shown(&path)));
             }
-            let key = key.clone();
-            settings.push(match key.as_str() {
-                "core.hookspath" => (key, NO_HOOKS.to_owned()),
-                "core.fsmonitor" => (key, "false".to_owned()),
-                _ if key.starts_with("hook.") => (
-                    format!(
-                        "{}.enabled",
-                        key.rsplit_once('.').map_or("hook", |(name, _)| name)
-                    ),
-                    "false".to_owned(),
-                ),
-                _ => return Err(Error::ProgramInTaskFolder { setting: key }),
-            });
+            if key.starts_with("hook.")
+                && last == "command"
+                && self.names_a_relative_file(value, folder)
+            {
+                settings.push((format!("{name}.enabled"), "false".to_owned()));
+            }
         }
-        Ok(settings)
+        settings.extend(self.project_settings(configured)?);
+        let named = settings_naming(configured, |text| self.names_a_checkout(text, folder));
+        settings.extend(named.map_err(|setting| Error::ProgramInCheckout {
+            setting,
+            path: folder.to_path_buf(),
+        })?);
+        Ok((settings, refused))
+    }
+
+    fn names_a_checkout(&self, value: &str, folder: &Path) -> bool {
+        let checkout = comparable_path(folder);
+        let git_dir = common_git_dir(self.repo()).ok().flatten();
+        let kept = std::iter::once(self.repo())
+            .chain(git_dir.as_deref())
+            .filter(|kept| comparable_path(kept).starts_with(&checkout))
+            .collect::<Vec<_>>();
+        let value = plain_in_home(value);
+        let named = [folder, &checkout].into_iter().any(|folder| {
+            value
+                .match_indices(&plain(&shown(folder)))
+                .map(|(at, _)| &value[at..])
+                .any(|text| {
+                    is_in(text, folder)
+                        && !kept
+                            .iter()
+                            .any(|kept| is_in(text, kept) || is_in(text, &comparable_path(kept)))
+                })
+        });
+        named
+            || std::iter::once(value.as_str())
+                .chain(relative_words(&value))
+                .map(|word| comparable_path(&self.repo().join(word)))
+                .any(|path| {
+                    path.starts_with(&checkout)
+                        && !kept
+                            .iter()
+                            .any(|kept| path.starts_with(comparable_path(kept)))
+                })
     }
 
     fn names_a_task_folder(&self, value: &str) -> bool {
         if self.worktrees().as_os_str().is_empty() {
             return false;
         }
-        let mut value = plain(value);
-        if let Some(home) = std::env::home_dir() {
-            let home = plain(&shown(&home));
-            for name in ["${HOME}", "$HOME", "~"] {
-                value = value.replace(&plain(name), &home);
-            }
-        }
+        let value = plain_in_home(value);
         let named = [
             self.worktrees().to_path_buf(),
             comparable_path(self.worktrees()),
@@ -356,40 +443,76 @@ impl Git {
         Ok(Place::linked(folder, git_dir))
     }
 
+    fn checkout_place(&self, folder: &Path) -> Result<Place> {
+        let replaced = || Error::CheckoutLinkReplaced {
+            path: folder.to_path_buf(),
+        };
+        if let Some(git_dir) = own_git_dir(self.repo(), folder)? {
+            return Ok(Place::linked(folder, git_dir));
+        }
+        let own = git_dir_at(folder, std::fs::metadata(folder.join(".git")))?;
+        let common = common_git_dir(self.repo())?.ok_or_else(replaced)?;
+        match own {
+            Some(own) if comparable_path(&own) == comparable_path(&common) => {
+                Ok(Place::linked(folder, own))
+            }
+            _ => Err(replaced()),
+        }
+    }
+
     async fn accepted(&self, place: &Place, folder: &Path) -> Result<Vec<Setting>> {
         let configured = configured(place, true).await?;
+        let ignored = |key: &str| {
+            names_a_program(key)
+                || TASK_FOLDER_SETTINGS
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(key))
+        };
+        match self.own_setting(&configured, ignored).await? {
+            Some(setting) => Err(Error::TaskSettingRefused {
+                setting: shown_name(&setting.key),
+                path: folder.to_path_buf(),
+                remedy: remedy(setting, folder, &place.git_dir().join("config.worktree")),
+            }),
+            None => Ok(configured),
+        }
+    }
+
+    async fn accepted_in_checkout(&self, place: &Place, folder: &Path) -> Result<Vec<Setting>> {
+        let configured = configured(place, true).await?;
+        match self.own_setting(&configured, |_| false).await? {
+            Some(setting) => Err(Error::CheckoutSettingRefused {
+                setting: shown_name(&setting.key),
+                path: folder.to_path_buf(),
+                remedy: remedy(setting, folder, &place.git_dir().join("config.worktree")),
+            }),
+            None => Ok(configured),
+        }
+    }
+
+    async fn own_setting<'a>(
+        &self,
+        configured: &'a [Setting],
+        ignored: impl Fn(&str) -> bool,
+    ) -> Result<Option<&'a Setting>> {
         let unknown = configured
             .iter()
             .filter(|setting| {
                 setting.of_task
                     && !is_harmless(&setting.key)
                     && !is_include(&setting.key)
-                    && !names_a_program(&setting.key)
-                    && !TASK_FOLDER_SETTINGS
-                        .iter()
-                        .any(|(name, _)| name.eq_ignore_ascii_case(&setting.key))
+                    && !ignored(&setting.key)
             })
             .collect::<Vec<_>>();
         if unknown.is_empty() {
-            return Ok(configured);
+            return Ok(None);
         }
         let project = self::configured(&Place::trusted(self.repo()), false).await?;
-        let own = unknown.iter().find(|setting| {
+        Ok(unknown.into_iter().find(|setting| {
             !project
                 .iter()
                 .any(|known| known.key == setting.key && known.value == setting.value)
-        });
-        match own {
-            Some(setting) => {
-                let own_file = place.git_dir().join("config.worktree");
-                Err(Error::TaskSettingRefused {
-                    setting: shown_name(&setting.key),
-                    path: folder.to_path_buf(),
-                    remedy: remedy(setting, folder, &own_file),
-                })
-            }
-            None => Ok(configured),
-        }
+        }))
     }
 
     async fn task_settings(
@@ -483,6 +606,58 @@ impl Git {
         relative_words(command)
             .any(|word| folder.join(word).exists() || self.repo().join(word).exists())
     }
+}
+
+fn settings_naming(
+    configured: &[Setting],
+    names_a_folder: impl Fn(&str) -> bool,
+) -> std::result::Result<Settings, String> {
+    let mut settings = Settings::new();
+    for Setting { key, value, .. } in configured {
+        let named = !is_harmless(key)
+            && (names_a_folder(value) || key.starts_with("url.") && names_a_folder(key));
+        if !named {
+            continue;
+        }
+        let key = key.clone();
+        settings.push(match key.as_str() {
+            "core.hookspath" => (key, NO_HOOKS.to_owned()),
+            "core.fsmonitor" => (key, "false".to_owned()),
+            _ if key.starts_with("hook.") => (
+                format!(
+                    "{}.enabled",
+                    key.rsplit_once('.').map_or("hook", |(name, _)| name)
+                ),
+                "false".to_owned(),
+            ),
+            _ => return Err(key),
+        });
+    }
+    Ok(settings)
+}
+
+fn is_in(text: &str, folder: &Path) -> bool {
+    text.strip_prefix(plain(&shown(folder)).as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn is_relative_program(value: &str) -> bool {
+    is_relative(value) && (value.contains('/') || cfg!(windows) && value.contains('\\'))
+}
+
+fn is_relative(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('~') && !Path::new(value).has_root()
+}
+
+fn plain_in_home(value: &str) -> String {
+    let mut value = plain(value);
+    if let Some(home) = std::env::home_dir() {
+        let home = plain(&shown(&home));
+        for name in ["${HOME}", "$HOME", "~"] {
+            value = value.replace(&plain(name), &home);
+        }
+    }
+    value
 }
 
 fn with_refused(mut place: Place, refused: Vec<String>) -> Place {

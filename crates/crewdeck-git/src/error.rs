@@ -66,6 +66,25 @@ pub enum Error {
     )]
     GitLinkReplaced { path: PathBuf },
     #[error(
+        "the folder {}, where the target branch is checked out, does not point to Git data of this project, so crewdeck did not use Git there; nothing was changed; repair or remove that checkout and try again",
+        .path.display()
+    )]
+    CheckoutLinkReplaced { path: PathBuf },
+    #[error(
+        "the Git setting `{setting}` names something in {}, where the target branch is checked out, so crewdeck did not use Git there; nothing was changed; remove or correct that setting in the project folder and try again",
+        .path.display()
+    )]
+    ProgramInCheckout { setting: String, path: PathBuf },
+    #[error(
+        "the folder {}, where the target branch is checked out, has its own Git setting `{setting}`, which crewdeck does not accept there; nothing was changed; if you do not need the setting, {remedy}, and try again",
+        .path.display()
+    )]
+    CheckoutSettingRefused {
+        setting: String,
+        path: PathBuf,
+        remedy: String,
+    },
+    #[error(
         "the Git setting `{setting}` names something in a task folder, so crewdeck did not use Git; nothing was changed; remove or correct that setting in the project folder and try again"
     )]
     ProgramInTaskFolder { setting: String },

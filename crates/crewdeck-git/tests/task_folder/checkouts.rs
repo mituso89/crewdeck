@@ -1,0 +1,285 @@
+use std::path::{Path, PathBuf};
+
+use crewdeck_git::{Error, Git, TaskWorktree};
+
+use crate::support::*;
+
+fn other_checkout(fixture: &Fixture) -> PathBuf {
+    let checkout = fixture.temp.path().join("another checkout");
+    let path = checkout.to_string_lossy().into_owned();
+    git(&fixture.repo, &["switch", "-q", "-c", "elsewhere"]);
+    git(&fixture.repo, &["worktree", "add", "-q", &path, "main"]);
+    rewrite_later(&checkout, "work.txt");
+    fixture.ran();
+    checkout
+}
+
+async fn finished_task(fixture: &Fixture) -> (TaskWorktree, String) {
+    let worktree = fixture.task().await;
+    write(&worktree.path, "new.txt", "new\n");
+    let done = commit(&worktree.path, "new file");
+    (worktree, done)
+}
+
+fn hooks(fixture: &Fixture, dir: &Path, relative: &str, label: &str) {
+    for hook in ["post-merge", "post-index-change", "reference-transaction"] {
+        fixture.script(dir, &format!("{relative}/{hook}"), label, "true");
+    }
+}
+
+fn assert_landed(checkout: &Path, done: &str) {
+    assert_eq!(head(checkout), done);
+    assert_eq!(read(checkout, "new.txt"), "new\n");
+    let changed = quiet_git(checkout, &["status", "--porcelain", "--untracked-files=no"]);
+    assert_eq!(changed, "");
+}
+
+#[tokio::test]
+async fn landing_into_another_checkout_uses_the_hooks_of_the_project_folder() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "core.hooksPath", "tools/hooks"]);
+    let (worktree, done) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    hooks(&fixture, &checkout, "tools/hooks", "other checkout");
+    hooks(&fixture, &fixture.repo, "tools/hooks", "project folder");
+    git(&fixture.repo, &["config", "hook.own.event", "post-merge"]);
+    git(&fixture.repo, &["config", "hook.own.command", "tools/own"]);
+    fixture.script(&checkout, "tools/own", "other checkout", "true");
+
+    fixture.git.land(&worktree).await.unwrap();
+
+    let ran = fixture.ran();
+    assert!(ran.contains("project folder"), "{ran}");
+    assert!(!ran.contains("other checkout"), "{ran}");
+    assert_landed(&checkout, &done);
+}
+
+#[tokio::test]
+async fn landing_into_another_checkout_starts_no_file_monitor() {
+    let fixture = Fixture::new();
+    let (worktree, done) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    git(
+        &fixture.repo,
+        &["config", "core.fsmonitor", "tools/monitor"],
+    );
+    fixture.script(&checkout, "tools/monitor", "monitor", "true");
+
+    fixture.git.land(&worktree).await.unwrap();
+
+    fixture.assert_quiet("land");
+    assert_landed(&checkout, &done);
+}
+
+#[tokio::test]
+async fn landing_into_another_checkout_starts_no_filter_from_it() {
+    let fixture = Fixture::new();
+    let (worktree, _) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    let before = head(&checkout);
+    for command in ["clean", "smudge"] {
+        let key = format!("filter.f.{command}");
+        git(&fixture.repo, &["config", &key, "tools/filter"]);
+    }
+    fixture.script(&checkout, "tools/filter", "filter", "cat");
+    write(&checkout, ".gitattributes", "*.txt filter=f\n");
+    rewrite_later(&checkout, "work.txt");
+
+    let landed = fixture.git.land(&worktree).await;
+
+    assert!(
+        matches!(landed, Err(Error::FilterNotRun { .. })),
+        "{landed:?}"
+    );
+    fixture.assert_quiet("land");
+    assert_eq!(head(&checkout), before);
+    assert!(!checkout.join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn a_setting_that_only_another_checkout_has_stops_the_landing() {
+    for (key, value) in [
+        ("core.hooksPath", "tools/hooks"),
+        ("core.fsmonitor", "tools/program"),
+        ("core.sshCommand", "tools/program"),
+        ("credential.helper", "!tools/program"),
+        ("filter.f.clean", "tools/program"),
+        ("gpg.program", "tools/program"),
+        ("hook.h.command", "tools/program"),
+        ("remote.origin.url", "ext::tools/program"),
+    ] {
+        let fixture = Fixture::new();
+        git(
+            &fixture.repo,
+            &["config", "extensions.worktreeConfig", "true"],
+        );
+        let (worktree, _) = finished_task(&fixture).await;
+        let checkout = other_checkout(&fixture);
+        let before = head(&checkout);
+        hooks(&fixture, &checkout, "tools/hooks", "hook");
+        fixture.script(&checkout, "tools/program", "program", "true");
+        quiet_git(&checkout, &["config", "--worktree", key, value]);
+        fixture.ran();
+
+        let refused = fixture.git.land(&worktree).await.unwrap_err();
+
+        assert!(
+            matches!(&refused, Error::CheckoutSettingRefused { path, .. } if path.ends_with("another checkout")),
+            "{key}: {refused:?}"
+        );
+        assert!(
+            refused.to_string().contains(&key.to_lowercase()),
+            "{refused}"
+        );
+        fixture.assert_quiet(key);
+        assert_eq!(quiet_git(&checkout, &["rev-parse", "HEAD"]), before);
+        assert!(!checkout.join("new.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn a_signature_program_is_taken_from_the_project_folder() {
+    let fixture = Fixture::new();
+    let (worktree, _) = finished_task(&fixture).await;
+    let signer = fixture.temp.path().join("signer");
+    fixture.script(
+        fixture.temp.path(),
+        "signer",
+        "signer",
+        "cat > /dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'",
+    );
+    let signer = format!(
+        "gpg.program={}",
+        signer.to_string_lossy().replace('\\', "/")
+    );
+    quiet_git(
+        &worktree.path,
+        &["-c", &signer, "commit", "-q", "--amend", "--no-edit", "-S"],
+    );
+    let checkout = other_checkout(&fixture);
+    let before = head(&checkout);
+    git(&fixture.repo, &["config", "merge.verifySignatures", "true"]);
+    git(&fixture.repo, &["config", "gpg.program", "tools/check"]);
+    fixture.script(&checkout, "tools/check", "other checkout", "true");
+    fixture.script(&fixture.repo, "tools/check", "project folder", "true");
+
+    let landed = fixture.git.land(&worktree).await;
+
+    assert!(landed.is_err(), "the signature is not a good one");
+    assert_eq!(fixture.ran(), "project folder\n");
+    assert_eq!(head(&checkout), before);
+}
+
+#[tokio::test]
+async fn a_project_setting_that_names_another_checkout_starts_nothing_from_it() {
+    let fixture = Fixture::new();
+    let (worktree, done) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    hooks(&fixture, &checkout, "tools/hooks", "hook");
+    fixture.script(&checkout, "tools/program", "program", "true");
+    let named = |name: &str| {
+        let path = checkout.join(name).to_string_lossy().replace('\\', "/");
+        format!("'{path}'")
+    };
+    let hooks_path = named("tools/hooks").replace('\'', "");
+    git(&fixture.repo, &["config", "core.hooksPath", &hooks_path]);
+    let program = named("tools/program");
+    quiet_git(&fixture.repo, &["config", "core.sshCommand", &program]);
+
+    let refused = fixture.git.land(&worktree).await;
+    assert!(
+        matches!(&refused, Err(Error::ProgramInCheckout { setting, .. }) if setting == "core.sshcommand"),
+        "{refused:?}"
+    );
+    quiet_git(&fixture.repo, &["config", "--unset", "core.sshCommand"]);
+    fixture.ran();
+    fixture.git.land(&worktree).await.unwrap();
+
+    fixture.assert_quiet("land");
+    git(&fixture.repo, &["config", "--unset", "core.hooksPath"]);
+    assert_landed(&checkout, &done);
+}
+
+#[tokio::test]
+async fn another_checkout_with_a_replaced_git_link_is_left_alone() {
+    let fixture = Fixture::new();
+    let (worktree, _) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    let before = head(&checkout);
+    std::fs::remove_file(checkout.join(".git")).unwrap();
+    git(&checkout, &["init", "-q", "-b", "main"]);
+
+    let landed = fixture.git.land(&worktree).await;
+
+    assert!(
+        matches!(landed, Err(Error::CheckoutLinkReplaced { .. })),
+        "{landed:?}"
+    );
+    assert_eq!(git(&fixture.repo, &["rev-parse", "main"]), before);
+    assert!(!checkout.join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn an_ordinary_second_checkout_of_the_user_still_lands() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["config", "extensions.worktreeConfig", "true"],
+    );
+    hooks(&fixture, &fixture.repo, ".git/hooks", "own hook");
+    let (worktree, done) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    git(
+        &checkout,
+        &["config", "--worktree", "user.email", "me@example.test"],
+    );
+    write(&checkout, "notes.txt", "not tracked\n");
+    fixture.ran();
+
+    fixture.git.land(&worktree).await.unwrap();
+
+    assert!(fixture.ran().contains("own hook"));
+    assert_landed(&checkout, &done);
+    assert_eq!(read(&checkout, "notes.txt"), "not tracked\n");
+}
+
+#[tokio::test]
+async fn a_change_in_another_checkout_still_stops_the_landing() {
+    let fixture = Fixture::new();
+    let (worktree, _) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    write(&checkout, "work.txt", "mine\n");
+
+    let landed = fixture.git.land(&worktree).await;
+
+    assert!(
+        matches!(landed, Err(Error::BaseCheckoutDirty { .. })),
+        "{landed:?}"
+    );
+    assert_eq!(read(&checkout, "work.txt"), "mine\n");
+}
+
+#[tokio::test]
+async fn a_linked_project_folder_lands_into_the_main_checkout() {
+    let fixture = Fixture::new();
+    hooks(&fixture, &fixture.repo, ".git/hooks", "own hook");
+    let project = fixture.repo.join("ignored/project");
+    let path = project.to_string_lossy().into_owned();
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-q", "-b", "elsewhere", &path],
+    );
+    let own = Git::new(project, fixture.temp.path().join("other worktrees"));
+    let worktree = own
+        .create_worktree(crewdeck_types::TaskId::new(), "main")
+        .await
+        .unwrap();
+    write(&worktree.path, "new.txt", "new\n");
+    let done = commit(&worktree.path, "new file");
+    fixture.ran();
+
+    own.land(&worktree).await.unwrap();
+
+    assert!(fixture.ran().contains("own hook"));
+    assert_landed(&fixture.repo, &done);
+}
