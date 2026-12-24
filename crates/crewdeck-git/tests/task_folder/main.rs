@@ -34,6 +34,8 @@ async fn hooks_from_a_task_folder_never_run() {
 #[tokio::test]
 async fn hooks_named_in_the_project_settings_never_run_in_a_task_folder() {
     let fixture = Fixture::new();
+    write(&fixture.repo, "tools/check", "exit 0\n");
+    commit(&fixture.repo, "own hook");
     let worktree = fixture.task().await;
     fixture.script(&worktree.path, "tools/check", "hook", "");
     write(&worktree.path, "work.txt", "work\n");
