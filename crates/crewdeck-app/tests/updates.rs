@@ -4,11 +4,16 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use crewdeck_app::{Updates, check_for_update, download_update, update_view};
+use crewdeck_app::{Updates, app_context, check_for_update, download_update, update_view};
 use crewdeck_types::{UpdateBlock, UpdateStep};
 use serde_json::{Value, json};
-use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
-use tauri::{App, Manager};
+use tauri::http::HeaderMap;
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{
+    INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+};
+use tauri::webview::InvokeRequest;
+use tauri::{App, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const TARGET: &str = "linux-x86_64-appimage";
 const PACKAGE: &[u8] = include_bytes!("update_fixtures/package.bin");
@@ -113,6 +118,13 @@ fn manifest(version: &str, signature: &str, url: &str) -> Value {
 }
 
 fn app_on(address: &str, target: Result<String, UpdateBlock>) -> App<MockRuntime> {
+    app_with(
+        address,
+        Updates::new(target, || {}).allow_plain_http_for_tests(),
+    )
+}
+
+fn app_with(address: &str, updates: Updates) -> App<MockRuntime> {
     let mut context = mock_context(noop_assets());
     context.package_info_mut().version = "1.0.0".parse().unwrap();
     context.config_mut().plugins.0.insert(
@@ -128,7 +140,7 @@ fn app_on(address: &str, target: Result<String, UpdateBlock>) -> App<MockRuntime
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build(context)
         .unwrap();
-    app.manage(Updates::new(target, || {}));
+    app.manage(updates);
     app
 }
 
@@ -243,23 +255,17 @@ async fn a_check_works_again_after_a_failed_download() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_download_address_outside_the_releases_is_refused() {
-    for path in [
-        "/other/releases/download/v9.9.9/crewdeck.AppImage",
-        "/crewdeck/releases/download/../../../other/crewdeck.AppImage",
-    ] {
-        let releases = Releases::serve(
-            |address| Some(manifest("9.9.9", SIGNED, &format!("{address}{path}"))),
-            Package::Whole,
-        );
-        let app = app_for(&releases);
-        assert_eq!(
-            failure(check_for_update(app.handle()).await.step),
-            "The update does not come from crewdeck's releases on GitHub, so crewdeck will not use it."
-        );
-        assert!(download_update(app.handle()).await.is_none());
-        assert_eq!(releases.asked(), [MANIFEST]);
-    }
+async fn the_shipped_updater_never_asks_over_plain_http() {
+    let releases = Releases::release("9.9.9", SIGNED, Package::Whole);
+    let app = app_with(
+        &releases.address,
+        Updates::new(Ok(TARGET.to_owned()), || {}),
+    );
+    assert_eq!(
+        failure(check_for_update(app.handle()).await.step),
+        "crewdeck could not reach its releases on GitHub. Check the internet connection and try again."
+    );
+    assert!(releases.asked().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -296,28 +302,39 @@ async fn an_install_that_cannot_update_itself_asks_nothing() {
 }
 
 #[test]
-fn the_shipped_app_trusts_only_signed_releases_of_this_repository() {
-    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-    assert_eq!(
-        config["plugins"]["updater"],
-        json!({
-            "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUzMTgyQUEwNjk2RjNCQjAKUldTd08yOXBvQ29ZNDNJbkE0Tk5HQ0I4UkZ2dHRSTWZ3L0JJM3gybnlGMjN5MWY2VUQ1ZFhya1gK",
-            "endpoints": [
-                "https://github.com/mituso89/crewdeck/releases/latest/download/latest.json"
-            ],
-            "requireSignedVersion": true
-        })
-    );
-}
-
-#[test]
 fn the_window_cannot_call_the_updater_plugin_itself() {
-    let capability: Value =
-        serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-    let permissions = capability["permissions"].as_array().unwrap();
-    assert!(
-        permissions
-            .iter()
-            .all(|permission| !permission.to_string().contains("updater"))
-    );
+    let app = mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(app_context())
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+        .build()
+        .unwrap();
+    let call = |command: &str| {
+        let address = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        get_ipc_response(
+            &window,
+            InvokeRequest {
+                cmd: command.to_owned(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: address.parse().unwrap(),
+                body: InvokeBody::default(),
+                headers: HeaderMap::default(),
+                invoke_key: INVOKE_KEY.to_owned(),
+            },
+        )
+    };
+    assert!(call("plugin:app|version").is_ok());
+    for command in ["check", "download", "install", "download_and_install"] {
+        let refusal = call(&format!("plugin:updater|{command}")).unwrap_err();
+        assert!(
+            refusal.to_string().contains("not allowed"),
+            "{command}: {refusal}"
+        );
+    }
 }

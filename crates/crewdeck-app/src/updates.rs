@@ -5,26 +5,14 @@ use std::time::Duration;
 
 use crewdeck_types::{CommandError, UpdateBlock, UpdateStep, UpdateView};
 use tauri::utils::config::BundleType;
-use tauri::{AppHandle, Emitter, Manager, Runtime, Url};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
-const MANIFEST_PATH: &str = "latest/download/latest.json";
-const DOWNLOAD_PATH: &str = "download/";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 type BeforeInstaller = Arc<dyn Fn() + Send + Sync>;
-
-#[derive(Debug, thiserror::Error)]
-enum UpdateError {
-    #[error(transparent)]
-    Updater(#[from] UpdaterError),
-    #[error("the updater has no release address")]
-    NoReleaseAddress,
-    #[error("the update is at {0}, which is not a crewdeck release")]
-    OtherSource(Url),
-}
 
 #[derive(Default)]
 struct Progress {
@@ -38,6 +26,7 @@ pub struct Updates {
     target: Result<String, UpdateBlock>,
     before_installer: BeforeInstaller,
     closed_for_installer: Arc<AtomicBool>,
+    https_only: bool,
     progress: Mutex<Progress>,
 }
 
@@ -66,8 +55,15 @@ impl Updates {
                 before_installer();
             }),
             closed_for_installer,
+            https_only: true,
             progress: Mutex::default(),
         }
+    }
+
+    #[must_use]
+    pub fn allow_plain_http_for_tests(mut self) -> Self {
+        self.https_only = false;
+        self
     }
 
     fn progress(&self) -> MutexGuard<'_, Progress> {
@@ -175,33 +171,19 @@ fn move_to<R: Runtime>(app: &AppHandle<R>, step: UpdateStep) {
     announce(app);
 }
 
-fn fail<R: Runtime>(app: &AppHandle<R>, error: &UpdateError, message: String) {
+fn fail<R: Runtime>(app: &AppHandle<R>, error: &UpdaterError, message: String) {
     eprintln!("crewdeck: the update stopped: {error}");
     move_to(app, UpdateStep::Failed { message });
-}
-
-fn releases_address<R: Runtime>(app: &AppHandle<R>) -> Option<Url> {
-    app.config()
-        .plugins
-        .0
-        .get("updater")?
-        .get("endpoints")?
-        .get(0)?
-        .as_str()?
-        .strip_suffix(MANIFEST_PATH)?
-        .parse()
-        .ok()
 }
 
 async fn find_update<R: Runtime>(
     app: &AppHandle<R>,
     target: &str,
-) -> Result<Option<Update>, UpdateError> {
-    let releases = releases_address(app).ok_or(UpdateError::NoReleaseAddress)?;
-    let https_only = releases.scheme() == "https";
-    let before_installer = Arc::clone(&app.state::<Updates>().before_installer);
-    let update = app
-        .updater_builder()
+) -> Result<Option<Update>, UpdaterError> {
+    let updates = app.state::<Updates>();
+    let https_only = updates.https_only;
+    let before_installer = Arc::clone(&updates.before_installer);
+    app.updater_builder()
         .target(target)
         .timeout(CHECK_TIMEOUT)
         .configure_client(move |client| {
@@ -213,18 +195,7 @@ async fn find_update<R: Runtime>(
         .on_before_exit(move || before_installer())
         .build()?
         .check()
-        .await?;
-    match update {
-        Some(update)
-            if !update
-                .download_url
-                .as_str()
-                .starts_with(&format!("{releases}{DOWNLOAD_PATH}")) =>
-        {
-            Err(UpdateError::OtherSource(update.download_url))
-        }
-        found => Ok(found),
-    }
+        .await
 }
 
 pub async fn check_for_update<R: Runtime>(app: &AppHandle<R>) -> UpdateView {
@@ -278,7 +249,6 @@ pub async fn download_update<R: Runtime>(app: &AppHandle<R>) -> Option<ReadyUpda
     match downloaded {
         Ok(package) => Some(ReadyUpdate { update, package }),
         Err(error) => {
-            let error = UpdateError::from(error);
             let message = download_message(&error, &app.package_info().version.to_string());
             fail(app, &error, message);
             None
@@ -306,7 +276,6 @@ pub async fn install_update(app: AppHandle) -> UpdateView {
     let closed = updates.closed_for_installer.load(Ordering::SeqCst);
     let quitting = updates.end_install();
     if let Err(error) = installed {
-        let error = UpdateError::from(error);
         let message = install_message(&error, &app.package_info().version.to_string());
         if closed {
             show_message(&app, message.clone()).await;
@@ -340,31 +309,26 @@ async fn show_message(app: &AppHandle, message: String) {
     }
 }
 
-fn check_message(error: &UpdateError) -> String {
+fn check_message(error: &UpdaterError) -> String {
     match error {
-        UpdateError::Updater(UpdaterError::Reqwest(error)) if !error.is_decode() => {
+        UpdaterError::Reqwest(error) if !error.is_decode() => {
             "crewdeck could not reach its releases on GitHub. Check the internet connection and try again."
         }
-        UpdateError::Updater(UpdaterError::TargetNotFound(_)) => {
+        UpdaterError::TargetNotFound(_) => {
             "The newest release has no update for this kind of install."
-        }
-        UpdateError::OtherSource(_) => {
-            "The update does not come from crewdeck's releases on GitHub, so crewdeck will not use it."
         }
         _ => "crewdeck found no usable update information in its releases on GitHub. Try again later.",
     }
     .to_owned()
 }
 
-fn download_message(error: &UpdateError, version: &str) -> String {
+fn download_message(error: &UpdaterError, version: &str) -> String {
     let reason = match error {
-        UpdateError::Updater(
-            UpdaterError::Minisign(_)
-            | UpdaterError::Base64(_)
-            | UpdaterError::SignatureUtf8(_)
-            | UpdaterError::SignedVersionMismatch { .. }
-            | UpdaterError::MissingSignedVersion,
-        ) => {
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::SignedVersionMismatch { .. }
+        | UpdaterError::MissingSignedVersion => {
             "The downloaded update does not carry a valid crewdeck signature for this version, so it was not installed."
         }
         _ => {
@@ -374,15 +338,15 @@ fn download_message(error: &UpdateError, version: &str) -> String {
     format!("{reason} crewdeck {version} stays installed.")
 }
 
-fn install_message(error: &UpdateError, version: &str) -> String {
+fn install_message(error: &UpdaterError, version: &str) -> String {
     let reason = match error {
-        UpdateError::Updater(UpdaterError::PreviousAppNotRestored(path)) => {
+        UpdaterError::PreviousAppNotRestored(path) => {
             return format!(
                 "The update could not be installed and crewdeck {version} could not be put back in its place. It is now at {}. Move it back, or install crewdeck again.",
                 path.display()
             );
         }
-        UpdateError::Updater(UpdaterError::Io(error)) => match error.kind() {
+        UpdaterError::Io(error) => match error.kind() {
             ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
                 "There is not enough free disk space to install the update."
             }
@@ -391,6 +355,9 @@ fn install_message(error: &UpdateError, version: &str) -> String {
             }
             _ => "The update could not be installed.",
         },
+        UpdaterError::TempDirNotOnSameMountPoint => {
+            "crewdeck may not change the folder it is installed in, so the update could not be installed."
+        }
         _ => "The update could not be installed.",
     };
     format!("{reason} crewdeck {version} stays installed.")
@@ -419,8 +386,8 @@ pub async fn install_update_command(app: AppHandle) -> Result<UpdateView, Comman
 mod tests {
     use super::*;
 
-    fn io(kind: ErrorKind) -> UpdateError {
-        UpdateError::Updater(UpdaterError::Io(kind.into()))
+    fn io(kind: ErrorKind) -> UpdaterError {
+        UpdaterError::Io(kind.into())
     }
 
     #[test]
@@ -496,10 +463,15 @@ mod tests {
 
     #[test]
     fn a_read_only_folder_says_so() {
-        for kind in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
-            assert!(
-                install_message(&io(kind), "0.2.0").starts_with("crewdeck may not change"),
-                "{kind}"
+        for error in [
+            io(ErrorKind::PermissionDenied),
+            io(ErrorKind::ReadOnlyFilesystem),
+            UpdaterError::TempDirNotOnSameMountPoint,
+        ] {
+            assert_eq!(
+                install_message(&error, "0.2.0"),
+                "crewdeck may not change the folder it is installed in, so the update could not be installed. crewdeck 0.2.0 stays installed.",
+                "{error}"
             );
         }
     }

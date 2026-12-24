@@ -12,7 +12,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { UpdatesRow } from "./SettingsUpdates";
-import { restartNote, updateBlockNotes } from "./settingsState";
 
 let container: HTMLElement;
 let root: Root;
@@ -69,7 +68,10 @@ describe("the version row", () => {
       install_update: view({ kind: "installing", version: "0.3.0" }),
     });
     await act(async () => button()?.click());
-    expect(statuses()).toEqual(["crewdeck 0.3.0 is available. You have 0.2.0.", restartNote]);
+    expect(statuses()).toEqual([
+      "crewdeck 0.3.0 is available. You have 0.2.0.",
+      "crewdeck downloads the update, closes and opens again. Running agents stop and go on after the restart; a review that is running has to start again.",
+    ]);
     expect(button()?.textContent).toBe("Update and restart");
     expect(commands()).not.toContain("install_update");
 
@@ -105,12 +107,19 @@ describe("the version row", () => {
     expect(statuses()).toEqual(["Downloading crewdeck 0.3.0: 7%"]);
   });
 
-  it.each(["debianPackage", "unpackedAppImage", "notInstalled"] as const)(
-    "offers no check for %s and says why",
-    async (block) => {
-      await open({ update_view: view({ kind: "idle" }, block) });
-      expect(button()).toBeNull();
-      expect(statuses()).toEqual(["crewdeck 0.2.0 is installed.", updateBlockNotes[block]]);
-    },
-  );
+  it.each([
+    [
+      "debianPackage",
+      "The Debian package cannot update itself. Download the newest .deb from github.com/mituso89/crewdeck/releases and install it with apt.",
+    ],
+    [
+      "unpackedAppImage",
+      "An unpacked AppImage cannot update itself. Start the .AppImage file, or download the newest one from github.com/mituso89/crewdeck/releases.",
+    ],
+    ["notInstalled", "This copy was not installed from a crewdeck package, so it cannot update itself."],
+  ] as const)("offers no check for %s and says why", async (block, note) => {
+    await open({ update_view: view({ kind: "idle" }, block) });
+    expect(button()).toBeNull();
+    expect(statuses()).toEqual(["crewdeck 0.2.0 is installed.", note]);
+  });
 });

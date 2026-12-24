@@ -492,7 +492,7 @@ When there is a newer version, the row names it and shows `Update and restart`.
 Nothing is downloaded before you press that button.
 crewdeck then:
 
-1. downloads the update from its [releases on GitHub](https://github.com/mituso89/crewdeck/releases) over HTTPS,
+1. downloads the update over HTTPS,
 2. checks that the file is signed with crewdeck's update key for exactly that version,
 3. puts the new version in place, quits in the normal way and opens again.
 
@@ -501,7 +501,8 @@ A review that is running has to start again, and an open permission card expires
 Finish or answer those first if you do not want to repeat them.
 
 If there is no connection, the download is cut off, the signature is wrong or the disk is full, the row says so and the installed version stays.
-crewdeck never updates to an older version, and the signature check cannot be turned off.
+crewdeck accepts an update only over HTTPS and only with crewdeck's signature, and neither check can be turned off.
+It never updates to an older version.
 
 ### Which installs can update themselves
 

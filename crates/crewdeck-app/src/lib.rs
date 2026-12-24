@@ -1337,6 +1337,10 @@ pub enum StartupError {
     App(String),
 }
 
+pub fn app_context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<(), StartupError> {
     let mut args = std::env::args().skip(1);
@@ -1461,7 +1465,7 @@ pub fn run() -> Result<(), StartupError> {
             updates::check_for_update_command,
             updates::install_update_command
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .map_err(|error| StartupError::App(error.to_string()))?
         .run(|app, event| match event {
             tauri::RunEvent::WindowEvent { label, event, .. } if label == window::MAIN_WINDOW => {
