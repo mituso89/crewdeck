@@ -1124,11 +1124,11 @@ The next two commands switch off one filter.
 If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
 
 ```sh
-git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false status --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false -c status.submoduleSummary=false status --ignore-submodules=dirty
 ```
 
 ```sh
-git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --submodule=short --ignore-submodules=dirty
 ```
 
 New files appear only in the first list, so open them in a plain text editor.
