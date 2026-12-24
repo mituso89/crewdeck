@@ -1675,11 +1675,12 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
-    use crewdeck_types::{
-        CLI_READ_COMMANDS, CLI_READ_WITHOUT_VALUE_COMMANDS, CLI_SCHEDULE_READ_COMMAND,
-    };
 
     use super::Cli;
+
+    const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
+    const READ_WITHOUT_VALUE_COMMANDS: [&str; 3] =
+        ["crew-agent", "assistant-agent", "reviewer-agent"];
 
     fn acts_as_user(path: &[&str], command: &clap::Command, all_values: bool) -> bool {
         let mut line = vec!["crewdeck-cli".to_owned()];
@@ -1695,7 +1696,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_lists_name_exactly_the_commands_that_only_read() {
+    fn only_the_reading_commands_do_not_act_as_the_user() {
         let cli = Cli::command();
         let mut names = Vec::new();
         for command in cli.get_subcommands() {
@@ -1704,12 +1705,12 @@ mod tests {
             if name == "schedule" {
                 for action in command.get_subcommands() {
                     let acts = acts_as_user(&[name, action.get_name()], action, false);
-                    assert_eq!(acts, action.get_name() != CLI_SCHEDULE_READ_COMMAND);
+                    assert_eq!(acts, action.get_name() != "list");
                 }
                 continue;
             }
-            let reads = CLI_READ_COMMANDS.contains(&name);
-            let reads_without_value = CLI_READ_WITHOUT_VALUE_COMMANDS.contains(&name);
+            let reads = READ_COMMANDS.contains(&name);
+            let reads_without_value = READ_WITHOUT_VALUE_COMMANDS.contains(&name);
             assert_eq!(acts_as_user(&[name], command, true), !reads, "{name}");
             assert_eq!(
                 acts_as_user(&[name], command, false),
@@ -1717,10 +1718,7 @@ mod tests {
                 "{name}"
             );
         }
-        for name in CLI_READ_COMMANDS
-            .iter()
-            .chain(&CLI_READ_WITHOUT_VALUE_COMMANDS)
-        {
+        for name in READ_COMMANDS.iter().chain(&READ_WITHOUT_VALUE_COMMANDS) {
             assert!(names.contains(name), "{name}");
         }
     }

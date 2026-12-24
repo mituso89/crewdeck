@@ -33,7 +33,7 @@ The global flags may be placed before or after the subcommand.
 
 The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
-This is a rule of the CLI, not a wall: a command that you allowed or remembered can get around it; see [Permission cards](guide.md#permission-cards).
+This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
 ## Commands
 

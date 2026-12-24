@@ -611,7 +611,7 @@ fn command_path_like(fragment: &str) -> bool {
         || crewdeck_git::is_env_file_name(Path::new(fragment))
 }
 
-pub(crate) fn shell_segments(command: &str) -> Vec<String> {
+fn shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut single = false;
@@ -704,7 +704,7 @@ fn shell_directory_option(word: &str) -> bool {
     !options.is_empty() && options.chars().all(|ch| matches!(ch, 'P' | 'L'))
 }
 
-pub(crate) fn shell_command_words(words: &[String]) -> Vec<&str> {
+fn shell_command_words(words: &[String]) -> Vec<&str> {
     let mut command = Vec::new();
     let mut index = 0;
     while index < words.len() {
@@ -733,7 +733,7 @@ fn shell_redirection_needs_target(word: &str) -> bool {
     matches!(operator, ">" | ">>" | "<" | "<<" | "<>")
 }
 
-pub(crate) fn shell_assignment(word: &str) -> bool {
+fn shell_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
@@ -775,13 +775,13 @@ fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     (command_at < words.len()).then(|| words[command_at..].to_vec())
 }
 
-pub(crate) fn shell_executable(command: &str) -> bool {
+fn shell_executable(command: &str) -> bool {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.strip_suffix(".exe").unwrap_or(name);
     matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
 }
 
-pub(crate) fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
     let mut index = 0;
     while index < arguments.len() {
         let argument = arguments[index];

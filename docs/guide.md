@@ -525,13 +525,18 @@ crewdeck shows the command on the card, but it does not check every path inside 
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
 
 A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
-crewdeck refuses such a command without a card, and `crewdeck-cli` itself refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
+`crewdeck-cli` refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
 This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
+A crewmate can still ask to run such a command, and you see a card for it like for any other command.
+Choose Reject: a crewmate has no reason to run it.
 
 **A command that you allow, now or by remembering it, still runs as you.**
 It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.
-`crewdeck-cli` refuses the crew, but it is not a wall: a command that you allowed once, or that runs without a card because you remembered it, can get around this, also to answer a card.
-So read a command before you allow it, and remember only commands whose scripts you trust.
+`crewdeck-cli` refuses the crew, but it is not a wall.
+It knows a crewmate by a marker that crewdeck gives to everything a crewmate starts.
+If you allow a command, or have remembered one, and that command also removes the marker, `crewdeck-cli` does not refuse it, and it can answer a card or change your settings.
+So read a card that names `crewdeck-cli` with special care.
+Read every command before you allow it, and remember only commands whose scripts you trust.
 
 ### Remembered commands
 
@@ -994,7 +999,8 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
   A task that starts from another task's branch gets no hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
-  A Git LFS extension that your project sets with a relative path is not found in a task folder; crewdeck then stops with Git's message and removes no work.
+  A Git LFS extension that your project sets with a relative path is not found in a task folder, nor when a task lands into another checkout; crewdeck then stops with Git's message and removes no work.
+  With a full path it works.
   crewdeck runs another Git filter only when it fills a new task folder; see [Projects with other Git filters](#projects-with-other-git-filters).
 - From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
   Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.
