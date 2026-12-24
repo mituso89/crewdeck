@@ -134,7 +134,7 @@ pub fn open(app: &AppHandle, data_dir: &Path) -> tauri::Result<()> {
     }
     let window = builder.build()?;
     #[cfg(not(any(target_os = "macos", windows)))]
-    crate::attachments::watch_own_drags(&window)?;
+    crate::attachments::watch_page(&window)?;
     #[cfg(any(target_os = "macos", windows))]
     drop(window);
     Ok(())
