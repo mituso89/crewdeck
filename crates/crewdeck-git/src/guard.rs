@@ -274,7 +274,7 @@ impl Git {
         tokio::select! {
             biased;
             () = fetch.stopped() => Err(Error::MissingFilesStopped),
-            added = process::execute(&place, args, &[]) => added?.require_success(),
+            added = process::run_network(&place, args, None) => added,
         }
     }
 

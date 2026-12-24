@@ -165,16 +165,15 @@ mod quit {
         started
     }
 
-    fn add_hook(repo: &Path, name: &str, script: &str) -> PathBuf {
+    fn add_program(path: &Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let hook = repo.join(".git/hooks").join(name);
-        write(
-            repo,
-            &format!(".git/hooks/{name}"),
-            &format!("#!/bin/sh\n{script}\n"),
-        );
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        hook
+        fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn add_hook(repo: &Path, name: &str, script: &str) {
+        fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        add_program(&repo.join(".git/hooks").join(name), script);
     }
 
     async fn quit_when(
@@ -232,6 +231,30 @@ mod quit {
             let again = clone.git.create_worktree(task, "next").await.unwrap();
             assert_eq!(read(&again.path, "in/a.txt"), "a2\n");
         }
+    }
+
+    #[tokio::test]
+    async fn the_fetch_for_a_new_task_folder_never_waits_for_an_answer() {
+        let clone = PartialClone::new(false);
+        clone.add_branch("next", &[("in/a.txt", "a2\n")]);
+        let ssh = clone.temp.path().join("ssh");
+        let script = "case \"$*\" in *BatchMode=yes*) echo 'needs an answer' >&2; exit 255 ;; esac; exec sleep 600";
+        add_program(&ssh, script);
+        let ssh = ssh.to_string_lossy();
+        for (key, value) in [
+            ("core.sshCommand", ssh.as_ref()),
+            ("remote.origin.url", "ssh://host.invalid/project.git"),
+        ] {
+            git(&clone.repo, &["config", key, value]);
+        }
+        let task = TaskId::new();
+        let create = clone.git.create_worktree(task, "next");
+
+        let created = tokio::time::timeout(Duration::from_secs(20), create).await;
+
+        let error = created.unwrap().unwrap_err().to_string();
+        assert!(error.contains("needs an answer"), "{error}");
+        assert!(!clone.git.worktrees().join(task.to_string()).exists());
     }
 
     #[tokio::test]
