@@ -981,6 +981,7 @@ Programs that a crewmate puts into a task folder never run because of that:
   It waits up to 30 minutes for them, and a quit ends the fetch at once.
   On Windows, programs that Git started for the fetch can keep running after a quit.
   If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
+  If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit and can go on after a quit.
   If Git data is still missing in the task folder, crewdeck stops and says so; see [If Git data is missing](#if-git-data-is-missing).
 - Git LFS is the exception: it can download its own files in a task folder, from the server that the project or the files of the task name, and your sign-in helper may be asked for it.
 - A Git setting of the project that names something inside a task folder is not used.
