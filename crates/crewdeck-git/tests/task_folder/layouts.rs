@@ -82,7 +82,7 @@ async fn inspected_and_discarded(fixture: &Fixture) {
 #[tokio::test]
 async fn a_project_with_a_separate_git_folder_can_be_inspected_and_discarded() {
     let fixture = Fixture::new();
-    let separate = fixture.temp.path().join("separate.git");
+    let separate = fixture.root().join("separate.git");
     git(
         &fixture.repo,
         &[
@@ -98,7 +98,7 @@ async fn a_project_with_a_separate_git_folder_can_be_inspected_and_discarded() {
 #[tokio::test]
 async fn a_project_that_is_a_linked_worktree_keeps_working() {
     let fixture = Fixture::new();
-    let linked = fixture.temp.path().join("linked");
+    let linked = fixture.root().join("linked");
     git(&fixture.repo, &["checkout", "-q", "-b", "other"]);
     git(
         &fixture.repo,
@@ -132,11 +132,11 @@ async fn shallow_and_partial_clones_keep_working() {
         );
         write(&fixture.repo, "work.txt", "second\n");
         commit(&fixture.repo, "second");
-        let clone = fixture.temp.path().join("clone");
+        let clone = fixture.root().join("clone");
         let origin = fixture.repo.to_string_lossy().replace('\\', "/");
         let origin = format!("file:///{}", origin.trim_start_matches('/')).replace('%', "%25");
         git(
-            fixture.temp.path(),
+            fixture.root(),
             &["clone", "-q", option, &origin, &clone.to_string_lossy()],
         );
         configure(
@@ -179,7 +179,7 @@ async fn landing_runs_the_projects_own_hooks() {
 #[tokio::test]
 async fn a_project_whose_git_folder_is_a_link_can_be_inspected_and_discarded() {
     let fixture = Fixture::new();
-    let real = fixture.temp.path().join("real.git");
+    let real = fixture.root().join("real.git");
     fs::rename(fixture.repo.join(".git"), &real).unwrap();
     symlink(&real, fixture.repo.join(".git")).unwrap();
     inspected_and_discarded(&fixture).await;
@@ -196,7 +196,7 @@ async fn projects_and_data_folders_behind_links_or_with_odd_names_keep_working()
         ("project link", ODD),
     ] {
         let fixture = Fixture::new();
-        let temp = fixture.temp.path();
+        let temp = fixture.root();
         if project == ODD {
             fs::rename(&fixture.repo, temp.join(ODD)).unwrap();
         } else {

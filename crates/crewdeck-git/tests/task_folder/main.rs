@@ -87,11 +87,11 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
     let other = fixture.task().await;
     let link = worktree.path.join(".git");
     let own_link = fs::read_to_string(&link).unwrap();
-    let own = fixture.temp.path().join("own.git");
+    let own = fixture.root().join("own.git");
     let own_text = own.to_string_lossy().into_owned();
     let project = fixture.repo.to_string_lossy().into_owned();
     git(
-        fixture.temp.path(),
+        fixture.root(),
         &["clone", "-q", "--bare", &project, &own_text],
     );
     git(
@@ -103,9 +103,9 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
         ],
     );
     git(&own, &["config", "core.bare", "false"]);
-    let monitor = fixture.temp.path().join("monitor");
+    let monitor = fixture.root().join("monitor");
     fixture.script(
-        fixture.temp.path(),
+        fixture.root(),
         "monitor",
         "monitor",
         "printf 'token\\0/\\0'",
@@ -123,7 +123,7 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
 
     let own_folder = |link: &Path| {
         git(
-            fixture.temp.path(),
+            fixture.root(),
             &["clone", "-q", "--bare", &project, &link.to_string_lossy()],
         );
     };
@@ -376,6 +376,68 @@ async fn project_settings_that_name_a_task_folder_start_nothing_from_it() {
 }
 
 #[tokio::test]
+async fn a_task_folder_is_recognised_in_different_written_forms() {
+    let fixture = Fixture::with_task_folders_in("crewdeck~1 ~2 worktrees");
+    let helper = fixture.task().await;
+    for hook in HOOKS {
+        fixture.script(&helper.path, &format!("ignored/{hook}"), "crewmate", "");
+    }
+    for form in written_forms(&fixture, &helper.path.join("ignored")) {
+        git(&fixture.repo, &["config", "core.hooksPath", &form]);
+        fixture.ran();
+        let worktree = fixture.task().await;
+        fixture.assert_quiet(&form);
+        fixture.use_every_call(&worktree).await;
+    }
+    quiet_git(&fixture.repo, &["config", "--unset", "core.hooksPath"]);
+    let forms = written_forms(&fixture, &helper.path.join("ignored/own"));
+    for form in forms.iter().filter(|form| !form.starts_with(['%', ':'])) {
+        for value in [form.clone(), format!("sh '{form}' %f")] {
+            git(&fixture.repo, &["config", "core.sshCommand", &value]);
+            let refused = fixture.git.create_worktree(TaskId::new(), "main").await;
+            assert!(
+                matches!(&refused, Err(crewdeck_git::Error::ProgramInTaskFolder { setting }) if setting == "core.sshcommand"),
+                "{value}: {refused:?}"
+            );
+        }
+        quiet_git(&fixture.repo, &["config", "--unset", "core.sshCommand"]);
+        for value in [as_helper(form), format!("!sh '{form}'")] {
+            quiet_git(&fixture.repo, &["config", "credential.helper", &value]);
+            let refused = fixture.git.create_worktree(TaskId::new(), "main").await;
+            assert!(
+                matches!(&refused, Err(crewdeck_git::Error::ProgramInTaskFolder { setting }) if setting == "credential.helper"),
+                "{value}: {refused:?}"
+            );
+        }
+        quiet_git(&fixture.repo, &["config", "--unset", "credential.helper"]);
+    }
+}
+
+#[tokio::test]
+async fn ordinary_settings_with_a_home_folder_are_accepted() {
+    let fixture = Fixture::with_task_folders_in("crewdeck~1 ~2 worktrees");
+    for (key, value) in [
+        ("core.sshCommand", "ssh -i ~/.ssh/own~1 -o Port=22"),
+        ("core.askPass", "~/tools/ask"),
+        ("credential.helper", "!~/tools/helper --file=~/.own~"),
+        ("gpg.program", "~/tools/gpg"),
+        ("gpg.ssh.program", "%(prefix)/bin/ssh-keygen"),
+        ("diff.own.textconv", "~no-such-user/tools/text"),
+        ("merge.own.driver", "~/../tools/merge %A %O %B"),
+        ("commit.template", "~/.template"),
+        ("url.https://example.test/~own/.insteadOf", "own:"),
+    ] {
+        quiet_git(&fixture.repo, &["config", key, value]);
+    }
+    let worktree = fixture.task().await;
+    write(&worktree.path, "work.txt", "work\n");
+    let done = commit(&worktree.path, "work");
+    fixture.git.inspect(&worktree).await.unwrap();
+    fixture.git.land(&worktree).await.unwrap();
+    assert_eq!(head(&fixture.repo), done);
+}
+
+#[tokio::test]
 async fn reading_a_project_without_task_folders_accepts_its_own_programs() {
     let fixture = Fixture::new();
     let program = fixture.repo.join("tools/clean");
@@ -435,6 +497,52 @@ async fn a_filter_that_names_a_task_folder_stops_the_work() {
         fixture.git.inspect(&worktree).await.unwrap().dirty_files,
         []
     );
+}
+
+#[tokio::test]
+async fn a_new_task_folder_is_not_filled_by_another_task_folder() {
+    let fixture = Fixture::new();
+    write(&fixture.repo, ".gitattributes", "*.txt filter=project\n");
+    fixture.script(&fixture.repo, "tools/smudge", "project", "cat");
+    commit(&fixture.repo, "attributes");
+    let worktree = fixture.task().await;
+    fixture.script(&worktree.path, "ignored/smudge", "crewmate", "cat");
+    let from_root = worktree.path.strip_prefix(fixture.root()).unwrap();
+    let from_root = from_root.to_string_lossy().replace('\\', "/");
+    for from_new_folder in [
+        format!("../{}", worktree.task_id),
+        format!("../../{from_root}"),
+        format!("tools/../../{}", worktree.task_id),
+    ] {
+        for key in ["filter.project.smudge", "filter.project.process"] {
+            let command = format!("sh '{from_new_folder}/ignored/smudge'");
+            git(&fixture.repo, &["config", key, &command]);
+
+            let refused = fixture
+                .git
+                .create_worktree(TaskId::new(), "main")
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(&refused, crewdeck_git::Error::ProgramInTaskFolder { setting } if setting == key),
+                "{refused:?}"
+            );
+            fixture.assert_quiet(key);
+            git(&fixture.repo, &["config", "--unset", key]);
+        }
+    }
+    git(
+        &fixture.repo,
+        &["config", "filter.project.smudge", "sh tools/smudge"],
+    );
+    fixture.task().await;
+    assert!(fixture.ran().contains("project"));
+    git(
+        &fixture.repo,
+        &["config", "filter.project.smudge", "sh ../tools/smudge"],
+    );
+    fixture.task().await;
 }
 
 #[tokio::test]
@@ -529,13 +637,13 @@ async fn landing_into_a_branch_open_in_a_task_folder_runs_nothing_from_it() {
 #[tokio::test]
 async fn fetching_missing_files_uses_the_project_folders_own_command() {
     let fixture = Fixture::new();
-    let origin = fixture.temp.path().join("origin.git");
+    let origin = fixture.root().join("origin.git");
     let origin_text = origin.to_string_lossy().into_owned();
     let start = "for last; do :; done\nexec sh -c \"$last\"";
     fixture.script(&fixture.repo, "tools/connect", "project", start);
     commit(&fixture.repo, "connect");
     git(
-        fixture.temp.path(),
+        fixture.root(),
         &[
             "clone",
             "-q",
@@ -588,9 +696,9 @@ async fn fetching_missing_files_uses_the_project_folders_own_command() {
 
 #[cfg(unix)]
 fn origin_checkout(fixture: &Fixture, origin: &Path) -> PathBuf {
-    let checkout = fixture.temp.path().join("checkout");
+    let checkout = fixture.root().join("checkout");
     git(
-        fixture.temp.path(),
+        fixture.root(),
         &[
             "clone",
             "-q",

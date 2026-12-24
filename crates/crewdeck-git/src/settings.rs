@@ -244,6 +244,7 @@ mod tests {
         let shown = |key: &str, file: &Path, folder: &str| {
             let setting = Setting {
                 key: key.to_owned(),
+                path: None,
                 value: "x".to_owned(),
                 of_task: true,
                 file: file.to_string_lossy().into_owned(),

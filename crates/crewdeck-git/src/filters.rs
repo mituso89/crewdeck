@@ -345,6 +345,7 @@ mod tests {
             .iter()
             .map(|(key, value, of_task)| Setting {
                 key: (*key).to_owned(),
+                path: None,
                 value: (*value).to_owned(),
                 of_task: *of_task,
                 file: String::new(),
