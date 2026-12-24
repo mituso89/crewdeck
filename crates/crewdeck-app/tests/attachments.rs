@@ -198,6 +198,14 @@ fn the_clipboard_command_hands_out_pictures_only() {
     assert_eq!(picture.base64.as_deref(), Some(PNG_BASE64));
     assert_eq!(checked_picture(b"a password").unwrap().base64, None);
     assert!(checked_picture(b"\x00\x01\x02").is_err());
+    let cut = checked_picture(&PNG[..PNG.len() / 2])
+        .err()
+        .unwrap()
+        .message;
+    assert!(
+        cut.contains("damaged picture") && cut.ends_with("cannot attach it."),
+        "{cut}"
+    );
     let mut large = PNG.to_vec();
     large.resize(3_500_001, 0);
     assert!(checked_picture(&large).is_err());

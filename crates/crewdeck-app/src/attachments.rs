@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crewdeck_acp::{AgentProfile, AgentRuntime, CheckRequest};
-use crewdeck_core::{command_error, read};
+use crewdeck_core::read;
 use crewdeck_store::check_attachment;
 use crewdeck_types::{
     AgentKind, AttachmentContent, AttachmentId, ClipboardPicture, CommandError, DroppedFiles,
@@ -300,8 +300,9 @@ impl Pastes {
 }
 
 pub fn checked_picture(content: &[u8]) -> Result<ClipboardPicture, CommandError> {
-    let media_type =
-        check_attachment(PASTED_PICTURE, content).map_err(|error| command_error(&error.into()))?;
+    let media_type = check_attachment(PASTED_PICTURE, content).map_err(|error| CommandError {
+        message: format!("{error}."),
+    })?;
     Ok(ClipboardPicture {
         base64: media_type.is_picture().then(|| BASE64.encode(content)),
     })
