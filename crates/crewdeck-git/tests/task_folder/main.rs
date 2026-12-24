@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 mod checkouts;
+mod discards;
 mod filters;
 mod layouts;
 mod records;

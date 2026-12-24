@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::Path;
 
 use crewdeck_git::{DiscardUncommitted, Error, Git, SyncOutcome, TaskWorktree};
 use crewdeck_types::{SavedStart, TaskId};
@@ -517,35 +516,11 @@ async fn an_edit_of_the_same_length_is_kept() {
 #[cfg(unix)]
 #[tokio::test]
 async fn git_lfs_keeps_working() {
-    const INSIDE: &str = "CREWDECK_TEST_WITH_LFS";
-    if std::env::var_os(INSIDE).is_none() {
-        let tools = tempfile::tempdir().unwrap();
-        let script = "case $1 in\nclean) printf 'pointer %s\\n' \"$(od -An -tx1 | tr -d ' \\n')\" ;;\nsmudge) printf \"$(sed 's/pointer //; s/../\\\\x&/g')\" ;;\n*) exit 1 ;;\nesac\n";
-        executable(tools.path(), "git-lfs", &format!("#!/bin/bash\n{script}"));
-        let mut path = vec![tools.path().to_path_buf()];
-        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "filters::git_lfs_keeps_working", "--nocapture"])
-            .env("PATH", std::env::join_paths(path).unwrap())
-            .env(INSIDE, "yes")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !with_git_lfs("filters::git_lfs_keeps_working") {
         return;
     }
     let fixture = Fixture::new();
-    for (key, command) in [
-        ("filter.lfs.clean", "git-lfs clean -- %f"),
-        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
-        ("filter.lfs.required", "true"),
-    ] {
-        git(&fixture.repo, &["config", key, command]);
-    }
+    use_git_lfs(&fixture);
     write(&fixture.repo, ".gitattributes", "*.txt filter=lfs\n");
     write(&fixture.repo, "work.txt", "start\n");
     git(&fixture.repo, &["rm", "-q", "--cached", "work.txt"]);
@@ -571,11 +546,4 @@ async fn git_lfs_keeps_working() {
     assert_eq!(read(&fixture.repo, "work.txt"), "landed\n");
     let stored = git(&fixture.repo, &["show", "HEAD:work.txt"]);
     assert!(stored.starts_with("pointer "), "{stored}");
-}
-
-#[cfg(unix)]
-fn executable(dir: &Path, name: &str, content: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    write(dir, name, content);
-    fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
 }

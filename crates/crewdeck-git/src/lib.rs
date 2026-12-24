@@ -1746,24 +1746,29 @@ impl Git {
         parse_dirty_files(&output.stdout)
     }
 
-    async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
+    async fn copied_index(&self, path: &Path, copy: &Path) -> Result<()> {
         let index = stdout_line(
             self.run(path, argv!["rev-parse", "--git-path", "index"])
                 .await?,
         )?;
         let index = resolve_git_path(path, &index);
+        if index.exists() {
+            let written = std::fs::metadata(&index)?.modified()?;
+            std::fs::copy(&index, copy)?;
+            std::fs::File::options()
+                .write(true)
+                .open(copy)?
+                .set_modified(written)?;
+        }
+        Ok(())
+    }
+
+    async fn snapshot(&self, path: &Path, head: &str) -> Result<String> {
         let temporary = tempfile::Builder::new()
             .prefix("crewdeck-index-")
             .tempdir()?;
         let temporary_index = temporary.path().join("index");
-        if index.exists() {
-            let written = std::fs::metadata(&index)?.modified()?;
-            std::fs::copy(&index, &temporary_index)?;
-            std::fs::File::options()
-                .write(true)
-                .open(&temporary_index)?
-                .set_modified(written)?;
-        }
+        self.copied_index(path, &temporary_index).await?;
         let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
         self.run_with_env(path, argv!["add", "--all"], &environment)
             .await?;
@@ -1780,9 +1785,14 @@ impl Git {
             .prefix("crewdeck-index-")
             .tempdir()?;
         let temporary_index = temporary.path().join("index");
+        self.copied_index(path, &temporary_index).await?;
         let environment = [("GIT_INDEX_FILE", temporary_index.as_os_str())];
-        self.run_with_env(path, argv!["read-tree", saved.to_owned()], &environment)
-            .await?;
+        self.run_with_env(
+            path,
+            argv!["read-tree", "--reset", saved.to_owned()],
+            &environment,
+        )
+        .await?;
         let missing_ignore_files = self
             .run_with_env(
                 path,
@@ -1800,29 +1810,28 @@ impl Git {
         );
         self.run_with_env(path, use_saved_ignore_files, &environment)
             .await?;
-        let status = self
+        self.run_with_env(path, argv!["add", "--all"], &environment)
+            .await?;
+        let changes = self
             .run_with_env(
                 path,
                 argv![
-                    "status",
-                    "--porcelain=v1",
-                    "--untracked-files=all",
+                    "diff-index",
+                    "--cached",
+                    "--name-status",
                     "--no-renames",
-                    "-z"
+                    "-z",
+                    saved.to_owned(),
+                    "--",
                 ],
                 &environment,
             )
             .await?;
-        let files = parse_dirty_files(&status.stdout)?;
-        if files
-            .iter()
-            .any(|file| !matches!(file.worktree_status, ' ' | 'D'))
-        {
+        let mut states = changes.stdout.split(|byte| *byte == 0).step_by(2);
+        if states.any(|state| !matches!(state, b"" | b"D")) {
             return Ok(SavedDifference::Content);
         }
-        if !missing_ignore_files.stdout.is_empty()
-            || files.iter().any(|file| file.worktree_status == 'D')
-        {
+        if !missing_ignore_files.stdout.is_empty() || !changes.stdout.is_empty() {
             return Ok(SavedDifference::MissingFiles);
         }
         Ok(SavedDifference::Nothing)

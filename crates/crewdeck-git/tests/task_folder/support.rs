@@ -245,3 +245,45 @@ pub(crate) fn rewrite_later(dir: &Path, relative: &str) {
     std::thread::sleep(Duration::from_millis(1100));
     fs::write(dir.join(relative), content).unwrap();
 }
+
+#[cfg(unix)]
+fn executable(dir: &Path, name: &str, content: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    write(dir, name, content);
+    fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+pub(crate) fn with_git_lfs(test: &str) -> bool {
+    const INSIDE: &str = "CREWDECK_TEST_WITH_LFS";
+    if std::env::var_os(INSIDE).is_some() {
+        return true;
+    }
+    let tools = tempfile::tempdir().unwrap();
+    let script = "case $1 in\nclean) printf 'pointer %s\\n' \"$(od -An -tx1 | tr -d ' \\n')\" ;;\nsmudge) printf \"$(sed 's/pointer //; s/../\\\\x&/g')\" ;;\n*) exit 1 ;;\nesac\n";
+    executable(tools.path(), "git-lfs", &format!("#!/bin/bash\n{script}"));
+    let mut path = vec![tools.path().to_path_buf()];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .env(INSIDE, "yes")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+    false
+}
+
+#[cfg(unix)]
+pub(crate) fn use_git_lfs(fixture: &Fixture) {
+    for (key, command) in [
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.required", "true"),
+    ] {
+        git(&fixture.repo, &["config", key, command]);
+    }
+}
