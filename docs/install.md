@@ -1,7 +1,7 @@
 # Install
 
 crewdeck is packaged for Linux, macOS, and Windows.
-The packages are not signed with a developer certificate for now, because signing keys are not set up yet.
+The packages are not signed with an Apple or Windows developer certificate for now.
 Only install a package you downloaded from a release or workflow run you trust.
 
 ## Download a release
@@ -26,6 +26,16 @@ On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 On Windows PowerShell, run `Get-FileHash .\crewdeck_<version>_x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS`.
 
 The [v0.2.0 release notes](releases/v0.2.0.md) describe what is in the first release.
+
+## Update an installed version
+
+The AppImage, the Windows installer and the macOS app can update themselves from Settings > General, after you press the button.
+The Debian package cannot: download the new `.deb` and install it with `apt` as below.
+crewdeck v0.2.0 has no updater, so install the next version by hand once.
+[The user guide](guide.md#updating-crewdeck) has the details.
+
+A release also has `latest.json` and `crewdeck_<version>_universal.app.tar.gz`.
+The app reads them when it updates; you do not need to download them.
 
 ## Download a development build
 

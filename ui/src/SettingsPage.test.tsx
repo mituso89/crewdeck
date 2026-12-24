@@ -281,8 +281,7 @@ describe("a change in the notification service", () => {
   const notes = () => [...container.querySelectorAll(".settings-note")].map((note) => note.textContent);
 
   async function announce(problem: NotificationProblem | null) {
-    const [name, handler] = listenMock.mock.lastCall ?? [];
-    expect(name).toBe("notifications-changed");
+    const [, handler] = listenMock.mock.calls.filter(([name]) => name === "notifications-changed").at(-1) ?? [];
     await act(async () => handler({ payload: { problem } }));
   }
 

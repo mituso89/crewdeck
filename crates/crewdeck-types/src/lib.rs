@@ -16,6 +16,7 @@ mod secret_names;
 mod session;
 mod settings;
 mod task;
+mod update;
 
 pub use attachment::{
     Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
@@ -68,6 +69,7 @@ pub use settings::{
     SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
+pub use update::{UpdateBlock, UpdateStep, UpdateView};
 
 pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";
 

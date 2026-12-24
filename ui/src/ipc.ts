@@ -46,6 +46,7 @@ import type {
   TaskRecord,
   TaskStartedAgain,
   UpdateDirection,
+  UpdateView,
 } from "@contract";
 
 export function errorText(cause: unknown): string {
@@ -265,6 +266,22 @@ export function checkAgents(): Promise<AgentStatusView[]> {
 
 export function checkAgent(agent: AgentKind): Promise<AgentStatusView> {
   return invoke<AgentStatusView>("check_agent", { agent });
+}
+
+export function updateView(): Promise<UpdateView> {
+  return invoke<UpdateView>("update_view");
+}
+
+export function checkForUpdate(): Promise<UpdateView> {
+  return invoke<UpdateView>("check_for_update");
+}
+
+export function installUpdate(): Promise<UpdateView> {
+  return invoke<UpdateView>("install_update");
+}
+
+export function onUpdateChanged(handler: (payload: UpdateView) => void): Promise<() => void> {
+  return listen<UpdateView>("update-changed", (event) => handler(event.payload));
 }
 
 export function onStoreChanged(

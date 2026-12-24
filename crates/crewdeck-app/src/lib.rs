@@ -5,6 +5,7 @@ mod directions;
 mod merge_change;
 mod notices;
 mod secrets;
+mod updates;
 mod window;
 
 use std::collections::HashMap;
@@ -43,6 +44,7 @@ pub use notices::{
     WslNotices, inside_wsl, notices_for, system_notices,
 };
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
@@ -1290,6 +1292,43 @@ fn save_window(app: &AppHandle) {
     }
 }
 
+fn end_work(app: &AppHandle) {
+    save_window(app);
+    if let Some(keeper) = app.try_state::<AwakeKeeper>() {
+        keeper.stop();
+    }
+    if let Some(quit) = app.try_state::<AssistantQuit>() {
+        quit.0.send_replace(true);
+    }
+    tauri::async_runtime::block_on(async {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.checks.stop().await;
+        }
+        if let Some(startups) = app.try_state::<StartupTaskSlot>()
+            && let Some(startup) = startups.0.lock().await.take()
+        {
+            let _ = startup.quit.send(());
+            if let Err(error) = startup.task.await {
+                eprintln!("crewdeck: startup stopped with an error: {error}");
+            }
+        }
+        if let Some(timers) = app.try_state::<TimerSlot>()
+            && let Some(driver) = timers.0.lock().await.take()
+            && let Err(error) = driver.shutdown().await
+        {
+            eprintln!("crewdeck: the timer driver stopped with an error: {error}");
+        }
+        if let Some(seats) = app.try_state::<SeatSlot>()
+            && let Some(seat) = seats.0.lock().await.take()
+        {
+            seat.shutdown().await;
+        }
+        if let Some(state) = app.try_state::<AppState>() {
+            state.store.close().await;
+        }
+    });
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error(transparent)]
@@ -1328,6 +1367,7 @@ pub fn run() -> Result<(), StartupError> {
     let profiles = AgentProfiles::from_env().map_err(StartupError::App)?;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let cache = app.path().app_cache_dir()?;
             std::fs::create_dir_all(&cache)?;
@@ -1346,6 +1386,14 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(attachments::DroppedPaths::default());
             #[cfg(not(any(target_os = "macos", windows)))]
             app.manage(attachments::Pastes::default());
+            let handle = app.handle().clone();
+            app.manage(Updates::new(
+                updates::installed_target(app.handle()),
+                move || {
+                    end_work(&handle);
+                    handle.cleanup_before_exit();
+                },
+            ));
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1408,7 +1456,10 @@ pub fn run() -> Result<(), StartupError> {
             forget_command_command,
             choose_project_folder_command,
             check_agents_command,
-            check_agent_command
+            check_agent_command,
+            updates::update_view_command,
+            updates::check_for_update_command,
+            updates::install_update_command
         ])
         .build(tauri::generate_context!())
         .map_err(|error| StartupError::App(error.to_string()))?
@@ -1427,41 +1478,14 @@ pub fn run() -> Result<(), StartupError> {
                     _ => {}
                 }
             }
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if !app.state::<Updates>().begin_quit() {
+                    api.prevent_exit();
+                }
+            }
             tauri::RunEvent::Exit => {
-                save_window(app);
-                if let Some(keeper) = app.try_state::<AwakeKeeper>() {
-                    keeper.stop();
-                }
-                if let Some(quit) = app.try_state::<AssistantQuit>() {
-                    quit.0.send_replace(true);
-                }
-                tauri::async_runtime::block_on(async {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        state.checks.stop().await;
-                    }
-                    if let Some(startups) = app.try_state::<StartupTaskSlot>()
-                        && let Some(startup) = startups.0.lock().await.take()
-                    {
-                        let _ = startup.quit.send(());
-                        if let Err(error) = startup.task.await {
-                            eprintln!("crewdeck: startup stopped with an error: {error}");
-                        }
-                    }
-                    if let Some(timers) = app.try_state::<TimerSlot>()
-                        && let Some(driver) = timers.0.lock().await.take()
-                        && let Err(error) = driver.shutdown().await
-                    {
-                        eprintln!("crewdeck: the timer driver stopped with an error: {error}");
-                    }
-                    if let Some(seats) = app.try_state::<SeatSlot>()
-                        && let Some(seat) = seats.0.lock().await.take()
-                    {
-                        seat.shutdown().await;
-                    }
-                    if let Some(state) = app.try_state::<AppState>() {
-                        state.store.close().await;
-                    }
-                });
+                app.state::<Updates>().begin_quit();
+                end_work(app);
             }
             _ => {}
         });
