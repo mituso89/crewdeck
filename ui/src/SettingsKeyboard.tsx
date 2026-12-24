@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useState } from "react";
 
-import { type BindingPlan, isChanged, planBind, planClear, planReset, planResetAll } from "./bindings";
+import { type BindingPlan, isChanged, planBind, planClear, planReset, planResetAll, typingSentence } from "./bindings";
 import { commandSpec, commandSpecs, type StaticCommandId } from "./commands";
 import { errorText } from "./ipc";
 import { chordFromEvent, chordProblem, formatChord } from "./keymap";
@@ -161,10 +161,11 @@ export function ResetAllKeysButton() {
 }
 
 export function KeyboardSection() {
-  const { loadError } = useShortcuts();
+  const { bindings, platform, loadError } = useShortcuts();
   return (
     <>
       {loadError && <div className="settings-error">Saved keys could not be read: {loadError}</div>}
+      <div className="keyboard-rule">{typingSentence(bindings, platform)}</div>
       {commandSpecs.map((spec) => (
         <KeyboardRow key={spec.id} id={spec.id} />
       ))}

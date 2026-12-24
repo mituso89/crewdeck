@@ -1,6 +1,7 @@
 import type { KeyBinding, SetKeyBindings } from "@contract";
 
-import { commandSpec, commandSpecs, isStaticCommandId, type StaticCommandId } from "./commands";
+import { commandSpec, commandSpecs, isStaticCommandId, shortcutActs, type StaticCommandId } from "./commands";
+import { formatChord, type Platform } from "./keymap";
 
 export type Bindings = ReadonlyMap<StaticCommandId, string>;
 
@@ -82,4 +83,33 @@ export function planResetAll(overrides: KeyBinding[]): BindingPlan {
 
 export function isChanged(overrides: KeyBinding[], id: StaticCommandId): boolean {
   return overrides.some((binding) => binding.command === id);
+}
+
+function nextDigitChord(chord: string): string | null {
+  const digit = /^(.*\+)([0-8])$/.exec(chord);
+  return digit ? `${digit[1]}${Number(digit[2]) + 1}` : null;
+}
+
+export function typingSentence(bindings: Bindings, platform: Platform): string {
+  const chords = commandSpecs
+    .filter((spec) => shortcutActs(spec.id, { typing: true, searchOpen: false }))
+    .flatMap((spec) => bindings.get(spec.id) ?? []);
+  const runs: string[][] = [];
+  for (const chord of chords) {
+    const run = runs.at(-1);
+    if (run && nextDigitChord(run[run.length - 1]) === chord) {
+      run.push(chord);
+    } else {
+      runs.push([chord]);
+    }
+  }
+  const names = runs.flatMap((run) => {
+    const shown = run.map((chord) => formatChord(chord, platform));
+    return shown.length > 2 ? [`${shown[0]} to ${shown[shown.length - 1]}`] : shown;
+  });
+  if (names.length === 0) {
+    return "While you type in a text field, no shortcuts work.";
+  }
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `While you type in a text field, only ${list} ${chords.length === 1 ? "works as a shortcut" : "work as shortcuts"}.`;
 }
