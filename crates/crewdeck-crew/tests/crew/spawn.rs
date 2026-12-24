@@ -2189,7 +2189,7 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
             vec![
                 AttachmentFile {
                     name: "shot.png".to_owned(),
-                    content: b"\x89PNG\r\n\x1a\npixels".to_vec(),
+                    content: crate::support::PICTURE.to_vec(),
                 },
                 AttachmentFile {
                     name: "notes.md".to_owned(),
@@ -2197,7 +2197,7 @@ async fn reviewer_prompt(accepts_pictures: bool) -> Vec<serde_json::Value> {
                 },
                 AttachmentFile {
                     name: "left-out.png".to_owned(),
-                    content: b"\x89PNG\r\n\x1a\nleft out".to_vec(),
+                    content: [crate::support::PICTURE, b"left out"].concat(),
                 },
                 AttachmentFile {
                     name: "left-out.md".to_owned(),

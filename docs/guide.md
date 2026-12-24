@@ -288,6 +288,8 @@ You can send attachments without any text.
 crewdeck looks at the content of a file, not at its name.
 It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
 SVG and HTML files count as text; crewdeck never draws them.
+A damaged picture, for example one whose download stopped partway, is refused, because an agent could reject the whole message for it.
+crewdeck does not follow symbolic links: when you drop one, it is refused, so drop the file itself.
 The limits are:
 
 | What | Limit |
@@ -296,8 +298,11 @@ The limits are:
 | One text file | 200 KB |
 | Files in one message | 8 |
 | All files in one message | 10 MB, of which at most 400 KB text |
+| All files kept for one task | 50 MB |
 
 When a file is refused, the pill says why, and the other files stay.
+The limit for one task counts the files of all your messages that the assistant gave to that task, as long as their content is stored.
+When a file would pass it, crewdeck gives the task none of the new files and tells the assistant, which can leave files out or create a new task for them.
 crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
 Like unsent text, unsent attachments are gone when you close crewdeck.
 
@@ -323,6 +328,7 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 
 Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
 When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
 Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.

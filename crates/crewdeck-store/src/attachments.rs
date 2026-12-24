@@ -3,11 +3,12 @@ use std::collections::HashSet;
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, AttachmentType, InboxMessage,
     InboxMessageBody, InboxMessageId, InboxRecipient, MAX_ATTACHMENTS, MESSAGE_MAX_BYTES,
-    MESSAGE_TEXT_MAX_BYTES, PICTURE_MAX_BYTES, ProjectId, TEXT_MAX_BYTES, TaskId, attachment_name,
-    attachment_size, picture_refusal,
+    MESSAGE_TEXT_MAX_BYTES, PICTURE_MAX_BYTES, ProjectId, TASK_MAX_BYTES, TEXT_MAX_BYTES, TaskId,
+    attachment_name, attachment_size, picture_refusal,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::picture::is_damaged;
 use crate::queries::{self, collect, parse};
 use crate::{Error, Reader, Result, Writer};
 
@@ -24,6 +25,10 @@ pub enum AttachmentError {
         "\"{0}\" is not a PNG, JPEG, GIF or WebP picture and not a plain text file (UTF-8), so crewdeck cannot attach it"
     )]
     UnknownType(String),
+    #[error(
+        "\"{0}\" is a damaged picture: its content cannot be read as a picture, so crewdeck cannot attach it"
+    )]
+    Damaged(String),
     #[error("\"{name}\" is {}, and {kind} can be at most {}", attachment_size(*size), attachment_size(*limit))]
     TooLarge {
         name: String,
@@ -35,6 +40,12 @@ pub enum AttachmentError {
     MessageTooLarge(usize),
     #[error("the text files are {} together, and a message can have at most {} of text files", attachment_size(*.0), attachment_size(MESSAGE_TEXT_MAX_BYTES))]
     MessageTextTooLarge(usize),
+    #[error(
+        "nothing was sent or changed: the files of this task would be {} together, and crewdeck keeps at most {} for one task. Leave out files the task does not need, or create a new task for them",
+        attachment_size(*.0),
+        attachment_size(TASK_MAX_BYTES)
+    )]
+    TaskTooLarge(usize),
     #[error("{0}")]
     PictureRefused(String),
     #[error(
@@ -97,6 +108,9 @@ pub fn check_attachment(name: &str, content: &[u8]) -> Result<AttachmentType, At
             size,
             limit,
         });
+    }
+    if is_damaged(media_type, content) {
+        return Err(AttachmentError::Damaged(name));
     }
     Ok(media_type)
 }
@@ -288,6 +302,48 @@ pub(crate) fn link_to_task(
     Ok(())
 }
 
+fn kept_size(conn: &Connection, task_id: TaskId) -> Result<usize> {
+    let size = conn.query_row(
+        "SELECT COALESCE(SUM(attachments.size_bytes), 0) FROM task_attachments
+         JOIN attachments ON attachments.id = task_attachments.attachment_id
+         WHERE task_attachments.task_id = ?1 AND attachments.content_removed_at_ms IS NULL",
+        [task_id.to_string()],
+        |row| row.get::<_, i64>(0),
+    )?;
+    usize::try_from(size).map_err(|error| Error::Invalid(error.to_string()))
+}
+
+fn check_room(conn: &Connection, task_id: TaskId, attachments: &[Attachment]) -> Result<()> {
+    let own = of_task(conn, task_id)?;
+    let added = attachments
+        .iter()
+        .filter(|attachment| !own.contains(attachment))
+        .map(|attachment| usize::try_from(attachment.size_bytes).unwrap_or_default())
+        .sum::<usize>();
+    let total = kept_size(conn, task_id)? + added;
+    if added > 0 && total > TASK_MAX_BYTES {
+        return Err(AttachmentError::TaskTooLarge(total).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn add_to_task(
+    conn: &Connection,
+    task_id: TaskId,
+    attachments: &[Attachment],
+) -> Result<()> {
+    check_room(conn, task_id, attachments)?;
+    link_to_task(conn, task_id, attachments)
+}
+
+pub(crate) fn log_failed_clean_up(cleaned: Result<()>) {
+    if let Err(error) = cleaned {
+        eprintln!(
+            "crewdeck: old attachments could not be removed; crewdeck tries again later: {error}"
+        );
+    }
+}
+
 pub(crate) fn remove_old_content(conn: &Connection, now: i64) -> Result<()> {
     conn.execute(
         "UPDATE attachments SET content = NULL, content_removed_at_ms = ?1
@@ -362,7 +418,6 @@ fn post(
             ],
         )?;
     }
-    remove_old_content(conn, now)?;
     Ok(message)
 }
 
@@ -422,6 +477,10 @@ impl Reader {
             .collect()
     }
 
+    pub fn check_task_room(&self, task_id: TaskId, ids: &[AttachmentId]) -> Result<()> {
+        check_room(&self.conn, task_id, &resolve(&self.conn, ids)?)
+    }
+
     pub fn picture_support(&self, agent: AgentKind) -> Result<Option<bool>> {
         picture_support(&self.conn, agent)
     }
@@ -437,9 +496,16 @@ impl Writer {
         if text.trim().is_empty() && files.is_empty() {
             return Err(Error::Invalid("user message must not be empty".to_owned()));
         }
-        let files = check_all(files)?;
-        self.write_to_inbox(move |tx, now| post(tx, project_id, text, &files, now))
+        let files = tokio::task::spawn_blocking(move || check_all(files))
             .await
+            .map_err(|error| {
+                Error::Invalid(format!("the attachments could not be checked: {error}"))
+            })??;
+        let message = self
+            .write_to_inbox(move |tx, now| post(tx, project_id, text, &files, now))
+            .await?;
+        log_failed_clean_up(self.write(|tx, now| remove_old_content(tx, now)).await);
+        Ok(message)
     }
 
     pub async fn record_picture_support(&self, agent: AgentKind, accepts: bool) -> Result<()> {

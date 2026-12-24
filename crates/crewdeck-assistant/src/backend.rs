@@ -413,6 +413,11 @@ where
             Some(attachments) => attachments,
             None => self.default_attachments(task_id, None).await?,
         };
+        let chosen = attachments.clone();
+        read_store(&self.store, move |reader| {
+            reader.check_task_room(task_id, &chosen)
+        })
+        .await?;
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -1032,7 +1037,10 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }
-        crewdeck_crew::Error::Store(source) => map_store_error(source),
+        crewdeck_crew::Error::Store(source)
+        | crewdeck_crew::Error::Inbox(crewdeck_inbox::Error::Store(source)) => {
+            map_store_error(source)
+        }
         crewdeck_crew::Error::Agent { .. }
         | crewdeck_crew::Error::DeliveryExhausted(_)
         | crewdeck_crew::Error::Cloud { .. }
@@ -1043,7 +1051,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
             AssistantToolError::Refused(error_chain(&error))
         }
         crewdeck_crew::Error::Io(_)
-        | crewdeck_crew::Error::Inbox(_)
+        | crewdeck_crew::Error::Inbox(crewdeck_inbox::Error::Join(_))
         | crewdeck_crew::Error::Mcp(_)
         | crewdeck_crew::Error::ModelCheck { .. }
         | crewdeck_crew::Error::ModelCheckTimeout

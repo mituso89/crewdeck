@@ -1,14 +1,16 @@
 use std::path::Path;
 
 use crewdeck_store::{AttachmentFile, CONTENT_KEPT_MS};
-use crewdeck_types::{Attachment, InboxMessageBody, SavedStart, TaskId, TaskState};
+use crewdeck_types::{
+    Attachment, InboxMessageBody, MESSAGE_MAX_BYTES, SavedStart, TASK_MAX_BYTES, TaskId, TaskState,
+};
 use serde_json::{Value, json};
 
 use crate::support::{
     Fixture, base_script, git_output, immediate_turn, mcp_results, received_prompts,
 };
 
-const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xffpixels";
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
 
 fn long_text() -> String {
     (0..3_000)
@@ -88,7 +90,10 @@ async fn crewdeck_brings_the_files_to_the_crewmate_without_the_assistant() {
         .await;
     let crewmate = &prompt_parts(&crew_lines)[0];
     assert_eq!(crewmate[2]["text"], text);
-    assert_eq!(crewmate[4]["data"], "iVBORw0KGgoA/3BpeGVscw==");
+    assert_eq!(
+        crewmate[4]["data"],
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="
+    );
 
     let assistant_lines = fixture
         .wait_for_assistant_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
@@ -641,7 +646,7 @@ async fn an_older_task_gets_only_the_files_of_the_message_that_were_chosen() {
     for (id, words) in ids.iter().zip([
         "\"a.txt\" (text file, 5 B)",
         "\"b.txt\" (text file, 2 KB)",
-        "\"shot.png\" (picture, 16 B)",
+        "\"shot.png\" (picture, 67 B)",
     ]) {
         assert!(
             start
@@ -729,6 +734,106 @@ async fn a_file_from_another_project_is_sent_only_by_its_id() {
     let refused = refusal(&mcp_results(&lines, "steer_crewmate")[0]);
     assert!(refused.contains(&id.to_string()), "{refused}");
     let crew_lines = fixture.wait_for_crew_log(|_| true).await;
+    assert!(
+        received_prompts(&crew_lines)
+            .iter()
+            .all(|prompt| !prompt.contains("refused steer"))
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+async fn full_task(fixture: &Fixture) -> (TaskId, Vec<Attachment>, Attachment) {
+    let writer = fixture.store.writer();
+    let mut large = PICTURE.to_vec();
+    large.resize(MESSAGE_MAX_BYTES / 4, 0);
+    let mut files = Vec::new();
+    for _ in 0..TASK_MAX_BYTES / MESSAGE_MAX_BYTES {
+        files.extend(post(fixture, vec![("shot.png", large.clone()); 4]).await);
+    }
+    let mut extra = post(fixture, vec![("extra.txt", b"x".to_vec())]).await;
+    let messages = fixture.assistant_messages();
+    let (task, _) = writer
+        .create_task_from_message(
+            fixture.project.id,
+            "Build it",
+            "b",
+            messages[0].id,
+            Some(files.iter().map(|file| file.id).collect()),
+        )
+        .await
+        .expect("task");
+    for message in messages {
+        writer
+            .acknowledge_inbox_message(message.id)
+            .await
+            .expect("acknowledge");
+    }
+    (task.id, files, extra.remove(0))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmate_is_not_started_with_more_files_than_a_task_can_keep() {
+    let fixture = Fixture::new(&json!([]), &json!([])).await;
+    let (task, files, extra) = full_task(&fixture).await;
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([turn(&[call(
+            "spawn_crewmate",
+            &json!({"taskId":task,"prompt":"go","attachments":[extra.id]})
+        )])]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("start it").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "spawn_crewmate").is_empty())
+        .await;
+    let refused = refusal(&mcp_results(&lines, "spawn_crewmate")[0]);
+    assert!(
+        refused.contains("nothing was sent or changed")
+            && refused.contains("at most 50.0 MB for one task"),
+        "{refused}"
+    );
+    assert_eq!(files_of(&fixture, task), files);
+    assert!(fixture.sessions(task).is_empty());
+    assert!(!fixture.dir.path().join("worktrees").exists());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_with_more_files_than_a_task_can_keep_is_refused() {
+    let fixture = Fixture::new(&json!([]), &json!([immediate_turn(), immediate_turn()])).await;
+    let (task, files, extra) = full_task(&fixture).await;
+    let id = task.to_string();
+    script_turns(
+        &fixture,
+        vec![turn(&[
+            call(
+                "spawn_crewmate",
+                &json!({"taskId":id,"prompt":"start the job","attachments":[]}),
+            ),
+            steer_with(&id, "refused steer", &json!([extra.id])),
+            steer_with(&id, "go on without", &json!([])),
+        ])],
+    );
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("start it").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "steer_crewmate").len() == 2)
+        .await;
+    let refused = refusal(&mcp_results(&lines, "steer_crewmate")[0]);
+    assert!(
+        refused.contains("nothing was sent or changed")
+            && refused.contains("at most 50.0 MB for one task"),
+        "{refused}"
+    );
+    assert_eq!(files_of(&fixture, task), files);
+    let crew_lines = fixture
+        .wait_for_crew_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("go on without"))
+        })
+        .await;
     assert!(
         received_prompts(&crew_lines)
             .iter()
