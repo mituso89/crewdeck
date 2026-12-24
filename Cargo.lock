@@ -895,7 +895,6 @@ dependencies = [
  "dirs",
  "dunce",
  "glob",
- "nix",
  "process-wrap",
  "rustix",
  "serde",

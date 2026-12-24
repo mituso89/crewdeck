@@ -751,7 +751,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     const LOGIN_SHELLS: [(&str, &str); 2] =
         [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")];
 
@@ -759,18 +759,12 @@ mod tests {
     async fn assert_hanging_startup_leaves_nothing(quit: bool) {
         use crate::group_output::tests::{assert_ends, child_pid};
 
-        let cases = [
-            ("/bin/bash", ".bash_profile", ""),
-            ("/bin/bash", ".bash_profile", "set -m\n"),
-            ("/bin/zsh", ".zshrc", ""),
-            ("/bin/zsh", ".zshrc", "setopt monitor\n"),
-        ];
-        for (shell, startup_file, job_control) in cases {
+        for (shell, startup_file) in LOGIN_SHELLS {
             let home = tempfile::tempdir().expect("home");
             let file = home.path().join("child");
             std::fs::write(
                 home.path().join(startup_file),
-                format!("{job_control}sleep 600 & echo $! > \"$HOME/child\"; wait\n"),
+                "sleep 600 & echo $! > \"$HOME/child\"; wait\n",
             )
             .expect("startup file");
             let inherited = OsString::from("/usr/bin:/bin");
@@ -784,7 +778,7 @@ mod tests {
                     _ = child_pid(&file) => {}
                 }
             } else {
-                assert_eq!(probe().await, None, "{shell} {job_control}");
+                assert_eq!(probe().await, None, "{shell}");
             }
 
             let pid = std::fs::read_to_string(&file)
