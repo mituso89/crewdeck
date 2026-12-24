@@ -57,3 +57,30 @@ async fn a_task_branch_that_stands_for_another_branch_never_changes_that_branch(
         assert!(worktree.path.is_dir());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_file_that_is_a_pipe_does_not_block_crewdeck() {
+    for name in ["gitdir", "commondir"] {
+        let fixture = Fixture::new();
+        let worktree = fixture.task().await;
+        let records = git(&worktree.path, &["rev-parse", "--absolute-git-dir"]);
+        let pipe = PathBuf::from(records).join(name);
+        std::fs::remove_file(&pipe).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let git = fixture.git.clone();
+
+        let mut looking = tokio::spawn(async move { git.inspect(&worktree).await });
+        let looked = tokio::time::timeout(std::time::Duration::from_secs(10), &mut looking).await;
+        if looked.is_err() {
+            std::fs::write(&pipe, "").unwrap();
+        }
+
+        let looked = looked.expect("crewdeck waited for the pipe").unwrap();
+        assert!(
+            matches!(looked, Err(Error::GitLinkReplaced { .. })),
+            "{name}: {looked:?}"
+        );
+    }
+}

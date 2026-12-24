@@ -637,6 +637,9 @@ fn common_git_dir(repo: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn read_pointer(path: &Path) -> Result<Option<String>> {
+    if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Ok(None);
+    }
     match std::fs::read(path) {
         Ok(bytes) => Ok(String::from_utf8(bytes)
             .ok()
