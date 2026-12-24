@@ -391,7 +391,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             token: Arc::from(control.token.as_str()),
         });
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let mut server = tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let result = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = stop_rx.await;
@@ -440,12 +440,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     drop(control_file);
     let _ = stop_tx.send(());
-    if tokio::time::timeout(CONTROL_STOP_WAIT, &mut server)
-        .await
-        .is_err()
-    {
-        server.abort();
-    }
+    let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
         eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
