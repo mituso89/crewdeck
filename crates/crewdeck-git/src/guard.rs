@@ -9,6 +9,7 @@ use crate::settings::{
 };
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
+const MAX_OWN_PROGRAMS: usize = 256;
 const NO_HOOKS: &str = "/dev/null";
 const TASK_FOLDER_SETTINGS: [(&str, &str); 9] = [
     ("core.hooksPath", NO_HOOKS),
@@ -620,6 +621,13 @@ impl Git {
         configured: &'a [Setting],
         ignored: impl Fn(&str) -> bool,
     ) -> Result<Option<&'a Setting>> {
+        let too_many = configured
+            .iter()
+            .filter(|setting| setting.of_task && names_a_program(&setting.key))
+            .nth(MAX_OWN_PROGRAMS);
+        if too_many.is_some() {
+            return Ok(too_many);
+        }
         let unknown = configured
             .iter()
             .filter(|setting| {

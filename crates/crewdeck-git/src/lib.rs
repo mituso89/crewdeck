@@ -33,6 +33,7 @@ const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
 const REMOVING_PREFIX: &str = "refs/crewdeck/removing/";
 const REMOTE_HEADS_PREFIX: &str = "refs/crewdeck/origin/";
 const INCOMING_PREFIX: &str = "refs/crewdeck/incoming/";
+const MAX_PATH_LENGTH: usize = 32 * 1024;
 const KEPT_AUTHOR: &str = "crewdeck";
 const KEPT_EMAIL: &str = "crewdeck@localhost";
 const SNAPSHOT_MESSAGE: &str =
@@ -2663,6 +2664,9 @@ fn collect_module_repositories(path: &Path, repositories: &mut Vec<PathBuf>) -> 
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
+    if path.as_os_str().len() > MAX_PATH_LENGTH {
+        return path.to_path_buf();
+    }
     let mut missing = Vec::new();
     let mut current = path;
     loop {

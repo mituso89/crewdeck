@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crewdeck_git::{DiscardUncommitted, Error};
 
@@ -79,7 +80,7 @@ async fn a_link_file_that_is_a_pipe_does_not_block_crewdeck() {
                 .unwrap();
             send.send(runtime.block_on(git.inspect(&worktree))).unwrap();
         });
-        let looked = receive.recv_timeout(std::time::Duration::from_secs(10));
+        let looked = receive.recv_timeout(Duration::from_secs(10));
         if looked.is_err() {
             std::fs::write(&pipe, "").unwrap();
         }
@@ -90,5 +91,53 @@ async fn a_link_file_that_is_a_pipe_does_not_block_crewdeck() {
             matches!(looked, Err(Error::GitLinkReplaced { .. })),
             "{name}: {looked:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn many_own_programs_in_a_task_folder_are_refused_and_a_few_are_not() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["config", "extensions.worktreeConfig", "true"],
+    );
+    let worktree = fixture.task().await;
+    let records = git(&worktree.path, &["rev-parse", "--absolute-git-dir"]);
+    let records = PathBuf::from(records);
+    let filters = |count: usize| {
+        (0..count)
+            .map(|filter| format!("[filter \"f{filter}\"]\n\tclean =\n"))
+            .collect::<String>()
+    };
+
+    write(&records, "config.worktree", &filters(200));
+    fixture.git.inspect(&worktree).await.unwrap();
+
+    write(&records, "config.worktree", &filters(20_000));
+    let looked = tokio::time::timeout(Duration::from_mins(1), fixture.git.inspect(&worktree)).await;
+    let refused = looked.expect("an answer in time").unwrap_err();
+    assert!(
+        matches!(refused, Error::TaskSettingRefused { .. }),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_very_long_folder_link_is_refused_in_time() {
+    let link = format!("/{}", "a/".repeat(1_000_000));
+    for file in ["gitdir", "commondir"] {
+        let fixture = Fixture::new();
+        let worktree = fixture.task().await;
+        let records = git(&worktree.path, &["rev-parse", "--absolute-git-dir"]);
+        write(&PathBuf::from(records), file, &link);
+
+        let start = Instant::now();
+        let refused = fixture.git.inspect(&worktree).await.unwrap_err();
+
+        assert!(
+            matches!(refused, Error::GitLinkReplaced { .. }),
+            "{refused}"
+        );
+        assert!(start.elapsed() < Duration::from_mins(1), "{file}");
     }
 }
