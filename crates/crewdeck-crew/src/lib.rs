@@ -212,6 +212,7 @@ where
         config: CrewConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
+        crewdeck_git::allow_fetching_missing_files(&config.worktrees_dir);
         Self {
             inner: Arc::new(Inner {
                 inbox: Inbox::new(Arc::clone(&store)),

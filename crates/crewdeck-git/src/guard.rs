@@ -173,7 +173,7 @@ impl Git {
         if !has_partial_clone(&configured(&Place::trusted(self.repo()), false).await?) {
             return Ok(());
         }
-        let fetch = RunningFetch::of(self.worktrees());
+        let fetch = RunningFetch::start(self.worktrees())?;
         for commit in commits {
             let args = argv![
                 "diff",
