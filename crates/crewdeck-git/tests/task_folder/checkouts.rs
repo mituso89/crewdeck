@@ -260,6 +260,37 @@ async fn an_ordinary_second_checkout_of_the_user_still_lands() {
 }
 
 #[tokio::test]
+async fn a_checkout_in_the_project_folder_named_like_its_branch_still_lands() {
+    for (branch, description) in [
+        ("hotfix", None),
+        ("feature/x", None),
+        ("hotfix", Some("work for hotfix only")),
+    ] {
+        let fixture = Fixture::new();
+        git(&fixture.repo, &["branch", branch]);
+        git(&fixture.repo, &["worktree", "add", "-q", branch, branch]);
+        if let Some(description) = description {
+            let key = format!("branch.{branch}.description");
+            git(&fixture.repo, &["config", &key, description]);
+        }
+        let checkout = fixture.repo.join(branch);
+        let worktree = fixture
+            .git
+            .create_worktree(crewdeck_types::TaskId::new(), branch)
+            .await
+            .unwrap();
+        write(&worktree.path, "new.txt", "new\n");
+        let done = commit(&worktree.path, "new file");
+
+        let landed = fixture.git.land(&worktree).await;
+
+        assert!(landed.is_ok(), "{branch} {description:?}: {landed:?}");
+        assert_eq!(git(&fixture.repo, &["rev-parse", branch]), done);
+        assert_landed(&checkout, &done);
+    }
+}
+
+#[tokio::test]
 async fn a_change_in_another_checkout_still_stops_the_landing() {
     let fixture = Fixture::new();
     let (worktree, _) = finished_task(&fixture).await;

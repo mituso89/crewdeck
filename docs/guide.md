@@ -1101,7 +1101,7 @@ The assistant belongs to no single project, so it still gets the environment as 
 ## Git in task folders
 
 crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, to keep the card of a pull request up to date, and to discard.
-Programs that a crewmate puts into a task folder do not run because of that, apart from the first two limits named at the end of this section:
+Programs that a crewmate puts into a task folder do not run because of that, apart from two limits named at the end of this section, the filling of a new task folder and a program of a crewmate that is still running:
 
 - No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
 - Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request).
@@ -1486,6 +1486,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
 - Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
+- A task with files that use a Git filter other than Git LFS must be finished by hand; see [Projects with other Git filters](#projects-with-other-git-filters).
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.

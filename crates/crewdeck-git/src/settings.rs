@@ -81,6 +81,10 @@ pub(crate) fn is_harmless(key: &str) -> bool {
         || parts(key) == ("filter", "required") && key != "filter.required"
 }
 
+pub(crate) fn is_branch_note(key: &str) -> bool {
+    matches!(parts(key), ("branch", "crewdeck-base" | "description"))
+}
+
 fn is_plain(name: &str) -> bool {
     name.chars()
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
