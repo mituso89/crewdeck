@@ -2,6 +2,7 @@ mod attachments;
 mod directions;
 mod error;
 mod migrations;
+mod picture;
 mod queries;
 mod reader;
 mod writer;
@@ -92,7 +93,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         quick_check(&conn, &path)?;
         migrations::apply(&mut conn)?;
-        attachments::remove_old_content(&conn, clock.now_ms())?;
+        attachments::log_failed_clean_up(attachments::remove_old_content(&conn, clock.now_ms()));
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
         let (cards_version, _) = watch::channel(0);

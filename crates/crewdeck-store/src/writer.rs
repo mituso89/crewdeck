@@ -617,11 +617,11 @@ impl Writer {
                 None => attachments::of_message(tx, origin)?,
             };
             if let Some(existing) = queries::task_from_message_title(tx, origin, &title)? {
-                attachments::link_to_task(tx, existing.id, &attached)?;
+                attachments::add_to_task(tx, existing.id, &attached)?;
                 return Ok((existing, false));
             }
             let task = insert_task_in_tx(tx, project_id, title, brief, Some(origin), now)?;
-            attachments::link_to_task(tx, task.id, &attached)?;
+            attachments::add_to_task(tx, task.id, &attached)?;
             Ok((task, true))
         })
         .await
@@ -3523,7 +3523,7 @@ fn insert_crew_message_in_tx(
     now: i64,
 ) -> Result<InboxMessage> {
     let attached = attachments::resolve(tx, &content.attachments)?;
-    attachments::link_to_task(tx, session.task_id, &attached)?;
+    attachments::add_to_task(tx, session.task_id, &attached)?;
     queries::insert_inbox_message(
         tx,
         &InboxRecipient::CrewSession {

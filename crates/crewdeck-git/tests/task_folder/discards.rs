@@ -5,6 +5,7 @@ use crewdeck_git::{DiscardReport, DiscardUncommitted, Error, TaskWorktree};
 
 use crate::support::*;
 
+#[cfg(unix)]
 const HOOK: &str = ".git/hooks/reference-transaction";
 
 async fn task_with_file(fixture: &Fixture, name: &str, content: &str) -> TaskWorktree {

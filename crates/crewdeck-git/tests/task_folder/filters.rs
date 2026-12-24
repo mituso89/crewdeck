@@ -282,8 +282,8 @@ async fn landing_starts_no_filter_when_the_task_removed_the_last_file_that_uses_
     git(&worktree.path, &["rm", "-q", "work.txt"]);
     write(&worktree.path, "other.md", "other\n");
     commit(&worktree.path, "remove");
-    fixture.script(fixture.temp.path(), "filter", "project filter", "cat");
-    let filter = fixture.temp.path().join("filter");
+    fixture.script(fixture.root(), "filter", "project filter", "cat");
+    let filter = fixture.root().join("filter");
     let command = format!("sh '{}'", filter.to_string_lossy().replace('\\', "/"));
     git(&fixture.repo, &["config", "filter.f.clean", &command]);
     rewrite_later(&fixture.repo, "work.txt");
@@ -359,7 +359,7 @@ async fn hidden_content_is_never_stored() {
     assert_refused("discard", discarded);
     let kept = Git::kept_ref(worktree.task_id);
     assert!(git(&fixture.repo, &["for-each-ref", &kept]).is_empty());
-    let open = fixture.temp.path().join("open.txt");
+    let open = fixture.root().join("open.txt");
     fs::write(&open, "key=visible\n").unwrap();
     let open = git(
         &fixture.repo,

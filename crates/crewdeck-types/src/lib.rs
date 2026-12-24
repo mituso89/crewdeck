@@ -20,7 +20,8 @@ mod task;
 pub use attachment::{
     Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
     MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
-    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
+    PictureSupport, TASK_MAX_BYTES, TEXT_MAX_BYTES, attachment_name, attachment_size,
+    picture_refusal,
 };
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use change::{

@@ -293,6 +293,8 @@ You can send attachments without any text.
 crewdeck looks at the content of a file, not at its name.
 It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
 SVG and HTML files count as text; crewdeck never draws them.
+A damaged picture, for example one whose download stopped partway, is refused, because an agent could reject the whole message for it.
+crewdeck does not follow symbolic links: when you drop one, it is refused, so drop the file itself.
 The limits are:
 
 | What | Limit |
@@ -301,8 +303,11 @@ The limits are:
 | One text file | 200 KB |
 | Files in one message | 8 |
 | All files in one message | 10 MB, of which at most 400 KB text |
+| All files kept for one task | 50 MB |
 
 When a file is refused, the pill says why, and the other files stay.
+The limit for one task counts the files of all your messages that the assistant gave to that task, as long as their content is stored.
+When a file would pass it, crewdeck gives the task none of the new files and tells the assistant, which can leave files out or create a new task for them.
 crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
 Like unsent text, unsent attachments are gone when you close crewdeck.
 
@@ -328,6 +333,7 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 
 Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
 When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
 Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
@@ -1101,7 +1107,7 @@ The assistant belongs to no single project, so it still gets the environment as 
 ## Git in task folders
 
 crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, to keep the card of a pull request up to date, and to discard.
-Programs that a crewmate puts into a task folder do not run because of that, apart from two limits named at the end of this section, the filling of a new task folder and a program of a crewmate that is still running:
+Programs that a crewmate puts into a task folder do not run because of that, apart from three limits named at the end of this section: the filling of a new task folder, a program of a crewmate that is still running, and a setting of your project that points into a task folder in a way that crewdeck does not recognize:
 
 - No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
 - Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request).
@@ -1161,6 +1167,12 @@ To repair it, move the `.git` in the task folder somewhere else, run `git worktr
 A new task folder is filled with your project's own filters and hooks.
 If a crewmate changed the branch that the task starts from, these can start files from that branch, as before.
 This does not hold for a task that starts from another task's branch: crewdeck runs no hooks then, and refuses the start if a file uses a filter other than Git LFS.
+
+When a Git setting of your project names a program in a task folder, crewdeck does not let Git start it.
+It looks for the folder in the text of the setting, so it does not recognize every form: a shell command can build the path itself, and a path can be spelled unusually, for example when a folder name has a space directly before a `~`.
+Git then starts that program.
+A crewmate cannot bring this about alone: the setting must be in your project's own Git settings, written by you or by a command that you allowed or remembered.
+Ordinary settings do not point into a task folder.
 
 These limits remain for a program of a crewmate that is still running at that moment:
 

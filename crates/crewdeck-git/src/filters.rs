@@ -345,6 +345,7 @@ mod tests {
             .iter()
             .map(|(key, value, of_task)| Setting {
                 key: (*key).to_owned(),
+                path: None,
                 value: (*value).to_owned(),
                 of_task: *of_task,
                 file: String::new(),
@@ -426,12 +427,12 @@ mod tests {
         assert!(git.lfs_is_in(&[system.clone(), empty.clone()]));
         assert!(!git.lfs_is_in(&[empty]));
         assert!(!git.lfs_is_in(&[task.clone(), system.clone()]));
-        assert!(!git.lfs_is_in(&[system.clone(), task.clone()]));
         #[cfg(unix)]
         {
             let link = temp.path().join("link");
             std::os::unix::fs::symlink(&task, &link).expect("link");
-            assert!(!git.lfs_is_in(&[link, system]));
+            assert!(!git.lfs_is_in(&[link, system.clone()]));
         }
+        assert!(!git.lfs_is_in(&[system, task]));
     }
 }

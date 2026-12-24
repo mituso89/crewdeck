@@ -156,6 +156,10 @@ impl Place {
         }
     }
 
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub(crate) fn git_dir(&self) -> PathBuf {
         self.environment
             .iter()

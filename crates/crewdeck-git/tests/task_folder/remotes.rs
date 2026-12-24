@@ -135,9 +135,9 @@ async fn a_password_program_named_by_a_task_never_runs() {
 }
 
 fn origin_with_filter(fixture: &Fixture) -> String {
-    let origin = fixture.temp.path().join("origin.git");
+    let origin = fixture.root().join("origin.git");
     git(
-        fixture.temp.path(),
+        fixture.root(),
         &[
             "clone",
             "-q",
@@ -212,9 +212,9 @@ async fn every_step_stops_without_data(fixture: &Fixture, worktree: &TaskWorktre
 async fn commit_without_its_files(fixture: &Fixture) -> (TaskWorktree, String) {
     let origin = origin_with_filter(fixture);
     let worktree = fixture.task().await;
-    let other = fixture.temp.path().join("other");
+    let other = fixture.root().join("other");
     git(
-        fixture.temp.path(),
+        fixture.root(),
         &["clone", "-q", &origin, &other.to_string_lossy()],
     );
     let main = head(&fixture.repo);
@@ -264,7 +264,7 @@ async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
 async fn landing_into_another_checkout_fetches_missing_files_from_the_project_folder() {
     let fixture = Fixture::new();
     let (worktree, next) = commit_without_its_files(&fixture).await;
-    let checkout = fixture.temp.path().join("another checkout");
+    let checkout = fixture.root().join("another checkout");
     let path = checkout.to_string_lossy().into_owned();
     git(&fixture.repo, &["switch", "-q", "-c", "elsewhere"]);
     git(&fixture.repo, &["worktree", "add", "-q", &path, "main"]);
@@ -356,7 +356,7 @@ async fn hanging_fetch(
     fixture: &Fixture,
     fetch: &mut (impl Future<Output = Result<std::path::PathBuf, Error>> + Unpin),
 ) -> String {
-    let started = fixture.temp.path().join("started");
+    let started = fixture.root().join("started");
     let pack = format!("echo $$ > '{}'; exec sleep 600", started.display());
     fixture.script(&fixture.repo, "ignored/pack", "project", &pack);
     tokio::select! {
@@ -406,7 +406,7 @@ async fn a_stopped_fetch_of_missing_files_ends_only_in_its_own_data_folder() {
     let mut fetch = Box::pin(fixture.git.create_review_checkout("review", &next));
     let pid = hanging_fetch(&fixture, &mut fetch).await;
 
-    crewdeck_git::end_fetching_missing_files(&fixture.temp.path().join("other")).await;
+    crewdeck_git::end_fetching_missing_files(&fixture.root().join("other")).await;
     let early = tokio::time::timeout(Duration::from_millis(200), &mut fetch).await;
     assert!(early.is_err(), "{early:?}");
     crewdeck_git::stop_fetching_missing_files(fixture.git.worktrees());
@@ -456,7 +456,7 @@ async fn the_shown_command_removes_the_setting_and_holds_no_unusual_name() {
 async fn a_setting_from_an_included_file_is_refused_with_the_name_of_that_file() {
     let fixture = Fixture::new();
     let worktree = task_with_own_settings(&fixture).await;
-    let shared = fixture.temp.path().join("shared-settings");
+    let shared = fixture.root().join("shared-settings");
     fs::write(&shared, "[remote \"own\"]\n\turl = /nowhere\n").unwrap();
     configure_task(&worktree, &[("include.path", &slashes(&shared))]);
 

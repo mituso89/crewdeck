@@ -1348,6 +1348,8 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(window::WindowSlot::default());
             app.manage(window::FocusSlot::default());
             app.manage(attachments::DroppedPaths::default());
+            #[cfg(not(any(target_os = "macos", windows)))]
+            app.manage(attachments::Pastes::default());
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}

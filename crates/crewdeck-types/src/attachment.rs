@@ -11,6 +11,7 @@ pub const PICTURE_MAX_BYTES: usize = 3_500_000;
 pub const TEXT_MAX_BYTES: usize = 200_000;
 pub const MESSAGE_MAX_BYTES: usize = 10_000_000;
 pub const MESSAGE_TEXT_MAX_BYTES: usize = 400_000;
+pub const TASK_MAX_BYTES: usize = 50_000_000;
 const NAME_MAX_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

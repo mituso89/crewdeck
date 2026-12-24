@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crewdeck_git::{Error, Git, TaskWorktree};
+use crewdeck_git::Git;
 use crewdeck_types::{SavedStart, TaskId};
 use tempfile::TempDir;
 
@@ -32,6 +31,8 @@ impl PartialClone {
         let clone = [
             "clone",
             "-q",
+            "-c",
+            SAME_LINE_ENDS,
             "--no-local",
             "--filter=blob:none",
             "origin.git",
@@ -150,6 +151,10 @@ async fn work_of_an_earlier_task_starts_without_network_when_its_files_are_there
 
 #[cfg(unix)]
 mod quit {
+    use std::time::Duration;
+
+    use crewdeck_git::{Error, TaskWorktree};
+
     use super::*;
 
     fn hang(started: &Path) -> String {
@@ -270,8 +275,8 @@ mod quit {
         assert!(!clone.git.worktrees().join(task.to_string()).exists());
 
         let fixture = Fixture::new();
-        let started = fixture.temp.path().join("started");
-        let go_on = fixture.temp.path().join("go on");
+        let started = fixture.root().join("started");
+        let go_on = fixture.root().join("go on");
         let wait = format!(
             "echo $$ > '{}'; until [ -e '{}' ]; do sleep 0.02; done",
             started.display(),
