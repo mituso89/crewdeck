@@ -10,12 +10,13 @@ use crate::settings::{
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
 const NO_HOOKS: &str = "/dev/null";
-const TASK_FOLDER_SETTINGS: [(&str, &str); 7] = [
+const TASK_FOLDER_SETTINGS: [(&str, &str); 8] = [
     ("core.hooksPath", NO_HOOKS),
     ("core.fsmonitor", "false"),
     ("submodule.recurse", "false"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
+    ("merge.autoStash", "false"),
     ("merge.verifySignatures", "false"),
     ("log.showSignature", "false"),
 ];
@@ -290,6 +291,12 @@ impl Git {
         let folder = self.folder(dir);
         if command == "status" && !matches!(folder, Folder::Project) {
             args.insert(1, "--ignore-submodules=dirty".into());
+        }
+        if command == "merge" && !matches!(folder, Folder::Project) {
+            args.insert(1, "--no-autostash".into());
+        }
+        if command == "merge" && matches!(folder, Folder::Task) {
+            args.insert(1, "--no-verify-signatures".into());
         }
         match folder {
             Folder::Project => {}
@@ -1105,6 +1112,50 @@ mod tests {
             assert!(text.ends_with("?? note.txt\n"), "{case}: {text}");
             assert!(!text.contains(" M "), "{case}: {text}");
             assert!(git.verified_place(&folder).is_err(), "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_merge_in_another_checkout_never_replaces_an_unsaved_edit() {
+        for (key, value) in [
+            ("merge.autoStash", "true"),
+            ("branch.main.mergeOptions", "--autostash"),
+        ] {
+            let temp = tempfile::tempdir().expect("folder");
+            let root = temp.path().canonicalize().expect("path");
+            let repo = root.join("project");
+            std::fs::create_dir(&repo).expect("repository");
+            let ran = root.join("ran");
+            let program = format!("touch '{}'; false", ran.display());
+            git_in(&repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join(".gitattributes"), "*.txt merge=own\n").expect("file");
+            std::fs::write(repo.join("work.txt"), "start\n").expect("file");
+            git_in(&repo, &["add", "-A"]);
+            git_in(&repo, &["commit", "-q", "-m", "start"]);
+            git_in(&repo, &["switch", "-q", "-c", "next"]);
+            std::fs::write(repo.join("work.txt"), "next\n").expect("file");
+            git_in(&repo, &["commit", "-q", "-a", "-m", "next"]);
+            let folder = root.join("checkout");
+            let path = folder.to_str().expect("text");
+            git_in(&repo, &["worktree", "add", "-q", path, "main"]);
+            git_in(&repo, &["config", "merge.own.driver", &program]);
+            git_in(&repo, &["config", key, value]);
+            let git = Git::new(&repo, root.join("worktrees"));
+            let (there, checkout) = git
+                .checked_out_at(&folder, "refs/heads/main")
+                .await
+                .expect("checked out");
+            std::fs::write(folder.join("work.txt"), "edit\n").expect("file");
+
+            let merged = there
+                .run(&checkout, argv!["merge", "--ff-only", "next"])
+                .await;
+
+            assert!(merged.is_err(), "{key}");
+            assert!(!ran.exists(), "{key}");
+            let kept = std::fs::read_to_string(folder.join("work.txt")).expect("file");
+            assert_eq!(kept, "edit\n", "{key}");
         }
     }
 

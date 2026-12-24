@@ -4,6 +4,7 @@ mod checkouts;
 mod discards;
 mod filters;
 mod layouts;
+mod merges;
 mod new_folders;
 mod records;
 mod remotes;
