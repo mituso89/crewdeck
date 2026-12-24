@@ -1008,6 +1008,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   On Windows, programs that Git started for the fetch can keep running after a quit.
   If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
+  An SSH key that asks for a passphrase in the terminal gets a message instead of the question, as with crewdeck's other fetches.
   In a partial clone, a quit ends the making of a new task folder at once and removes the folder; a hook of your project that runs at that moment ends too.
   After a crash, or if crewdeck closed before it could remove the folder, the folder stays.
   If crewdeck then says that an earlier worktree creation stopped partway, wait until any fetch has ended, run `git worktree remove --force --force "<task folder>"` in the project folder, and start the task again.
