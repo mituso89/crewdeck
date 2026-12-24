@@ -19,6 +19,10 @@ use crate::AppState;
 
 const PICTURE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const PASTED_PICTURE: &str = "Pasted picture";
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+const PASTE_KEPT: Duration = Duration::from_secs(10);
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+const PASTE_MISSING: &str = "crewdeck reads a picture from the clipboard only right after you paste with the keyboard or the menu. Paste it again.";
 const DROP_KEPT: Duration = Duration::from_secs(10);
 const DROP_READ_LIMIT: Duration = Duration::from_secs(20);
 const DROP_MISSED: &str =
@@ -215,6 +219,11 @@ async fn in_time<T>(
 }
 
 fn check_found(name: &str, found: &std::fs::Metadata) -> Result<(), String> {
+    if found.is_symlink() {
+        return Err(format!(
+            "\"{name}\" is a link to another file, and crewdeck does not follow links. Drop the file itself."
+        ));
+    }
     if !found.is_file() {
         return Err(format!(
             "\"{name}\" is not a file. Folders cannot be attached."
@@ -233,12 +242,14 @@ fn check_found(name: &str, found: &std::fs::Metadata) -> Result<(), String> {
 
 async fn read_dropped_file(path: &Path, name: &str) -> Result<NewAttachment, String> {
     let unreadable = |error: std::io::Error| format!("\"{name}\" could not be read: {error}.");
-    let found = tokio::fs::metadata(path).await.map_err(unreadable)?;
+    let found = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(unreadable)?;
     check_found(name, &found)?;
     let mut options = tokio::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    options.custom_flags(libc::O_NONBLOCK);
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     let file = options.open(path).await.map_err(unreadable)?;
     check_found(name, &file.metadata().await.map_err(unreadable)?)?;
     let mut content = Vec::new();
@@ -246,11 +257,45 @@ async fn read_dropped_file(path: &Path, name: &str) -> Result<NewAttachment, Str
         .read_to_end(&mut content)
         .await
         .map_err(unreadable)?;
-    check_attachment(name, &content).map_err(|error| format!("{error}."))?;
-    Ok(NewAttachment {
-        base64: BASE64.encode(content),
+    let file = NewAttachment {
+        base64: BASE64.encode(&content),
         name: name.to_owned(),
-    })
+    };
+    let checked_name = name.to_owned();
+    tokio::task::spawn_blocking(move || check_attachment(&checked_name, &content))
+        .await
+        .map_err(|error| format!("\"{name}\" could not be checked: {error}."))?
+        .map_err(|error| format!("{error}."))?;
+    Ok(file)
+}
+
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+#[derive(Default)]
+pub(crate) struct Pastes(Mutex<Vec<Instant>>);
+
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+impl Pastes {
+    fn lock(&self) -> MutexGuard<'_, Vec<Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn user_pasted(&self, now: Instant) {
+        let mut pastes = self.lock();
+        pastes.retain(|at| now.duration_since(*at) <= PASTE_KEPT);
+        pastes.push(now);
+    }
+
+    fn take(&self, now: Instant) -> Result<(), CommandError> {
+        let mut pastes = self.lock();
+        pastes.retain(|at| now.duration_since(*at) <= PASTE_KEPT);
+        if pastes.is_empty() {
+            return Err(CommandError {
+                message: PASTE_MISSING.to_owned(),
+            });
+        }
+        pastes.remove(0);
+        Ok(())
+    }
 }
 
 pub fn checked_picture(content: &[u8]) -> Result<ClipboardPicture, CommandError> {
@@ -272,13 +317,18 @@ pub(crate) async fn clipboard_picture(_app: &AppHandle) -> Result<ClipboardPictu
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) async fn clipboard_picture(app: &AppHandle) -> Result<ClipboardPicture, CommandError> {
+    app.state::<Pastes>().take(Instant::now())?;
     let (reply, answer) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || linux::request_picture(reply))
         .map_err(|error| CommandError {
             message: error.to_string(),
         })?;
     match tokio::time::timeout(linux::CLIPBOARD_TIMEOUT, answer).await {
-        Ok(Ok(Some(content))) => checked_picture(&content),
+        Ok(Ok(Some(content))) => tokio::task::spawn_blocking(move || checked_picture(&content))
+            .await
+            .map_err(|error| CommandError {
+                message: format!("The picture could not be checked: {error}"),
+            })?,
         Ok(Ok(None) | Err(_)) => Ok(ClipboardPicture { base64: None }),
         Err(_) => Err(CommandError {
             message: "The clipboard did not hand over its picture in time.".to_owned(),
@@ -287,22 +337,29 @@ pub(crate) async fn clipboard_picture(app: &AppHandle) -> Result<ClipboardPictur
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub(crate) fn watch_own_drags(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn watch_page(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     let app = window.app_handle().clone();
-    window.with_webview(move |webview| linux::watch_own_drags(&webview.inner(), &app))
+    window.with_webview(move |webview| {
+        linux::watch_own_drags(&webview.inner(), &app);
+        linux::watch_pastes(&webview.inner(), &app);
+    })
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod linux {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use gtk::Clipboard;
-    use gtk::gdk::{Atom, SELECTION_CLIPBOARD};
-    use gtk::prelude::{DragContextExtManual, IsA, WidgetExt};
+    use gtk::gdk::{Atom, ModifierType, SELECTION_CLIPBOARD, keys::constants};
+    use gtk::gio::SimpleAction;
+    use gtk::glib::Propagation;
+    use gtk::prelude::{Cast, DragContextExtManual, IsA, ObjectExt, TextViewExt, WidgetExt};
+    use gtk::{Clipboard, TextView};
     use tauri::{AppHandle, Manager};
     use tokio::sync::oneshot::Sender;
 
-    use super::DroppedPaths;
+    use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItemExt, WebView, WebViewExt};
+
+    use super::{DroppedPaths, Pastes};
 
     pub(super) const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(10);
     const AS_COPIED: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -316,6 +373,46 @@ mod linux {
         page.connect_drag_data_received(move |_, drag, _, _, _, _, _| {
             let from_this_app = drag.drag_get_source_widget().is_some();
             drops.state::<DroppedPaths>().data_arrived(from_this_app);
+        });
+    }
+
+    pub(super) fn watch_pastes(page: &WebView, app: &AppHandle) {
+        let pasted = {
+            let app = app.clone();
+            move || app.state::<Pastes>().user_pasted(Instant::now())
+        };
+        let shortcuts = TextView::new();
+        let by_shortcut = pasted.clone();
+        shortcuts.connect_paste_clipboard(move |shortcuts| {
+            shortcuts.stop_signal_emission_by_name("paste-clipboard");
+            by_shortcut();
+        });
+        let as_text = pasted.clone();
+        page.connect_key_press_event(move |_, key| {
+            let held = key.state() & gtk::accelerator_get_default_mod_mask();
+            if held == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
+                && key.keyval().to_upper() == constants::V
+            {
+                as_text();
+            } else {
+                gtk::bindings_activate_event(&shortcuts, &mut key.clone());
+            }
+            Propagation::Proceed
+        });
+        page.connect_context_menu(move |_, menu, _, _| {
+            for item in menu.items() {
+                if matches!(
+                    item.stock_action(),
+                    ContextMenuAction::Paste | ContextMenuAction::PasteAsPlainText
+                ) && let Some(Ok(action)) = item
+                    .gaction()
+                    .map(|action| action.downcast::<SimpleAction>())
+                {
+                    let from_menu = pasted.clone();
+                    action.connect_activate(move |_, _| from_menu());
+                }
+            }
+            false
         });
     }
 
@@ -371,6 +468,21 @@ mod tests {
         drops.data_arrived(false);
         assert_eq!(drops.see(&drop_of("a.txt"), now), Some(FileDrag::Dropped));
         assert_eq!(drops.take(now), (vec![PathBuf::from("a.txt")], false));
+    }
+
+    #[test]
+    fn the_clipboard_is_read_once_for_each_paste_and_never_without_one() {
+        let (pastes, now) = (Pastes::default(), Instant::now());
+        let refused = pastes.take(now).unwrap_err();
+        assert!(refused.message.contains("only right after you paste"));
+        pastes.user_pasted(now);
+        pastes.user_pasted(now);
+        assert!(pastes.take(now).is_ok());
+        assert!(pastes.take(now).is_ok());
+        assert!(pastes.take(now).is_err());
+        pastes.user_pasted(now);
+        let late = now + PASTE_KEPT + Duration::from_millis(1);
+        assert!(pastes.take(late).is_err());
     }
 
     #[test]

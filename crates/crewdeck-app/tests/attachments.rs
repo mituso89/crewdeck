@@ -17,7 +17,9 @@ use crewdeck_types::{
 use serde_json::json;
 use tempfile::TempDir;
 
-const PNG_BASE64: &str = "iVBORw0KGgoA/3BpeGVscw==";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
+const PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
 
 struct Fixture {
     dir: TempDir,
@@ -192,11 +194,11 @@ async fn a_cloud_project_refuses_pictures_without_starting_an_agent() {
 
 #[test]
 fn the_clipboard_command_hands_out_pictures_only() {
-    let picture = checked_picture(b"\x89PNG\r\n\x1a\n\x00\xffpixels").unwrap();
+    let picture = checked_picture(PNG).unwrap();
     assert_eq!(picture.base64.as_deref(), Some(PNG_BASE64));
     assert_eq!(checked_picture(b"a password").unwrap().base64, None);
     assert!(checked_picture(b"\x00\x01\x02").is_err());
-    let mut large = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut large = PNG.to_vec();
     large.resize(3_500_001, 0);
     assert!(checked_picture(&large).is_err());
 }
@@ -212,7 +214,7 @@ async fn dropped_files_are_read_whole_and_refused_one_by_one() {
     let large = std::fs::File::create(dir.path().join("large.png")).unwrap();
     large.set_len(5_000_000).unwrap();
     let dropped = read_dropped(vec![
-        write("shot.txt", b"\x89PNG\r\n\x1a\n\x00\xffpixels"),
+        write("shot.txt", PNG),
         write("tool.png", b"\x7fELF\x00\x01"),
         dir.path().to_path_buf(),
         dir.path().join("large.png"),
@@ -259,6 +261,43 @@ async fn only_as_many_dropped_files_as_a_message_can_have_are_read() {
         "{:?}",
         dropped.problems
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_link_is_refused_and_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let private = folder.join("private.txt");
+    std::fs::write(&private, "private").unwrap();
+    let link = |target: &Path, name: &str| {
+        let path = dir.path().join(name);
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        path
+    };
+    let dropped = read_dropped(vec![
+        link(&private, "notes.txt"),
+        link(&folder, "linked-folder"),
+        link(&dir.path().join("gone"), "broken.txt"),
+        dir.path().join("linked-folder").join("private.txt"),
+    ])
+    .await;
+    assert_eq!(dropped.files.len(), 1);
+    assert_eq!(dropped.files[0].name, "private.txt");
+    assert_eq!(dropped.problems.len(), 3);
+    for (problem, name) in dropped
+        .problems
+        .iter()
+        .zip(["notes.txt", "linked-folder", "broken.txt"])
+    {
+        assert_eq!(
+            *problem,
+            format!(
+                "\"{name}\" is a link to another file, and crewdeck does not follow links. Drop the file itself."
+            )
+        );
+    }
 }
 
 #[cfg(unix)]

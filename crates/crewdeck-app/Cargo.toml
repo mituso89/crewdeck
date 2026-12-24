@@ -42,6 +42,7 @@ libc = "0.2"
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 gtk = "0.19"
+webkit2gtk = "3.1"
 zbus = "5.19"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
