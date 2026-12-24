@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crewdeck_git::{Error, Git, TaskWorktree};
+use crewdeck_git::Git;
 use crewdeck_types::{SavedStart, TaskId};
 use tempfile::TempDir;
 
@@ -150,6 +149,10 @@ async fn work_of_an_earlier_task_starts_without_network_when_its_files_are_there
 
 #[cfg(unix)]
 mod quit {
+    use std::time::Duration;
+
+    use crewdeck_git::{Error, TaskWorktree};
+
     use super::*;
 
     fn hang(started: &Path) -> String {

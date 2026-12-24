@@ -187,6 +187,10 @@ pub(crate) fn quiet_git(dir: &Path, args: &[&str]) -> String {
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "user.name=crewdeck test",
+        "-c",
+        "user.email=crewdeck@example.test",
     ];
     quiet.extend(args);
     git(dir, &quiet)
