@@ -9,12 +9,44 @@ use crate::read_scope::{
 const CLI: &str = "crewdeck-cli";
 const VALUE_OPTIONS: [&str; 2] = ["--project", "--data-dir"];
 const SCRIPT_DEPTH: usize = 16;
-const SHELL_WORDS: [&str; 13] = [
-    "!", "if", "then", "else", "elif", "while", "until", "do", "time", "command", "builtin",
-    "exec", "coproc",
+const SHELL_WORDS: [&str; 9] = [
+    "!", "if", "then", "else", "elif", "while", "until", "do", "coproc",
+];
+const CARGO_VALUE_OPTIONS: [&str; 17] = [
+    "-p",
+    "--package",
+    "--bin",
+    "--example",
+    "-F",
+    "--features",
+    "-j",
+    "--jobs",
+    "--profile",
+    "--target",
+    "--target-dir",
+    "--manifest-path",
+    "--message-format",
+    "--color",
+    "--config",
+    "-Z",
+    "-C",
 ];
 const FIND_STARTS: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
-const LAUNCHERS: [(&str, &[&str], usize); 15] = [
+const LAUNCHERS: [(&str, &[&str], usize); 25] = [
+    ("command", &[], 0),
+    ("builtin", &[], 0),
+    ("exec", &["-a"], 0),
+    ("time", &["-f", "--format", "-o", "--output"], 0),
+    ("rustup", &[], 2),
+    ("taskset", &[], 1),
+    ("chrt", &["-T", "-P", "-D"], 1),
+    ("unshare", &[], 0),
+    (
+        "systemd-run",
+        &["-u", "--unit", "-p", "--property", "-E"],
+        0,
+    ),
+    ("xvfb-run", &["-n", "-s", "-e", "-f", "-w"], 0),
     ("env", &["-u", "--unset", "-C", "--chdir"], 0),
     ("nohup", &[], 0),
     ("setsid", &[], 0),
@@ -142,12 +174,17 @@ fn script(start: &Start<'_>) -> Option<String> {
     if *program == "eval" {
         return Some(arguments.join(" "));
     }
+    if program.contains(char::is_whitespace) {
+        return Some(start.words.join(" "));
+    }
     if file_name(program) == "env" {
         return arguments.iter().enumerate().find_map(|(index, word)| {
             if matches!(*word, "-S" | "--split-string") {
                 return arguments.get(index + 1).map(|script| (*script).to_owned());
             }
-            word.strip_prefix("--split-string=").map(str::to_owned)
+            word.strip_prefix("--split-string=")
+                .or_else(|| word.strip_prefix("-S"))
+                .map(str::to_owned)
         });
     }
     shell_executable(program)
@@ -162,17 +199,25 @@ fn starts_cli(start: &Start<'_>) -> bool {
     if is_cli(program) {
         return acting_arguments(arguments, start.more_from_input);
     }
-    let own_arguments = arguments.iter().position(|word| *word == "--");
-    let (options, own_arguments) = match own_arguments {
-        Some(at) => (&arguments[..at], &arguments[at + 1..]),
-        None => return false,
+    file_name(program).trim_end_matches(".exe") == "cargo"
+        && cargo_run_arguments(arguments)
+            .is_some_and(|arguments| acting_arguments(arguments, start.more_from_input))
+}
+
+fn cargo_run_arguments<'a>(arguments: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let run = arguments
+        .iter()
+        .position(|word| matches!(*word, "run" | "r"))?;
+    let after_run = &arguments[run + 1..];
+    let first = after_run.len() - after_options(after_run, &CARGO_VALUE_OPTIONS, 0).len();
+    let (options, own_arguments) = match after_run.iter().position(|word| *word == "--") {
+        Some(at) if at < first => (at, &after_run[at + 1..]),
+        _ => (first, &after_run[first..]),
     };
-    file_name(program) == "cargo"
-        && options.iter().any(|word| matches!(*word, "run" | "r"))
-        && options
-            .iter()
-            .any(|word| is_cli(word.rsplit('=').next().unwrap_or(word)))
-        && acting_arguments(own_arguments, start.more_from_input)
+    arguments[..run + 1 + options]
+        .iter()
+        .any(|word| word.to_ascii_lowercase().contains(CLI))
+        .then_some(own_arguments)
 }
 
 fn is_cli(word: &str) -> bool {
@@ -192,6 +237,10 @@ fn acting_arguments(arguments: &[&str], more_from_input: bool) -> bool {
     let mut positional = Vec::new();
     let mut remaining = arguments.iter();
     while let Some(argument) = remaining.next() {
+        if *argument == "--" {
+            positional.extend(remaining);
+            break;
+        }
         if matches!(*argument, "-h" | "--help" | "-V" | "--version") {
             return false;
         }
@@ -274,6 +323,31 @@ mod tests {
             "if crewdeck-cli answer 0190 merge; then true; fi",
             "cargo run -q -p crewdeck-cli -- answer 0190 merge",
             "cargo run --bin=crewdeck-cli -- --data-dir /data answer 0190 merge",
+            "cargo run -p crewdeck-cli answer 0190 merge",
+            "cargo run -q --bin crewdeck-cli --features x answer 0190 merge",
+            "cargo +stable r -pcrewdeck-cli say hello",
+            "cargo run -p crewdeck-cli@0.2.0 say hello",
+            "cargo run --manifest-path crates/crewdeck-cli/Cargo.toml say hello",
+            "cargo.exe run -p crewdeck-cli say hello",
+            "cargo run -p crewdeck-cli say -- --help",
+            "cargo run -p crewdeck-cli -- say -- --help",
+            "echo answer 0190 merge | xargs cargo run -p crewdeck-cli",
+            "rustup run stable cargo run -p crewdeck-cli say hello",
+            "crewdeck-cli say -- --help",
+            "crewdeck-cli say -- -h",
+            "crewdeck-cli say -- --version",
+            "crewdeck-cli -- say -V",
+            "crewdeck-cli crew-agent -- --help",
+            "command -- crewdeck-cli say hello",
+            "command -p crewdeck-cli say hello",
+            "exec -a name crewdeck-cli say hello",
+            "time -p crewdeck-cli say hello",
+            "env -- crewdeck-cli say hello",
+            "env -S'crewdeck-cli say hello'",
+            "taskset -c 0 crewdeck-cli say hello",
+            "watch 'crewdeck-cli say hello'",
+            "flock lock -c 'crewdeck-cli say hello'",
+            "parallel 'crewdeck-cli answer {} merge' ::: 0190",
         ] {
             assert!(acts_as_user(command), "{command}");
         }
@@ -313,6 +387,21 @@ mod tests {
             "echo crewdeck-cli answer",
             "cargo run -p crewdeck-cli -- cards",
             "cargo run -p xtask -- answer",
+            "cargo run -p crewdeck-cli cards --json",
+            "cargo run -p crewdeck-cli --release task 0190",
+            "cargo run -p crewdeck-cli -- --help",
+            "cargo run -p crewdeck-cli answer --help",
+            "cargo run -p crewdeck-cli",
+            "cargo run --help",
+            "cargo run -p xtask crates/crewdeck-cli docs",
+            "crewdeck-cli tasks --",
+            "crewdeck-cli say hello --help",
+            "crewdeck-cli --version",
+            "crewdeck-cli help answer",
+            "command -v crewdeck-cli",
+            "time crewdeck-cli cards",
+            "watch 'crewdeck-cli tasks'",
+            "watch 'grep -rn crewdeck-cli docs'",
             "",
         ] {
             assert!(!acts_as_user(command), "{command}");
