@@ -5,7 +5,7 @@ use crewdeck_git::{Error, Git, TaskWorktree};
 use crate::support::*;
 
 fn other_checkout(fixture: &Fixture) -> PathBuf {
-    let checkout = fixture.temp.path().join("another checkout");
+    let checkout = fixture.root().join("another checkout");
     let path = checkout.to_string_lossy().into_owned();
     git(&fixture.repo, &["switch", "-q", "-c", "elsewhere"]);
     git(&fixture.repo, &["worktree", "add", "-q", &path, "main"]);
@@ -157,9 +157,9 @@ async fn a_setting_that_only_another_checkout_has_stops_the_landing() {
 async fn a_signature_program_is_taken_from_the_project_folder() {
     let fixture = Fixture::new();
     let (worktree, _) = finished_task(&fixture).await;
-    let signer = fixture.temp.path().join("signer");
+    let signer = fixture.root().join("signer");
     fixture.script(
-        fixture.temp.path(),
+        fixture.root(),
         "signer",
         "signer",
         "cat > /dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'",
@@ -213,6 +213,29 @@ async fn a_project_setting_that_names_another_checkout_starts_nothing_from_it() 
 
     fixture.assert_quiet("land");
     git(&fixture.repo, &["config", "--unset", "core.hooksPath"]);
+    assert_landed(&checkout, &done);
+}
+
+#[tokio::test]
+async fn another_checkout_is_recognised_in_every_written_form() {
+    let fixture = Fixture::new();
+    let (worktree, done) = finished_task(&fixture).await;
+    let checkout = other_checkout(&fixture);
+    fixture.script(&checkout, "tools/program", "program", "true");
+    let forms = written_forms(&fixture, &checkout.join("tools/program"));
+    for form in forms.iter().filter(|form| !form.starts_with(['%', ':'])) {
+        for value in [form.clone(), format!("sh '{form}' %f")] {
+            quiet_git(&fixture.repo, &["config", "core.sshCommand", &value]);
+            let refused = fixture.git.land(&worktree).await;
+            assert!(
+                matches!(&refused, Err(Error::ProgramInCheckout { setting, .. }) if setting == "core.sshcommand"),
+                "{value}: {refused:?}"
+            );
+        }
+    }
+    let ordinary = "ssh -i ~/.ssh/own~1";
+    quiet_git(&fixture.repo, &["config", "core.sshCommand", ordinary]);
+    fixture.git.land(&worktree).await.unwrap();
     assert_landed(&checkout, &done);
 }
 
@@ -316,7 +339,7 @@ async fn a_linked_project_folder_lands_into_the_main_checkout() {
         &fixture.repo,
         &["worktree", "add", "-q", "-b", "elsewhere", &path],
     );
-    let own = Git::new(project, fixture.temp.path().join("other worktrees"));
+    let own = Git::new(project, fixture.root().join("other worktrees"));
     let worktree = own
         .create_worktree(crewdeck_types::TaskId::new(), "main")
         .await
@@ -335,7 +358,7 @@ async fn a_linked_project_folder_lands_into_the_main_checkout() {
 async fn a_project_whose_git_data_is_kept_elsewhere_still_lands() {
     for layout in ["submodule of another repository", "separate Git folder"] {
         let fixture = Fixture::new();
-        let root = fixture.temp.path();
+        let root = fixture.root();
         let source = fixture.repo.to_string_lossy().into_owned();
         let project = if layout == "separate Git folder" {
             let data = root.join("git data").to_string_lossy().into_owned();

@@ -58,7 +58,7 @@ async fn work_that_comes_back_is_taken_without_checking_signatures() {
     let text = String::from_utf8(text).unwrap();
     let signature =
         "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n";
-    let signed = fixture.temp.path().join("signed");
+    let signed = fixture.root().join("signed");
     fs::write(&signed, text.replacen("\n\n", signature, 1)).unwrap();
     let file = signed.to_string_lossy();
     let next = git(&fixture.repo, &["hash-object", "-w", "-t", "commit", &file]);

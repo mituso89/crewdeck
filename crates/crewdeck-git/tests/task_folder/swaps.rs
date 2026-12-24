@@ -31,7 +31,7 @@ async fn landing(inside_a_task_folder: bool) -> Landing {
     let checkout = if inside_a_task_folder {
         fixture.task().await.path.join("ignored/checkout")
     } else {
-        fixture.temp.path().join("checkout")
+        fixture.root().join("checkout")
     };
     let path = checkout.to_string_lossy().into_owned();
     git(&fixture.repo, &["switch", "-q", "-c", "elsewhere"]);
@@ -61,7 +61,7 @@ impl Landing {
 }
 
 fn foreign_repository(fixture: &Fixture) -> PathBuf {
-    let foreign = fixture.temp.path().join("foreign");
+    let foreign = fixture.root().join("foreign");
     fs::create_dir(&foreign).unwrap();
     git(&foreign, &["init", "-q", "-b", "main"]);
     for (key, value) in [("user.name", "x"), ("user.email", "x@example.test")] {
@@ -283,7 +283,7 @@ async fn a_review_checkout_is_only_removed_from_the_reviews_folder() {
         .await
         .unwrap();
     let reviews = review.parent().unwrap();
-    let own = fixture.temp.path().join("own");
+    let own = fixture.root().join("own");
     write(&own, "review/work.txt", "mine\n");
     write(&own, "review.diff", "mine\n");
     fs::rename(reviews, reviews.with_file_name("moved")).unwrap();

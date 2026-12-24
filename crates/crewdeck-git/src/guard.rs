@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::fetches::RunningFetch;
 use crate::filters::{Driver, FilterSettings};
@@ -49,6 +49,7 @@ enum Folder {
 pub(crate) struct Setting {
     pub(crate) key: String,
     pub(crate) value: String,
+    pub(crate) path: Option<String>,
     pub(crate) of_task: bool,
     pub(crate) file: String,
 }
@@ -426,28 +427,29 @@ impl Git {
         Ok(filters)
     }
 
-    fn names_a_checkout(&self, value: &str, folder: &Path) -> bool {
+    fn names_a_checkout(&self, text: &str, folder: &Path) -> bool {
         let checkout = comparable_path(folder);
         let git_dir = common_git_dir(self.repo()).ok().flatten();
         let kept = std::iter::once(self.repo())
             .chain(git_dir.as_deref())
             .filter(|kept| comparable_path(kept).starts_with(&checkout))
             .collect::<Vec<_>>();
-        let value = plain_in_home(value);
-        let named = [folder, &checkout].into_iter().any(|folder| {
+        let value = plain_in_home(text);
+        let real = usable_path(checkout.clone());
+        let named = [folder, &real].into_iter().any(|folder| {
             value
                 .match_indices(&plain(&shown(folder)))
                 .map(|(at, _)| &value[at..])
                 .any(|text| {
                     is_in(text, folder)
-                        && !kept
-                            .iter()
-                            .any(|kept| is_in(text, kept) || is_in(text, &comparable_path(kept)))
+                        && !kept.iter().any(|kept| {
+                            is_in(text, kept) || is_in(text, &usable_path(comparable_path(kept)))
+                        })
                 })
         });
         named
-            || std::iter::once(value.as_str())
-                .chain(relative_words(&value))
+            || named_paths(text)
+                .iter()
                 .map(|word| comparable_path(&self.repo().join(word)))
                 .any(|path| {
                     path.starts_with(&checkout)
@@ -457,14 +459,14 @@ impl Git {
                 })
     }
 
-    fn names_a_task_folder(&self, value: &str) -> bool {
+    fn names_a_task_folder(&self, text: &str) -> bool {
         if self.worktrees().as_os_str().is_empty() {
             return false;
         }
-        let value = plain_in_home(value);
+        let value = plain_in_home(text);
         let named = [
             self.worktrees().to_path_buf(),
-            comparable_path(self.worktrees()),
+            usable_path(comparable_path(self.worktrees())),
         ]
         .iter()
         .any(|folder| {
@@ -474,9 +476,30 @@ impl Git {
                 .any(|(at, _)| value[at + folder.len()..].starts_with('/'))
         });
         named
-            || std::iter::once(value.as_str())
-                .chain(value.split_whitespace())
-                .any(|word| self.crew_folder(&self.repo().join(word)).is_some())
+            || named_paths(text).iter().any(|word| {
+                self.crew_folder(&self.repo().join(word)).is_some()
+                    || self.leads_to_another_task_folder(word)
+            })
+    }
+
+    fn leads_to_another_task_folder(&self, word: &str) -> bool {
+        let worktrees = comparable_path(self.worktrees());
+        let mut path = worktrees.join("new task folder");
+        for component in Path::new(word).components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    path.pop();
+                }
+                Component::Normal(name) => path.push(name),
+                Component::RootDir | Component::Prefix(_) => return false,
+            }
+        }
+        comparable_path(&path)
+            .strip_prefix(&worktrees)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|name| worktrees.join(name).exists())
     }
 
     pub(crate) fn verified_place(&self, folder: &Path) -> Result<Place> {
@@ -732,10 +755,15 @@ fn settings_naming(
     names_a_folder: impl Fn(&str) -> bool,
 ) -> std::result::Result<Settings, String> {
     let mut settings = Settings::new();
-    for Setting { key, value, .. } in configured {
+    for Setting {
+        key, value, path, ..
+    } in configured
+    {
         let named = !is_harmless(key)
             && !is_branch_note(key)
-            && (names_a_folder(value) || key.starts_with("url.") && names_a_folder(key));
+            && (names_a_folder(value)
+                || path.as_deref().is_some_and(&names_a_folder)
+                || key.starts_with("url.") && names_a_folder(key));
         if !named {
             continue;
         }
@@ -770,14 +798,58 @@ fn is_relative(value: &str) -> bool {
 }
 
 fn plain_in_home(value: &str) -> String {
-    let mut value = plain(value);
-    if let Some(home) = std::env::home_dir() {
-        let home = plain(&shown(&home));
-        for name in ["${HOME}", "$HOME", "~"] {
-            value = value.replace(&plain(name), &home);
+    let value = plain(value);
+    let Some(home) = std::env::home_dir() else {
+        return value;
+    };
+    let home = plain(&shown(&home));
+    let mut expanded = String::with_capacity(value.len());
+    let mut rest = value.as_str();
+    while let Some((before, after)) = rest.split_once('~') {
+        expanded.push_str(before);
+        rest = after;
+        if expanded.chars().next_back().is_none_or(ends_a_word) {
+            let end = rest.find(|ch| ch == '/' || ends_a_word(ch));
+            let (user, after) = rest.split_at(end.unwrap_or(rest.len()));
+            expanded.push_str(&home_of(user, &home));
+            rest = after;
+        } else {
+            expanded.push('~');
         }
     }
-    value
+    expanded.push_str(rest);
+    for name in ["${HOME}", "$HOME"] {
+        expanded = expanded.replace(&plain(name), &home);
+    }
+    expanded
+}
+
+fn home_of(user: &str, home: &str) -> String {
+    home.rsplit_once('/')
+        .filter(|_| !user.is_empty())
+        .map(|(homes, _)| format!("{homes}/{user}"))
+        .filter(|other| Path::new(other).is_dir())
+        .unwrap_or_else(|| home.to_owned())
+}
+
+fn ends_a_word(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\'' | '"' | ';' | '&' | '|' | '=' | ':' | '(' | ')')
+}
+
+async fn resolved(place: &Place, key: &str, value: &str) -> Option<String> {
+    let is_for_git = ["~", "%(", ":("]
+        .iter()
+        .any(|start| value.starts_with(start));
+    if is_harmless(key) || !is_for_git {
+        return None;
+    }
+    let asked = Place::trusted(place.dir())
+        .with_settings(vec![("crewdeck.path".to_owned(), value.to_owned())]);
+    let args = argv!["config", "--type=path", "--null", "--get", "crewdeck.path"];
+    let output = process::execute(&asked, args, &[]).await.ok()?;
+    let output = output.require_success().ok()?;
+    let path = String::from_utf8(output.stdout).ok()?;
+    Some(path.trim_end_matches('\0').to_owned())
 }
 
 async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
@@ -795,7 +867,7 @@ async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
     .await?
     .require_success()?;
     let fields = output.stdout.split(|byte| *byte == 0).collect::<Vec<_>>();
-    fields
+    let mut settings = fields
         .as_chunks::<3>()
         .0
         .iter()
@@ -811,26 +883,74 @@ async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
             Ok(Setting {
                 key: key.to_owned(),
                 value: value.to_owned(),
+                path: None,
                 of_task,
                 file: String::from_utf8_lossy(origin.strip_prefix(b"file:").unwrap_or(origin))
                     .into_owned(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    for setting in settings.iter_mut().filter(|setting| !setting.of_task) {
+        setting.path = resolved(place, &setting.key, &setting.value).await;
+    }
+    Ok(settings)
 }
 
 fn plain(value: &str) -> String {
     let value = if cfg!(windows) {
-        value.replace('\\', "/")
+        with_drives(&value.replace('\\', "/"))
     } else {
         value.replace('\\', "")
     }
     .replace(['\'', '"'], "");
-    if cfg!(any(windows, target_os = "macos")) {
-        value.to_lowercase()
-    } else {
-        value
+    let mut short = String::with_capacity(value.len());
+    let mut rest = value.as_str();
+    while let Some((before, after)) = rest.split_once('/') {
+        short.push_str(before);
+        short.push('/');
+        rest = after.trim_start_matches('/');
+        while let Some(after) = rest.strip_prefix("./") {
+            rest = after.trim_start_matches('/');
+        }
     }
+    short.push_str(rest);
+    if cfg!(any(windows, target_os = "macos")) {
+        short.to_lowercase()
+    } else {
+        short
+    }
+}
+
+fn with_drives(value: &str) -> String {
+    let mut named = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('/') {
+        let (before, path) = rest.split_at(at);
+        named.push_str(before);
+        let path = path.strip_prefix("/cygdrive").unwrap_or(path);
+        let drive = path
+            .strip_prefix('/')
+            .and_then(|path| path.split_once('/'))
+            .map(|(drive, _)| drive)
+            .filter(|drive| drive.len() == 1 && drive.chars().all(|ch| ch.is_ascii_alphabetic()));
+        match drive {
+            Some(drive)
+                if named
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| ch != ':' && ends_a_word(ch)) =>
+            {
+                named.push_str(drive);
+                named.push(':');
+                rest = &path[2..];
+            }
+            _ => {
+                named.push('/');
+                rest = &path[1..];
+            }
+        }
+    }
+    named + rest
 }
 
 pub(crate) fn started_in(project: &str, command: &str) -> String {
@@ -848,6 +968,44 @@ fn relative_words(command: &str) -> impl Iterator<Item = &str> {
     command
         .split(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | ';' | '&' | '|' | '='))
         .filter(|word| !word.is_empty() && !Path::new(word).has_root())
+}
+
+fn named_paths(value: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quote = None;
+    let mut letters = value.chars();
+    while let Some(ch) = letters.next() {
+        let word = words.last_mut();
+        match (ch, quote) {
+            (_, Some(open)) if ch == open => quote = None,
+            ('\'' | '"', None) => quote = Some(ch),
+            (_, None) if ch != ':' && ends_a_word(ch) => words.push(String::new()),
+            ('\\', None | Some('"')) if !cfg!(windows) => {
+                if let Some((word, next)) = word.zip(letters.next()) {
+                    word.push(next);
+                }
+            }
+            _ => {
+                if let Some(word) = word {
+                    word.push(ch);
+                }
+            }
+        }
+    }
+    words.push(value.to_owned());
+    let mut paths = words
+        .iter()
+        .filter(|word| !word.is_empty())
+        .map(|word| plain_in_home(word))
+        .collect::<Vec<_>>();
+    let inner = plain_in_home(value);
+    paths.extend(
+        inner
+            .split(|ch: char| ch != ':' && ends_a_word(ch))
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned),
+    );
+    paths
 }
 
 fn shown(path: &Path) -> String {
@@ -958,9 +1116,50 @@ fn is_missing(error: &std::io::Error) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{Git, Setting};
+    use super::{Git, Setting, named_paths, plain, plain_in_home, shown, with_drives};
     #[cfg(unix)]
     use crate::process::{self, argv};
+
+    #[test]
+    fn a_home_folder_is_only_put_in_where_a_word_starts() {
+        let home = plain(&shown(&std::env::home_dir().expect("home folder")));
+        let own = home.rsplit('/').next().expect("name");
+        for (value, expected) in [
+            ("~/tools", format!("{home}/tools")),
+            ("sh ~/tools", format!("sh {home}/tools")),
+            (&format!("~{own}/tools"), format!("{home}/tools")),
+            ("~no-such-user/tools", format!("{home}/tools")),
+            ("/data/short~1/tools", "/data/short~1/tools".to_owned()),
+            ("/data~/tools~", "/data~/tools~".to_owned()),
+        ] {
+            assert_eq!(plain_in_home(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_a_setting_is_compared_in_one_form() {
+        for (value, expected) in [
+            ("/data//tools/./own", "/data/tools/own"),
+            ("'/data/a b'/tools", "/data/a b/tools"),
+        ] {
+            assert_eq!(plain(value), expected, "{value}");
+        }
+        let command = "sh -c '/data/a b/../tools' --file=\"$1\"/own";
+        let paths = named_paths(command);
+        assert!(
+            paths.contains(&"/data/a b/../tools".to_owned()),
+            "{paths:?}"
+        );
+        assert!(paths.contains(&"$1/own".to_owned()), "{paths:?}");
+        for (value, expected) in [
+            ("/c/data/tools", "c:/data/tools"),
+            ("sh /cygdrive/c/data", "sh c:/data"),
+            ("C:/x/data", "C:/x/data"),
+            ("/usr/c/data", "/usr/c/data"),
+        ] {
+            assert_eq!(with_drives(value), expected, "{value}");
+        }
+    }
 
     #[test]
     fn a_sign_in_helper_command_starts_in_the_project_folder() {
@@ -971,6 +1170,7 @@ mod tests {
         ]
         .map(|(key, value)| Setting {
             key: key.to_owned(),
+            path: None,
             value: value.to_owned(),
             of_task: false,
             file: String::new(),
@@ -1006,7 +1206,7 @@ mod tests {
     fn a_program_in_a_task_folder_is_recognised_however_it_is_written() {
         let home = std::env::home_dir().expect("home");
         let git = Git::new("/work/project", home.join("crew data/worktrees"));
-        let full = super::shown(&home);
+        let full = shown(&home);
 
         for inside in [
             format!("{full}/crew data/worktrees/task/hooks"),

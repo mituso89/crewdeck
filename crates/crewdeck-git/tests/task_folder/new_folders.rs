@@ -273,8 +273,8 @@ mod quit {
         assert!(!clone.git.worktrees().join(task.to_string()).exists());
 
         let fixture = Fixture::new();
-        let started = fixture.temp.path().join("started");
-        let go_on = fixture.temp.path().join("go on");
+        let started = fixture.root().join("started");
+        let go_on = fixture.root().join("go on");
         let wait = format!(
             "echo $$ > '{}'; until [ -e '{}' ]; do sleep 0.02; done",
             started.display(),

@@ -22,15 +22,20 @@ pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
 pub(crate) const NO_MONITOR: &str = "core.fsmonitor=false";
 
 pub(crate) struct Fixture {
-    pub(crate) temp: TempDir,
+    _temp: TempDir,
     pub(crate) repo: PathBuf,
     pub(crate) git: Git,
 }
 
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_task_folders_in("crewdeck worktrees")
+    }
+
+    pub(crate) fn with_task_folders_in(name: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("it's a 100% project");
+        let root = long_path(temp.path());
+        let repo = root.join("it's a 100% project");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         for (key, value) in [
@@ -43,16 +48,20 @@ impl Fixture {
         write(&repo, "work.txt", "start\n");
         write(&repo, ".gitignore", "ignored/\n");
         commit(&repo, "initial");
-        let worktrees = temp.path().join("crewdeck worktrees");
+        let worktrees = root.join(name);
         Self {
             git: Git::new(repo.clone(), worktrees),
             repo,
-            temp,
+            _temp: temp,
         }
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        self.repo.parent().unwrap()
+    }
+
     pub(crate) fn log(&self) -> PathBuf {
-        self.temp.path().join("ran.log")
+        self.root().join("ran.log")
     }
 
     pub(crate) fn ran(&self) -> String {
@@ -161,6 +170,12 @@ impl Fixture {
     }
 }
 
+fn long_path(path: &Path) -> PathBuf {
+    let full = path.canonicalize().unwrap();
+    let plain = full.to_str().and_then(|full| full.strip_prefix(r"\\?\"));
+    plain.map(PathBuf::from).unwrap_or(full)
+}
+
 pub(crate) fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
@@ -194,6 +209,55 @@ pub(crate) fn quiet_git(dir: &Path, args: &[&str]) -> String {
     ];
     quiet.extend(args);
     git(dir, &quiet)
+}
+
+pub(crate) fn written_forms(fixture: &Fixture, path: &Path) -> Vec<String> {
+    let root = fixture.root();
+    let from_project = path
+        .strip_prefix(root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let full = path.to_string_lossy().replace('\\', "/");
+    let from_root = full.split_once(':').map_or(full.as_str(), |(_, rest)| rest);
+    let up = "/..".repeat(30);
+    let parent = path.parent().unwrap();
+    let again = parent.file_name().unwrap().to_string_lossy();
+    let mut forms = vec![
+        full.replacen('/', "//", 3),
+        full.replacen('/', "/./", 3),
+        full.replace(&format!("/{again}/"), &format!("/{again}/../{again}/")),
+        format!("~{up}{from_root}"),
+        format!("%(prefix){up}{from_root}"),
+        full.clone(),
+        format!("../{from_project}"),
+    ];
+    #[cfg(unix)]
+    {
+        let link = root.join("another name");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(parent, &link).unwrap();
+        let name = path.file_name().unwrap();
+        forms.push(link.join(name).to_string_lossy().into_owned());
+    }
+    let home = std::env::home_dir().unwrap();
+    let user = home.file_name().unwrap().to_string_lossy().into_owned();
+    let own_home = format!("~{user}{up}{from_root}");
+    let optional = format!(":(optional)~{up}{from_root}");
+    for form in [own_home, optional] {
+        let setting = format!("a.b={form}");
+        let asked = ["-c", &setting, "config", "--type=path", "a.b"];
+        let answer = git_output(parent, &asked);
+        let text = String::from_utf8_lossy(&answer.stdout).into_owned();
+        if answer.status.success() && Path::new(text.trim()).exists() {
+            forms.push(form);
+        }
+    }
+    if cfg!(windows) {
+        forms.push(full.replace('/', "\\"));
+        forms.push(full.to_uppercase());
+    }
+    forms
 }
 
 pub(crate) fn head(dir: &Path) -> String {
