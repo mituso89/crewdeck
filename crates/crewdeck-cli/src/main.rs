@@ -1688,6 +1688,13 @@ fn request_error(error: &reqwest::Error) -> String {
             CONTROL_ANSWER_WAIT.as_secs()
         );
     }
+    if let Some(cause) = std::error::Error::source(error)
+        && cause.is::<serde_json::Error>()
+    {
+        return format!(
+            "the crewdeck core carried out the request, but its answer could not be read: {cause}"
+        );
+    }
     format!(
         "the connection to the crewdeck core failed: {}",
         crewdeck_crew::error_chain(error)
@@ -1837,6 +1844,47 @@ mod tests {
             .await
             .unwrap_err();
         let text = request_error(&error);
+        assert!(
+            text.starts_with("the connection to the crewdeck core failed: "),
+            "{text}"
+        );
+    }
+
+    async fn read_error(answer: &'static str) -> String {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let core = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while std::io::BufRead::read_line(&mut request, &mut line).unwrap() > 2 {
+                line.clear();
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let response = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .send()
+            .await
+            .unwrap();
+        let error = response.json::<SayResponse>().await.err().unwrap();
+        core.join().unwrap();
+        request_error(&error)
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_told_apart_from_a_connection_lost_in_the_body() {
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
+        assert!(
+            text.starts_with(
+                "the crewdeck core carried out the request, but its answer could not be read: missing field"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{}").await;
         assert!(
             text.starts_with("the connection to the crewdeck core failed: "),
             "{text}"
