@@ -1118,7 +1118,7 @@ fn common_git_dir(repo: &Path) -> Result<Option<PathBuf>> {
         return Ok(None);
     };
     Ok(Some(match read_pointer(&git_dir.join("commondir"))? {
-        Some(common) => comparable_path(&resolve_git_path(&git_dir, &common)),
+        Some(common) => usable_path(comparable_path(&resolve_git_path(&git_dir, &common))),
         None => git_dir,
     }))
 }

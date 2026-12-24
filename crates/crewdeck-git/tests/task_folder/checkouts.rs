@@ -381,11 +381,25 @@ async fn a_project_whose_git_data_is_kept_elsewhere_still_lands() {
             let allowed = "protocol.file.allow=always";
             git(
                 &outer,
-                &["-c", allowed, "submodule", "add", "-q", &source, "inner"],
+                &[
+                    "-c",
+                    allowed,
+                    "-c",
+                    SAME_LINE_ENDS,
+                    "submodule",
+                    "add",
+                    "-q",
+                    &source,
+                    "inner",
+                ],
             );
             outer.join("inner")
         };
-        for (key, value) in [("user.name", "x"), ("user.email", "x@example.test")] {
+        for (key, value) in [
+            ("user.name", "x"),
+            ("user.email", "x@example.test"),
+            ("core.autocrlf", "false"),
+        ] {
             git(&project, &["config", key, value]);
         }
         let own = Git::new(project.clone(), root.join("other worktrees"));

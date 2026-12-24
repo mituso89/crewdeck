@@ -134,10 +134,18 @@ async fn shallow_and_partial_clones_keep_working() {
         commit(&fixture.repo, "second");
         let clone = fixture.root().join("clone");
         let origin = fixture.repo.to_string_lossy().replace('\\', "/");
-        let origin = format!("file:///{}", origin.trim_start_matches('/')).replace('%', "%25");
+        let origin = format!("file://{origin}").replace('%', "%25");
         git(
             fixture.root(),
-            &["clone", "-q", option, &origin, &clone.to_string_lossy()],
+            &[
+                "clone",
+                "-q",
+                "-c",
+                SAME_LINE_ENDS,
+                option,
+                &origin,
+                &clone.to_string_lossy(),
+            ],
         );
         configure(
             &clone,

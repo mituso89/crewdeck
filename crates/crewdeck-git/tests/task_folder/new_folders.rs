@@ -31,6 +31,8 @@ impl PartialClone {
         let clone = [
             "clone",
             "-q",
+            "-c",
+            SAME_LINE_ENDS,
             "--no-local",
             "--filter=blob:none",
             "origin.git",

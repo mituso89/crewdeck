@@ -19,6 +19,7 @@ pub(crate) const HOOKS: [&str; 8] = [
 ];
 
 pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+pub(crate) const SAME_LINE_ENDS: &str = "core.autocrlf=false";
 pub(crate) const NO_MONITOR: &str = "core.fsmonitor=false";
 
 pub(crate) struct Fixture {
