@@ -1028,6 +1028,9 @@ If your target branch is checked out in another folder, crewdeck still lands the
 - crewdeck does not land when that folder or its `.git` was replaced, or when another branch is checked out there by then.
   Your branches are not changed, and the message says how to repair the checkout.
 
+If you use `merge.autoStash`, crewdeck's merges in a task folder or in another checkout ignore it.
+Cloud work that changes a file with an unsaved edit then does not come back: Git refuses, and the edit stays.
+
 There is one known limit: crewdeck cannot land when your project folder is a linked checkout (`git worktree add`) of a Git submodule and the target branch is checked out in the submodule itself.
 crewdeck then says that the checkout was replaced, and the steps in that message do not help.
 Nothing is lost.
@@ -1041,7 +1044,7 @@ To repair it, move the `.git` in the task folder somewhere else, run `git worktr
 These limits remain for a program of a crewmate that is still running at that moment:
 
 - crewdeck checks the Git settings of a folder just before it uses Git there.
-  Such a program, if it can write the Git settings of the project or of that folder, could add a filter in between, and Git would then start that filter.
+  Such a program, if it can write the Git settings of the project or of that folder, could add a filter, or a submodule with one, in between, and Git would then start that filter.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
   What is committed on the task's branch when you choose Discard is always kept.
 - On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
@@ -1124,11 +1127,11 @@ The next two commands switch off one filter.
 If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
 
 ```sh
-git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false -c status.submoduleSummary=false status --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false -c status.submoduleSummary=false status --ignore-submodules=dirty
 ```
 
 ```sh
-git -C "<task folder>" --no-pager --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --submodule=short --ignore-submodules=dirty
+git -C "<task folder>" --no-pager --no-lazy-fetch --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --submodule=short --ignore-submodules=dirty
 ```
 
 New files appear only in the first list, so open them in a plain text editor.
