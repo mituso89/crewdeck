@@ -972,8 +972,10 @@ For about one minute after a push, an empty list of checks counts as not ready, 
 After that, `Merge` is offered and the card says that this repository reported no checks.
 
 - `Merge` squashes exactly that commit into the target branch on GitHub.
-- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, GitHub being out of reach, or work on this computer that is not in the pull request.
+- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, or work on this computer that is not in the pull request.
+  It also appears when crewdeck cannot read the pull request while it makes the card, for example because GitHub is out of reach or `gh` is signed out.
   It also appears when crewdeck does not use Git for the task, for the reasons in [Git in task folders](#git-in-task-folders); the card shows the message.
+  A card that already offers `Merge` stays as it is when a later read fails; if you press `Merge` while the pull request still cannot be read, crewdeck refuses, sends nothing, and shows a new card with the reason.
 - `Discard` removes the task worktree and branch on this computer, keeps the work at `refs/crewdeck/kept/<task-id>`, and leaves the pull request and its branch on GitHub. Close or delete them there if you do not want them.
 
 `Merge`, `Discard` and `Finish` remove the task worktree, and any ignored files in it, such as local settings or build output, are deleted with it.
@@ -1472,7 +1474,10 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
 - Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
-- Pull request cards have been tested against a scripted `gh` and local repositories, not against GitHub itself.
+- Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
+  Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
+- If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
+  Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
