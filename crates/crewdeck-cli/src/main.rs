@@ -283,9 +283,20 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let store = Arc::new(
         Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
     );
-    let agent = crewdeck_core::settle_assistant_agent(&store, &profiles)
-        .await
-        .map_err(|error| error.message)?;
+    let settled = tokio::select! {
+        biased;
+        interrupted = &mut ctrl_c => Err(interrupted),
+        agent = crewdeck_core::settle_assistant_agent(&store, &profiles) => Ok(agent),
+    };
+    let agent = match settled {
+        Ok(agent) => agent.map_err(|error| error.message)?,
+        Err(interrupted) => {
+            interrupted
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+            return stop_core(&store, lock).await;
+        }
+    };
     if let Some(project) = project {
         crewdeck_core::ensure_project(&store, &project)
             .await
@@ -380,13 +391,14 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     {
         eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
     }
+    stop_core(&store, lock).await
+}
+
+async fn stop_core(store: &Store, lock: DataDirLock) -> Result<(), String> {
     store.close().await;
     drop(lock);
     println!("crewdeck core stopped");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    std::io::stdout().flush().map_err(|error| error.to_string())
 }
 
 fn report_startup(seat: &AssistantSeat) {

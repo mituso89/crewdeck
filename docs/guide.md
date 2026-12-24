@@ -64,6 +64,8 @@ It shows `Signed in` or `Not signed in` when those checks give a clear answer.
 If they do not, the row shows `Unknown` or `Couldn't check` instead of guessing.
 When the row reports `Not signed in`, it shows the `devin auth login` command with a copy button.
 When `devin` is missing, the row says it was not found and shows the install command with a copy button.
+A check that gets no answer ends by itself after about 90 seconds, also when you have closed Settings.
+Quitting crewdeck does not wait for a check: it ends every check that is still running, together with the agent it started.
 
 On the first start of a new data folder, crewdeck chooses the assistant's agent once.
 It takes Devin when the `devin` program is found and does not say that it is signed out, and otherwise Claude when it is found.
@@ -83,6 +85,8 @@ After fixing that cause, send the task again or restart crewdeck.
 
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
+A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
+A startup program that detaches itself can keep running; so can one that the shell puts in a process group of its own, as zsh does when crewdeck was started from a terminal.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
@@ -699,7 +703,7 @@ Cards still show in the crewdeck window in each of these cases.
 ### Keyboard shortcuts
 
 Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
-Hold Ctrl to see the keys of everything on the screen at once.
+Hold Ctrl to see the keys of everything on the screen at once; while you type in a text field, only the keys that work there appear.
 Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
@@ -724,6 +728,7 @@ These are the default keys:
 Folding the docks, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
+If you change the key of one of these commands, the new key works there instead.
 Other keys reach the field as usual.
 
 The first time you click something with the mouse that has a key, a small tip at the bottom names the key.
@@ -731,7 +736,7 @@ It appears only once per command, even after crewdeck restarts, and never for a 
 
 ### Changing keys
 
-Open Settings, then Keyboard, to see every command with its key.
+Open Settings, then Keyboard, to see every command with its key and which of your keys work while you type in a text field.
 Click a key and press the new combination to record it, or press Escape to keep the old one.
 A key needs Ctrl, Alt or a function key (on macOS, Cmd, Ctrl or Opt); keys that edit text, such as Ctrl+C, cannot be recorded.
 If the key already belongs to another command, crewdeck names that command and moves the key only when you confirm.
@@ -1063,6 +1068,8 @@ If a cloud builder cannot be loaded again, crewdeck never starts a replacement b
 
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.
+A review counts only when the reviewer reported its verdict, so a review that a quit cuts off before that does not count.
+A verdict that was already reported is kept.
 
 A message that was being handled when crewdeck stopped is delivered once more.
 The agent is told that an earlier attempt did not finish, so it can check what already happened before repeating work.
@@ -1109,6 +1116,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- On Windows, a quit ends the agent program that crewdeck started for a check, but programs that this one started itself can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.

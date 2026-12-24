@@ -30,6 +30,7 @@ use crewdeck_types::{
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use agent_config::project_configures_agent_approval;
 use attachments::has_picture;
@@ -45,6 +46,7 @@ use read_scope::ReadScope;
 
 const MCP_SERVER_NAME: &str = "crewdeck";
 const SHUTDOWN_START_WAIT: Duration = Duration::from_secs(5);
+const REVIEW_CLEANUP_QUIT_WAIT: Duration = Duration::from_secs(1);
 const SESSION_LOAD_ATTEMPTS: u32 = 3;
 const SESSION_LOAD_RETRY_DELAY: Duration = Duration::from_millis(100);
 pub(crate) const MAX_DELIVERY_ATTEMPTS: u32 = 3;
@@ -197,6 +199,8 @@ struct Inner<R: AgentRuntime> {
     events: broadcast::Sender<CrewEvent>,
     live: LiveMap<R::Session>,
     shutting_down: Arc<AtomicBool>,
+    checks: TaskTracker,
+    quit: CancellationToken,
 }
 
 impl<R> CrewSupervisor<R>
@@ -221,6 +225,8 @@ where
                 events,
                 live: Arc::new(Registry::new()),
                 shutting_down: Arc::new(AtomicBool::new(false)),
+                checks: TaskTracker::new(),
+                quit: CancellationToken::new(),
             }),
         }
     }
@@ -484,8 +490,9 @@ where
             state_dir: dir.clone(),
         };
         let runtime = Arc::clone(&crew_runtime.runtime);
-        let check = tokio::spawn(async move {
-            let result = runtime.check(request).await;
+        let quit = self.inner.quit.clone();
+        let check = self.inner.checks.spawn(async move {
+            let result = quit.run_until_cancelled(runtime.check(request)).await;
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -494,8 +501,9 @@ where
             result
         });
         match tokio::time::timeout(Duration::from_secs(30), check).await {
-            Ok(Ok(Ok(report))) => Ok(report.models),
-            Ok(Ok(Err(source))) => Err(Error::ModelCheck { source }),
+            Ok(Ok(Some(Ok(report)))) => Ok(report.models),
+            Ok(Ok(Some(Err(source)))) => Err(Error::ModelCheck { source }),
+            Ok(Ok(None)) => Err(Error::ShuttingDown),
             Ok(Err(error)) => Err(Error::Join(error)),
             Err(_) => Err(Error::ModelCheckTimeout),
         }
@@ -1390,7 +1398,12 @@ where
             changed.as_mut().enable();
             match driver::claim(&self.inner.live, session_id) {
                 Claim::Claimed(reservation, live) => break (reservation, live),
-                Claim::Starting if reviewer => changed.await,
+                Claim::Starting if reviewer => self
+                    .inner
+                    .quit
+                    .run_until_cancelled(changed)
+                    .await
+                    .ok_or(Error::ShuttingDown)?,
                 Claim::Starting => return Err(Error::SessionStarting(session_id)),
                 Claim::ShuttingDown => return Err(Error::ShuttingDown),
             }
@@ -1438,6 +1451,9 @@ where
         } else {
             Ok(())
         };
+        if let Err(Error::ShuttingDown) = cleanup_result {
+            return cleanup_result;
+        }
         let state_result = if reviewer && let Err(error) = &close_result {
             self.mark_dead(
                 session_id,
@@ -1479,6 +1495,7 @@ where
     }
 
     pub fn stop_deliveries(&self) {
+        self.inner.quit.cancel();
         self.inner
             .live
             .deliveries_stopped
@@ -1487,6 +1504,9 @@ where
 
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.quit.cancel();
+        self.inner.checks.close();
+        self.inner.checks.wait().await;
         self.finish_sessions().await;
         self.inner.runtimes.dropped_agents_ended().await;
     }
@@ -1516,7 +1536,8 @@ where
             tracing::warn!(session_id = %session_id, "session driver was already stopped");
         }
         let reviewer = live.role == SessionRole::Reviewer;
-        if reviewer {
+        let ended = if reviewer {
+            let ended = live.driver.await;
             let result = match self.session_row(session_id).await {
                 Ok(row) => {
                     self.close_reviewer_agent_session(&row, Some(live.session))
@@ -1534,11 +1555,16 @@ where
             if let Err(error) = result {
                 tracing::warn!(%error, session_id = %session_id, "reviewer shutdown close failed");
             }
-        } else if let Err(error) = live.session.detach().await {
-            tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
-        }
-        self.inner.mcp.revoke(live.grant);
-        match live.driver.await {
+            self.inner.mcp.revoke(live.grant);
+            ended
+        } else {
+            if let Err(error) = live.session.detach().await {
+                tracing::warn!(%error, session_id = %session_id, "builder shutdown detach failed");
+            }
+            self.inner.mcp.revoke(live.grant);
+            live.driver.await
+        };
+        match ended {
             Ok(interrupted) if !reviewer && !agent_exited => {
                 self.return_deliveries(session_id, interrupted).await;
             }
@@ -2179,11 +2205,22 @@ where
     ) -> Result<()> {
         remove_review_leftovers(session_id).await;
         let state = remove_controlled_state_dir("review", session_id).await;
-        let removal = git
-            .remove_review_checkout(checkout)
-            .await
-            .map_err(|source| Error::Worktree { task_id, source });
+        let removal = tokio::select! {
+            biased;
+            removal = git.remove_review_checkout(checkout) => {
+                removal.map_err(|source| Error::Worktree { task_id, source })
+            }
+            () = self.review_cleanup_quit_wait() => {
+                tracing::warn!(%session_id, "the review checkout is left for the next start because crewdeck is quitting");
+                return Err(Error::ShuttingDown);
+            }
+        };
         state.and(removal)
+    }
+
+    async fn review_cleanup_quit_wait(&self) {
+        self.inner.quit.cancelled().await;
+        tokio::time::sleep(REVIEW_CLEANUP_QUIT_WAIT).await;
     }
 
     async fn start_driver(
