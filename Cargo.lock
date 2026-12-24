@@ -877,6 +877,7 @@ dependencies = [
  "dirs",
  "dunce",
  "glob",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -911,6 +912,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "windows",
  "zbus",
 ]
@@ -5158,6 +5160,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
