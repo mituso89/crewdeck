@@ -968,11 +968,15 @@ Programs that a crewmate puts into a task folder never run because of that:
 - From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
   Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.
   For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
+  The message also says how to remove the setting.
+  If the setting has a name with unusual characters, the message shows only a part of that name and the file to open in a text editor.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
 - Git in a task folder never contacts a remote or asks for a password by itself.
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
-  If Git data is still missing in the task folder, crewdeck stops and says so.
-  Only Git LFS can download its own files there, also with your project's settings.
+  It waits up to 30 minutes for them, and a quit ends the fetch at once.
+  On Windows, programs that Git started for the fetch can keep running after a quit.
+  If Git data is still missing in the task folder, crewdeck stops and says so; see [If Git data is missing](#if-git-data-is-missing).
+- Git LFS is the exception: it can download its own files in a task folder, from the server that the project or the files of the task name, and your sign-in helper may be asked for it.
 - A Git setting of the project that names something inside a task folder is not used.
   Hooks and file monitors from there are ignored; for any other setting that could start a program or reach a remote, crewdeck stops and names the setting to correct.
 
@@ -1006,6 +1010,12 @@ Even looking at a folder with Git can start programs that belong to the project,
 The commands in steps 1 to 3 start no program that the task changed.
 
 Replace `<task id>`, `<task folder>` and `<filter>` with what the message names, and `<target branch>` with the branch the task was meant for.
+A crewmate can choose the name of a filter, and a name with special characters can start a program when you type it.
+If the name of a filter contains anything other than letters, digits, dots, dashes and underscores, do not type it, and stop there: do not go on with these steps, and copy the files you want to keep to another place.
+
+If Git reports an error in one of the steps, stop there and do not go on to the next step.
+Above all, do not do step 6 then, because it deletes the task folder.
+If the error says that Git cannot read an object, see [If Git data is missing](#if-git-data-is-missing).
 
 **1. Stop the crewmate.**
 Skip this step if the message names saved work, because no crewmate is running then.
@@ -1046,6 +1056,7 @@ git -C "<task folder>" --no-pager config --get-regexp "^filter[.]"
 ```
 
 Every line starts with `filter.` and the name of a filter.
+If a name contains anything other than letters, digits, dots, dashes and underscores, do not type it, and stop here.
 The next two commands switch off one filter.
 If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
 
@@ -1063,7 +1074,7 @@ Because the filter is off, a file that uses it can look changed even if nobody c
 
 **4. Commit what you want to keep.**
 Skip this step if there is nothing to commit.
-**This step runs the project's filters and Git hooks with the files as they are in the task folder now, including changes by the crewmate.**
+**This step runs the project's filters and Git hooks, and other programs that the settings of the project or of the task folder name, with the files as they are in the task folder now, including changes by the crewmate.**
 Go on only if you trust what you saw in steps 2 and 3.
 Otherwise, copy the files you want to keep to another place instead, and do not enter the task folder.
 In the task folder, which you enter now for the first time:
@@ -1072,6 +1083,8 @@ In the task folder, which you enter now for the first time:
 git add --all
 git commit -m "Finish the task by hand"
 ```
+
+If Git reports an error, do not go on to step 6: the work is not committed.
 
 **5. Merge the work.**
 Skip this step if you do not want the work.
@@ -1085,19 +1098,61 @@ git merge <work>
 
 If the work came from origin and you also committed something in step 4, merge `crewdeck/task/<task id>` in the same way.
 
+If Git reports an error or a conflict, do not go on to step 6 before you solved it: the work is not merged.
+
 **6. Remove the task folder and its branch.**
 This deletes everything in the task folder that you did not commit and merge, and crewdeck keeps no copy of it.
-In the project folder:
+Stay in the project folder.
+
+If you merged the work, check first that all of it arrived:
+
+```sh
+git --no-pager log --oneline <target branch>..crewdeck/task/<task id>
+```
+
+This command must print nothing.
+If it prints a commit or an error, stop here, because that work is not in your target branch.
+If you made the branch `by-hand-<task id>`, check it in the same way.
+
+Then remove the folder and the branch:
 
 ```sh
 git worktree remove --force "<task folder>"
-git branch -D crewdeck/task/<task id>
+git branch -d crewdeck/task/<task id>
 ```
 
-If you made the branch `by-hand-<task id>`, delete it with `git branch -D` too.
+With `-d`, Git deletes only a branch that is merged.
+Delete the branch `by-hand-<task id>` in the same way, if you made it.
+If you do not want the work, skip the check and use `-D` instead of `-d`.
 
 **7. Tell the assistant.**
 Start crewdeck again and tell the assistant that the task is done, or that it is cancelled if you did not merge the work.
+
+### If Git data is missing
+
+crewdeck says "some Git data of this task is missing on this computer" when Git cannot read a part of the history or of the files that it saved.
+This is rare; it can happen after a disk error, or in a partial clone.
+crewdeck then changes nothing, and the files in the task folder are still there.
+Do not use the steps for filters here: with missing data, a commit or a merge can fail, and removing the folder would then delete the only copy of the work.
+
+1. Ask the assistant to stop the crewmate of this task, and close crewdeck.
+2. Copy the whole task folder to another place with your file manager, and do not use Git in it.
+   Then delete the file `.git` in the copy, so that Git does not treat the copy as part of your project.
+3. Look at the files in the copy with a plain text editor.
+   Look closely at files that a filter or a Git hook uses.
+4. Copy the files you want to keep into your project folder, and commit them there.
+5. Check that everything you need is in your project.
+   Only then remove the task folder and its branch in the project folder:
+
+   ```sh
+   git worktree remove --force "<task folder>"
+   git branch -D crewdeck/task/<task id>
+   ```
+
+6. Start crewdeck again and tell the assistant that the task is cancelled, because you finished it by hand.
+
+If Git reports missing data in your project folder too, the project itself is damaged.
+Then keep the copy, and make a new clone of the project.
 
 ## What workers can read
 
