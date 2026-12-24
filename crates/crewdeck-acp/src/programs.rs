@@ -8,7 +8,7 @@ use tokio::sync::OnceCell;
 
 use crate::AgentProfile;
 #[cfg(unix)]
-use crate::group_output::login_shell_output;
+use crate::group_output::session_output;
 
 #[cfg(unix)]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -327,7 +327,7 @@ async fn read_login_shell_path(
     if let Some(inherited) = inherited {
         command.env("PATH", inherited);
     }
-    let output = tokio::time::timeout(LOGIN_SHELL_TIMEOUT, login_shell_output(&mut command))
+    let output = tokio::time::timeout(LOGIN_SHELL_TIMEOUT, session_output(command))
         .await
         .ok()?
         .ok()?;
@@ -739,7 +739,7 @@ mod tests {
             std::process::Command::new("script")
                 .args([
                     "-qec",
-                    "\"$TEST_PROGRAM\" --exact \"$TEST_NAME\" --nocapture",
+                    "/bin/bash -mc '\"$TEST_PROGRAM\" --exact \"$TEST_NAME\" --nocapture; exit $?'",
                 ])
                 .arg("/dev/null")
                 .env("SHELL", "/bin/sh")
@@ -752,36 +752,39 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const LOGIN_SHELLS: [(&str, &str); 2] =
+        [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")];
+
+    #[cfg(unix)]
     async fn assert_hanging_startup_leaves_nothing(quit: bool) {
         use crate::group_output::tests::{assert_ends, child_pid};
 
-        let home = tempfile::tempdir().expect("home");
-        let file = home.path().join("child");
-        std::fs::write(
-            home.path().join(".bash_profile"),
-            "sleep 600 & echo $! > \"$HOME/child\"; wait\n",
-        )
-        .expect("profile");
-        let inherited = OsString::from("/usr/bin:/bin");
-        let probe = || {
-            super::read_login_shell_path(
-                Path::new("/bin/bash"),
-                Some(home.path()),
-                Some(&inherited),
+        for (shell, startup_file) in LOGIN_SHELLS {
+            let home = tempfile::tempdir().expect("home");
+            let file = home.path().join("child");
+            std::fs::write(
+                home.path().join(startup_file),
+                "sleep 600 & echo $! > \"$HOME/child\"; wait\n",
             )
-        };
+            .expect("startup file");
+            let inherited = OsString::from("/usr/bin:/bin");
+            let probe = || {
+                super::read_login_shell_path(Path::new(shell), Some(home.path()), Some(&inherited))
+            };
 
-        if quit {
-            tokio::select! {
-                path = probe() => panic!("the probe must hang: {path:?}"),
-                _ = child_pid(&file) => {}
+            if quit {
+                tokio::select! {
+                    path = probe() => panic!("{shell} must hang: {path:?}"),
+                    _ = child_pid(&file) => {}
+                }
+            } else {
+                assert_eq!(probe().await, None, "{shell}");
             }
-        } else {
-            assert_eq!(probe().await, None);
-        }
 
-        let pid = std::fs::read_to_string(&file).expect("the startup file starts its child");
-        assert_ends(pid.trim()).await;
+            let pid = std::fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("{shell} did not start its child: {error}"));
+            assert_ends(pid.trim()).await;
+        }
     }
 
     #[cfg(unix)]
@@ -830,12 +833,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn a_probe_in_the_callers_own_group_ends_only_the_shell() {
+    async fn a_probe_timeout_leaves_the_callers_own_group_running() {
         use crate::group_output::tests::{assert_ends, child_pid};
 
         if std::env::var_os(IN_SESSION).is_none() {
             return run_with_terminal(
-                "programs::tests::a_probe_in_the_callers_own_group_ends_only_the_shell",
+                "programs::tests::a_probe_timeout_leaves_the_callers_own_group_running",
             );
         }
         let home = tempfile::tempdir().expect("home");
@@ -864,18 +867,24 @@ mod tests {
                 "programs::tests::a_probe_with_a_terminal_reads_the_login_profile_path",
             );
         }
-        let home = tempfile::tempdir().expect("home");
-        std::fs::write(
-            home.path().join(".bash_profile"),
-            "export PATH=\"/login-bin:$PATH\"\n",
-        )
-        .expect("profile");
+        for (shell, startup_file) in LOGIN_SHELLS {
+            let home = tempfile::tempdir().expect("home");
+            std::fs::write(
+                home.path().join(startup_file),
+                "export PATH=\"/login-bin:$PATH\"\n",
+            )
+            .expect("startup file");
 
-        let path = super::read_login_shell_path(Path::new("/bin/bash"), Some(home.path()), None)
-            .await
-            .expect("login shell path");
+            let path = super::read_login_shell_path(Path::new(shell), Some(home.path()), None)
+                .await
+                .unwrap_or_else(|| panic!("{shell} gave no path"));
 
-        assert!(std::env::split_paths(&path).any(|dir| dir == Path::new("/login-bin")));
+            assert!(
+                std::env::split_paths(&path).any(|dir| dir == Path::new("/login-bin")),
+                "{shell}: {}",
+                path.to_string_lossy()
+            );
+        }
     }
 
     #[cfg(windows)]
