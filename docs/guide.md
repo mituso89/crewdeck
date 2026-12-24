@@ -994,6 +994,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
   A task that starts from another task's branch gets no hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
+  A Git LFS extension that your project sets with a relative path is not found in a task folder; crewdeck then stops with Git's message and removes no work.
   crewdeck runs another Git filter only when it fills a new task folder; see [Projects with other Git filters](#projects-with-other-git-filters).
 - From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
   Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.

@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crewdeck_types::TaskId;
+use tempfile::TempDir;
 
 use crate::guard::{Setting, Settings, quoted, started_in};
 use crate::process::{self, Executed, argv};
@@ -72,31 +73,59 @@ impl Driver {
         !self.is_lfs
     }
 
-    pub(crate) fn settings(&self, project: &Path) -> Settings {
+    pub(crate) fn settings(&self, lfs_folder: &Path) -> Settings {
         let key = |setting: &str| format!("filter.{}.{setting}", self.name);
-        if self.is_refused() {
-            let mut settings = self.switched_off();
-            settings.push((key("required"), "true".to_owned()));
-            return settings;
-        }
         self.commands
             .iter()
             .map(|(setting, command)| {
-                let project = quoted(project);
-                let project = if setting == "process" {
-                    project
+                let folder = quoted(lfs_folder);
+                let folder = if setting == "process" {
+                    folder
                 } else {
-                    project.replace('%', "%%")
+                    folder.replace('%', "%%")
                 };
-                (key(setting), started_in(&project, command))
+                (key(setting), started_in(&folder, command))
             })
             .collect()
+    }
+
+    pub(crate) fn refusal(&self) -> Settings {
+        let mut settings = self.switched_off();
+        settings.push((format!("filter.{}.required", self.name), "true".to_owned()));
+        settings
     }
 
     pub(crate) fn switched_off(&self) -> Settings {
         COMMAND_KEYS
             .map(|setting| (format!("filter.{}.{setting}", self.name), String::new()))
             .into()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FilterSettings {
+    pub(crate) settings: Settings,
+    pub(crate) refused: Vec<String>,
+    pub(crate) lfs_folder: Option<TempDir>,
+}
+
+impl FilterSettings {
+    pub(crate) fn of(drivers: Vec<Driver>) -> Result<Self> {
+        let mut filters = Self::default();
+        for driver in drivers {
+            if driver.is_refused() {
+                filters.settings.extend(driver.refusal());
+                filters.refused.push(driver.name);
+                continue;
+            }
+            let folder = match filters.lfs_folder.take() {
+                Some(folder) => folder,
+                None => empty_folder()?,
+            };
+            filters.settings.extend(driver.settings(folder.path()));
+            filters.lfs_folder = Some(folder);
+        }
+        Ok(filters)
     }
 }
 
@@ -292,7 +321,15 @@ impl Git {
     }
 }
 
-fn temporary_folder() -> Result<tempfile::TempDir> {
+fn empty_folder() -> Result<TempDir> {
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("crewdeck-lfs-");
+    #[cfg(unix)]
+    folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o500));
+    Ok(folder.tempdir()?)
+}
+
+fn temporary_folder() -> Result<TempDir> {
     Ok(tempfile::Builder::new()
         .prefix("crewdeck-filters-")
         .tempdir()?)

@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 
+use crate::filters::FilterSettings;
 use crate::{Error, Result};
 
 pub(crate) struct Executed {
@@ -122,6 +124,7 @@ pub(crate) struct Place {
     environment: Vec<(String, OsString)>,
     ends_as_a_group: bool,
     pub(crate) refused_filters: Vec<String>,
+    _lfs_folder: Option<TempDir>,
 }
 
 impl Place {
@@ -132,6 +135,7 @@ impl Place {
             environment: Vec::new(),
             ends_as_a_group: false,
             refused_filters: Vec::new(),
+            _lfs_folder: None,
         }
     }
 
@@ -147,6 +151,7 @@ impl Place {
             environment,
             ends_as_a_group: false,
             refused_filters: Vec::new(),
+            _lfs_folder: None,
         }
     }
 
@@ -178,6 +183,14 @@ impl Place {
 
     pub(crate) fn into_environment(self) -> Vec<(String, OsString)> {
         self.environment
+    }
+
+    pub(crate) fn with_filters(self, filters: FilterSettings) -> Self {
+        Self {
+            refused_filters: filters.refused,
+            _lfs_folder: filters.lfs_folder,
+            ..self.with_settings(filters.settings)
+        }
     }
 
     pub(crate) fn with_settings(mut self, settings: Vec<(String, String)>) -> Self {

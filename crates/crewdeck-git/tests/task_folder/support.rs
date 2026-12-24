@@ -254,19 +254,91 @@ fn executable(dir: &Path, name: &str, content: &str) {
 }
 
 #[cfg(unix)]
+pub(crate) fn lfs_folders(temporary: &Path) -> usize {
+    fs::read_dir(temporary)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("crewdeck-lfs-")
+        })
+        .count()
+}
+
+#[cfg(unix)]
+const GIT_LFS: &str = r#"#!/usr/bin/perl
+use strict;
+binmode STDIN;
+binmode STDOUT;
+$| = 1;
+
+sub get {
+    read(STDIN, my $size, 4) == 4 or exit 0;
+    return undef if hex($size) == 0;
+    read(STDIN, my $data, hex($size) - 4);
+    return $data;
+}
+
+sub list {
+    my @lines;
+    while (defined(my $line = get())) {
+        chomp $line;
+        push @lines, $line;
+    }
+    return @lines;
+}
+
+sub put { print sprintf('%04x', 4 + length $_) . $_ for @_ }
+
+sub convert {
+    my ($command, $name, $text) = @_;
+    if ($command eq 'smudge') {
+        return $text =~ /^pointer (\w*)$/ ? pack('H*', $1) : $text;
+    }
+    sleep 5 if $text =~ /^wait/;
+    $text = substr($text, 0, 1024) if -e $name && (stat $name)[7] <= 1024;
+    return 'pointer ' . unpack('H*', $text) . "\n";
+}
+
+if ($ARGV[0] ne 'filter-process') {
+    local $/;
+    my $text = <STDIN>;
+    print convert($ARGV[0], $ARGV[-1], defined $text ? $text : '');
+    exit 0;
+}
+list();
+put("git-filter-server\n", "version=2\n");
+print '0000';
+list();
+put("capability=clean\n", "capability=smudge\n");
+print '0000';
+while (1) {
+    my %request = map { split /=/, $_, 2 } list();
+    my $text = '';
+    while (defined(my $part = get())) { $text .= $part }
+    my $result = convert($request{command}, $request{pathname}, $text);
+    put("status=success\n");
+    print '0000';
+    put($1) while $result =~ /(.{1,65000})/gs;
+    print '00000000';
+}
+"#;
+
+#[cfg(unix)]
 pub(crate) fn with_git_lfs(test: &str) -> bool {
     const INSIDE: &str = "CREWDECK_TEST_WITH_LFS";
     if std::env::var_os(INSIDE).is_some() {
         return true;
     }
     let tools = tempfile::tempdir().unwrap();
-    let script = "case $1 in\nclean) printf 'pointer %s\\n' \"$(od -An -tx1 | tr -d ' \\n')\" ;;\nsmudge) printf \"$(sed 's/pointer //; s/../\\\\x&/g')\" ;;\n*) exit 1 ;;\nesac\n";
-    executable(tools.path(), "git-lfs", &format!("#!/bin/bash\n{script}"));
+    executable(tools.path(), "git-lfs", GIT_LFS);
+    let temporary = tools.path().join("temporary");
+    fs::create_dir(&temporary).unwrap();
     let mut path = vec![tools.path().to_path_buf()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .env("PATH", std::env::join_paths(path).unwrap())
+        .env("TMPDIR", &temporary)
         .env(INSIDE, "yes")
         .output()
         .unwrap();
@@ -274,6 +346,7 @@ pub(crate) fn with_git_lfs(test: &str) -> bool {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{text}{errors}");
     assert!(text.contains("1 passed"), "{text}{errors}");
+    assert_eq!(lfs_folders(&temporary), 0);
     false
 }
 

@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::time::Duration;
 
 use crewdeck_git::{DiscardUncommitted, Error, Git, SyncOutcome, TaskWorktree};
 use crewdeck_types::{SavedStart, TaskId};
@@ -511,6 +513,78 @@ async fn an_edit_of_the_same_length_is_kept() {
 
     let kept = format!("{}:work.txt", report.saved_head);
     assert_eq!(git(&fixture.repo, &["show", &kept]), "limit = 99");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_lfs_stores_whole_files_whatever_the_project_has_under_the_same_name() {
+    if !with_git_lfs(
+        "filters::git_lfs_stores_whole_files_whatever_the_project_has_under_the_same_name",
+    ) {
+        return;
+    }
+    for with_process in [false, true] {
+        for in_project in [Some(20), Some(0), Some(3000), None] {
+            let fixture = Fixture::new();
+            use_git_lfs(&fixture);
+            if with_process {
+                let process = ["config", "filter.lfs.process", "git-lfs filter-process"];
+                git(&fixture.repo, &process);
+            }
+            write(&fixture.repo, ".gitattributes", "*.bin filter=lfs\n");
+            if let Some(size) = in_project {
+                write(&fixture.repo, "a.bin", &"s".repeat(size));
+            }
+            commit(&fixture.repo, "lfs");
+            let worktree = fixture.task().await;
+            write(&worktree.path, "a.bin", &"L".repeat(5000));
+            commit(&worktree.path, "large");
+            rewrite_later(&worktree.path, "a.bin");
+            write(&fixture.repo, "b.bin", "");
+            let row = format!("{with_process} {in_project:?}");
+
+            let seen = fixture.git.inspect(&worktree).await.unwrap();
+            assert_eq!(seen.dirty_files, [], "{row}");
+            write(&worktree.path, "a.bin", &"N".repeat(6000));
+            write(&worktree.path, "b.bin", &"B".repeat(7000));
+            let report = fixture
+                .git
+                .discard_task(
+                    worktree.task_id,
+                    &head(&worktree.path),
+                    DiscardUncommitted::Yes,
+                )
+                .await
+                .unwrap();
+
+            for (file, content) in [("a.bin", "4e".repeat(6000)), ("b.bin", "42".repeat(7000))] {
+                let saved = format!("{}:{file}", report.saved_head);
+                let saved = git(&fixture.repo, &["show", &saved]);
+                assert!(saved == format!("pointer {content}"), "{row} {file}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_folder_git_lfs_starts_in_is_removed_when_a_call_is_ended() {
+    if !with_git_lfs("filters::the_folder_git_lfs_starts_in_is_removed_when_a_call_is_ended") {
+        return;
+    }
+    let fixture = Fixture::new();
+    use_git_lfs(&fixture);
+    write(&fixture.repo, ".gitattributes", "*.bin filter=lfs\n");
+    write(&fixture.repo, "a.bin", "start\n");
+    commit(&fixture.repo, "lfs");
+    let worktree = fixture.task().await;
+    write(&worktree.path, "a.bin", "waits\n");
+    rewrite_later(&worktree.path, "a.bin");
+
+    let look = tokio::time::timeout(Duration::from_secs(2), fixture.git.inspect(&worktree)).await;
+
+    assert!(look.is_err(), "{look:?}");
+    assert_eq!(lfs_folders(&std::env::temp_dir()), 0);
 }
 
 #[cfg(unix)]

@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::fetches::RunningFetch;
-use crate::filters::Driver;
+use crate::filters::{Driver, FilterSettings};
 use crate::process::{self, Executed, HeldFolder, Place, argv};
 use crate::settings::{
     has_partial_clone, is_harmless, is_include, names_a_program, remedy, shown_name,
@@ -97,7 +97,7 @@ impl Git {
     ) -> Result<Executed> {
         let place = self.verified_place(dir)?;
         let configured = self.accepted(&place, dir).await?;
-        let mut settings = self.task_settings(&configured, dir).await?.0;
+        let mut settings = self.task_settings(&configured, dir).await?.settings;
         for driver in self.drivers(&configured).await? {
             settings.extend(driver.switched_off());
             settings.push((
@@ -305,30 +305,24 @@ impl Git {
             Folder::Task => {
                 let place = self.verified_place(dir)?;
                 let configured = self.accepted(&place, dir).await?;
-                let (settings, refused) = self.task_settings(&configured, dir).await?;
-                let place = place.with_settings(settings).offline();
-                return Ok((with_refused(place, refused), args));
+                let settings = self.task_settings(&configured, dir).await?;
+                return Ok((place.with_filters(settings).offline(), args));
             }
             Folder::OtherCheckout => {
                 let place = self.verified_place(dir)?;
                 let configured = self.accepted_in_checkout(&place, dir).await?;
-                let (settings, refused) = self.checkout_settings(&configured, dir).await?;
-                let place = place.with_settings(settings).offline();
-                return Ok((with_refused(place, refused), args));
+                let settings = self.checkout_settings(&configured, dir).await?;
+                return Ok((place.with_filters(settings).offline(), args));
             }
         }
         if command == "merge" || command == "status" {
             let place = Place::trusted(dir);
             let configured = configured(&place, false).await?;
-            let mut settings = self.project_settings(&configured)?;
-            let mut refused = Vec::new();
-            for driver in self.drivers(&configured).await? {
-                if driver.is_refused() {
-                    settings.extend(driver.settings(self.repo()));
-                    refused.push(driver.name);
-                }
-            }
-            return Ok((with_refused(place.with_settings(settings), refused), args));
+            let mut refused = self.drivers(&configured).await?;
+            refused.retain(Driver::is_refused);
+            let mut filters = FilterSettings::of(refused)?;
+            filters.settings.extend(self.project_settings(&configured)?);
+            return Ok((place.with_filters(filters), args));
         }
         if command != "worktree" {
             let place = if STARTS_NOTHING.iter().any(|name| command == *name) {
@@ -343,7 +337,7 @@ impl Git {
             .last()
             .and_then(|target| self.crew_folder(Path::new(target)))
             .filter(|folder| folder.is_dir());
-        let (settings, refused) = match folder {
+        let settings = match folder {
             Some(folder) => {
                 let configured = self
                     .accepted(&self.verified_place(&folder)?, &folder)
@@ -355,8 +349,7 @@ impl Git {
                     .await?
             }
         };
-        let place = place.with_settings(settings).offline();
-        Ok((with_refused(place, refused), args))
+        Ok((place.with_filters(settings).offline(), args))
     }
 
     fn folder(&self, dir: &Path) -> Folder {
@@ -409,8 +402,9 @@ impl Git {
         &self,
         configured: &[Setting],
         folder: &Path,
-    ) -> Result<(Settings, Vec<String>)> {
-        let (mut settings, refused) = self.task_settings(configured, folder).await?;
+    ) -> Result<FilterSettings> {
+        let mut filters = self.task_settings(configured, folder).await?;
+        let settings = &mut filters.settings;
         settings.retain(|(key, _)| key != "merge.verifySignatures");
         for Setting { key, value, .. } in configured {
             let of_project = match key.rsplit_once('.').unwrap_or_default().1 {
@@ -429,7 +423,7 @@ impl Git {
             setting,
             path: folder.to_path_buf(),
         })?);
-        Ok((settings, refused))
+        Ok(filters)
     }
 
     fn names_a_checkout(&self, value: &str, folder: &Path) -> bool {
@@ -648,22 +642,14 @@ impl Git {
         }))
     }
 
-    async fn task_settings(
-        &self,
-        configured: &[Setting],
-        folder: &Path,
-    ) -> Result<(Settings, Vec<String>)> {
-        let mut settings = self.project_folder_settings(configured, folder)?;
-        let mut refused = Vec::new();
-        for driver in self.drivers(configured).await? {
-            settings.extend(driver.settings(self.repo()));
-            if driver.is_refused() {
-                refused.push(driver.name);
-            }
-        }
-        settings
+    async fn task_settings(&self, configured: &[Setting], folder: &Path) -> Result<FilterSettings> {
+        let own = self.project_folder_settings(configured, folder)?;
+        let mut filters = FilterSettings::of(self.drivers(configured).await?)?;
+        filters.settings.extend(own);
+        filters
+            .settings
             .extend(TASK_FOLDER_SETTINGS.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        Ok((settings, refused))
+        Ok(filters)
     }
 
     fn project_folder_settings(&self, configured: &[Setting], folder: &Path) -> Result<Settings> {
@@ -791,11 +777,6 @@ fn plain_in_home(value: &str) -> String {
         }
     }
     value
-}
-
-fn with_refused(mut place: Place, refused: Vec<String>) -> Place {
-    place.refused_filters = refused;
-    place
 }
 
 async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
