@@ -17,6 +17,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
 
 [target.'cfg(unix)'.dependencies]
+nix.workspace = true
 process-wrap.workspace = true
 rustix.workspace = true
 

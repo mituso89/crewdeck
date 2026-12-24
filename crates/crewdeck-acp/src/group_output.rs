@@ -1,17 +1,26 @@
 #[cfg(unix)]
 use std::any::Any;
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::io;
 use std::process::{Output, Stdio};
 
 #[cfg(unix)]
 use process_wrap::tokio::{CommandWrap, ProcessSession};
+#[cfg(unix)]
+use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 
 pub(crate) async fn group_output(command: &mut Command) -> io::Result<Output> {
     #[cfg(unix)]
     command.process_group(0);
-    owned_output(prepared(command).spawn()?).await
+    owned_output(GroupLeader {
+        child: prepared(command).spawn()?,
+        #[cfg(unix)]
+        leads_session: false,
+    })
+    .await
 }
 
 #[cfg(unix)]
@@ -25,7 +34,11 @@ pub(crate) async fn session_output(mut command: Command) -> io::Result<Output> {
         .downcast::<Child>()
         .ok()
         .ok_or_else(|| io::Error::other("the session has no child process"))?;
-    owned_output(*child).await
+    owned_output(GroupLeader {
+        child: *child,
+        leads_session: true,
+    })
+    .await
 }
 
 fn prepared(command: &mut Command) -> &mut Command {
@@ -35,13 +48,12 @@ fn prepared(command: &mut Command) -> &mut Command {
         .kill_on_drop(true)
 }
 
-async fn owned_output(child: Child) -> io::Result<Output> {
-    let mut leader = GroupLeader(child);
+async fn owned_output(mut leader: GroupLeader) -> io::Result<Output> {
     let (stdout, stderr) = tokio::try_join!(
-        read_all(leader.0.stdout.take()),
-        read_all(leader.0.stderr.take())
+        read_all(leader.child.stdout.take()),
+        read_all(leader.child.stderr.take())
     )?;
-    let status = leader.0.wait().await?;
+    let status = leader.child.wait().await?;
     Ok(Output {
         status,
         stdout,
@@ -57,23 +69,76 @@ async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-struct GroupLeader(Child);
+struct GroupLeader {
+    child: Child,
+    #[cfg(unix)]
+    leads_session: bool,
+}
 
 #[cfg(unix)]
 impl Drop for GroupLeader {
     fn drop(&mut self) {
         let unreaped = self
-            .0
+            .child
             .id()
             .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
+            .and_then(Pid::from_raw);
         if let Some(leader) = unreaped
             && leader != rustix::process::getpgrp()
         {
-            let _ = self.0.start_kill();
-            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+            let _ = self.child.start_kill();
+            let _ = rustix::process::kill_process_group(leader, Signal::KILL);
+            if self.leads_session {
+                end_session(leader);
+            }
         }
     }
+}
+
+#[cfg(unix)]
+fn end_session(leader: Pid) {
+    let mut ended = HashSet::from([leader]);
+    loop {
+        let found: Vec<Pid> = running_processes()
+            .into_iter()
+            .filter(|pid| !ended.contains(pid))
+            .filter(|pid| session_of(*pid) == Some(leader))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        for pid in found {
+            let _ = rustix::process::kill_process(pid, Signal::KILL);
+            ended.insert(pid);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn session_of(pid: Pid) -> Option<Pid> {
+    let pid = nix::unistd::Pid::from_raw(pid.as_raw_nonzero().get());
+    let session = nix::unistd::getsid(Some(pid)).ok()?;
+    Pid::from_raw(session.as_raw())
+}
+
+#[cfg(unix)]
+fn running_processes() -> Vec<Pid> {
+    use std::os::unix::process::CommandExt;
+
+    std::process::Command::new("ps")
+        .args(["-A", "-o", "pid="])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .filter_map(Pid::from_raw)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(unix)]
