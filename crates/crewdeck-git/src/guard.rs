@@ -319,7 +319,7 @@ impl Git {
         }
     }
 
-    fn task_path(&self, dir: &Path) -> Option<PathBuf> {
+    pub(crate) fn task_path(&self, dir: &Path) -> Option<PathBuf> {
         let worktrees = comparable_path(self.worktrees());
         let rest = [self.worktrees(), &worktrees]
             .into_iter()
@@ -485,6 +485,17 @@ impl Git {
             .map(usable_path))
     }
 
+    fn is_project_folder(&self, recorded: &Path) -> Result<bool> {
+        if recorded == comparable_path(self.repo()) {
+            return Ok(true);
+        }
+        let own = git_dir_at(self.repo(), std::fs::metadata(self.repo().join(".git")))?;
+        let is_git_data = |path: Option<PathBuf>| {
+            path.is_some_and(|git_dir| comparable_path(&git_dir) == recorded)
+        };
+        Ok(is_git_data(own) && is_git_data(common_git_dir(self.repo())?))
+    }
+
     pub(crate) async fn checked_out_at(
         &self,
         recorded: &Path,
@@ -495,7 +506,7 @@ impl Git {
         };
         let real_path = comparable_path(recorded);
         let mut there = self.clone();
-        let path = if real_path == comparable_path(self.repo()) {
+        let path = if self.is_project_folder(&real_path)? {
             self.repo().to_path_buf()
         } else {
             let path = usable_path(real_path.clone());

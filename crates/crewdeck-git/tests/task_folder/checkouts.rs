@@ -299,3 +299,42 @@ async fn a_linked_project_folder_lands_into_the_main_checkout() {
     fixture.assert_quiet("land");
     assert_landed(&fixture.repo, &done);
 }
+
+#[tokio::test]
+async fn a_project_whose_git_data_is_kept_elsewhere_still_lands() {
+    for layout in ["submodule of another repository", "separate Git folder"] {
+        let fixture = Fixture::new();
+        let root = fixture.temp.path();
+        let source = fixture.repo.to_string_lossy().into_owned();
+        let project = if layout == "separate Git folder" {
+            let data = root.join("git data").to_string_lossy().into_owned();
+            git(&fixture.repo, &["init", "-q", "--separate-git-dir", &data]);
+            fixture.repo.clone()
+        } else {
+            let outer = root.join("outer");
+            std::fs::create_dir(&outer).unwrap();
+            git(&outer, &["init", "-q", "-b", "main"]);
+            let allowed = "protocol.file.allow=always";
+            git(
+                &outer,
+                &["-c", allowed, "submodule", "add", "-q", &source, "inner"],
+            );
+            outer.join("inner")
+        };
+        for (key, value) in [("user.name", "x"), ("user.email", "x@example.test")] {
+            git(&project, &["config", key, value]);
+        }
+        let own = Git::new(project.clone(), root.join("other worktrees"));
+        let worktree = own
+            .create_worktree(crewdeck_types::TaskId::new(), "main")
+            .await
+            .unwrap();
+        write(&worktree.path, "new.txt", "new\n");
+        let done = commit(&worktree.path, "new file");
+
+        let landed = own.land(&worktree).await;
+
+        assert!(landed.is_ok(), "{layout}: {landed:?}");
+        assert_landed(&project, &done);
+    }
+}
