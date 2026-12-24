@@ -3752,3 +3752,76 @@ async fn a_redelivered_land_after_partial_cleanup_removes_the_remaining_branch()
 
     stop_started(started).await;
 }
+
+fn take_file_away(fixture: &Fixture, head: &str) -> (std::net::TcpListener, [PathBuf; 2]) {
+    let repo = fixture.dir.path().join("repo");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let silent = format!("git://{}/r.git", listener.local_addr().expect("address"));
+    for (key, value) in [
+        ("remote.origin.url", silent.as_str()),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"),
+    ] {
+        git_output(&repo, &["config", key, value]);
+    }
+    let blob = git_output(&repo, &["rev-parse", &format!("{head}:hello.txt")]);
+    let object = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let aside = fixture.dir.path().join("object");
+    std::fs::rename(&object, &aside).expect("take the file away");
+    (listener, [aside, object])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quit_during_the_fetch_for_a_land_keeps_the_answer() {
+    let StartedMerge {
+        fixture,
+        assistant,
+        crew,
+        task: landing,
+        card,
+        head,
+        ..
+    } = start_merge_card().await;
+    let repo = fixture.dir.path().join("repo");
+    git_output(&repo, &["switch", "-q", "-c", "elsewhere"]);
+    let checkout = fixture.dir.path().join("checkout");
+    let checkout = checkout.to_string_lossy();
+    git_output(&repo, &["worktree", "add", "-q", &checkout, "main"]);
+    let (origin, [aside, object]) = take_file_away(&fixture, &head);
+    answer(&fixture, &card, "land").await;
+    let mut connection = None;
+    wait_until(
+        || {
+            connection = connection.take().or_else(|| origin.accept().ok());
+            connection.is_some()
+        },
+        "the fetch to start",
+    )
+    .await;
+
+    crew.stop_deliveries();
+    assistant.shutdown().await.expect("assistant shutdown");
+    crew.shutdown().await;
+    drop(crew);
+
+    let was_refused = |fixture: &Fixture| {
+        events(fixture, landing.id)
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+    };
+    assert!(!was_refused(&fixture));
+    assert_ne!(git_output(&repo, &["rev-parse", "main"]), head);
+
+    std::fs::rename(aside, object).expect("bring the file back");
+    let (assistant, crew) = fixture.start().await;
+    wait_until(
+        || task(&fixture, landing.id).state == TaskState::Done,
+        "the answered land after the restart",
+    )
+    .await;
+
+    assert_eq!(git_output(&repo, &["rev-parse", "main"]), head);
+    assert!(!was_refused(&fixture));
+    fixture.stop(assistant, crew).await;
+}
