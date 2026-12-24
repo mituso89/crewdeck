@@ -1021,6 +1021,7 @@ name = "crewdeck-git"
 version = "0.2.0"
 dependencies = [
  "crewdeck-types",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

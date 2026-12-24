@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use crate::comparable_path;
 use crate::guard::Setting;
 
 const HARMLESS_SECTIONS: [&str; 8] = [
@@ -11,7 +14,7 @@ const HARMLESS_SECTIONS: [&str; 8] = [
     "user",
 ];
 
-const HARMLESS: [&str; 46] = [
+const HARMLESS: [&str; 51] = [
     "attr.tree",
     "commit.cleanup",
     "commit.gpgsign",
@@ -44,8 +47,10 @@ const HARMLESS: [&str; 46] = [
     "core.untrackedcache",
     "core.whitespace",
     "diff.algorithm",
+    "diff.colormoved",
     "diff.renames",
     "feature.manyfiles",
+    "gpg.format",
     "gui.recentrepo",
     "index.sparse",
     "index.threads",
@@ -54,8 +59,11 @@ const HARMLESS: [&str; 46] = [
     "lfs.repositoryformatversion",
     "maintenance.repo",
     "merge.conflictstyle",
+    "merge.renames",
+    "pull.ff",
     "pull.rebase",
     "push.default",
+    "rerere.enabled",
     "safe.directory",
     "tag.gpgsign",
 ];
@@ -68,7 +76,56 @@ fn parts(key: &str) -> (&str, &str) {
 }
 
 pub(crate) fn is_harmless(key: &str) -> bool {
-    HARMLESS_SECTIONS.contains(&parts(key).0) || HARMLESS.contains(&key)
+    HARMLESS_SECTIONS.contains(&parts(key).0)
+        || HARMLESS.contains(&key)
+        || parts(key) == ("filter", "required") && key != "filter.required"
+}
+
+fn is_plain(name: &str) -> bool {
+    name.chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+}
+
+fn is_plain_path(path: &str) -> bool {
+    path.chars().all(|ch| {
+        ch.is_alphanumeric()
+            || matches!(ch, '.' | '-' | '_' | '/' | ' ' | ':')
+            || cfg!(windows) && ch == '\\'
+    })
+}
+
+pub(crate) fn shown_name(key: &str) -> String {
+    if is_plain(key) {
+        return key.to_owned();
+    }
+    let (section, last) = parts(key);
+    format!("{section}.<...>.{last}")
+}
+
+pub(crate) fn remedy(setting: &Setting, folder: &Path, own_file: &Path) -> String {
+    let own = own_file.display();
+    let file = Path::new(&setting.file);
+    if comparable_path(file) != comparable_path(own_file) {
+        return if is_plain_path(&setting.file) {
+            format!(
+                "open {} in a text editor and remove the setting there, or remove the line in {own} that includes this file",
+                file.display()
+            )
+        } else {
+            format!(
+                "open {own} in a text editor and remove the line that includes another file, because the setting comes from there"
+            )
+        };
+    }
+    let folder = folder.display().to_string();
+    if is_plain(&setting.key) && is_plain_path(&folder) {
+        format!(
+            "remove it from the project folder with `git -C \"{folder}\" config --worktree --unset-all {}`",
+            setting.key
+        )
+    } else {
+        format!("open {own} in a text editor and remove the setting there")
+    }
 }
 
 pub(crate) fn is_include(key: &str) -> bool {
@@ -103,7 +160,10 @@ pub(crate) fn has_partial_clone(configured: &[Setting]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HARMLESS, is_harmless, is_include, names_a_program};
+    use std::path::Path;
+
+    use super::{HARMLESS, is_harmless, is_include, names_a_program, remedy, shown_name};
+    use crate::guard::Setting;
 
     #[test]
     fn a_setting_that_can_name_a_program_or_a_server_is_not_harmless() {
@@ -128,6 +188,7 @@ mod tests {
             "difftool.x.cmd",
             "extensions.partialclone",
             "fetch.bundleuri",
+            "filter.required",
             "filter.x.clean",
             "gc.recentobjectshook",
             "gpg.program",
@@ -162,9 +223,49 @@ mod tests {
         ] {
             assert!(!is_harmless(key), "{key}");
         }
-        for key in ["user.email", "core.sparsecheckout", "color.diff.meta"] {
+        for key in [
+            "color.diff.meta",
+            "core.sparsecheckout",
+            "filter.lfs.required",
+            "gpg.format",
+            "user.email",
+        ] {
             assert!(is_harmless(key), "{key}");
         }
+    }
+
+    #[test]
+    fn only_a_plain_name_becomes_part_of_a_command() {
+        let own = Path::new("/project/.git/worktrees/task/config.worktree");
+        let shown = |key: &str, file: &Path, folder: &str| {
+            let setting = Setting {
+                key: key.to_owned(),
+                value: "x".to_owned(),
+                of_task: true,
+                file: file.to_string_lossy().into_owned(),
+            };
+            remedy(&setting, Path::new(folder), own)
+        };
+        assert!(
+            shown("remote.my-own_1.url", own, "/data/task").contains(
+                "`git -C \"/data/task\" config --worktree --unset-all remote.my-own_1.url`"
+            )
+        );
+        assert_eq!(shown_name("remote.my-own_1.url"), "remote.my-own_1.url");
+        for name in [
+            "a b", "a$b", "a;b", "a`b", "a'b", "a\"b", "a|b", "a&b", "é", "a/b",
+        ] {
+            let key = format!("remote.{name}.url");
+            let text = shown(&key, own, "/data/task");
+            assert!(!text.contains("git -C") && !text.contains(name), "{text}");
+            assert!(text.contains("config.worktree"), "{text}");
+            assert_eq!(shown_name(&key), "remote.<...>.url");
+        }
+        assert!(!shown("remote.own.url", own, "/data$x/task").contains("git -C"));
+        let included = shown("remote.own.url", Path::new("/home/me/shared"), "/data/task");
+        assert!(included.contains("open /home/me/shared in") && !included.contains("git -C"));
+        let included = shown("remote.own.url", Path::new("/home/`x`"), "/data/task");
+        assert!(!included.contains("`x`") && included.contains("config.worktree"));
     }
 
     #[test]

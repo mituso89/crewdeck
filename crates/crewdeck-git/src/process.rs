@@ -25,7 +25,9 @@ impl Executed {
     }
 
     pub(crate) fn missing_data(&self) -> Option<String> {
-        const REPORTS: [&str; 7] = [
+        const REPORTS: [&str; 9] = [
+            "bad ref ",
+            "Could not read ",
             "unable to read tree",
             "unable to read sha1",
             "missing blob object",
@@ -77,10 +79,12 @@ const REPOSITORY_ENV: [&str; 15] = [
 
 const STDERR_LIMIT: usize = 64 * 1024;
 pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const MISSING_FILES_TIMEOUT: Duration = Duration::from_mins(30);
 
 pub(crate) struct Place {
     dir: PathBuf,
     environment: Vec<(String, OsString)>,
+    ends_as_a_group: bool,
     pub(crate) refused_filters: Vec<String>,
 }
 
@@ -89,6 +93,7 @@ impl Place {
         Self {
             dir: dir.to_path_buf(),
             environment: Vec::new(),
+            ends_as_a_group: false,
             refused_filters: Vec::new(),
         }
     }
@@ -100,8 +105,21 @@ impl Place {
                 ("GIT_DIR".to_owned(), git_dir.into_os_string()),
                 ("GIT_WORK_TREE".to_owned(), dir.as_os_str().to_owned()),
             ],
+            ends_as_a_group: false,
             refused_filters: Vec::new(),
         }
+    }
+
+    pub(crate) fn git_dir(&self) -> PathBuf {
+        self.environment
+            .iter()
+            .find(|(name, _)| name == "GIT_DIR")
+            .map_or_else(|| self.dir.join(".git"), |(_, value)| value.into())
+    }
+
+    pub(crate) fn ended_as_a_group(mut self) -> Self {
+        self.ends_as_a_group = true;
+        self
     }
 
     pub(crate) fn offline(mut self) -> Self {
@@ -210,16 +228,19 @@ pub(crate) async fn execute_with_input(
     input: Stdio,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let output = command_with_env(place, &args, environment)
-        .stdin(input)
+    let mut git = command_with_env(place, &args, environment);
+    git.stdin(input)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .map_err(|source| Error::Process {
-            command: command_text.clone(),
-            source,
-        })?;
+        .stderr(Stdio::piped());
+    let output = if place.ends_as_a_group {
+        Box::pin(group_output(git)).await
+    } else {
+        git.output().await
+    }
+    .map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
     Ok(Executed {
         command: command_text,
         status: output.status,
@@ -227,6 +248,40 @@ pub(crate) async fn execute_with_input(
         stdout_truncated: false,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+async fn group_output(mut git: tokio::process::Command) -> std::io::Result<std::process::Output> {
+    #[cfg(unix)]
+    git.process_group(0);
+    let mut leader = GroupLeader(git.spawn()?);
+    let piped = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git output was not piped");
+    let stdout = leader.0.stdout.take().ok_or_else(piped)?;
+    let stderr = leader.0.stderr.take().ok_or_else(piped)?;
+    let (stdout, stderr) = tokio::try_join!(
+        read_capped(stdout, usize::MAX),
+        read_capped(stderr, STDERR_LIMIT)
+    )?;
+    Ok(std::process::Output {
+        status: leader.0.wait().await?,
+        stdout: stdout.0,
+        stderr: stderr.0,
+    })
+}
+
+struct GroupLeader(tokio::process::Child);
+
+#[cfg(unix)]
+impl Drop for GroupLeader {
+    fn drop(&mut self) {
+        let running = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw);
+        if let Some(leader) = running {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+    }
 }
 
 pub(crate) async fn execute_limited(

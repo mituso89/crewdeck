@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use crewdeck_git::{DiscardUncommitted, Error, TaskWorktree};
 
@@ -168,6 +169,19 @@ fn use_partial_clone(fixture: &Fixture, origin: &str) {
 }
 
 #[tokio::test]
+async fn a_missing_last_commit_is_reported_as_missing_data() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    write(&worktree.path, "sub/two.txt", "one\n");
+    let lost = commit(&worktree.path, "last");
+    write(&worktree.path, "sub/two.txt", "two\n");
+    let objects = fixture.repo.join(".git/objects");
+    fs::remove_file(objects.join(&lost[..2]).join(&lost[2..])).unwrap();
+
+    every_step_stops_without_data(&fixture, &worktree).await;
+}
+
+#[tokio::test]
 async fn a_task_folder_never_contacts_the_projects_own_remote() {
     let fixture = Fixture::new();
     let origin = origin_with_filter(&fixture);
@@ -194,10 +208,8 @@ async fn every_step_stops_without_data(fixture: &Fixture, worktree: &TaskWorktre
     assert_eq!(read(&worktree.path, "sub/two.txt"), "two\n");
 }
 
-#[tokio::test]
-async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
-    let fixture = Fixture::new();
-    let origin = origin_with_filter(&fixture);
+async fn commit_without_its_files(fixture: &Fixture) -> (TaskWorktree, String) {
+    let origin = origin_with_filter(fixture);
     let worktree = fixture.task().await;
     let other = fixture.temp.path().join("other");
     git(
@@ -208,7 +220,7 @@ async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
     let next = child_commit(&other, &main);
     let branch = format!("{next}:refs/heads/{}", worktree.branch);
     git(&other, &["push", "-q", "origin", &branch]);
-    use_partial_clone(&fixture, &origin);
+    use_partial_clone(fixture, &origin);
     fixture.script(&worktree.path, "ignored/pack", "crewmate", "exit 1");
     let fetched = fixture.git.fetch_task_branch(&worktree).await.unwrap();
     assert_eq!(fetched.as_deref(), Some(next.as_str()));
@@ -220,6 +232,13 @@ async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
         &next,
     ];
     assert!(git(&fixture.repo, &missing).contains('?'));
+    (worktree, next)
+}
+
+#[tokio::test]
+async fn a_partial_clone_fetches_what_a_task_needs_from_the_project_folder() {
+    let fixture = Fixture::new();
+    let (worktree, next) = commit_without_its_files(&fixture).await;
 
     let review = fixture.git.create_review_checkout("review", &next).await;
     let review = review.unwrap();
@@ -264,10 +283,140 @@ async fn harmless_settings_of_a_task_folder_are_accepted() {
             ("core.sparseCheckout", "false"),
         ],
     );
+    for (key, value) in [
+        ("filter.lfs.required", "true"),
+        ("gpg.format", "ssh"),
+        ("rerere.enabled", "true"),
+        ("pull.ff", "only"),
+        ("merge.renames", "true"),
+        ("diff.colorMoved", "zebra"),
+    ] {
+        configure_task(&worktree, &[(key, value)]);
+    }
     let own = git(&worktree.path, &["config", "--worktree", "--list"]);
     assert!(own.contains("remote.mirror.url"), "{own}");
 
     fixture.use_every_call(&worktree).await;
+}
+
+#[tokio::test]
+async fn fetching_missing_files_may_take_longer_than_a_minute_but_not_forever() {
+    let fixture = Fixture::new();
+    let (_, next) = commit_without_its_files(&fixture).await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("git://{}/r.git", listener.local_addr().unwrap());
+    git(&fixture.repo, &["config", "remote.origin.url", &silent]);
+    let accepted = tokio::task::spawn_blocking(move || listener.accept());
+    let mut review = std::pin::pin!(fixture.git.create_review_checkout("review", &next));
+    let connection = tokio::select! {
+        ended = &mut review => Err(ended),
+        connection = accepted => Ok(connection),
+    };
+    let _connection = connection.unwrap().unwrap().unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(29)).await;
+    tokio::time::resume();
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut review).await;
+    assert!(early.is_err(), "{early:?}");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(2)).await;
+    tokio::time::resume();
+    let error = review.await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::MissingFilesTimeout { minutes: 30 }),
+        "{error}"
+    );
+    assert!(!fixture.git.worktrees().join("reviews/review").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_fetch_of_missing_files_ends_every_program_it_started() {
+    let fixture = Fixture::new();
+    let (_, next) = commit_without_its_files(&fixture).await;
+    let started = fixture.temp.path().join("started");
+    let pack = format!("echo $$ > '{}'; exec sleep 600", started.display());
+    fixture.script(&fixture.repo, "ignored/pack", "project", &pack);
+    let is_running = |pid: &str| {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let pid = tokio::select! {
+        ended = fixture.git.create_review_checkout("review", &next) => Err(ended),
+        pid = async {
+            loop {
+                match fs::read_to_string(&started) {
+                    Ok(pid) if pid.ends_with('\n') => return pid.trim().to_owned(),
+                    _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        } => Ok(pid),
+    };
+    let pid = pid.unwrap();
+
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while is_running(&pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert!(ended.await.is_ok(), "{pid} still runs");
+}
+
+async fn refusal(fixture: &Fixture, worktree: &TaskWorktree) -> String {
+    let looked = fixture.git.inspect(worktree).await;
+    looked.map_or_else(|error| error.to_string(), |_| "accepted".to_owned())
+}
+
+#[tokio::test]
+async fn the_shown_command_removes_the_setting_and_holds_no_unusual_name() {
+    let fixture = Fixture::new();
+    let worktree = task_with_own_settings(&fixture).await;
+    configure_task(&worktree, &[("remote.my-own.url", "/nowhere")]);
+
+    let message = refusal(&fixture, &worktree).await;
+    let command = message.split('`').find(|part| part.starts_with("git -C "));
+    let command = command.unwrap().replace('"', "");
+    let folder = worktree.path.to_string_lossy();
+    let rest = command
+        .strip_prefix("git -C ")
+        .and_then(|command| command.strip_prefix(&*folder))
+        .unwrap();
+    let mut args = vec!["-C", &*folder];
+    args.extend(rest.split_whitespace());
+    git(&fixture.repo, &args);
+    fixture.git.inspect(&worktree).await.unwrap();
+
+    configure_task(&worktree, &[("remote.a b;c.url", "/nowhere")]);
+    let message = refusal(&fixture, &worktree).await;
+    assert!(
+        message.contains("`remote.<...>.url`") && message.contains("config.worktree"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("git -C") && !message.contains("a b;c"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_setting_from_an_included_file_is_refused_with_the_name_of_that_file() {
+    let fixture = Fixture::new();
+    let worktree = task_with_own_settings(&fixture).await;
+    let shared = fixture.temp.path().join("shared-settings");
+    fs::write(&shared, "[remote \"own\"]\n\turl = /nowhere\n").unwrap();
+    configure_task(&worktree, &[("include.path", &slashes(&shared))]);
+
+    let message = refusal(&fixture, &worktree).await;
+
+    assert!(message.contains("`remote.own.url`"), "{message}");
+    assert!(message.contains("shared-settings"), "{message}");
+    assert!(!message.contains("--unset-all"), "{message}");
 }
 
 #[tokio::test]

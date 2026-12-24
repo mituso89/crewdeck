@@ -24,6 +24,10 @@ pub enum Error {
         "`{command}` did not finish within {seconds} seconds; check the network and the access to origin"
     )]
     NetworkTimeout { command: String, seconds: u64 },
+    #[error(
+        "fetching the files that this partial clone does not have yet took longer than {minutes} minutes, so crewdeck stopped it; no work was removed; check the network and the access to origin, and try again"
+    )]
+    MissingFilesTimeout { minutes: u64 },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]
@@ -62,12 +66,16 @@ pub enum Error {
     )]
     ProgramInTaskFolder { setting: String },
     #[error(
-        "the task folder {} has its own Git setting `{setting}`, which crewdeck does not accept there; nothing was changed and the work is still in that folder; if you do not need the setting, remove it from the project folder with `git -C \"{}\" config --worktree --unset-all {setting}` and try again",
-        .path.display(), .path.display()
+        "the task folder {} has its own Git setting `{setting}`, which crewdeck does not accept there; nothing was changed and the work is still in that folder; if you do not need the setting, {remedy}, and try again",
+        .path.display()
     )]
-    TaskSettingRefused { setting: String, path: PathBuf },
+    TaskSettingRefused {
+        setting: String,
+        path: PathBuf,
+        remedy: String,
+    },
     #[error(
-        "some Git data of this task is missing on this computer, and crewdeck does not fetch it from inside a task folder; no work was removed; finish this task by hand (Git says: {detail})"
+        "some Git data of this task is missing on this computer, and crewdeck does not fetch it from inside a task folder; no work was removed; follow \"If Git data is missing\" in the guide (Git says: {detail})"
     )]
     GitDataMissing { detail: String },
     #[error(

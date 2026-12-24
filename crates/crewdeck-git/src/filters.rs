@@ -309,6 +309,7 @@ mod tests {
                 key: (*key).to_owned(),
                 value: (*value).to_owned(),
                 of_task: *of_task,
+                file: String::new(),
             })
             .collect()
     }

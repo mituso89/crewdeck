@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use crate::filters::Driver;
 use crate::process::{self, Executed, Place, argv};
-use crate::settings::{has_partial_clone, is_harmless, is_include, names_a_program};
+use crate::settings::{
+    has_partial_clone, is_harmless, is_include, names_a_program, remedy, shown_name,
+};
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
 const NO_HOOKS: &str = "/dev/null";
@@ -31,6 +33,7 @@ pub(crate) struct Setting {
     pub(crate) key: String,
     pub(crate) value: String,
     pub(crate) of_task: bool,
+    pub(crate) file: String,
 }
 
 impl Git {
@@ -170,7 +173,7 @@ impl Git {
             return Ok(());
         }
         for commit in commits {
-            self.run_network(argv![
+            let args = argv![
                 "diff",
                 "--shortstat",
                 "--no-ext-diff",
@@ -179,8 +182,17 @@ impl Git {
                 "HEAD",
                 (*commit).to_owned(),
                 "--",
-            ])
-            .await?;
+            ];
+            let place = self.project_place(self.repo()).await?.ended_as_a_group();
+            let limit = Some(process::MISSING_FILES_TIMEOUT);
+            process::run_network(&place, args, limit)
+                .await
+                .map_err(|error| match error {
+                    Error::NetworkTimeout { seconds, .. } => Error::MissingFilesTimeout {
+                        minutes: seconds / 60,
+                    },
+                    error => error,
+                })?;
         }
         Ok(())
     }
@@ -363,10 +375,14 @@ impl Git {
                 .any(|known| known.key == setting.key && known.value == setting.value)
         });
         match own {
-            Some(setting) => Err(Error::TaskSettingRefused {
-                setting: setting.key.clone(),
-                path: folder.to_path_buf(),
-            }),
+            Some(setting) => {
+                let own_file = place.git_dir().join("config.worktree");
+                Err(Error::TaskSettingRefused {
+                    setting: shown_name(&setting.key),
+                    path: folder.to_path_buf(),
+                    remedy: remedy(setting, folder, &own_file),
+                })
+            }
             None => Ok(configured),
         }
     }
@@ -400,6 +416,7 @@ impl Git {
             key,
             value,
             of_task,
+            ..
         } in configured
             .iter()
             .filter(|setting| names_a_program(&setting.key))
@@ -471,17 +488,23 @@ fn with_refused(mut place: Place, refused: Vec<String>) -> Place {
 async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
     let output = process::execute(
         place,
-        argv!["config", "--list", "--show-scope", "--null"],
+        argv![
+            "config",
+            "--list",
+            "--show-scope",
+            "--show-origin",
+            "--null"
+        ],
         &[],
     )
     .await?
     .require_success()?;
     let fields = output.stdout.split(|byte| *byte == 0).collect::<Vec<_>>();
     fields
-        .as_chunks::<2>()
+        .as_chunks::<3>()
         .0
         .iter()
-        .map(|[scope, entry]| {
+        .map(|[scope, origin, entry]| {
             let text = String::from_utf8_lossy(entry);
             let (key, value) = text.split_once('\n').unwrap_or((&text, ""));
             let of_task = in_task && *scope == b"worktree";
@@ -494,6 +517,8 @@ async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
                 key: key.to_owned(),
                 value: value.to_owned(),
                 of_task,
+                file: String::from_utf8_lossy(origin.strip_prefix(b"file:").unwrap_or(origin))
+                    .into_owned(),
             })
         })
         .collect()
@@ -640,6 +665,7 @@ mod tests {
             key: key.to_owned(),
             value: value.to_owned(),
             of_task: false,
+            file: String::new(),
         });
 
         let settings = git
