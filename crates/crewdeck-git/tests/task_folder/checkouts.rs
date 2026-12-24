@@ -338,3 +338,47 @@ async fn a_project_whose_git_data_is_kept_elsewhere_still_lands() {
         assert_landed(&project, &done);
     }
 }
+
+#[tokio::test]
+async fn a_review_never_looks_into_an_old_submodule_folder() {
+    let fixture = Fixture::new();
+    let inner = fixture.repo.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "t"), ("user.email", "t@example.test")] {
+        git(&inner, &["config", key, value]);
+    }
+    write(&inner, "note.txt", "old\n");
+    let old = commit(&inner, "old");
+    let entry = format!("160000,{old},inner");
+    git(
+        &fixture.repo,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    git(&fixture.repo, &["commit", "-q", "-m", "submodule"]);
+    git(&fixture.repo, &["config", "diff.submodule", "diff"]);
+    let worktree = fixture.task().await;
+    let folder = worktree.path.join("inner");
+    let source = inner.to_string_lossy();
+    git(&worktree.path, &["clone", "-q", &source, "inner"]);
+    fixture.script(&folder, "program", "inner", "");
+    write(&folder, ".gitattributes", "* diff=own\n");
+    let program = folder.join("program").to_string_lossy().replace('\\', "/");
+    let program = format!("sh '{program}'");
+    git(&folder, &["config", "diff.own.command", &program]);
+    git(&worktree.path, &["rm", "-q", "--cached", "inner"]);
+    write(&worktree.path, ".gitignore", "inner/\n");
+    let head = commit(&worktree.path, "without the submodule");
+    fixture.ran();
+
+    fixture.git.inspect(&worktree).await.unwrap();
+    let material = fixture
+        .git
+        .review_material(&worktree.path, "main", &head, "review")
+        .await
+        .unwrap();
+
+    fixture.assert_quiet("review");
+    let removed = format!("-Subproject commit {old}");
+    assert!(material.diff.contains(&removed), "{}", material.diff);
+}

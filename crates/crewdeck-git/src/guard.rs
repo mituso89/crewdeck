@@ -10,10 +10,11 @@ use crate::settings::{
 use crate::{Error, Git, Result, comparable_path, resolve_git_path};
 
 const NO_HOOKS: &str = "/dev/null";
-const TASK_FOLDER_SETTINGS: [(&str, &str); 8] = [
+const TASK_FOLDER_SETTINGS: [(&str, &str); 9] = [
     ("core.hooksPath", NO_HOOKS),
     ("core.fsmonitor", "false"),
     ("submodule.recurse", "false"),
+    ("diff.submodule", "short"),
     ("maintenance.auto", "false"),
     ("gc.auto", "0"),
     ("merge.autoStash", "false"),
