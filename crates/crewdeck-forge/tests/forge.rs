@@ -1645,3 +1645,190 @@ async fn a_conflict_a_blocking_review_and_a_closed_pull_request_each_notify_once
         assert_eq!(fixture.take_notified().await, 0, "{field}");
     }
 }
+
+fn replace_git_link(fixture: &Fixture, worktree: &Path, marker: &Path) {
+    let own = fixture.repo.with_file_name("own.git");
+    git(
+        &fixture.repo,
+        &argv!["clone", "-q", "--bare", fixture.repo.clone(), own.clone()],
+    );
+    git(&own, &argv!["config", "core.bare", "false"]);
+    git(
+        &own,
+        &argv![
+            "config",
+            "core.fsmonitor",
+            format!("touch {}", shown(marker))
+        ],
+    );
+    fs::write(worktree.join(".git"), format!("gitdir: {}\n", shown(&own))).unwrap();
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[tokio::test]
+async fn a_task_folder_with_a_replaced_git_link_stops_every_pull_request_step() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.with_file_name("ran");
+    let link = worktree.path.join(".git");
+    let own_link = fs::read(&link).unwrap();
+    let expected = "no longer points to its own Git data";
+
+    replace_git_link(&fixture, &worktree.path, &marker);
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(fixture.gh_commands_named("create").is_empty());
+
+    fs::write(&link, &own_link).unwrap();
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    assert!(option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    fs::write(&link, "gitdir: ../../own.git\n").unwrap();
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+    assert!(refused(&outcome).contains(expected), "{outcome:?}");
+
+    fs::write(&link, &own_link).unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+    let card = fixture.card(task.id).await;
+    assert!(option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    fs::write(&link, "gitdir: ../../own.git\n").unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+    let (card, _) = fixture.waiting(task.id).await;
+    assert!(card.body_html.contains(expected), "{}", card.body_html);
+    assert!(!option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+
+    assert_eq!(fixture.merges_sent(), 0);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn a_program_in_a_task_folder_keeps_gh_from_starting_and_the_merge_can_be_pressed_again() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    let started = fixture.gh_commands().len();
+    let own = format!("sh '{}/own'", shown(&worktree.path));
+    git(&fixture.repo, &argv!["config", "core.sshCommand", own]);
+
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+    let reason = refused(&outcome);
+    assert!(
+        reason.contains("Nothing was merged") && reason.contains("core.sshcommand"),
+        "{reason}"
+    );
+    assert_eq!(fixture.gh_commands().len(), started);
+
+    git(
+        &fixture.repo,
+        &argv!["config", "--unset", "core.sshCommand"],
+    );
+    fixture.forge.refresh(task.id).await.unwrap();
+    let card = fixture.card(task.id).await;
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 1);
+}
+
+#[tokio::test]
+async fn a_task_with_a_filter_crewdeck_does_not_run_is_not_pushed_or_offered_for_merge() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.with_file_name("ran");
+    let filter = format!("touch '{}'; cat", shown(&marker));
+    let clean = "filter.own.clean";
+    git(&fixture.repo, &argv!["config", clean, filter.clone()]);
+    let attributes = fixture.repo.join(".git/info/attributes");
+    fs::write(&attributes, "feature.txt filter=own\n").unwrap();
+    let expected = "Git filter crewdeck will not run";
+
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(fixture.gh_commands().is_empty());
+    let reference = format!("refs/heads/{}", worktree.branch);
+    let pushed = git(&fixture.remote, &argv!["for-each-ref", reference]);
+    assert_eq!(pushed, "");
+
+    fs::remove_file(&attributes).unwrap();
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    fixture.card(task.id).await;
+    fs::write(&attributes, "feature.txt filter=own\n").unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+
+    let card = fixture.card(task.id).await;
+    assert!(card.body_html.contains(expected), "{}", card.body_html);
+    assert!(!option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn open_runs_no_hook_from_the_task_folder() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &argv!["config", "core.hooksPath", "hooks"]);
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.join("ran");
+    write_file(
+        &worktree.path,
+        "hooks/pre-push",
+        &format!("#!/bin/sh\ntouch '{}'\n", shown(&marker)),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            worktree.path.join("hooks/pre-push"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "hooks/\n");
+
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn open_starts_no_program_that_the_project_settings_name_in_a_task_folder() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.join("ran");
+    for program in ["hooks/pre-push", "hooks/post-index-change", "monitor"] {
+        let program = format!("own/{program}");
+        write_file(
+            &worktree.path,
+            &program,
+            &format!("#!/bin/sh\ntouch '{}'\n", shown(&marker)),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                worktree.path.join(&program),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "own/\n");
+    let own = shown(&worktree.path.join("own"));
+    let hooks = format!("{own}/hooks");
+    let monitor = format!("'{own}/monitor'");
+    git(&fixture.repo, &argv!["config", "core.hooksPath", hooks]);
+    git(&fixture.repo, &argv!["config", "core.fsmonitor", monitor]);
+
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+
+    assert!(!marker.exists());
+    git(&fixture.repo, &argv!["config", "--unset", "core.hooksPath"]);
+    git(&fixture.repo, &argv!["config", "--unset", "core.fsmonitor"]);
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
+}

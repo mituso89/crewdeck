@@ -78,10 +78,11 @@ struct TaskState {
 impl Forge {
     #[must_use]
     pub fn new(store: Arc<Store>, worktrees_dir: impl Into<PathBuf>) -> Self {
+        let worktrees_dir: PathBuf = worktrees_dir.into();
         Self {
             store,
-            worktrees_dir: worktrees_dir.into(),
-            gh: gh::Gh::default(),
+            gh: gh::Gh::new(worktrees_dir.clone()),
+            worktrees_dir,
             read_delay: READ_DELAY,
         }
     }

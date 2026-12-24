@@ -106,6 +106,7 @@ fn start_request(
         mode: None,
         permissions,
         mcp_servers: Vec::new(),
+        shell_report: None,
         built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
         review_only: false,
         placement: crewdeck_acp::Placement::Local,

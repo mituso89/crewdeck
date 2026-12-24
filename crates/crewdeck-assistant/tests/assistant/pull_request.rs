@@ -1641,3 +1641,65 @@ async fn cloud_work_pushed_after_the_merged_commit_is_fetched_before_any_cleanup
     assert!(started.has_kept(&late));
     started.stop().await;
 }
+
+fn put_programs_in_the_task_folder(started: &Started) -> PathBuf {
+    let marker = started.fixture.dir.path().join("ran");
+    let shown = marker.to_string_lossy().replace('\\', "/");
+    let exclude = started.repo().join(".git/info/exclude");
+    std::fs::write(exclude, ".env\nown/\n").expect("exclude");
+    let own = started.worktree().join("own");
+    std::fs::create_dir_all(own.join("hooks")).expect("programs");
+    for program in [
+        "monitor",
+        "hooks/post-checkout",
+        "hooks/post-index-change",
+        "hooks/reference-transaction",
+    ] {
+        let file = own.join(program);
+        std::fs::write(&file, format!("#!/bin/sh\necho {program} >> '{shown}'\n"))
+            .expect("program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+    }
+    for (key, value) in [
+        ("core.hooksPath", "own/hooks"),
+        ("core.fsmonitor", "own/monitor"),
+    ] {
+        run_git(&started.repo(), &["config", key, value]);
+    }
+    marker
+}
+
+#[tokio::test]
+async fn programs_in_a_task_folder_never_run_while_its_pull_request_is_read_or_finished() {
+    for step in ["refresh", "merge", "discard", "merged elsewhere"] {
+        let started = start_polling().await;
+        let head = git_output(&started.repo(), &["rev-parse", &started.branch()]);
+        let marker = put_programs_in_the_task_folder(&started);
+        match step {
+            "refresh" => {
+                let file = started.worktree().join("later.txt");
+                std::fs::write(file, "later\n").expect("edit");
+                started.wait_for_card_showing("uncommitted changes").await;
+            }
+            "merged elsewhere" => {
+                started.gh.set_pr("state", Value::from("MERGED"));
+                started.wait_done().await;
+                assert!(started.worktree().exists(), "ignored files keep the folder");
+            }
+            press => {
+                answer(&started.fixture, &started.card, press).await;
+                started.wait_done().await;
+                assert!(!started.worktree().exists(), "{press}");
+            }
+        }
+
+        let ran = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert_eq!(ran, "", "{step}");
+        assert!(step == "refresh" || started.has_kept(&head), "{step}");
+        started.stop().await;
+    }
+}

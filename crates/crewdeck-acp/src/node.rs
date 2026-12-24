@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::group_output::group_output;
 use crate::programs::{is_npx, search_path};
 use crate::{AgentProfile, LaunchResolution};
 
@@ -24,13 +25,12 @@ pub async fn find_old_node(
         return None;
     }
     let program = search_path(Path::new("node"), OsStr::new(&resolution.path_env))?;
-    let output = tokio::process::Command::new(&program)
+    let mut command = tokio::process::Command::new(&program);
+    command
         .arg("--version")
         .env("PATH", &resolution.path_env)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(NODE_VERSION_TIMEOUT, output)
+        .stdin(Stdio::null());
+    let output = tokio::time::timeout(NODE_VERSION_TIMEOUT, group_output(&mut command))
         .await
         .ok()?
         .ok()?;

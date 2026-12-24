@@ -32,19 +32,19 @@ pub(crate) struct Executed {
 }
 
 pub(crate) async fn execute(
-    program: &str,
     dir: &Path,
     args: &[OsString],
     search_path: Option<&OsStr>,
     timeout: Duration,
+    environment: Vec<(String, OsString)>,
 ) -> std::io::Result<Executed> {
     let mut process = match search_path {
         Some(path) => {
-            let mut process = tokio::process::Command::new(resolve(program, path)?);
+            let mut process = tokio::process::Command::new(resolve("gh", path)?);
             process.env("PATH", path);
             process
         }
-        None => tokio::process::Command::new(program),
+        None => tokio::process::Command::new("gh"),
     };
     for name in REPOSITORY_ENV.iter().chain(&GH_ENV) {
         process.env_remove(name);
@@ -54,6 +54,7 @@ pub(crate) async fn execute(
     process.env("GH_PROMPT_DISABLED", "1");
     process.env("GH_NO_UPDATE_NOTIFIER", "1");
     process.env("NO_COLOR", "1");
+    process.envs(environment);
     let running = process
         .current_dir(dir)
         .args(args)

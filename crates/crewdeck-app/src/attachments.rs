@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crewdeck_acp::{AcpRuntime, AgentProfile, AgentRuntime, CheckRequest};
+use crewdeck_acp::{AgentProfile, AgentRuntime, CheckRequest};
 use crewdeck_core::{command_error, read};
 use crewdeck_store::check_attachment;
 use crewdeck_types::{
@@ -103,7 +103,7 @@ async fn ask_agent(
             .await
             .map_err(|error| error.to_string())?;
     }
-    let runtime = AcpRuntime::new(profile.clone());
+    let runtime = state.checks.runtime(profile.clone());
     match tokio::time::timeout(PICTURE_CHECK_TIMEOUT, runtime.check(request)).await {
         Ok(Ok(report)) => Ok(report.accepts_pictures),
         Ok(Err(error)) => Err(error.to_string()),

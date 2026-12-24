@@ -1,3 +1,4 @@
+mod agent_checks;
 mod attachments;
 mod awake;
 mod directions;
@@ -12,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_acp::{
-    AcpRuntime, AgentProfile, AgentRuntime, CheckRequest, DevinAuthStatus, Error as AcpError,
-    LaunchResolution, OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
+    AgentProfile, AgentRuntime, CheckRequest, DevinAuthStatus, Error as AcpError, LaunchResolution,
+    OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{AgentProfiles, DataDirLock, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
@@ -31,6 +32,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
+pub use agent_checks::AgentChecks;
 pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
@@ -52,6 +54,7 @@ pub struct AppState {
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
     pub inside_wsl: bool,
+    pub checks: AgentChecks,
 }
 
 impl AppState {
@@ -79,6 +82,7 @@ impl AppState {
             check_root,
             notices: Arc::new(Notices::new(system_notices(inside_wsl))),
             inside_wsl,
+            checks: AgentChecks::default(),
         })
     }
 }
@@ -136,7 +140,7 @@ pub async fn start_task_again(
     state: &AppState,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
-    crewdeck_core::start_task_again(&state.store, task_id).await
+    crewdeck_core::start_task_again(&state.store, &state.check_root, task_id).await
 }
 
 pub async fn steer_task(
@@ -580,7 +584,7 @@ async fn check_resolved_agent(
             );
         }
     }
-    let runtime = AcpRuntime::new(profile.clone());
+    let runtime = state.checks.runtime(profile.clone());
     let request = CheckRequest { cwd, state_dir };
     let (checked, devin_cli_signed_in) = if agent == AgentKind::Devin {
         let (auth, checked) = tokio::join!(
@@ -823,13 +827,16 @@ async fn attachment_content_command(
 }
 
 #[tauri::command(rename = "picture_support")]
-async fn picture_support_command(
-    app: AppHandle,
+async fn picture_support_command<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
     project_id: ProjectId,
 ) -> Result<PictureSupport, CommandError> {
     let crew = app.state::<AgentProfiles>().crew.clone();
-    picture_support(&state, &crew, project_id).await
+    state
+        .checks
+        .unless_quit(picture_support(&state, &crew, project_id))
+        .await?
 }
 
 #[tauri::command(rename = "clipboard_picture")]
@@ -999,7 +1006,7 @@ async fn add_project_command<R: Runtime>(
     profiles: tauri::State<'_, AgentProfiles>,
     input: AddProject,
 ) -> Result<SettingsView, CommandError> {
-    crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    settle_assistant_unless_quit(&state, &profiles).await?;
     follow_assistant_setting(app, Arc::clone(&state.store), false);
     add_project(&state, input).await
 }
@@ -1082,28 +1089,41 @@ async fn choose_project_folder_command(app: AppHandle) -> Result<Option<String>,
 }
 
 #[tauri::command(rename = "check_agents")]
-async fn check_agents_command(
-    app: AppHandle,
+async fn check_agents_command<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
     profiles: tauri::State<'_, AgentProfiles>,
 ) -> Result<Vec<AgentStatusView>, CommandError> {
-    let views = check_agents(&state).await;
-    crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    let views = state.checks.unless_quit(check_agents(&state)).await?;
+    settle_assistant_unless_quit(&state, &profiles).await?;
     follow_assistant_setting(app, Arc::clone(&state.store), true);
     Ok(views)
 }
 
 #[tauri::command(rename = "check_agent")]
-async fn check_agent_command(
-    app: AppHandle,
+async fn check_agent_command<R: Runtime>(
+    app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
     profiles: tauri::State<'_, AgentProfiles>,
     agent: AgentKind,
 ) -> Result<AgentStatusView, CommandError> {
-    let view = check_agent(&state, agent).await;
-    crewdeck_core::settle_assistant_agent(&state.store, &profiles).await?;
+    let view = state.checks.unless_quit(check_agent(&state, agent)).await?;
+    settle_assistant_unless_quit(&state, &profiles).await?;
     follow_assistant_setting(app, Arc::clone(&state.store), true);
     Ok(view)
+}
+
+async fn settle_assistant_unless_quit(
+    state: &AppState,
+    profiles: &AgentProfiles,
+) -> Result<AgentKind, CommandError> {
+    state
+        .checks
+        .unless_quit(crewdeck_core::settle_assistant_agent(
+            &state.store,
+            profiles,
+        ))
+        .await?
 }
 
 pub enum StartupAttempt {
@@ -1167,7 +1187,15 @@ fn install_ready_state(
         let front = handle.clone();
         tauri::async_runtime::spawn(cards.run(move || window::in_front(&front)));
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
-        let agent = match crewdeck_core::settle_assistant_agent(&store, &profiles).await {
+        let settled = handle
+            .state::<AppState>()
+            .checks
+            .unless_quit(crewdeck_core::settle_assistant_agent(&store, &profiles))
+            .await;
+        let Ok(settled) = settled else {
+            return;
+        };
+        let agent = match settled {
             Ok(agent) => agent,
             Err(error) => {
                 eprintln!(
@@ -1410,6 +1438,9 @@ pub fn run() -> Result<(), StartupError> {
                     quit.0.send_replace(true);
                 }
                 tauri::async_runtime::block_on(async {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.checks.stop().await;
+                    }
                     if let Some(startups) = app.try_state::<StartupTaskSlot>()
                         && let Some(startup) = startups.0.lock().await.take()
                     {
@@ -1667,5 +1698,146 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_project_still_starts_the_assistant_it_settled_on() {
         install_claude_then_add_a_project(false).await;
+    }
+
+    async fn quit_while_agents_hang<F>(
+        agents: usize,
+        command: impl FnOnce(AppHandle<tauri::test::MockRuntime>) -> F,
+    ) where
+        F: Future<Output = Result<(), CommandError>> + Send + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let hanging = |agent: AgentKind| {
+            let profile = scripted(
+                AgentProfile::for_agent(agent),
+                dir.path(),
+                "sonnet",
+                &serde_json::json!([]),
+            );
+            let script = dir.path().join(format!("{agent}.json"));
+            let mut hanging: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&script).unwrap()).unwrap();
+            hanging["initialize"]["sleepMs"] = serde_json::json!(600_000);
+            std::fs::write(&script, hanging.to_string()).unwrap();
+            profile
+        };
+        let crew = AgentKind::ALL.into_iter().map(hanging).collect::<Vec<_>>();
+        let state = AppState::open_with_parts(
+            &dir.path().join("crewdeck.db"),
+            Arc::new(MemorySecretStore::default()),
+            crew.iter()
+                .map(|profile| (profile.agent, profile.clone()))
+                .collect(),
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        state
+            .store
+            .writer()
+            .create_project("demo", dir.path().to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        app.manage(state);
+        app.manage(AgentProfiles {
+            devin_assistant: crew[0].clone(),
+            claude_assistant: crew[0].clone(),
+            claude_program: fake_agent::fake_agent_path(),
+            crew,
+        });
+        app.manage(SeatSlot::default());
+        app.manage(AssistantQuit(watch::channel(false).0));
+        let command = tokio::spawn(command(handle.clone()));
+        let pids = || {
+            AgentKind::ALL
+                .into_iter()
+                .filter_map(|agent| {
+                    std::fs::read_to_string(dir.path().join(format!("{agent}.jsonl"))).ok()
+                })
+                .flat_map(|log| {
+                    log.lines()
+                        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                        .filter_map(|line| line["pid"].as_u64())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while pids().len() < agents {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the checks start their agents");
+
+        let state = handle.state::<AppState>();
+        tokio::time::timeout(Duration::from_secs(10), state.checks.stop())
+            .await
+            .expect("the quit does not wait for the checks");
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pids().into_iter().any(process_running) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a check left its agent running");
+        assert_eq!(pids().len(), agents);
+        assert_eq!(
+            command.await.unwrap().unwrap_err().message,
+            "crewdeck is quitting"
+        );
+        state.store.close().await;
+    }
+
+    fn process_running(pid: u64) -> bool {
+        let pid = pid.to_string();
+        if cfg!(windows) {
+            let output = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains(&pid)
+        } else {
+            let output = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&output.stdout);
+            !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quitting_ends_every_hung_settings_check() {
+        quit_while_agents_hang(3, async |app| {
+            check_agents_command(app.clone(), app.state(), app.state())
+                .await
+                .map(|_| ())
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quitting_ends_a_hung_first_start_check() {
+        quit_while_agents_hang(1, async |app| {
+            check_agent_command(app.clone(), app.state(), app.state(), AgentKind::Claude)
+                .await
+                .map(|_| ())
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quitting_ends_a_hung_picture_check() {
+        quit_while_agents_hang(1, async |app| {
+            let state = app.state::<AppState>();
+            let project = state.store.reader().unwrap().projects().unwrap()[0].id;
+            picture_support_command(app.clone(), state, project)
+                .await
+                .map(|_| ())
+        })
+        .await;
     }
 }

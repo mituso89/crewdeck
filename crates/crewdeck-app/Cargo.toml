@@ -35,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13", features = [] }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
+tokio-util.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

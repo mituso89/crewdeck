@@ -22,9 +22,21 @@ struct State {
     saved: HashMap<String, Value>,
     log_path: String,
     session_cwd: PathBuf,
+    session_hooks: Value,
     limited_tools: Option<Vec<Value>>,
     reports_init: bool,
     chosen_model: Option<Value>,
+    modes: HashMap<String, Value>,
+}
+
+impl State {
+    fn mode_of(&self, session_id: &str) -> Value {
+        self.modes
+            .get(session_id)
+            .or_else(|| self.script.get("startMode"))
+            .cloned()
+            .unwrap_or_else(|| json!("default"))
+    }
 }
 
 struct McpClientState {
@@ -173,6 +185,7 @@ async fn main() -> FakeResult<()> {
                 "GH_ENTERPRISE_TOKEN":std::env::var("GH_ENTERPRISE_TOKEN").ok(),
                 "GITHUB_ENTERPRISE_TOKEN":std::env::var("GITHUB_ENTERPRISE_TOKEN").ok(),
                 "PATH":std::env::var("PATH").ok(),
+                "CREWDECK_AGENT_SESSION":std::env::var("CREWDECK_AGENT_SESSION").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),
                 "CODEX_PATH":std::env::var("CODEX_PATH").ok(),
                 "TMPDIR":std::env::var("TMPDIR").ok(),
@@ -199,9 +212,11 @@ async fn main() -> FakeResult<()> {
         saved: HashMap::new(),
         log_path: log_path.clone(),
         session_cwd: PathBuf::from("."),
+        session_hooks: Value::Null,
         limited_tools: None,
         reports_init: false,
         chosen_model: None,
+        modes: HashMap::new(),
     }));
     let (outgoing, mut outgoing_rx) =
         mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
@@ -374,10 +389,22 @@ async fn main() -> FakeResult<()> {
                 if let Some(id) = message.get("id")
                     && script.pointer("/setMode/unanswered") != Some(&Value::Bool(true))
                 {
+                    let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                    let ignored = script
+                        .pointer("/setMode/ignoredFor")
+                        .and_then(Value::as_array)
+                        .is_some_and(|sessions| sessions.iter().any(|id| id == session));
                     let response = match script.pointer("/setMode/error") {
                         Some(error) => error_message(id, error),
                         None => result_message(id, &json!({})),
                     };
+                    if response.get("error").is_none() && !ignored {
+                        shared
+                            .lock()
+                            .await
+                            .modes
+                            .insert(session.to_owned(), message["params"]["modeId"].clone());
+                    }
                     send(&outgoing, response);
                 }
             }
@@ -406,12 +433,16 @@ async fn main() -> FakeResult<()> {
                 } else if let Some(id) = message.get("id")
                     && script.pointer("/setConfigOption/unanswered") != Some(&Value::Bool(true))
                 {
+                    let mut options = selected_config_options(&script, &message);
+                    if script.get("startMode").is_some()
+                        && let Some(options) = options.as_array_mut()
+                    {
+                        let session = message["params"]["sessionId"].as_str().unwrap_or("");
+                        options.push(mode_option(&shared.lock().await.mode_of(session)));
+                    }
                     send(
                         &outgoing,
-                        result_message(
-                            id,
-                            &json!({"configOptions":selected_config_options(&script, &message)}),
-                        ),
+                        result_message(id, &json!({"configOptions":options})),
                     );
                 }
             }
@@ -573,6 +604,19 @@ fn initialize_response(id: &Value, script: &Value) -> Value {
 
 const START_CHECK_SESSION: &str = "start-check";
 
+fn mode_option(mode: &Value) -> Value {
+    json!({
+        "id":"mode",
+        "name":"Mode",
+        "type":"select",
+        "currentValue":mode,
+        "options":[
+            {"value":"default","name":"Manual"},
+            {"value":"auto","name":"Auto"}
+        ]
+    })
+}
+
 fn is_start_check(message: &Value) -> bool {
     message
         .pointer("/params/_meta/claudeCode/options")
@@ -606,7 +650,7 @@ async fn send_init(shared: &Shared, outgoing: &Outgoing, session_id: &str, overr
         "type":"system",
         "subtype":"init",
         "model":state.chosen_model.clone().unwrap_or(model),
-        "permissionMode":"default",
+        "permissionMode":state.mode_of(session_id),
         "tools":tools,
         "mcp_servers":[],
         "plugins":[],
@@ -652,6 +696,10 @@ async fn remember_session_request(shared: &Shared, message: &Value) {
     if let Some(cwd) = message.pointer("/params/cwd").and_then(Value::as_str) {
         state.session_cwd = PathBuf::from(cwd);
     }
+    state.session_hooks = message
+        .pointer("/params/_meta/claudeCode/options/settings/hooks")
+        .cloned()
+        .unwrap_or(Value::Null);
 }
 
 async fn route_response(shared: &Shared, log: &Log, message: &Value) -> std::io::Result<()> {
@@ -978,6 +1026,14 @@ async fn run_steps(
                         .insert(save_as.to_owned(), output.structured);
                 }
             }
+            "shellHook" => {
+                let statuses =
+                    tokio::time::timeout(STEP_TIMEOUT, run_shell_hook(&drive.shared, step))
+                        .await
+                        .map_err(|_elapsed| step_timeout("shellHook"))?
+                        .map_err(std::io::Error::other)?;
+                append_log(&drive.log, &json!({"type":"shellHook","statuses":statuses}))?;
+            }
             "exit" => {
                 let once = step.get("once").and_then(Value::as_bool) == Some(true);
                 let log_path = drive.shared.lock().await.log_path.clone();
@@ -1141,6 +1197,46 @@ async fn run_mcp_call(shared: &Shared, step: &Value) -> McpCallOutput {
         )),
         Err(message) => mcp_failure(&message),
     }
+}
+
+async fn run_shell_hook(shared: &Shared, step: &Value) -> Result<Vec<u16>, String> {
+    let (hooks, session_cwd, session_id) = {
+        let state = shared.lock().await;
+        (
+            state.session_hooks.clone(),
+            state.session_cwd.clone(),
+            state.session_id.clone(),
+        )
+    };
+    let folder = step.get("cwd").and_then(Value::as_str).unwrap_or("");
+    let body = json!({
+        "session_id":session_id,
+        "cwd":session_cwd.join(folder),
+        "hook_event_name":"PreToolUse",
+        "permission_mode":"default",
+        "tool_name":"Bash",
+        "tool_input":step.get("toolInput").cloned().unwrap_or_else(|| json!({})),
+        "tool_use_id":step.get("toolUseId").cloned().unwrap_or(Value::Null),
+    });
+    let mut statuses = Vec::new();
+    for group in hooks["PreToolUse"].as_array().into_iter().flatten() {
+        if group["matcher"] != "Bash" {
+            continue;
+        }
+        for hook in group["hooks"].as_array().into_iter().flatten() {
+            let (Some("http"), Some(url)) = (hook["type"].as_str(), hook["url"].as_str()) else {
+                continue;
+            };
+            let headers = hook["headers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect::<Vec<_>>();
+            statuses.push(post_json(url, &headers, &body).await?.status);
+        }
+    }
+    Ok(statuses)
 }
 
 fn mcp_failure(message: &str) -> McpCallOutput {

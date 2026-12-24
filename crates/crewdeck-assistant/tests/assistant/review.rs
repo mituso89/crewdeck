@@ -1456,7 +1456,7 @@ async fn a_review_timeout_stops_the_reviewer_and_settling_again_starts_a_fresh_r
         .expect("first review request");
     assert!(events.iter().any(|event| matches!(
         &event.kind,
-        TaskEventKind::SessionStateChanged { session_id, to: SessionState::Closed, reason, .. }
+        TaskEventKind::SessionStateChanged { session_id, to: SessionState::Dead, reason, .. }
             if *session_id == first_reviewer
                 && reason.as_deref().is_some_and(|reason| reason.contains("30 minutes"))
     )));

@@ -13,6 +13,12 @@ pub struct McpServerSpec {
     pub headers: Vec<(String, String)>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShellReportSpec {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
 impl std::fmt::Debug for McpServerSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServerSpec")
@@ -141,6 +147,7 @@ pub struct StartRequest {
     pub mode: Option<String>,
     pub permissions: Arc<dyn PermissionHandler>,
     pub mcp_servers: Vec<McpServerSpec>,
+    pub shell_report: Option<ShellReportSpec>,
     pub built_in_tools: BuiltInTools,
     pub review_only: bool,
     pub placement: Placement,

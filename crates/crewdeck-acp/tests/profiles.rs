@@ -4,7 +4,7 @@ mod support;
 
 use crewdeck_acp::{
     AgentProfile, AgentRuntime, AgentSession, BuiltInTools, Error, GitHubTokens, MessageText,
-    PermissionDecision, SessionEvent, StopReason,
+    PermissionDecision, SessionEvent, ShellReportSpec, StopReason,
 };
 use crewdeck_types::AgentKind;
 use serde_json::{Value, json};
@@ -131,6 +131,46 @@ async fn claude_new_session_asks_before_reads_searches_and_shell_commands() {
             }
         })
     );
+}
+
+#[tokio::test]
+async fn claude_sessions_report_the_folder_of_each_shell_command() {
+    for (load_id, method) in [(None, "session/new"), (Some("old-session"), "session/load")] {
+        let fixture = FakeFixture::new(&base_script(&one_turn()));
+        let runtime = fixture.runtime_for(AgentProfile::claude());
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        request.model = None;
+        request.shell_report = Some(ShellReportSpec {
+            url: "http://127.0.0.1:1/hooks/shell".to_owned(),
+            headers: vec![("Authorization".to_owned(), "Bearer key".to_owned())],
+        });
+        let started = match load_id {
+            Some(id) => runtime.load_session(request, id.to_owned()).await.unwrap(),
+            None => runtime.new_session(request).await.unwrap(),
+        };
+        close_session(started.session.clone()).await;
+        let sessions = method_messages(&fixture.log_lines(), method);
+        assert_eq!(
+            sessions[0]["params"]["_meta"]["claudeCode"]["options"]["settings"],
+            json!({
+                "permissions": {
+                    "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+                },
+                "hooks": {
+                    "PreToolUse": [{
+                        "matcher": "Bash",
+                        "hooks": [{
+                            "type": "http",
+                            "url": "http://127.0.0.1:1/hooks/shell",
+                            "headers": {"Authorization": "Bearer key"},
+                            "timeout": 2,
+                            "onFailure": "continue"
+                        }]
+                    }]
+                }
+            })
+        );
+    }
 }
 
 #[tokio::test]

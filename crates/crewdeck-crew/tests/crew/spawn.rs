@@ -683,7 +683,7 @@ fn aliased_model_script() -> serde_json::Value {
     script
 }
 
-async fn record_builder(fixture: &crate::support::Fixture) {
+pub(crate) async fn record_builder(fixture: &crate::support::Fixture) {
     record_builder_with(fixture, "opening prompt".into()).await;
 }
 
@@ -709,7 +709,7 @@ async fn record_builder_with(fixture: &crate::support::Fixture, opening_prompt: 
         .expect("builder session");
 }
 
-fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
+pub(crate) fn review_spawn(fixture: &crate::support::Fixture, head: String) -> ReviewSpawn {
     let session_id = AgentSessionId::new();
     let reviews = fixture.dir.path().join("worktrees").join("reviews");
     std::fs::create_dir_all(&reviews).expect("reviews dir");
@@ -1745,6 +1745,185 @@ async fn startup_reconciliation_bounds_a_hung_reviewer_reconnect_close() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_reviewer_that_is_already_closing_waits_for_that_close() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionClose"]["sleepMs"] = json!(500);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    let first = {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.close(session.id).await })
+    };
+    fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/close".to_owned()))
+        .await;
+    supervisor
+        .close(session.id)
+        .await
+        .expect("close a closing reviewer");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    first.await.expect("join first close").expect("first close");
+    assert_eq!(
+        methods(&fixture.log_lines())
+            .iter()
+            .filter(|method| method.as_str() == "session/close")
+            .count(),
+        1
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quit_ends_the_wait_for_a_reviewer_that_is_already_closing() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let mut script = base_script(&json!([immediate_turn()]));
+    script["sessionClose"]["sleepMs"] = json!(600_000);
+    fixture.rewrite_script(&script);
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+
+    let first = {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.close(session.id).await })
+    };
+    fixture
+        .wait_for_log(|lines| methods(lines).contains(&"session/close".to_owned()))
+        .await;
+    supervisor.stop_deliveries();
+    let error = supervisor
+        .close(session.id)
+        .await
+        .expect_err("the wait was cut off");
+
+    assert!(
+        matches!(error, crewdeck_crew::Error::ShuttingDown),
+        "{error}"
+    );
+    first.abort();
+    let _ = first.await;
+    fixture.stop(supervisor).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quit_does_not_wait_for_a_git_cleanup_that_hangs() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let repo = fixture.dir.path().join("repo");
+    let head = git_output(&repo, &["rev-parse", "HEAD"]);
+    fixture
+        .store
+        .writer()
+        .transition_task(fixture.task.id, TaskState::Running, None)
+        .await
+        .expect("run task");
+    record_builder(&fixture).await;
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = supervisor
+        .spawn_reviewer(review_spawn(&fixture, head))
+        .await
+        .expect("spawn reviewer");
+    wait_for_turn(&mut events, session.id).await;
+    let checkout = fixture
+        .dir
+        .path()
+        .join("worktrees/reviews")
+        .join(session.id.to_string());
+    let lock = repo
+        .join(".git/worktrees")
+        .join(session.id.to_string())
+        .join("locked");
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(&lock)
+        .status()
+        .expect("run mkfifo");
+    assert!(pipe.success());
+
+    let close = || {
+        let supervisor = supervisor.clone();
+        tokio::spawn(async move { supervisor.close(session.id).await })
+    };
+    let closing = close();
+    let opened = lock.clone();
+    let mut hung_git = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || std::fs::File::options().write(true).open(opened)),
+    )
+    .await
+    .expect("git reads the worktree lock")
+    .expect("join the pipe")
+    .expect("open the pipe");
+    let waiting = close();
+    tokio::task::yield_now().await;
+
+    supervisor.stop_deliveries();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        for close in [waiting, closing] {
+            let error = close
+                .await
+                .expect("join the close")
+                .expect_err("the close was cut off");
+            assert!(
+                matches!(error, crewdeck_crew::Error::ShuttingDown),
+                "{error}"
+            );
+        }
+        supervisor.shutdown().await;
+        while std::io::Write::write(&mut hung_git, b" ").is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the quit waited for git");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
+    assert!(checkout.exists());
+
+    std::fs::remove_file(&lock).expect("remove the pipe");
+    drop(supervisor);
+    let restarted = fixture.supervisor();
+    restarted
+        .reconcile_reviewers_at_startup()
+        .await
+        .expect("reconcile reviewers");
+
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    assert!(!checkout.exists());
+    fixture.stop(restarted).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let repo = fixture.dir.path().join("repo");
@@ -1797,6 +1976,32 @@ async fn a_reported_reviewer_is_closed_at_the_deadline_without_a_timeout_report(
                     && report == "The review crewmate did not finish within 30 minutes. crewdeck stopped it without a verdict."
         )),
         "a timeout report replaced the recorded verdict"
+    );
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_model_check_that_hangs() {
+    let fixture = crate::support::Fixture::new(&json!([])).await;
+    let mut script = base_script(&json!([]));
+    script["initialize"]["sleepMs"] = json!(600_000);
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+    let checking = supervisor.clone();
+    let check =
+        tokio::spawn(async move { checking.models(crewdeck_types::AgentKind::Devin).await });
+    let lines = fixture.wait_for_log(|lines| !lines.is_empty()).await;
+
+    supervisor.shutdown().await;
+
+    wait_for_process_exit(last_agent_pid(&lines)).await;
+    let error = check
+        .await
+        .expect("model check task")
+        .expect_err("the model check was ended");
+    assert!(
+        matches!(error, crewdeck_crew::Error::ShuttingDown),
+        "{error}"
     );
     fixture.stop(supervisor).await;
 }

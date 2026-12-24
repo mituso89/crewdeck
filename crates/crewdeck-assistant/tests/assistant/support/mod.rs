@@ -293,6 +293,10 @@ fn fake_runtime(
             script.to_string_lossy().into_owned(),
         )
         .env("CREWDECK_FAKE_ACP_LOG", log.to_string_lossy().into_owned())
+        .env(
+            "CLAUDE_CONFIG_DIR",
+            log.with_file_name("claude").to_string_lossy().into_owned(),
+        )
 }
 
 pub fn init_repo(repo: &Path) {

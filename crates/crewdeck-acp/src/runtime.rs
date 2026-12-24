@@ -28,15 +28,19 @@ use tokio::task::JoinHandle;
 
 use crewdeck_types::AgentKind;
 
+use crate::claude_folder::record_claude_folder;
 use crate::devin_auth::reports_signed_out;
-use crate::lockdown::{ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, ToolGuard, claude_meta};
+use crate::lockdown::{
+    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, SessionUse, ToolGuard, claude_meta,
+    mode_must_ask,
+};
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
     Error, GitHubTokens, McpServerSpec, ModelOption, ModelSelection, PermissionDecision,
     PermissionOptionKind, PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent,
-    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    ShellReportSpec, SignInState, StartRequest, Started, StopReason, ToolCallInfo,
+    ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -53,12 +57,13 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 fn session_meta(
     profile: &AgentProfile,
     guard: Option<&ToolGuard>,
-    start_check: bool,
+    session_use: SessionUse,
+    shell_report: Option<&ShellReportSpec>,
 ) -> Option<Meta> {
     if profile.agent != AgentKind::Claude {
         return None;
     }
-    match claude_meta(guard, start_check) {
+    match claude_meta(guard, session_use, shell_report) {
         Value::Object(meta) => Some(meta),
         _ => None,
     }
@@ -182,6 +187,12 @@ impl AcpRuntime {
     }
 
     #[must_use]
+    pub fn dropping_agents_into(mut self, dropped: DroppedAgents) -> Self {
+        self.dropped = dropped;
+        self
+    }
+
+    #[must_use]
     pub fn startup_timeout(mut self, timeout: Duration) -> Self {
         self.startup_timeout = timeout;
         self
@@ -235,6 +246,9 @@ impl AcpRuntime {
             env.extend(
                 crate::codex::prepare_codex_launch(&req.state_dir, &req.cwd, &req.sandbox).await?,
             );
+        }
+        if self.profile.agent == AgentKind::Claude && req.review_only && acp_session_id.is_none() {
+            let _ = record_claude_folder(&env, &req.cwd, &req.state_dir).await;
         }
         let mut args = self.profile.launch.args.clone();
         let effective_model = req
@@ -332,6 +346,7 @@ impl AgentRuntime for AcpRuntime {
             self.profile.clone(),
             req,
             self.startup_timeout,
+            self.dropped.clone(),
         )
         .await
     }
@@ -363,6 +378,7 @@ fn prepare_environment(
     profile: &AgentProfile,
 ) -> BTreeMap<String, String> {
     let mut env = base.clone();
+    env.insert(crewdeck_types::AGENT_SESSION_VAR.to_owned(), "1".to_owned());
     if profile.agent == AgentKind::Devin {
         env.insert("DEVIN_PERMISSION_MODE".to_owned(), "normal".to_owned());
     }
@@ -375,24 +391,26 @@ fn prepare_environment(
 
 struct CheckConnection {
     cx: ConnectionTo<Agent>,
-    close_tx: Option<oneshot::Sender<()>>,
-    task: ConnectionTask,
+    close_tx: oneshot::Sender<()>,
+    connection: Connection,
 }
 
 impl CheckConnection {
-    async fn stop(mut self) {
-        if let Some(close) = self.close_tx.take() {
-            let _ = close.send(());
-        }
-        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+    async fn stop(self) {
+        let Self {
+            close_tx,
+            connection,
+            ..
+        } = self;
+        let _ = close_tx.send(());
+        connection.ended().await;
     }
 
-    async fn kill(mut self) {
-        if let Some(close) = self.close_tx.take() {
-            let _ = close.send(());
+    async fn kill(self) {
+        if let Some(task) = mutex_lock(&self.connection.task).as_ref() {
+            task.abort();
         }
-        self.task.abort();
-        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.task).await;
+        self.stop().await;
     }
 }
 
@@ -400,6 +418,7 @@ async fn connect_check(
     program: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    dropped: DroppedAgents,
 ) -> Result<CheckConnection> {
     let builder = Client.v1().on_receive_notification(
         async |_notification: SessionNotification, _cx| Ok(()),
@@ -417,21 +436,25 @@ async fn connect_check(
             })
             .await
     });
+    let mut connection = Connection {
+        task: Mutex::new(Some(connection_task)),
+        dropped,
+    };
     match ready_rx.await {
         Ok(cx) => Ok(CheckConnection {
             cx,
-            close_tx: Some(close_tx),
-            task: connection_task,
+            close_tx,
+            connection,
         }),
         Err(_) => {
-            let message = match connection_task.await {
-                Ok(Ok(())) => "agent connection ended before startup".to_owned(),
-                Ok(Err(error)) => match error.data {
+            let message = match connection.result().await {
+                None | Some(Ok(Ok(()))) => "agent connection ended before startup".to_owned(),
+                Some(Ok(Err(error))) => match error.data {
                     Some(Value::String(data)) => format!("{}: {data}", error.message),
                     Some(data) => format!("{}: {data}", error.message),
                     None => error.message,
                 },
-                Err(error) => error.to_string(),
+                Some(Err(error)) => error.to_string(),
             };
             Err(Error::Spawn(message))
         }
@@ -495,8 +518,9 @@ async fn check_connected(
     profile: AgentProfile,
     req: CheckRequest,
     startup_timeout: Duration,
+    dropped: DroppedAgents,
 ) -> Result<CheckReport> {
-    let connection = connect_check(program, args, env).await?;
+    let connection = connect_check(program, args, env, dropped).await?;
     let startup_deadline = tokio::time::Instant::now() + startup_timeout;
     let initialize = match startup_response(
         startup_deadline,
@@ -559,7 +583,12 @@ async fn check_connected(
         startup_deadline,
         connection
             .cx
-            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(&profile, None, false)))
+            .send_request(NewSessionRequest::new(req.cwd).meta(session_meta(
+                &profile,
+                None,
+                SessionUse::ModelCheck,
+                None,
+            )))
             .block_task(),
         |error| startup_error("session/new", error, &profile, true, &auth_methods),
     )
@@ -1114,6 +1143,8 @@ fn choose_outcome(
 }
 
 type ConnectionTask = JoinHandle<Result<(), agent_client_protocol::Error>>;
+type ConnectionResult =
+    std::result::Result<Result<(), agent_client_protocol::Error>, tokio::task::JoinError>;
 
 struct Connection {
     task: Mutex<Option<ConnectionTask>>,
@@ -1123,6 +1154,17 @@ struct Connection {
 impl Connection {
     fn take(&self) -> Option<ConnectionTask> {
         mutex_lock(&self.task).take()
+    }
+
+    async fn result(&mut self) -> Option<ConnectionResult> {
+        let task = self.task.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let result = task.as_mut()?.await;
+        *task = None;
+        Some(result)
+    }
+
+    async fn ended(mut self) {
+        let _ = tokio::time::timeout(CONNECTION_STOP_TIMEOUT, self.result()).await;
     }
 }
 
@@ -1558,6 +1600,11 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
     };
 
     let loading = load.is_some();
+    let session_use = if req.review_only {
+        SessionUse::Review
+    } else {
+        SessionUse::Resumable
+    };
     let (session_id, config_options) = match load {
         None => {
             let response = session_startup_response(
@@ -1566,7 +1613,12 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     NewSessionRequest::new(req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
+                        .meta(session_meta(
+                            &profile,
+                            shared.guard.as_ref(),
+                            session_use,
+                            req.shell_report.as_ref(),
+                        )),
                 )
                 .block_task(),
                 |error| startup_error("session/new", error, &profile, true, &auth_methods),
@@ -1584,7 +1636,12 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
                 cx.send_request(
                     LoadSessionRequest::new(acp_session_id.clone(), req.cwd.clone())
                         .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                        .meta(session_meta(&profile, shared.guard.as_ref(), false)),
+                        .meta(session_meta(
+                            &profile,
+                            shared.guard.as_ref(),
+                            session_use,
+                            req.shell_report.as_ref(),
+                        )),
                 )
                 .block_task(),
                 |error| startup_error("session/load", error, &profile, false, &auth_methods),
@@ -1669,7 +1726,12 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
         cx.send_request(
             NewSessionRequest::new(req.cwd.clone())
                 .mcp_servers(wire_mcp_servers(&req.mcp_servers))
-                .meta(session_meta(profile, Some(guard), true)),
+                .meta(session_meta(
+                    profile,
+                    Some(guard),
+                    SessionUse::StartCheck,
+                    None,
+                )),
         )
         .block_task(),
         |error| startup_error("session/new", error, profile, true, auth_methods),
@@ -1677,6 +1739,16 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
     .await?;
     let session_id = response.session_id.to_string();
     *mutex_lock(&shared.start_check) = Some(session_id.clone());
+    if let Some(mode) = profile.ask_mode.clone() {
+        session_startup_response(
+            connection,
+            deadline,
+            cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode))
+                .block_task(),
+            |error| startup_error("session/set_mode", error, profile, false, auth_methods),
+        )
+        .await?;
+    }
     if let Some(model) = req.model.clone() {
         session_startup_response(
             connection,
@@ -1738,6 +1810,7 @@ async fn configure_session(
     mut config_options: Vec<SessionConfigOption>,
 ) -> Result<Option<String>> {
     let profile = &session.profile;
+    let mode = mode.filter(|_| session.shared.guard.is_none());
     if let Some(mode) = mode.or_else(|| profile.ask_mode.clone()) {
         let request = SetSessionModeRequest::new(session.session_id.clone(), mode);
         startup_response(
@@ -1770,6 +1843,11 @@ async fn configure_session(
                 .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
                 .await?;
             current = current_model(&config_options).or(Some(chosen));
+            if profile.ask_mode.is_some()
+                && let Some(mode) = config_select_value(&config_options, MODE_CONFIG_ID)
+            {
+                mode_must_ask(&mode).map_err(|reason| session.shared.stop_unlimited(reason))?;
+            }
         }
     }
     if let Some(repo) = cloud_repo {
@@ -1794,6 +1872,7 @@ async fn configure_session(
 }
 
 const MODEL_CONFIG_ID: &str = "model";
+const MODE_CONFIG_ID: &str = "mode";
 const REPOS_CONFIG_ID: &str = "repos";
 
 fn config_select_value(options: &[SessionConfigOption], id: &str) -> Option<String> {

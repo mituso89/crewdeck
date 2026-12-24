@@ -67,6 +67,8 @@ pub use settings::{
 };
 pub use task::{Task, TaskState, UnknownVariant};
 
+pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";
+
 #[cfg(feature = "crash-points")]
 pub fn crash_point(name: &str) {
     if std::env::var("CREWDECK_CRASH_POINT").as_deref() != Ok(name) {

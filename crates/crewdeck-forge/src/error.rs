@@ -37,6 +37,11 @@ pub enum Error {
     NotPermitted { stderr: String },
     #[error("GitHub refused the push: {stderr}")]
     PushRejected { stderr: String },
+    #[error("crewdeck did not start gh: {source}")]
+    GhNotStarted {
+        #[source]
+        source: crewdeck_git::Error,
+    },
     #[error("gh could not be run: {source}")]
     Process {
         #[source]
@@ -150,7 +155,7 @@ impl Error {
 
     pub(crate) fn proves_merge_was_not_applied(&self) -> bool {
         match self {
-            Self::GhMissing { .. } => true,
+            Self::GhMissing { .. } | Self::GhNotStarted { .. } => true,
             Self::Gh { stderr, .. } | Self::NotPermitted { stderr } => is_known_refusal(stderr),
             _ => false,
         }

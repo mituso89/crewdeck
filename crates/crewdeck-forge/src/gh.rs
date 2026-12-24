@@ -1,7 +1,8 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crewdeck_git::Git;
 use serde::Deserialize;
 
 use crate::pr::{
@@ -17,20 +18,20 @@ const RULES_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on Pull
 
 #[derive(Debug, Clone)]
 pub(crate) struct Gh {
+    worktrees_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
     pub(crate) timeout: Duration,
 }
 
-impl Default for Gh {
-    fn default() -> Self {
+impl Gh {
+    pub(crate) fn new(worktrees_dir: PathBuf) -> Self {
         Self {
+            worktrees_dir,
             search_path: None,
             timeout: process::COMMAND_TIMEOUT,
         }
     }
-}
 
-impl Gh {
     pub(crate) async fn list_open(
         &self,
         dir: &Path,
@@ -163,7 +164,12 @@ impl Gh {
     }
 
     async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<process::Executed> {
-        let output = process::execute("gh", dir, &args, self.search_path.as_deref(), self.timeout)
+        let environment = Git::new(dir, self.worktrees_dir.clone())
+            .project_environment()
+            .await
+            .map_err(|source| Error::GhNotStarted { source })?;
+        let search_path = self.search_path.as_deref();
+        let output = process::execute(dir, &args, search_path, self.timeout, environment)
             .await
             .map_err(|source| match source.kind() {
                 std::io::ErrorKind::NotFound => Error::GhMissing { source },

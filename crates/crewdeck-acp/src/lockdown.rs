@@ -1,14 +1,23 @@
 use agent_client_protocol::JsonRpcNotification;
 use crewdeck_types::AgentKind;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::{BuiltInTools, StartRequest};
+use crate::{BuiltInTools, ShellReportSpec, StartRequest};
 
 pub(crate) const START_CHECK_COMMAND: &str = "/effort";
 const REVIEW_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 const MODES_THAT_DO_NOT_ASK: &[&str] = &["auto", "bypassPermissions"];
 const SDK_TOOL_OUTSIDE_THE_LIST: &str = "EndConversation";
+const SHELL_REPORT_TIMEOUT_SECS: u64 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionUse {
+    ModelCheck,
+    StartCheck,
+    Review,
+    Resumable,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
 #[notification(method = "_claude/sdkMessage")]
@@ -53,6 +62,16 @@ impl ClaudeInit {
                 .collect(),
             permission_mode: text(&message["permissionMode"]),
         })
+    }
+}
+
+pub(crate) fn mode_must_ask(mode: &str) -> Result<(), String> {
+    if MODES_THAT_DO_NOT_ASK.contains(&mode) {
+        Err(format!(
+            "it runs without asking for permission, in the mode {mode}"
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -121,15 +140,12 @@ impl ToolGuard {
             init.outside_plugins.iter().collect(),
             "plugins that must be off",
         )?;
-        match init.permission_mode.as_deref() {
-            Some(mode) if MODES_THAT_DO_NOT_ASK.contains(&mode) => Err(format!(
-                "it runs without asking for permission, in the mode {mode}"
-            )),
-            _ => Ok(()),
-        }
+        init.permission_mode
+            .as_deref()
+            .map_or(Ok(()), mode_must_ask)
     }
 
-    fn options(&self, start_check: bool) -> Value {
+    fn options(&self, session_use: SessionUse) -> Value {
         let mut options = json!({
             "tools": self.built_in,
             "disallowedTools": [SDK_TOOL_OUTSIDE_THE_LIST],
@@ -150,24 +166,26 @@ impl ToolGuard {
                 }
             }
         });
-        if !start_check {
+        if session_use != SessionUse::StartCheck {
             options["verbatimPrompts"] = json!(true);
         }
         options
     }
 }
 
-pub(crate) fn claude_meta(guard: Option<&ToolGuard>, start_check: bool) -> Value {
-    let options = match guard {
-        Some(guard) => guard.options(start_check),
-        None => json!({
-            "settings": {
-                "permissions": {
-                    "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
-                }
-            }
-        }),
+pub(crate) fn claude_meta(
+    guard: Option<&ToolGuard>,
+    session_use: SessionUse,
+    shell_report: Option<&ShellReportSpec>,
+) -> Value {
+    let mut options = match guard {
+        Some(guard) => guard.options(session_use),
+        None => json!({"settings": builder_settings(shell_report)}),
     };
+    if session_use != SessionUse::Resumable {
+        options["persistSession"] = json!(false);
+        options["settings"]["autoMemoryEnabled"] = json!(false);
+    }
     json!({
         "claudeCode": {
             "options": options,
@@ -176,11 +194,44 @@ pub(crate) fn claude_meta(guard: Option<&ToolGuard>, start_check: bool) -> Value
     })
 }
 
+fn builder_settings(shell_report: Option<&ShellReportSpec>) -> Value {
+    let mut settings = json!({
+        "permissions": {
+            "ask": ["Bash", "PowerShell", "Read", "Grep", "Glob"]
+        }
+    });
+    if let Some(report) = shell_report {
+        settings["hooks"] = shell_report_hooks(report);
+    }
+    settings
+}
+
+fn shell_report_hooks(report: &ShellReportSpec) -> Value {
+    let headers = report
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+        .collect::<Map<String, Value>>();
+    json!({
+        "PreToolUse": [{
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "http",
+                "url": report.url,
+                "headers": headers,
+                "timeout": SHELL_REPORT_TIMEOUT_SECS,
+                "onFailure": "continue"
+            }]
+        }]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ClaudeInit, REVIEW_TOOLS, ToolGuard, claude_meta};
+    use super::{ClaudeInit, REVIEW_TOOLS, SessionUse, ToolGuard, claude_meta};
+    use crate::ShellReportSpec;
 
     fn guard(built_in: &'static [&'static str]) -> ToolGuard {
         ToolGuard {
@@ -285,11 +336,61 @@ mod tests {
     #[test]
     fn prompts_are_verbatim_except_in_the_start_check() {
         let guard = guard(&[]);
-        let session = claude_meta(Some(&guard), false);
-        let check = claude_meta(Some(&guard), true);
+        let session = claude_meta(Some(&guard), SessionUse::Resumable, None);
+        let check = claude_meta(Some(&guard), SessionUse::StartCheck, None);
         let verbatim = "/claudeCode/options/verbatimPrompts";
         assert_eq!(session.pointer(verbatim), Some(&json!(true)));
         assert_eq!(check.pointer(verbatim), None);
         assert_eq!(check.pointer("/claudeCode/options/tools"), Some(&json!([])));
+    }
+
+    #[test]
+    fn only_a_session_that_can_be_resumed_is_saved_by_claude() {
+        let guard = guard(&[]);
+        for limit in [None, Some(&guard)] {
+            for (session_use, persist) in [
+                (SessionUse::ModelCheck, Some(&json!(false))),
+                (SessionUse::StartCheck, Some(&json!(false))),
+                (SessionUse::Review, Some(&json!(false))),
+                (SessionUse::Resumable, None),
+            ] {
+                let meta = claude_meta(limit, session_use, None);
+                assert_eq!(
+                    meta.pointer("/claudeCode/options/persistSession"),
+                    persist,
+                    "{session_use:?}"
+                );
+                assert_eq!(
+                    meta.pointer("/claudeCode/options/settings/autoMemoryEnabled"),
+                    persist.or_else(|| limit.map(|_| &json!(false))),
+                    "{session_use:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_limited_session_never_gets_the_shell_report_hook() {
+        let report = ShellReportSpec {
+            url: "http://127.0.0.1:1/hooks/shell".to_owned(),
+            headers: vec![("Authorization".to_owned(), "Bearer key".to_owned())],
+        };
+        let hooks = "/claudeCode/options/settings/hooks";
+        assert!(
+            claude_meta(None, SessionUse::Resumable, Some(&report))
+                .pointer(hooks)
+                .is_some()
+        );
+        for built_in in [&[], REVIEW_TOOLS] {
+            for session_use in [SessionUse::Review, SessionUse::StartCheck] {
+                let meta = claude_meta(Some(&guard(built_in)), session_use, Some(&report));
+                assert_eq!(meta.pointer(hooks), None);
+                assert_eq!(
+                    meta.pointer("/claudeCode/options/settings/disableAllHooks"),
+                    Some(&json!(true))
+                );
+                assert!(!meta.to_string().contains("Bearer key"));
+            }
+        }
     }
 }

@@ -1095,3 +1095,93 @@ async fn a_builder_cannot_report_a_review_and_review_input_is_validated() {
     client.cancel().await.expect("cancel");
     rig.stop().await;
 }
+
+fn shell_report(folder: &std::path::Path) -> Value {
+    json!({
+        "session_id": "claude-session",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "cwd": folder,
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "npm test"},
+        "tool_use_id": "call-1"
+    })
+}
+
+async fn send_shell_report(grant: &SessionGrant, key: &str, body: String) -> u16 {
+    reqwest::Client::new()
+        .post(&grant.shell_report_url)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(body)
+        .send()
+        .await
+        .expect("response")
+        .status()
+        .as_u16()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_report_reaches_only_the_session_whose_key_it_carries() {
+    let rig = Rig::start(1).await;
+    let folder = std::env::temp_dir();
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let other = rig.server.register(rig.task(0)).await.expect("grant");
+    let body = shell_report(&folder).to_string();
+    assert_eq!(send_shell_report(&grant, "wrong", body.clone()).await, 401);
+    assert_eq!(grant.shell_folders.take("call-1"), None);
+
+    let key = grant.key().expose().to_owned();
+    assert_eq!(send_shell_report(&grant, &key, body.clone()).await, 204);
+    assert_eq!(other.shell_folders.take("call-1"), None);
+    assert_eq!(grant.shell_folders.take("call-1"), Some(folder));
+
+    rig.server.revoke(grant.id);
+    assert_eq!(send_shell_report(&grant, &key, body).await, 401);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_cannot_send_a_shell_report() {
+    let rig = Rig::start(1).await;
+    let session_id = rig.reviewer(rig.task(0), "review-acp").await;
+    let grant = rig
+        .server
+        .register_session(rig.task(0), session_id, SessionRole::Reviewer)
+        .await
+        .expect("grant");
+    let body = shell_report(&std::env::temp_dir()).to_string();
+    let key = grant.key().expose().to_owned();
+    assert_eq!(send_shell_report(&grant, &key, body).await, 401);
+    assert_eq!(grant.shell_folders.take("call-1"), None);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unclear_shell_report_is_refused() {
+    let rig = Rig::start(1).await;
+    let grant = rig.server.register(rig.task(0)).await.expect("grant");
+    let key = grant.key().expose().to_owned();
+    let changed = |name: &str, value: Value| {
+        let mut report = shell_report(&std::env::temp_dir());
+        report[name] = value;
+        report.to_string()
+    };
+    for body in [
+        "not json".to_owned(),
+        changed("cwd", json!("ui")),
+        changed("cwd", Value::Null),
+        changed("tool_use_id", Value::Null),
+        changed("tool_use_id", json!("")),
+        changed("tool_name", json!("Read")),
+        changed("hook_event_name", json!("PostToolUse")),
+    ] {
+        assert_eq!(send_shell_report(&grant, &key, body.clone()).await, 400);
+        assert_eq!(grant.shell_folders.take("call-1"), None, "{body}");
+    }
+    let oversized = changed("tool_input", json!("x".repeat(300 * 1024)));
+    assert_eq!(send_shell_report(&grant, &key, oversized).await, 413);
+    assert_eq!(grant.shell_folders.take("call-1"), None);
+    rig.stop().await;
+}

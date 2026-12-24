@@ -179,6 +179,9 @@ fn list(args: &[String], state: &FixtureState) -> FakeResult<i32> {
 }
 
 fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
+    std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .output()?;
     let Some(base) = value_after(args, "--base") else {
         return Err(FakeError::Usage("pr create missing --base".to_owned()));
     };
