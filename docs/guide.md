@@ -881,13 +881,14 @@ The most recent event stays visible in the collapsed dock.
 Click a task on the board, a task in the expanded Tasks dock, or a worker dot circling the centre figure to open that task's record.
 The record shows the task's status, key, and title above five tabs:
 
-- `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
+- `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks. For a task that moved here or away, it says so.
 - `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
+`Move` sends the task to your other computer; see [Moving a task to another computer](#moving-a-task-to-another-computer).
 `Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
@@ -1046,7 +1047,7 @@ When a task is finished, and reviewed when the project's care asks for a review,
 It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
 If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
-crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
+crewdeck never pushes another branch, never force pushes a branch, and never changes the repository's settings.
 The push runs in your project folder, so a push hook of the project runs as you have it there, never as a crewmate changed it in the task worktree.
 A push hook that runs tests on the checked-out files therefore checks your project folder, not the task's files.
 
@@ -1150,6 +1151,93 @@ A task that starts from saved work always runs on this computer, also when the p
 - the project was removed from crewdeck or its folder is gone
 - the target branch no longer exists
 - the saved work at `refs/crewdeck/kept/<task-id>` is missing or is no longer what Discard kept
+
+### Moving a task to another computer
+
+You can start a task on one computer and go on with it on another one.
+The task travels through the project's GitHub repository, with Devin, Claude and Codex crewmates alike.
+
+Both computers need:
+
+- crewdeck, with this project added
+- an `origin` remote on github.com that this computer may push to
+- the target branch, with every commit the task started from, on `origin`
+
+**On the first computer.**
+
+1. Open the task's record and press `Move`.
+2. crewdeck shows everything it would send, and who can read the repository. Nothing has been sent yet.
+3. Read it, then press `Move to GitHub`, or press `Not now` to go back.
+
+crewdeck stops the task's crewmate, sends the task, and closes it here as done.
+The task folder is removed, and the work is also kept here at `refs/crewdeck/kept/<task-id>`.
+If the work changed after you looked at it, nothing is sent and you are asked to look again.
+
+**On the other computer.**
+
+1. Open the task board and press `Moved tasks`. crewdeck asks GitHub when you open this list; press `Check again` to ask once more.
+2. Read what is waiting, then press `Open here`.
+
+crewdeck opens a new task there with its own key, starting from the same commits, and a new crewmate goes on with it.
+The crewmate gets the brief, the last report, your answers and the attached files.
+It runs on that computer, with the agent that the project uses there.
+
+Only one computer can open a moved task, so two crewmates never work on it at the same time.
+To take the task back, open it from `Moved tasks` on the first computer.
+
+**What is sent.**
+
+- the task's commits that `origin` does not have yet, and edits that are not committed, as one extra commit
+- the title and the brief
+- the last report of the crewmate
+- your answers on decision cards, with your notes
+- the task's attached files
+
+**What is not sent.**
+
+- the agent's conversation
+- files that Git ignores, such as `.env`; they are deleted with the task folder
+- remembered commands, standing directions, settings and keys
+- the crewdeck data folder
+
+**Who can read it.**
+Everything that is sent can be read by everyone who can read the repository.
+In a public repository, that is everyone on the internet, and the preview says so.
+crewdeck stores the task at `refs/crewdeck/moved/<task-id>`, which is not a branch: it does not appear in GitHub's list of branches and never touches your own branches.
+When the other computer opens the task, crewdeck replaces what is stored there with a small marker without your texts.
+GitHub can keep the replaced content for a while for someone who knows its exact commit id, so do not count on it being gone.
+
+**Secrets.**
+crewdeck refuses to move a task when one of its commits or unfinished edits adds a file with a well-known secret name, such as `.env`, or a token in a well-known format, and it names the files.
+A file that only looks like a secret is refused too; finish such a task on this computer.
+In the title, brief, report and answers, such tokens and your home folder path are replaced with `[removed]`, and the preview shows the result.
+An attached text file that holds a token is left out, and so is a file that crewdeck no longer keeps; the preview names them.
+These checks know common names and formats only, so read the preview yourself.
+
+`Move` explains why and sends nothing when:
+
+- no crewmate has started on the task yet, or the task is finished
+- the task already has a pull request
+- the crewmate runs in Devin's cloud, which does not depend on this computer
+- the target branch is not on `origin`, or `origin` misses commits that the task started from
+- your GitHub account may not push to the repository
+
+`Open here` explains why and changes nothing when the target branch on that computer does not exist or is older than the one the task started from; pull it and press `Open here` again.
+
+If crewdeck stops in the middle of a move, no crewmate goes on with the task.
+Open its record and press `Move` again: crewdeck asks GitHub whether the task arrived and either finishes the move or shows a new preview.
+If you want to keep the task here instead, press `Move`, then `Not now` when the preview appears, and ask the assistant to go on.
+If crewdeck stops while it opens a task, open it again on the same computer.
+
+The markers stay on GitHub and are a few bytes each.
+To delete the one of a task that was opened, run this in the project folder:
+
+```sh
+git push origin --delete refs/crewdeck/moved/<task-id>
+```
+
+Do not delete one for a task that is still waiting: that removes the sent task from GitHub.
+The first computer still has the work at `refs/crewdeck/kept/<task-id>`.
 
 ### Reaching saved work with git
 
@@ -1585,6 +1673,9 @@ A second `crewdeck-cli run` exits with an already-running error.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
   Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
+- Tasks move between computers through github.com only.
+- Moving a task has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
+- Moving a task does not check pictures or other binary files in the commits for secrets.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -1621,7 +1712,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.
