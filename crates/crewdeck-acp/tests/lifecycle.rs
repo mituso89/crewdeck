@@ -402,9 +402,13 @@ async fn detach_sends_no_close_and_ends_the_process() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_start_leaves_no_agent_process_behind() {
-    for (step, hang) in [
-        ("initialize", json!({"initialize":{"sleepMs":600_000}})),
-        ("session/new", json!({"sessionNew":{"hang":true}})),
+    let initialize = json!({"initialize":{"sleepMs":600_000}});
+    let new_session = json!({"sessionNew":{"hang":true}});
+    for (step, hang, wrapped) in [
+        ("initialize", &initialize, false),
+        ("initialize", &initialize, true),
+        ("session/new", &new_session, false),
+        ("session/new", &new_session, true),
     ] {
         let mut script = base_script(&json!([]));
         for (section, values) in hang.as_object().unwrap() {
@@ -413,7 +417,11 @@ async fn a_dropped_start_leaves_no_agent_process_behind() {
             }
         }
         let fixture = FakeFixture::new(&script);
-        let runtime = fixture.runtime();
+        let runtime = if wrapped {
+            fixture.wrapped_runtime()
+        } else {
+            fixture.runtime()
+        };
         let request = fixture.start_request(decision_handler(
             crewdeck_acp::PermissionDecision::AllowOnce,
         ));
@@ -437,7 +445,7 @@ async fn a_dropped_start_leaves_no_agent_process_behind() {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("the agent dropped at {step} is still running"));
+        .unwrap_or_else(|_| panic!("the agent dropped at {step} still runs (wrapped: {wrapped})"));
     }
 }
 

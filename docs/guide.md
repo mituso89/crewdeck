@@ -1594,7 +1594,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
-- On Windows, a quit ends the agent program that crewdeck started for a check, but programs that this one started itself can keep running.
+- On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.

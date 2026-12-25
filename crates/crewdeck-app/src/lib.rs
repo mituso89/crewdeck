@@ -1628,6 +1628,130 @@ mod tests {
         store.close().await;
     }
 
+    async fn app_with_a_waiting_crewmate(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
+        let repo = dir.join("repo");
+        let crew_dir = dir.join("crew");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&crew_dir).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "start"]);
+        let done = serde_json::json!({"stopReason":"end_turn","usage":null});
+        let assistant = scripted(
+            AgentProfile::devin(),
+            dir,
+            "swe-2-1-medium",
+            &serde_json::json!([{
+                "steps":[
+                    {"type":"mcpCall","tool":"create_task","arguments":{
+                        "title":"Add hello.txt",
+                        "brief":"add hello.txt to the repository"
+                    },"saveAs":"created"},
+                    {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                        "taskId":"{{created.task.id}}",
+                        "prompt":"create hello.txt"
+                    }}
+                ],
+                "response":done
+            }]),
+        );
+        let crew = scripted(
+            AgentProfile::devin(),
+            &crew_dir,
+            "swe-2",
+            &serde_json::json!([{
+                "steps":[{
+                    "type":"permission",
+                    "toolCall":{
+                        "toolCallId":"call-1",
+                        "title":"touch gate.txt",
+                        "kind":"execute",
+                        "rawInput":{"command":"touch gate.txt"}
+                    },
+                    "options":[
+                        {"optionId":"allow_once","name":"allow_once","kind":"allow_once"},
+                        {"optionId":"reject_once","name":"reject_once","kind":"reject_once"}
+                    ]
+                }],
+                "response":done
+            }]),
+        );
+        let profiles = AgentProfiles {
+            claude_assistant: assistant.clone(),
+            devin_assistant: assistant,
+            claude_program: fake_agent::fake_agent_path(),
+            crew: vec![crew],
+        };
+        let state = AppState::open_with_parts(
+            &dir.join("crewdeck.db"),
+            Arc::new(MemorySecretStore::default()),
+            HashMap::new(),
+            dir.to_path_buf(),
+        )
+        .unwrap();
+        let project = crewdeck_core::ensure_project(&state.store, &repo)
+            .await
+            .unwrap();
+        let start = async || {
+            start_assistant(
+                Arc::clone(&state.store),
+                &dir.join("data"),
+                profiles.assistant_runtime(AgentKind::Devin),
+                profiles.crew_runtimes(),
+            )
+            .await
+        };
+        let seat = start().await;
+        crewdeck_core::submit_text(
+            &state.store,
+            SubmitText {
+                project_id: project.id,
+                text: "add hello.txt".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        permission_card(&state.store).await;
+        seat.shutdown().await;
+        let seat = start().await;
+        assert_eq!(seat.recovered().len(), 1);
+        permission_card(&state.store).await;
+
+        let app = tauri::test::mock_app();
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        app.manage(TimerSlot(tokio::sync::Mutex::new(Some(start_timers(
+            Arc::clone(&state.store),
+        )))));
+        app.manage(state);
+        app
+    }
+
+    async fn permission_card(store: &Store) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while store.reader().unwrap().open_cards().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the crewmate asks for permission");
+    }
+
+    #[test]
+    fn a_quit_after_a_recovery_fits_the_main_thread_stack_of_windows() {
+        const WINDOWS_MAIN_STACK: usize = 1024 * 1024;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::async_runtime::block_on(app_with_a_waiting_crewmate(dir.path()));
+        let handle = app.handle().clone();
+        std::thread::Builder::new()
+            .stack_size(WINDOWS_MAIN_STACK / 4 * 3)
+            .spawn(move || tauri::async_runtime::block_on(end_agents(&handle)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(app.state::<SeatSlot>().0.try_lock().unwrap().is_none());
+    }
+
     async fn install_claude_then_add_a_project(is_repo: bool) {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("project");

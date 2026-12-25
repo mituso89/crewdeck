@@ -20,6 +20,10 @@ tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "ne
 process-wrap.workspace = true
 rustix.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+process-wrap.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
+
 [dev-dependencies]
 crewdeck-mcp.workspace = true
 dirs.workspace = true

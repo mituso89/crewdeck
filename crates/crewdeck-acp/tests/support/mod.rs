@@ -9,6 +9,9 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+#[path = "../../src/test_script.rs"]
+mod test_script;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,8 +52,29 @@ impl FakeFixture {
         self.runtime_for(AgentProfile::devin())
     }
 
-    pub fn runtime_for(&self, mut profile: AgentProfile) -> AcpRuntime {
-        profile.launch = Launch::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent"));
+    pub fn wrapped_runtime(&self) -> AcpRuntime {
+        let agent = env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent");
+        let wrapper = if cfg!(windows) {
+            let wrapper = self.dir.path().join("agent.cmd");
+            std::fs::write(&wrapper, format!("@echo off\r\n\"{agent}\" %*\r\n")).unwrap();
+            wrapper
+        } else {
+            let wrapper = self.dir.path().join("agent");
+            test_script::write_script(&wrapper, &format!("\"{agent}\" \"$@\"\nexit $?"));
+            wrapper
+        };
+        self.runtime_launched_as(AgentProfile::devin(), Launch::new(wrapper))
+    }
+
+    pub fn runtime_for(&self, profile: AgentProfile) -> AcpRuntime {
+        self.runtime_launched_as(
+            profile,
+            Launch::new(env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent")),
+        )
+    }
+
+    fn runtime_launched_as(&self, mut profile: AgentProfile, launch: Launch) -> AcpRuntime {
+        profile.launch = launch;
         AcpRuntime::new(profile)
             .env(
                 "CREWDECK_FAKE_ACP_SCRIPT",

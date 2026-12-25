@@ -3,6 +3,8 @@ mod codex;
 mod devin_auth;
 mod error;
 mod group_output;
+#[cfg(windows)]
+mod job_agent;
 mod lockdown;
 mod node;
 mod permissions;
