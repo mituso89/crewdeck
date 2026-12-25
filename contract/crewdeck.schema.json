@@ -73,6 +73,12 @@
             "string",
             "null"
           ]
+        },
+        "resolvedModel": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1528,6 +1534,12 @@
         },
         "reviewerModel": {
           "type": "string"
+        },
+        "askedModel": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

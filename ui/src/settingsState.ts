@@ -380,13 +380,13 @@ function modelNameParts(model: string): string[] {
   return model.toLowerCase().split(/[^a-z0-9]+/);
 }
 
-export function isBuilderModel(model: string, crewModel: string | null): boolean {
-  return (
-    crewModel !== null &&
-    (model === crewModel ||
-      (claudeNames.includes(model) && modelNameParts(crewModel).includes(model)) ||
-      (claudeNames.includes(crewModel) && modelNameParts(model).includes(crewModel)))
-  );
+export function knownModelNames(model: string | null, offered: AgentModelOption[]): string[] {
+  const resolved = offered.find((option) => option.id === model)?.resolvedModel;
+  return [model, resolved].filter((name): name is string => !!name);
+}
+
+function isBuilderModel(model: string, offered: AgentModelOption[], builderNames: string[]): boolean {
+  return knownModelNames(model, offered).some((name) => builderNames.includes(name));
 }
 
 function automaticModelChoices(
@@ -401,12 +401,12 @@ function automaticModelChoices(
 export function reviewerModelChoices(
   saved: string | null | undefined,
   offered: AgentModelOption[],
-  crewModel: string | null,
+  builderNames: string[],
   checked: boolean,
 ): ModelChoice[] {
   return automaticModelChoices(
     saved,
-    offered.filter((model) => !isBuilderModel(model.id, crewModel)),
+    offered.filter((model) => !isBuilderModel(model.id, offered, builderNames)),
     checked,
   );
 }
@@ -435,17 +435,17 @@ export function reviewHelp(
   { care, workerLocation, reviewerModel }: Pick<Project, "care" | "workerLocation" | "reviewerModel">,
   reviewer: AgentKind,
   status: AgentStatusView | null,
-  crewModel: string | null,
+  builderNames: string[],
   checking: boolean,
 ): string {
   if (care === "quick") {
     return "Finished work is offered without an independent review.";
   }
   const inCloud = workerLocation === "cloud";
-  if (!inCloud && reviewerModel && isBuilderModel(reviewerModel, crewModel)) {
+  if (!inCloud && reviewerModel && isBuilderModel(reviewerModel, status?.models ?? [], builderNames)) {
     return `The reviewer model ${reviewerModel} is the builder's model, so crewdeck chooses a different one for the review. Pick another, or Automatic.`;
   }
-  if (!checking && status && !status.models.some((model) => inCloud || !isBuilderModel(model.id, crewModel))) {
+  if (!checking && status && !status.models.some((model) => inCloud || !isBuilderModel(model.id, status.models, builderNames))) {
     return `No other reviewer model is available. Set Care to Quick to skip the review, or check ${agentTitle(reviewer)} in Settings > Agents.`;
   }
   if (inCloud) {
@@ -457,14 +457,6 @@ export function reviewHelp(
 export interface ProjectSettingError {
   projectId: string;
   message: string;
-}
-
-export function modelPickerDisabled(
-  status: AgentStatusView | null,
-  checking: boolean,
-  savedModel: string | null | undefined,
-): boolean {
-  return checking || ((status?.models.length ?? 0) === 0 && !savedModel);
 }
 
 export interface ProjectRemoveState {

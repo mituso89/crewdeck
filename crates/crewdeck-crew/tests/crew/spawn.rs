@@ -730,6 +730,7 @@ pub(crate) fn review_spawn(fixture: &crate::support::Fixture, head: String) -> R
             base: "main".to_owned(),
             builder_model: Some("swe-2-1-medium".to_owned()),
             reviewer_model: "opus".to_owned(),
+            asked_model: None,
         },
         prompt: "review this".to_owned(),
         diff_guard,

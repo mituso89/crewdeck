@@ -1724,6 +1724,25 @@ async fn claude_review_with(
     pin: Option<&str>,
     changes: &Value,
 ) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
+    claude_review_built_with(
+        None,
+        crew_agent,
+        reviewer_agent,
+        assistant_agent,
+        pin,
+        changes,
+    )
+    .await
+}
+
+async fn claude_review_built_with(
+    builder_model: Option<&str>,
+    crew_agent: AgentKind,
+    reviewer_agent: Option<AgentKind>,
+    assistant_agent: Option<AgentKind>,
+    pin: Option<&str>,
+    changes: &Value,
+) -> (Fixture, Assistant, CrewSupervisor<AcpRuntime>, Value) {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(
         &json!([
@@ -1750,6 +1769,10 @@ async fn claude_review_with(
         .set_project_crew_agent(fixture.project.id, crew_agent)
         .await
         .expect("crew agent");
+    writer
+        .set_project_builder_model(fixture.project.id, builder_model.map(str::to_owned))
+        .await
+        .expect("builder model");
     writer
         .set_project_reviewer_model(fixture.project.id, pin.map(str::to_owned))
         .await
@@ -2000,6 +2023,128 @@ async fn a_pinned_reviewer_refused_in_its_turn_waits_for_the_user() {
         );
     }
     fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_reviewer_name_is_used_when_it_means_another_version_than_the_builders() {
+    let mut listed = model_config(&["default", "opus", "sonnet"]);
+    listed[0]["options"][1]["_meta"] = json!({"resolvedModel":"claude-opus-5-5"});
+    for options in [listed, model_config(&["default", "opus", "sonnet"])] {
+        let (fixture, assistant, crew, settle) = claude_review_built_with(
+            Some("claude-opus-5-6"),
+            AgentKind::Claude,
+            Some(AgentKind::Claude),
+            None,
+            Some("opus"),
+            &json!({"configOptions":options}),
+        )
+        .await;
+        assert_eq!(settle["isError"], false, "{settle}");
+        let content = &settle["structuredContent"];
+        assert_eq!(content["review"]["builderModel"], "claude-opus-5-6");
+        assert_eq!(content["review"]["reviewerModel"], "claude-opus-5-5");
+        assert!(content.get("note").is_none(), "{settle}");
+        fixture.stop(assistant, crew).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_automatic_reviewer_after_a_replaced_pin_goes_on_to_the_next_model() {
+    let (fixture, assistant, crew, settle) = claude_review_with(
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        Some("opus"),
+        &json!({
+            "configOptions":model_config(&["default", "fable", "opus", "sonnet", "haiku"]),
+            "refusedTurns":{"claude-sonnet-5-5":{
+                "code":-32603,
+                "message":"There's an issue with the selected model (sonnet).",
+                "data":{"errorKind":"model_not_found"}
+            }}
+        }),
+    )
+    .await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+        .await;
+    let told = lines
+        .iter()
+        .filter(|line| line["type"] == "received")
+        .map(ToString::to_string)
+        .find(|line| line.contains("The review crewmate session stopped"))
+        .expect("refusal prompt");
+    assert!(
+        told.contains("Call settle_task with outcome done again to start a fresh review"),
+        "{told}"
+    );
+    let task_id = fixture.tasks().remove(0).id;
+    assert_eq!(
+        reviewer_models(&fixture, task_id),
+        ["claude-sonnet-5-5", "haiku"]
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_selection_stops_when_only_fable_is_left_after_a_refusal() {
+    let refused = json!({"code":-32602,"message":"model not found"});
+    let (fixture, assistant, crew, settle) = claude_review_with(
+        AgentKind::Devin,
+        Some(AgentKind::Claude),
+        None,
+        None,
+        &json!({
+            "configOptions":model_config(&["fable", "opus", "sonnet"]),
+            "refusedModels":{"sonnet":refused, "opus":refused}
+        }),
+    )
+    .await;
+    assert_only_fable_is_left(&settle);
+    let task_id = fixture.tasks().remove(0).id;
+    assert!(reviewer_models(&fixture, task_id).is_empty());
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn devin_does_not_move_on_to_fable_when_the_next_model_is_the_builders() {
+    let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
+    let fixture = Fixture::new(
+        &json!([create_spawn_turn("Build the feature"), settle_done_turn()]),
+        &builder_turns,
+    )
+    .await;
+    let mut script = crew_script(
+        &builder_turns,
+        "fable",
+        &json!([]),
+        &["swe-2", "primary", "fable"],
+        true,
+    );
+    script["modelAliases"] = json!({"swe-2":"swe-2-1-medium", "primary":"swe-2-1-medium"});
+    fixture.replace_crew_script(&script);
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    assert_only_fable_is_left(&mcp_results(&lines, "settle_task")[0]["result"]);
+    let task_id = fixture.tasks().remove(0).id;
+    assert!(reviewer_models(&fixture, task_id).is_empty());
+    fixture.stop(assistant, crew).await;
+}
+
+fn assert_only_fable_is_left(settle: &Value) {
+    assert_eq!(settle["isError"], true, "{settle}");
+    let message = settle["content"][0]["text"].as_str().expect("error text");
+    for part in [
+        "no different model available",
+        "never uses Fable",
+        "the task stays open",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
 }
 
 async fn settle_with_a_claude_pin_that_devin_refuses(error: &Value) -> String {

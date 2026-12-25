@@ -51,9 +51,9 @@ pub use remembered::{
 };
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels,
-    builder_model_identity, builder_session, built_with_model, can_run_limited, latest_review,
-    latest_review_at, latest_review_request, names_claude_model, reports_model_each_turn,
-    reviewer_agent, same_model, verified_review_at,
+    builder_model_identity, builder_session, built_with_model, can_run_limited,
+    is_claude_family_name, latest_review, latest_review_at, latest_review_request,
+    names_claude_model, reports_model_each_turn, reviewer_agent, same_model, verified_review_at,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,

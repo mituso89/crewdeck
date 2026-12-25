@@ -20,6 +20,7 @@ export interface AgentModelOption {
   id: string;
   name: string;
   description?: string | null;
+  resolvedModel?: string | null;
 }
 
 export interface AgentSession {
@@ -322,6 +323,7 @@ export interface ReviewRequest {
   base: string;
   builderModel?: string | null;
   reviewerModel: string;
+  askedModel?: string | null;
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";

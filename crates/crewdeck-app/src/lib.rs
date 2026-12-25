@@ -614,6 +614,7 @@ async fn check_resolved_agent(
                     id: model.id,
                     name: model.name,
                     description: model.description,
+                    resolved_model: model.resolved_model,
                 })
                 .collect();
             if agent == AgentKind::Devin

@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
-import { notificationProblemNotes, stayAwakeInWslNote } from "./settingsState";
+import { knownModelNames, notificationProblemNotes, reviewerModelChoices, reviewHelp, stayAwakeInWslNote } from "./settingsState";
 
 const refusal = "project p1 not found";
 
@@ -523,7 +523,7 @@ describe("the Claude builder model", () => {
     await choose("harbor crew agent", "claude");
     await type(label, "claude-opus-5-6");
     await act(async () => button("Save")?.click());
-    expect(values("harbor reviewer model")).toEqual(["Automatic", "Sonnet", "Type a model name…"]);
+    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet", "Type a model name…"]);
 
     await type("harbor reviewer model", "claude-opus-5-6");
     await act(async () => button("Save")?.click());
@@ -536,6 +536,26 @@ describe("the Claude builder model", () => {
     expect(container.querySelector(".project-review-help")?.textContent).toContain(
       "Finished work is reviewed before it is offered",
     );
+  });
+
+  it.each([
+    [null, "claude-opus-5-6", false, undefined],
+    [null, "claude-opus-5-5", false, undefined],
+    ["claude-opus-5-6", "opus", false, undefined],
+    [null, "claude-opus-5-6", false, "claude-opus-5-5"],
+    [null, "claude-opus-5-5", true, "claude-opus-5-5"],
+    ["claude-opus-5-6", "opus", false, "claude-opus-5-5"],
+    ["claude-opus-5-5", "opus", true, "claude-opus-5-5"],
+  ])("with builder %s and reviewer %s, says they are the same: %s (opus is %s)", (builder, reviewer, same, opus) => {
+    const status = {
+      ...claude,
+      models: claude.models.map((model) => (model.id === "opus" ? { ...model, resolvedModel: opus } : model)),
+    };
+    const builderNames = knownModelNames(builder ?? "opus", status.models);
+    const help = reviewHelp({ ...project, reviewerModel: reviewer }, "claude", status, builderNames, false);
+    expect(help.includes("is the builder's model")).toBe(same);
+    const offeredIds = reviewerModelChoices(null, status.models, builderNames, true).map((choice) => choice.value);
+    expect(offeredIds.includes("opus")).toBe(builder === "claude-opus-5-6");
   });
 });
 

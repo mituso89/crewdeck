@@ -7,7 +7,6 @@ import {
   failProjectRemove,
   filterSettings,
   modelChoices,
-  modelPickerDisabled,
   initialSettingsUiState,
   selectSection,
   setSettingsQuery,
@@ -127,21 +126,6 @@ describe("model choices", () => {
       { value: null, label: "Automatic" },
       { value: "sonnet", label: "sonnet" },
     ]);
-  });
-
-  it("lets the user pick an offered model while sign-in is unknown", () => {
-    const unknown = {
-      agent: "codex" as const,
-      status: "unknown" as const,
-      detail: "Unknown - open a session to check",
-      models: [{ id: "alpha", name: "Alpha" }],
-      signInCommand: null,
-    };
-    expect(modelPickerDisabled(unknown, false, null)).toBe(false);
-    expect(modelPickerDisabled({ ...unknown, models: [] }, false, null)).toBe(true);
-    expect(modelPickerDisabled({ ...unknown, models: [] }, false, "alpha")).toBe(false);
-    expect(modelPickerDisabled(unknown, true, "alpha")).toBe(true);
-    expect(modelPickerDisabled(null, false, null)).toBe(true);
   });
 });
 

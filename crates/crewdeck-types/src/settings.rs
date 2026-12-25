@@ -87,6 +87,7 @@ pub struct AgentModelOption {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub resolved_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

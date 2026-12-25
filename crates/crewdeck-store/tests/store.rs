@@ -4111,6 +4111,7 @@ fn test_request(head: &str) -> ReviewRequest {
         base: "base".to_owned(),
         builder_model: Some("swe-2-1-medium".to_owned()),
         reviewer_model: "opus".to_owned(),
+        asked_model: None,
     }
 }
 

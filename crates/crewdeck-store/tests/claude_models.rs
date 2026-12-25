@@ -258,6 +258,7 @@ async fn a_review_is_kept_under_the_model_that_answered_and_never_under_the_buil
                     base: "base".to_owned(),
                     builder_model: Some("claude-opus-5-5".to_owned()),
                     reviewer_model: "claude-sonnet-5-5".to_owned(),
+                    asked_model: None,
                 },
             )
             .await

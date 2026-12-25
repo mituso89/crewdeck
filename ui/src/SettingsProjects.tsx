@@ -10,6 +10,7 @@ import {
   cloudWorkerNote,
   finishChoices,
   finishHelp,
+  knownModelNames,
   modelChangeNote,
   projectCopy,
   reviewerModelChoices,
@@ -45,10 +46,11 @@ function ProjectReview({
   const builderModel = claudeBuilder ? (project.claudeBuilderModel ?? null) : null;
   const saved = project.reviewerModel ?? null;
   const crewModel = builderModel ?? crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
+  const builderNames = knownModelNames(crewModel, builderStatus?.models ?? []);
   const choices = reviewerModelChoices(
     saved,
     reviewerStatus?.models ?? [],
-    crewModel,
+    builderNames,
     !checking && reviewerStatus !== null,
   );
   return (
@@ -97,7 +99,7 @@ function ProjectReview({
           />
         </div>
       </div>
-      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, crewModel, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, builderNames, checking)}</div>
       {(claudeBuilder || project.care !== "quick") && <div className="project-review-help">{modelChangeNote}</div>}
     </>
   );

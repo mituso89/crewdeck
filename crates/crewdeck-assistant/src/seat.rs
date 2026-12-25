@@ -1126,6 +1126,14 @@ async fn gather_context(
                 if let Some(found) = &session {
                     task = reader.task(found.task_id)?;
                     if found.role == crewdeck_types::SessionRole::Reviewer {
+                        let events = reader.events(found.task_id)?;
+                        let asked = events.iter().find_map(|event| match &event.kind {
+                            TaskEventKind::ReviewRequested {
+                                session_id: requested,
+                                request,
+                            } if requested == session_id => request.asked_model.as_deref(),
+                            _ => None,
+                        });
                         pinned_reviewer_refused = reader
                             .session_model_identities(found.task_id)?
                             .was_refused(session_id)
@@ -1134,8 +1142,11 @@ async fn gather_context(
                                 .map(|task| reader.project(task.project_id))
                                 .transpose()?
                                 .flatten()
-                                .is_some_and(|project| project.reviewer_model.is_some());
-                        review_recorded = reader.events(found.task_id)?.iter().any(|event| {
+                                .is_some_and(|project| {
+                                    asked.is_some()
+                                        && project.reviewer_model.as_deref().map(str::trim) == asked
+                                });
+                        review_recorded = events.iter().any(|event| {
                             matches!(
                                 &event.kind,
                                 TaskEventKind::Reviewed {

@@ -881,13 +881,16 @@ If automatic model selection cannot find a reviewer model different from the bui
 Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
 On Claude, crewdeck compares the exact model Claude reports when it runs, not a short name such as `opus`.
 Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count as the same model.
-Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
-It never chooses `fable` by itself, but you can pick it.
+Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`; on Devin it follows the order Devin lists.
+It skips the builder's model.
+On either agent it never chooses `fable` by itself, also when another model was refused, but you can pick it.
+If only `fable` is left, the review does not run and the task stays open.
 A model that built any part of the task cannot review it, also when a later builder used another model.
 If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
 It does the same for a picked name that is not a Claude model when Claude runs the review.
 If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
 If automatic selection meets a model your account cannot use, the next review tries another one.
+If your account cannot use the model you picked, the task waits until you change the model or tell the assistant to continue.
 If the model you picked cannot start on the reviewer's agent, for example a Claude model after the reviewer moved to Devin, crewdeck keeps your choice and the review does not run until you change it.
 When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
@@ -900,6 +903,7 @@ The assistant then asks for the review again or, under `Quick` care, offers the 
 `Automatic` lets crewdeck choose the reviewer model.
 The list shows the models offered by the agent that runs the review.
 It leaves out the model the project's local builders use: `swe-2` for Devin projects, and `opus` or the chosen **Claude builder model** for Claude projects.
+It recognizes that model under another name only when the agent reports the full name behind a short one such as `opus`; otherwise crewdeck decides when the review starts.
 When Claude runs the review you can also type a full model name; see [Choosing a Claude model](#choosing-a-claude-model).
 For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.

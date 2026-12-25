@@ -515,6 +515,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("reviewer");
@@ -578,6 +579,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "gemini".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("pending reviewer");

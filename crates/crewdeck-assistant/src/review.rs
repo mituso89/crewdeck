@@ -8,8 +8,8 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
     SessionModels, SessionRole, SessionState, Task, TaskEventKind, builder_model_identity,
-    built_with_model, latest_review_request, names_claude_model, reviewer_agent, same_model,
-    verified_review_at,
+    built_with_model, is_claude_family_name, latest_review_request, names_claude_model,
+    reviewer_agent, same_model, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -155,18 +155,29 @@ where
         let is_builder =
             |model: &str| built_with_model(self.sessions, self.model_identities, model);
         let failed = self.failed_reviewers(&head);
+        let mut advertised = Vec::new();
+        if configured.is_none() || reviewer_agent == AgentKind::Claude {
+            advertised = self.advertised_models(reviewer_agent).await?;
+        }
         let mut fallback = configured.and_then(|pin| {
-            if is_builder(pin) {
+            let resolved = advertised
+                .iter()
+                .find(|model| model.id == pin)
+                .and_then(|model| model.resolved_model.as_deref());
+            let pin_is_builder = match resolved {
+                Some(model) => is_builder(model),
+                None => !is_claude_family_name(pin) && is_builder(pin),
+            };
+            if pin_is_builder {
                 return Some(PinFallback::IsBuilder);
             }
             failed
                 .replaced
                 .iter()
-                .find(|(asked, _)| same_model(asked, pin))
+                .find(|(request, _)| request.asked_model.as_deref() == Some(pin))
                 .map(|(_, used)| PinFallback::Replaced((*used).to_owned()))
         });
-        let mut advertised = Vec::new();
-        if configured.is_none() || fallback.is_some() || reviewer_agent == AgentKind::Claude {
+        if fallback.is_some() && reviewer_agent != AgentKind::Claude {
             advertised = self.advertised_models(reviewer_agent).await?;
         }
         if fallback.is_none()
@@ -183,10 +194,7 @@ where
         let pinned = configured.filter(|_| fallback.is_none());
         let mut automatic = pinned.is_none();
         let usable = |mut models: Vec<ModelOption>| {
-            models.retain(|model| {
-                let identity = model_identity(model);
-                !is_builder(identity) && !failed.includes(identity)
-            });
+            models.retain(|model| !is_builder(model_identity(model)) && !failed.includes(model));
             automatic_order(reviewer_agent, models)
         };
         advertised = usable(advertised);
@@ -199,6 +207,7 @@ where
                 head: head.clone(),
                 base: inspection.base_head.clone(),
                 builder_model: builder_model.map(str::to_owned),
+                asked_model: Some(reviewer_model.clone()),
                 reviewer_model,
             };
             let reviewer_session_id = AgentSessionId::new();
@@ -309,12 +318,12 @@ where
                 continue;
             }
             if self.model_identities.was_refused(session_id) {
-                failed.refused.push(&request.reviewer_model);
+                failed.refused.push(request);
             }
             if let Some(used) = self.model_identities.get(session_id)
                 && built_with_model(self.sessions, self.model_identities, used)
             {
-                failed.replaced.push((&request.reviewer_model, used));
+                failed.replaced.push((request, used));
             }
         }
         failed
@@ -323,16 +332,19 @@ where
 
 #[derive(Default)]
 struct FailedReviewers<'a> {
-    refused: Vec<&'a str>,
-    replaced: Vec<(&'a str, &'a str)>,
+    refused: Vec<&'a ReviewRequest>,
+    replaced: Vec<(&'a ReviewRequest, &'a str)>,
 }
 
 impl FailedReviewers<'_> {
-    fn includes(&self, model: &str) -> bool {
+    fn includes(&self, model: &ModelOption) -> bool {
         self.refused
             .iter()
-            .chain(self.replaced.iter().map(|(asked, _)| asked))
-            .any(|asked| same_model(asked, model))
+            .chain(self.replaced.iter().map(|(request, _)| request))
+            .any(|request| {
+                request.asked_model.as_deref() == Some(model.id.as_str())
+                    || same_model(&request.reviewer_model, model_identity(model))
+            })
     }
 }
 
@@ -380,11 +392,22 @@ impl PinFallback {
 
 const CLAUDE_REVIEWER_ORDER: [&str; 3] = ["sonnet", "opus", "haiku"];
 
+fn is_fable(model: &ModelOption) -> bool {
+    [&model.id, &model.name]
+        .into_iter()
+        .chain(&model.resolved_model)
+        .any(|name| {
+            name.to_ascii_lowercase()
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|part| part == "fable")
+        })
+}
+
 fn automatic_order(agent: AgentKind, mut advertised: Vec<ModelOption>) -> Vec<ModelOption> {
+    advertised.retain(|model| !is_fable(model));
     if agent != AgentKind::Claude {
         return advertised;
     }
-    advertised.retain(|model| !same_model("fable", model_identity(model)) && model.id != "fable");
     advertised.sort_by_key(|model| {
         CLAUDE_REVIEWER_ORDER
             .iter()
@@ -406,7 +429,7 @@ async fn owned_review_material(
     Ok((material, guard))
 }
 
-const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available";
+const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model available for automatic selection, which never uses Fable";
 
 fn with_settings_fix(
     error: impl std::fmt::Display,
@@ -608,9 +631,13 @@ mod tests {
     }
 
     #[test]
-    fn devin_keeps_its_advertised_reviewer_order() {
-        let models = advertised(&["fable", "opus", "swe-2"]);
-        assert_eq!(automatic_order(AgentKind::Devin, models.clone()), models);
+    fn devin_keeps_its_advertised_reviewer_order_without_fable() {
+        let mut models = advertised(&["fable", "opus", "claude-fable-5-2-high", "swe-2", "sonnet"]);
+        models.push(model("model-7", "Claude Fable 5.2", None));
+        assert_eq!(
+            automatic_order(AgentKind::Devin, models),
+            advertised(&["opus", "swe-2", "sonnet"])
+        );
     }
 
     #[test]

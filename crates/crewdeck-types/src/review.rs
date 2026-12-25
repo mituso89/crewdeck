@@ -43,6 +43,7 @@ pub struct ReviewRequest {
     pub base: String,
     pub builder_model: Option<String>,
     pub reviewer_model: String,
+    pub asked_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -234,6 +235,11 @@ pub fn built_with_model(
         .filter(|session| session.role == SessionRole::Builder)
         .flat_map(|session| model_identities.all(&session.id))
         .any(|builder| same_model(builder, model))
+}
+
+#[must_use]
+pub fn is_claude_family_name(model: &str) -> bool {
+    CLAUDE_FAMILIES.contains(&plain_model(model).as_str())
 }
 
 #[must_use]
@@ -711,6 +717,7 @@ mod tests {
                         base: "base".to_owned(),
                         builder_model: Some("swe".to_owned()),
                         reviewer_model: "opus".to_owned(),
+                        asked_model: None,
                     },
                 },
             ),

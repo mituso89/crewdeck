@@ -311,6 +311,7 @@ fn review(fixture: &Fixture, builder_model: &str, reviewer_model: &str) -> Revie
             base: "main".to_owned(),
             builder_model: Some(builder_model.to_owned()),
             reviewer_model: reviewer_model.to_owned(),
+            asked_model: None,
         },
         prompt: "review this".to_owned(),
         diff_guard: crewdeck_git::Git::new(repo, worktrees)

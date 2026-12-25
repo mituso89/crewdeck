@@ -801,6 +801,7 @@ mod tests {
             base: "fedcba9876543210".to_owned(),
             builder_model: Some("swe".to_owned()),
             reviewer_model: "opus".to_owned(),
+            asked_model: None,
         };
         let diff_path = std::path::PathBuf::from("/tmp/review.diff");
         let material = ReviewMaterial {
@@ -871,6 +872,7 @@ mod tests {
             base,
             builder_model: Some("swe".to_owned()),
             reviewer_model: "opus".to_owned(),
+            asked_model: None,
         };
 
         let brief = reviewer_brief(&task, &request, &material);
