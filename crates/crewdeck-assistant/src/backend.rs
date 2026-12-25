@@ -11,7 +11,8 @@ use crewdeck_mcp::{
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
     AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId,
-    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, saved_start,
+    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, moved_here, saved_start,
+    unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -439,7 +440,13 @@ where
                     task_id,
                     base,
                     mode: self.crew_mode.clone(),
-                    prompt: crewmate_brief(&task, worker_location, saved, &prompt),
+                    prompt: crewmate_brief(
+                        &task,
+                        worker_location,
+                        saved,
+                        moved_here(&events),
+                        &prompt,
+                    ),
                     attachments,
                 },
                 assistant_action,
@@ -723,6 +730,11 @@ where
                 Ok((task, project, sessions, model_identities, events))
             })
             .await?;
+        if unsettled_move(&events).is_some() {
+            return Err(AssistantToolError::Refused(
+                crewdeck_store::Error::TaskMoving(task_id).to_string(),
+            ));
+        }
         let to = TaskState::from(outcome);
         let settling_done = outcome == SettleOutcome::Done && !is_finished(task.state);
         let verify_reviewed_head = settling_done && project.care == CareLevel::Default;
