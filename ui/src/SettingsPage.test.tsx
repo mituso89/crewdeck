@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
-import { notificationProblemNotes, stayAwakeInWslNote } from "./settingsState";
+import { knownModelNames, notificationProblemNotes, reviewerModelChoices, reviewHelp, stayAwakeInWslNote } from "./settingsState";
 
 const refusal = "project p1 not found";
 
@@ -23,6 +23,7 @@ const project: Project = {
   care: "default",
   workerLocation: "local", finishMode: "land",
   reviewerModel: null,
+  claudeBuilderModel: null,
   crewAgent: "devin",
   createdAtMs: 1,
 };
@@ -112,6 +113,11 @@ async function backend(command: string, args?: { input: ProjectInput }) {
         throw { message: refusal };
       }
       return withProject({ reviewerModel: args?.input.model });
+    case "set_project_builder_model":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      return withProject({ claudeBuilderModel: args?.input.model });
     case "set_project_worker_location":
       if (refuse) {
         throw { message: "project not found" };
@@ -165,7 +171,6 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   view = {
     anthropicKey: null,
-    agentModels: [],
     assistantAgent: "devin",
     reviewerAgent: null,
     projects: [project],
@@ -443,6 +448,132 @@ describe("project worker location", () => {
   });
 });
 
+describe("model choices in Agents", () => {
+  it("leaves the choice of a model to the project rows", async () => {
+    await openSection("Agents");
+    for (const agent of ["Devin", "Claude", "Codex"]) {
+      expect(container.querySelector(`[aria-label="${agent} model"]`)).toBeNull();
+    }
+    expect([...container.querySelectorAll("select")].map((found) => found.getAttribute("aria-label"))).toEqual([
+      "Assistant agent",
+      "Reviewer agent",
+    ]);
+    await openSection("Projects");
+    expect(select("harbor reviewer model").disabled).toBe(false);
+  });
+});
+
+describe("the Claude builder model", () => {
+  const label = "harbor Claude builder model";
+  const values = (name: string) => [...select(name).options].map((option) => option.textContent);
+  const offersModel = () => container.querySelector(`select[aria-label="${label}"]`) !== null;
+  const button = (name: string) =>
+    [...container.querySelectorAll("button")].find((found) => found.textContent === name);
+
+  async function type(name: string, value: string) {
+    await choose(name, "type-a-name");
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${name} name"]`);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("is offered only while the crew agent is Claude, with Automatic as the default", async () => {
+    expect(offersModel()).toBe(false);
+    await choose("harbor crew agent", "claude");
+    expect(values(label)).toEqual(["Automatic", "Opus", "Sonnet", "Type a model name…"]);
+    expect(select(label).value).toBe("");
+    expect(container.textContent).toContain("Running ones keep their model.");
+
+    await choose(label, "sonnet");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
+      input: { projectId: "p1", model: "sonnet" },
+    });
+  });
+
+  it("saves a typed full name and goes back to Automatic", async () => {
+    await choose("harbor crew agent", "claude");
+    await type(label, "  claude-opus-5-6 ");
+    await act(async () => button("Save")?.click());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
+      input: { projectId: "p1", model: "claude-opus-5-6" },
+    });
+    expect(select(label).value).toBe("claude-opus-5-6");
+    expect(values(label)).toContain("claude-opus-5-6");
+
+    await choose(label, "");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
+      input: { projectId: "p1", model: null },
+    });
+  });
+
+  it("leaves the saved model alone when typing is cancelled", async () => {
+    await choose("harbor crew agent", "claude");
+    await type(label, "claude-opus-5-6");
+    await act(async () => button("Cancel")?.click());
+    expect(select(label).value).toBe("");
+    expect(invokeMock).not.toHaveBeenCalledWith("set_project_builder_model", expect.anything());
+  });
+
+  it("says when the picked reviewer is the builder's model", async () => {
+    await openSection("Agents");
+    await choose("Reviewer agent", "claude");
+    await openSection("Projects");
+    await choose("harbor crew agent", "claude");
+    await type(label, "claude-opus-5-6");
+    await act(async () => button("Save")?.click());
+    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet", "Type a model name…"]);
+
+    await type("harbor reviewer model", "claude-opus-5-6");
+    await act(async () => button("Save")?.click());
+    expect(container.querySelector(".project-review-help")?.textContent).toContain(
+      "claude-opus-5-6 is the builder's model, so crewdeck chooses a different one",
+    );
+
+    await type("harbor reviewer model", "claude-opus-5-5");
+    await act(async () => button("Save")?.click());
+    expect(container.querySelector(".project-review-help")?.textContent).toContain(
+      "Finished work is reviewed before it is offered",
+    );
+  });
+
+  it("says that a typed Claude reviewer model is not offered once Devin runs the review", async () => {
+    await openSection("Agents");
+    await choose("Reviewer agent", "claude");
+    await openSection("Projects");
+    await type("harbor reviewer model", "claude-opus-5-6");
+    await act(async () => button("Save")?.click());
+    expect(values("harbor reviewer model")).toContain("claude-opus-5-6");
+
+    await openSection("Agents");
+    await choose("Reviewer agent", "devin");
+    await openSection("Projects");
+    expect(select("harbor reviewer model").value).toBe("claude-opus-5-6");
+    expect(values("harbor reviewer model")).toContain("claude-opus-5-6 (not offered now)");
+  });
+
+  it.each([
+    [null, "claude-opus-5-6", false, undefined],
+    [null, "claude-opus-5-5", false, undefined],
+    ["claude-opus-5-6", "opus", false, undefined],
+    [null, "claude-opus-5-6", false, "claude-opus-5-5"],
+    [null, "claude-opus-5-5", true, "claude-opus-5-5"],
+    ["claude-opus-5-6", "opus", false, "claude-opus-5-5"],
+    ["claude-opus-5-5", "opus", true, "claude-opus-5-5"],
+  ])("with builder %s and reviewer %s, says they are the same: %s (opus is %s)", (builder, reviewer, same, opus) => {
+    const status = {
+      ...claude,
+      models: claude.models.map((model) => (model.id === "opus" ? { ...model, resolvedModel: opus } : model)),
+    };
+    const builderNames = knownModelNames(builder ?? "opus", status.models);
+    const help = reviewHelp({ ...project, reviewerModel: reviewer }, "claude", status, builderNames, false);
+    expect(help.includes("is the builder's model")).toBe(same);
+    const offeredIds = reviewerModelChoices(null, status.models, builderNames, true, "claude").map((choice) => choice.value);
+    expect(offeredIds.includes("opus")).toBe(builder === "claude-opus-5-6");
+  });
+});
+
 describe("assistant and reviewer agents", () => {
   const values = (label: string) => [...select(label).options].map((option) => option.textContent);
 
@@ -464,7 +595,7 @@ describe("assistant and reviewer agents", () => {
     await choose("Reviewer agent", "claude");
     expect(invokeMock).toHaveBeenCalledWith("set_reviewer_agent", { input: { agent: "claude" } });
     await openSection("Projects");
-    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet"]);
+    expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet", "Type a model name…"]);
 
     await openSection("Agents");
     await choose("Reviewer agent", "");

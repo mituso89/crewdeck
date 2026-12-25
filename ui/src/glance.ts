@@ -38,7 +38,7 @@ export function glanceLatest(task: Task, record: TaskRecord | null, activity: Ta
 
 export function glanceWorker(record: TaskRecord | null): string | null {
   const session = record ? builderSession(record) : null;
-  return session ? `${session.agent} · ${session.model}` : null;
+  return session ? `${session.agent} · ${session.usedModel ?? session.model}` : null;
 }
 
 export interface Box {

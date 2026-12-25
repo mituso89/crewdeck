@@ -23,10 +23,11 @@ use crewdeck_types::{
     AnswerCard, AppSwitch, AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError,
     Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
     NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView,
-    SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    RemoveProject, Schedule, ScheduleId, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -198,7 +199,6 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     };
     Ok(SettingsView {
         anthropic_key,
-        agent_models: stored.agent_models,
         projects,
         remembered_commands,
         crew_models: crewdeck_core::crew_models(),
@@ -227,19 +227,6 @@ pub async fn set_app_switch(
         AppSwitch::StayAwake => writer.set_stay_awake(input.on).await,
     }
     .map_err(|error| command_error(&error))?;
-    settings(state).await
-}
-
-pub async fn set_agent_model(
-    state: &AppState,
-    input: SetAgentModel,
-) -> Result<SettingsView, CommandError> {
-    state
-        .store
-        .writer()
-        .set_agent_model(input.agent, input.model)
-        .await
-        .map_err(|error| command_error(&error))?;
     settings(state).await
 }
 
@@ -366,6 +353,14 @@ pub async fn set_project_reviewer_model(
     input: SetProjectReviewerModel,
 ) -> Result<SettingsView, CommandError> {
     crewdeck_core::set_reviewer_model(&state.store, input.project_id, input.model).await?;
+    settings(state).await
+}
+
+pub async fn set_project_builder_model(
+    state: &AppState,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    crewdeck_core::set_builder_model(&state.store, input.project_id, input.model).await?;
     settings(state).await
 }
 
@@ -619,6 +614,7 @@ async fn check_resolved_agent(
                     id: model.id,
                     name: model.name,
                     description: model.description,
+                    resolved_model: model.resolved_model,
                 })
                 .collect();
             if agent == AgentKind::Devin
@@ -936,14 +932,6 @@ async fn set_app_switch_command(
     set_app_switch(&state, input).await
 }
 
-#[tauri::command(rename = "set_agent_model")]
-async fn set_agent_model_command(
-    state: tauri::State<'_, AppState>,
-    input: SetAgentModel,
-) -> Result<SettingsView, CommandError> {
-    set_agent_model(&state, input).await
-}
-
 #[tauri::command(rename = "set_assistant_agent")]
 async fn set_assistant_agent_command(
     app: AppHandle,
@@ -1025,6 +1013,14 @@ async fn set_project_care_command(
     input: SetProjectCare,
 ) -> Result<SettingsView, CommandError> {
     set_project_care(&state, input).await
+}
+
+#[tauri::command(rename = "set_project_builder_model")]
+async fn set_project_builder_model_command(
+    state: tauri::State<'_, AppState>,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    set_project_builder_model(&state, input).await
 }
 
 #[tauri::command(rename = "set_project_reviewer_model")]
@@ -1392,7 +1388,6 @@ pub fn run() -> Result<(), StartupError> {
             merge_change::merge_file_diff_command,
             settings_command,
             set_app_switch_command,
-            set_agent_model_command,
             set_assistant_agent_command,
             set_reviewer_agent_command,
             keyboard_command,
@@ -1404,6 +1399,7 @@ pub fn run() -> Result<(), StartupError> {
             remove_project_command,
             set_project_care_command,
             set_project_reviewer_model_command,
+            set_project_builder_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
             set_project_finish_mode_command,

@@ -10,10 +10,11 @@ use crewdeck_types::{
     Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
     KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, NotificationsChanged,
     PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, Schedule,
-    SetAgentModel, SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused,
-    SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
-    Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection,
+    SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent,
+    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
+    StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer,
+    UpdateDirection,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -108,10 +109,10 @@ fn schema_document() -> Value {
     generator.subschema_for::<AgentStatusView>();
     generator.subschema_for::<AddProject>();
     generator.subschema_for::<RemoveProject>();
-    generator.subschema_for::<SetAgentModel>();
     generator.subschema_for::<SetAppSwitch>();
     generator.subschema_for::<SetProjectCare>();
     generator.subschema_for::<SetProjectReviewerModel>();
+    generator.subschema_for::<SetProjectBuilderModel>();
     generator.subschema_for::<SetWorkerLocation>();
     generator.subschema_for::<SetFinishMode>();
     generator.subschema_for::<KeyBinding>();

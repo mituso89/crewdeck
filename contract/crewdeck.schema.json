@@ -73,6 +73,12 @@
             "string",
             "null"
           ]
+        },
+        "resolvedModel": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -94,6 +100,13 @@
         },
         "model": {
           "type": "string"
+        },
+        "usedModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "mode": {
           "type": [
@@ -1350,6 +1363,12 @@
             "null"
           ]
         },
+        "claudeBuilderModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "crewAgent": {
           "$ref": "#/$defs/AgentKind"
         },
@@ -1515,6 +1534,12 @@
         },
         "reviewerModel": {
           "type": "string"
+        },
+        "askedModel": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1654,23 +1679,6 @@
         "closed"
       ]
     },
-    "SetAgentModel": {
-      "type": "object",
-      "properties": {
-        "agent": {
-          "$ref": "#/$defs/AgentKind"
-        },
-        "model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "agent"
-      ]
-    },
     "SetAppSwitch": {
       "type": "object",
       "properties": {
@@ -1746,6 +1754,23 @@
       "required": [
         "projectId",
         "agent"
+      ]
+    },
+    "SetProjectBuilderModel": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId"
       ]
     },
     "SetProjectCare": {
@@ -1838,12 +1863,6 @@
             }
           ]
         },
-        "agentModels": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/AgentModel"
-          }
-        },
         "projects": {
           "type": "array",
           "items": {
@@ -1903,7 +1922,6 @@
         }
       },
       "required": [
-        "agentModels",
         "projects",
         "rememberedCommands",
         "crewModels",

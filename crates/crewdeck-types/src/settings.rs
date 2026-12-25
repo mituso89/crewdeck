@@ -23,7 +23,6 @@ pub struct AgentModel {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
-    pub agent_models: Vec<AgentModel>,
     pub projects: Vec<Project>,
     pub remembered_commands: Vec<RememberedCommand>,
     pub crew_models: Vec<AgentModel>,
@@ -88,6 +87,7 @@ pub struct AgentModelOption {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub resolved_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -135,13 +135,6 @@ pub struct SetFinishMode {
     pub finish_mode: FinishMode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SetAgentModel {
-    pub agent: AgentKind,
-    pub model: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetProjectCare {
@@ -152,6 +145,13 @@ pub struct SetProjectCare {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetProjectReviewerModel {
+    pub project_id: ProjectId,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectBuilderModel {
     pub project_id: ProjectId,
     pub model: Option<String>,
 }

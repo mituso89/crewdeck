@@ -252,6 +252,7 @@ export function settingRowSpecs({
         "default",
         "review",
         "reviewer model",
+        ...(project.crewAgent === "claude" ? ["claude builder model"] : []),
         "finish",
         "land",
         "pull request",
@@ -279,7 +280,7 @@ export function settingRowSpecs({
   );
   for (const agent of agentKinds) {
     const status = statusForAgent(statuses, agent);
-    const keywords = ["agent", "model", "sign in", "install"];
+    const keywords = ["agent", "sign in", "install"];
     if (status?.programPath) {
       keywords.push(status.programPath);
     }
@@ -363,7 +364,7 @@ export function modelChoices(
   offered: AgentModelOption[],
   checked: boolean,
 ): ModelChoice[] {
-  const choices: ModelChoice[] = [{ value: null, label: "Agent default" }];
+  const choices: ModelChoice[] = [{ value: null, label: "Automatic" }];
   for (const model of offered) {
     choices.push({ value: model.id, label: model.name, description: model.description });
   }
@@ -373,16 +374,59 @@ export function modelChoices(
   return choices;
 }
 
+const claudeNames = ["claude", "opus", "sonnet", "haiku", "fable"];
+
+function modelNameParts(model: string): string[] {
+  return model.toLowerCase().split(/[^a-z0-9]+/);
+}
+
+export function knownModelNames(model: string | null, offered: AgentModelOption[]): string[] {
+  const resolved = offered.find((option) => option.id === model)?.resolvedModel;
+  return [model, resolved].filter((name): name is string => !!name);
+}
+
+function isBuilderModel(model: string, offered: AgentModelOption[], builderNames: string[]): boolean {
+  return knownModelNames(model, offered).some((name) => builderNames.includes(name));
+}
+
+function automaticModelChoices(
+  saved: string | null | undefined,
+  offered: AgentModelOption[],
+  checked: boolean,
+): ModelChoice[] {
+  const typed = !!saved && modelNameParts(saved).some((part) => claudeNames.includes(part));
+  return modelChoices(saved, offered, checked && !typed);
+}
+
 export function reviewerModelChoices(
   saved: string | null | undefined,
   offered: AgentModelOption[],
-  crewModel: string | null,
+  builderNames: string[],
+  checked: boolean,
+  reviewer: AgentKind,
+): ModelChoice[] {
+  const choices = reviewer === "claude" ? automaticModelChoices : modelChoices;
+  return choices(
+    saved,
+    offered.filter((model) => !isBuilderModel(model.id, offered, builderNames)),
+    checked,
+  );
+}
+
+export function builderModelChoices(
+  saved: string | null | undefined,
+  offered: AgentModelOption[],
   checked: boolean,
 ): ModelChoice[] {
-  const accepted = offered.filter((model) => model.id !== crewModel);
-  const [, ...models] = modelChoices(saved, accepted, checked);
-  return [{ value: null, label: "Automatic" }, ...models];
+  return automaticModelChoices(
+    saved,
+    offered.filter((model) => model.id !== "default"),
+    checked,
+  );
 }
+
+export const modelChangeNote =
+  "A model choice applies to the next crewmate or review that starts. Running ones keep their model.";
 
 export const careChoices: { value: CareLevel; label: string }[] = [
   { value: "default", label: "Default" },
@@ -390,17 +434,20 @@ export const careChoices: { value: CareLevel; label: string }[] = [
 ];
 
 export function reviewHelp(
-  { care, workerLocation }: Pick<Project, "care" | "workerLocation">,
+  { care, workerLocation, reviewerModel }: Pick<Project, "care" | "workerLocation" | "reviewerModel">,
   reviewer: AgentKind,
   status: AgentStatusView | null,
-  crewModel: string | null,
+  builderNames: string[],
   checking: boolean,
 ): string {
   if (care === "quick") {
     return "Finished work is offered without an independent review.";
   }
   const inCloud = workerLocation === "cloud";
-  if (!checking && status && !status.models.some((model) => inCloud || model.id !== crewModel)) {
+  if (!inCloud && reviewerModel && isBuilderModel(reviewerModel, status?.models ?? [], builderNames)) {
+    return `The reviewer model ${reviewerModel} is the builder's model, so crewdeck chooses a different one for the review. Pick another, or Automatic.`;
+  }
+  if (!checking && status && !status.models.some((model) => inCloud || !isBuilderModel(model.id, status.models, builderNames))) {
     return `No other reviewer model is available. Set Care to Quick to skip the review, or check ${agentTitle(reviewer)} in Settings > Agents.`;
   }
   if (inCloud) {
@@ -412,14 +459,6 @@ export function reviewHelp(
 export interface ProjectSettingError {
   projectId: string;
   message: string;
-}
-
-export function modelPickerDisabled(
-  status: AgentStatusView | null,
-  checking: boolean,
-  savedModel: string | null | undefined,
-): boolean {
-  return checking || ((status?.models.length ?? 0) === 0 && !savedModel);
 }
 
 export interface ProjectRemoveState {

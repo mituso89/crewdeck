@@ -20,6 +20,7 @@ export interface AgentModelOption {
   id: string;
   name: string;
   description?: string | null;
+  resolvedModel?: string | null;
 }
 
 export interface AgentSession {
@@ -27,6 +28,7 @@ export interface AgentSession {
   taskId: TaskId;
   agent: AgentKind;
   model: string;
+  usedModel?: string | null;
   mode?: string | null;
   acpSessionId: string;
   worktreePath?: string | null;
@@ -274,6 +276,7 @@ export interface Project {
   care: CareLevel;
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
+  claudeBuilderModel?: string | null;
   crewAgent: AgentKind;
   finishMode: FinishMode;
   createdAtMs: number;
@@ -320,6 +323,7 @@ export interface ReviewRequest {
   base: string;
   builderModel?: string | null;
   reviewerModel: string;
+  askedModel?: string | null;
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";
@@ -356,11 +360,6 @@ export type SessionRole = "builder" | "reviewer";
 
 export type SessionState = "active" | "dead" | "closed";
 
-export interface SetAgentModel {
-  agent: AgentKind;
-  model?: string | null;
-}
-
 export interface SetAppSwitch {
   switch: AppSwitch;
   on: boolean;
@@ -383,6 +382,11 @@ export interface SetKeyBindings {
 export interface SetProjectAgent {
   projectId: ProjectId;
   agent: AgentKind;
+}
+
+export interface SetProjectBuilderModel {
+  projectId: ProjectId;
+  model?: string | null;
 }
 
 export interface SetProjectCare {
@@ -411,7 +415,6 @@ export interface SetWorkerLocation {
 
 export interface SettingsView {
   anthropicKey?: KeyState | null;
-  agentModels: AgentModel[];
   projects: Project[];
   rememberedCommands: RememberedCommand[];
   crewModels: AgentModel[];

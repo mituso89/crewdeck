@@ -65,6 +65,18 @@ impl ClaudeInit {
     }
 }
 
+const NOT_A_MODEL: &str = "<synthetic>";
+
+pub(crate) fn answering_model(message: &Value) -> Option<&str> {
+    if message["type"] != "assistant" || !message["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    message["message"]["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|model| !model.is_empty() && *model != NOT_A_MODEL)
+}
+
 pub(crate) fn mode_must_ask(mode: &str) -> Result<(), String> {
     if MODES_THAT_DO_NOT_ASK.contains(&mode) {
         Err(format!(
@@ -189,7 +201,7 @@ pub(crate) fn claude_meta(
     json!({
         "claudeCode": {
             "options": options,
-            "emitRawSDKMessages": [{"type": "system", "subtype": "init"}]
+            "emitRawSDKMessages": [{"type": "system", "subtype": "init"}, {"type": "assistant"}]
         }
     })
 }
@@ -230,8 +242,26 @@ fn shell_report_hooks(report: &ShellReportSpec) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ClaudeInit, REVIEW_TOOLS, SessionUse, ToolGuard, claude_meta};
+    use super::{ClaudeInit, REVIEW_TOOLS, SessionUse, ToolGuard, answering_model, claude_meta};
     use crate::ShellReportSpec;
+
+    #[test]
+    fn only_the_main_conversation_names_the_answering_model() {
+        let answer = |model: &str, parent: Value| json!({"type":"assistant","parent_tool_use_id":parent,"message":{"model":model}});
+        assert_eq!(
+            answering_model(&answer("claude-opus-5-6", Value::Null)),
+            Some("claude-opus-5-6")
+        );
+        for message in [
+            answer("claude-haiku-5-5", json!("tool-1")),
+            answer("<synthetic>", Value::Null),
+            answer(" ", Value::Null),
+            json!({"type":"assistant","message":{}}),
+            json!({"type":"system","subtype":"init","model":"claude-opus-5-6"}),
+        ] {
+            assert_eq!(answering_model(&message), None, "{message}");
+        }
+    }
 
     fn guard(built_in: &'static [&'static str]) -> ToolGuard {
         ToolGuard {

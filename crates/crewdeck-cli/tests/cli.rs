@@ -209,6 +209,7 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["worker-location", "cloud"],
         &["finish-mode", "pull-request"],
         &["reviewer-model", "auto"],
+        &["builder-model", "auto"],
         &["crew-agent", "claude"],
         &["assistant-agent", "claude"],
         &["reviewer-agent", "auto"],
@@ -514,6 +515,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("reviewer");
@@ -577,6 +579,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "gemini".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("pending reviewer");
@@ -731,6 +734,43 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     );
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no project is registered"));
+}
+
+#[test]
+fn the_claude_builder_model_is_set_shown_and_put_back_to_automatic() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let repo = repo.to_str().unwrap();
+
+    for (args, expected) in [
+        (
+            &["builder-model", "claude-opus-5-6"][..],
+            "project repo Claude builder model is now claude-opus-5-6; it is used when the crew agent is claude, and now it is devin\n",
+        ),
+        (
+            &["crew-agent", "claude"],
+            "project repo crew agent is now claude\n",
+        ),
+        (
+            &["builder-model"],
+            "project repo Claude builder model is claude-opus-5-6\n",
+        ),
+        (
+            &["builder-model", "auto"],
+            "project repo Claude builder model is now automatic\n",
+        ),
+        (
+            &["builder-model"],
+            "project repo Claude builder model is automatic\n",
+        ),
+    ] {
+        let args = [args, &["--project", repo]].concat();
+        assert_eq!(printed(&data, &args), expected, "{args:?}");
+    }
 }
 
 fn printed(data: &std::path::Path, args: &[&str]) -> String {

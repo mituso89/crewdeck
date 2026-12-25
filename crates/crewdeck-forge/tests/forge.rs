@@ -285,6 +285,7 @@ impl Fixture {
                     base: "main".to_owned(),
                     builder_model: Some("swe".to_owned()),
                     reviewer_model: "opus".to_owned(),
+                    asked_model: None,
                 },
             )
             .await

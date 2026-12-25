@@ -14,7 +14,7 @@ import {
   onStoreChanged,
   removeAnthropicKey,
   removeProject,
-  setAgentModel,
+  setProjectBuilderModel,
   retryStartup,
   settings,
   snapshot,
@@ -81,10 +81,10 @@ describe("ipc", () => {
   it("calls settings commands with the Rust argument names mapped by Tauri", async () => {
     invokeMock.mockResolvedValue({});
     await settings();
-    const model = { agent: "claude" as const, model: "opus" };
-    await setAgentModel(model);
+    const model = { projectId: "p1", model: "claude-opus-5-6" };
+    await setProjectBuilderModel(model);
     expect(invokeMock).toHaveBeenCalledWith("settings");
-    expect(invokeMock).toHaveBeenCalledWith("set_agent_model", { input: model });
+    expect(invokeMock).toHaveBeenCalledWith("set_project_builder_model", { input: model });
   });
 
   it("calls legacy key removal with no arguments", async () => {

@@ -1039,6 +1039,74 @@ async fn nothing_reaches_github_before_the_review(reviewer: AgentKind) {
     fixture.stop(assistant, crew).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_answered_by_the_builder_model_opens_no_pull_request() {
+    let (fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        settle_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let mut script = claude_review_script(
+        &json!([crew_commit_turn(), immediate_turn()]),
+        &json!([reviewer_turn("looksGood", "no problems", &json!([]))]),
+    );
+    script["answeredBy"] = json!({"claude-opus-5-6":"claude-opus-5-5"});
+    fixture.replace_crew_script(&script);
+    let writer = fixture.store.writer();
+    let project = fixture.project.id;
+    writer
+        .set_project_crew_agent(project, AgentKind::Claude)
+        .await
+        .expect("crew agent");
+    writer
+        .set_project_care(project, CareLevel::Default)
+        .await
+        .expect("default care");
+    writer
+        .set_reviewer_agent(Some(AgentKind::Claude))
+        .await
+        .expect("reviewer agent");
+    writer
+        .set_project_reviewer_model(project, Some("claude-opus-5-6".to_owned()))
+        .await
+        .expect("reviewer model");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let reviewers = || {
+        fixture
+            .tasks()
+            .first()
+            .map(|task| fixture.sessions(task.id))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|session| session.role == SessionRole::Reviewer)
+            .map(|session| session.model)
+            .collect::<Vec<_>>()
+    };
+
+    wait_until(|| reviewers().len() == 2, "the second review").await;
+
+    assert!(!gh.log.exists(), "gh was called before a counted review");
+    let origin = fixture.dir.path().join("origin.git");
+    let branches = git_output(&origin, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(branches, "refs/heads/main");
+
+    let (_, card) = wait_for_merge_card(&fixture).await;
+    assert_eq!(reviewers(), ["claude-opus-5-6", "claude-sonnet-5-5"]);
+    assert!(
+        card.body_html
+            .starts_with("<p>Review: looks good · claude-sonnet-5-5 on Claude"),
+        "{}",
+        card.body_html
+    );
+    assert_eq!(gh.commands("create"), 1);
+    fixture.stop(assistant, crew).await;
+}
+
 #[tokio::test]
 async fn a_branch_a_cloud_worker_already_pushed_becomes_the_pull_request() {
     let started = start_in_cloud(Duration::from_secs(60)).await;

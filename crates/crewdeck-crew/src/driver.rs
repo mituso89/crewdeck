@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::attachments::{AttachmentReader, attachment_parts, has_picture, with_list};
 use crate::cloud::CloudSync;
+use crate::error::{builder_stopped_reason, reviewer_stopped_reason};
 use crate::{CrewEvent, MAX_DELIVERY_ATTEMPTS, delivery_limit_reason, error_chain};
 
 const MAX_REPORT_CHARS: usize = 8_000;
@@ -436,16 +437,31 @@ async fn record_event<S>(
     context: &DriverContext<S>,
     event: SessionEvent,
     reply: &mut crewdeck_acp::MessageText,
-) {
+) where
+    S: AgentSession + Clone + 'static,
+{
     reply.push_event(&event);
-    if let SessionEvent::Model { model } = &event
-        && let Err(error) = context
+    if let SessionEvent::Model { model } = &event {
+        if let Err(error) = context
             .store
             .writer()
             .record_session_model_identity(context.session_id, model.clone())
             .await
-    {
-        tracing::warn!(%error, session_id = %context.session_id, "the model identity could not be recorded");
+        {
+            tracing::warn!(%error, session_id = %context.session_id, "the model identity could not be recorded");
+        }
+        if context.role == SessionRole::Reviewer
+            && !context.stop.load(Ordering::SeqCst)
+            && model_built_the_work(context, model).await
+        {
+            end_session(
+                context,
+                format!(
+                    "the review ran on {model}, the model that built the work, so it does not count"
+                ),
+            )
+            .await;
+        }
     }
     emit(
         &context.crew_events,
@@ -456,11 +472,58 @@ async fn record_event<S>(
     );
 }
 
+async fn model_built_the_work<S>(context: &DriverContext<S>, model: &str) -> bool {
+    let store = Arc::clone(&context.store);
+    let session_id = context.session_id;
+    let model = model.to_owned();
+    let found = tokio::task::spawn_blocking(move || {
+        let reader = store.reader()?;
+        let Some(session) = reader.session(session_id)? else {
+            return Ok(false);
+        };
+        let sessions = reader.sessions(session.task_id)?;
+        let models = reader.session_model_identities(session.task_id)?;
+        Ok::<_, crewdeck_store::Error>(crewdeck_types::built_with_model(&sessions, &models, &model))
+    })
+    .await;
+    match found {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, session_id = %session_id, "the reviewer model could not be compared");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, session_id = %session_id, "the reviewer model could not be compared");
+            false
+        }
+    }
+}
+
+async fn end_session<S>(context: &DriverContext<S>, reason: String)
+where
+    S: AgentSession + Clone + 'static,
+{
+    context.stop.store(true, Ordering::SeqCst);
+    mark_dead(context, reason).await;
+    let reviewer = context.role == SessionRole::Reviewer;
+    let result = if reviewer {
+        context.session.clone().close().await.map(|_| ())
+    } else {
+        context.session.clone().detach().await
+    };
+    if let Err(finish_error) = result {
+        let operation = if reviewer { "close" } else { "detach" };
+        tracing::warn!(%finish_error, session_id = %context.session_id, operation, "stopped session finish failed");
+    }
+}
+
 async fn drain_events<S>(
     events: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
     context: &DriverContext<S>,
     reply: &mut crewdeck_acp::MessageText,
-) {
+) where
+    S: AgentSession + Clone + 'static,
+{
     let Some(mut receiver) = events.take() else {
         return;
     };
@@ -552,19 +615,28 @@ where
             }
         }
         Err(error @ AcpError::SignInRequired { .. }) => {
-            context.stop.store(true, Ordering::SeqCst);
-            let reason = format!("sign-in required: {error}");
-            mark_dead(context, reason).await;
-            let reviewer = context.role == SessionRole::Reviewer;
-            let result = if reviewer {
-                context.session.clone().close().await.map(|_| ())
-            } else {
-                context.session.clone().detach().await
-            };
-            if let Err(finish_error) = result {
-                let operation = if reviewer { "close" } else { "detach" };
-                tracing::warn!(%finish_error, session_id = %context.session_id, operation, "sign-in session finish failed");
+            end_session(context, format!("sign-in required: {error}")).await;
+            return ControlFlow::Break(false);
+        }
+        Err(error @ AcpError::ModelRefused { .. }) => {
+            let writer = context.store.writer();
+            let kept = std::iter::once(completion.message_id)
+                .chain(in_flight.iter().map(|item| item.message_id))
+                .collect::<Vec<_>>();
+            for message_id in kept {
+                if let Err(return_error) = writer.return_inbox_delivery(message_id).await {
+                    tracing::warn!(%return_error, session_id = %context.session_id, "refused delivery could not be returned");
+                }
             }
+            if let Err(mark_error) = writer.mark_session_model_refused(context.session_id).await {
+                tracing::warn!(%mark_error, session_id = %context.session_id, "model refusal could not be recorded");
+            }
+            let reason = if context.role == SessionRole::Reviewer {
+                reviewer_stopped_reason(&error)
+            } else {
+                builder_stopped_reason(&error)
+            };
+            end_session(context, reason).await;
             return ControlFlow::Break(false);
         }
         Err(error) => {

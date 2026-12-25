@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+
+import type { ModelChoice } from "./settingsState";
 
 export function ChevronLeft() {
   return (
@@ -94,5 +96,71 @@ export function SettingsSelect({ value, disabled, mono, className, ariaLabel, on
       </select>
       <ChevronDown />
     </span>
+  );
+}
+
+const typeName = "type-a-name";
+
+interface ModelPickerProps {
+  value: string | null;
+  choices: ModelChoice[];
+  canType: boolean;
+  disabled: boolean;
+  ariaLabel: string;
+  onChange: (model: string | null) => void;
+}
+
+export function ModelPicker({ value, choices, canType, disabled, ariaLabel, onChange }: ModelPickerProps) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const save = () => {
+    const model = typed?.trim();
+    if (model) {
+      onChange(model);
+      setTyped(null);
+    }
+  };
+  if (typed !== null) {
+    return (
+      <span className="model-typing">
+        <input
+          className="settings-input mono model-name"
+          value={typed}
+          placeholder="claude-opus-5-6"
+          aria-label={`${ariaLabel} name`}
+          autoFocus
+          onChange={(event) => setTyped(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              save();
+            } else if (event.key === "Escape") {
+              event.stopPropagation();
+              setTyped(null);
+            }
+          }}
+        />
+        <button type="button" className="btn primary" disabled={!typed.trim()} onClick={save}>
+          Save
+        </button>
+        <button type="button" className="btn ghost" onClick={() => setTyped(null)}>
+          Cancel
+        </button>
+      </span>
+    );
+  }
+  return (
+    <SettingsSelect
+      value={value ?? ""}
+      disabled={disabled}
+      className="model-select"
+      ariaLabel={ariaLabel}
+      onChange={(next) => (next === typeName ? setTyped("") : onChange(next || null))}
+    >
+      {choices.map((choice) => (
+        <option key={choice.value ?? "automatic"} value={choice.value ?? ""} title={choice.description ?? undefined}>
+          {choice.label}
+        </option>
+      ))}
+      {canType && <option value={typeName}>Type a model name…</option>}
+    </SettingsSelect>
   );
 }

@@ -2,6 +2,19 @@ use crewdeck_types::{AgentKind, AgentSessionId, TaskId, TaskState};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+const BUILDER_MODEL_FIX: &str = "set Claude builder model back to Automatic or pick another model in Settings > Projects, on this project's row, or run `crewdeck-cli builder-model auto` in the project";
+const REVIEWER_MODEL_FIX: &str = "set Reviewer model back to Automatic or pick another model in Settings > Projects, on this project's row, or run `crewdeck-cli reviewer-model auto` in the project";
+
+pub(crate) fn builder_stopped_reason(refusal: &crewdeck_acp::Error) -> String {
+    format!(
+        "{refusal}. The crewmate stopped and its message is kept. To go on, {BUILDER_MODEL_FIX}, then recover the crewmate"
+    )
+}
+
+pub(crate) fn reviewer_stopped_reason(refusal: &crewdeck_acp::Error) -> String {
+    format!("{refusal}. The review did not run. If you picked this model, {REVIEWER_MODEL_FIX}")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("task {task_id}: worktree error")]
@@ -74,6 +87,11 @@ pub enum Error {
         "review could not run: no different model available because the reviewer model is the builder model {model}"
     )]
     ReviewerModelIsBuilder { model: String },
+    #[error(
+        "{refusal}; no crewmate was started. To go on, {}, then tell the assistant to continue",
+        BUILDER_MODEL_FIX
+    )]
+    BuilderModelRefused { refusal: crewdeck_acp::Error },
     #[error("model check failed")]
     ModelCheck {
         #[source]

@@ -9,14 +9,14 @@ use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
     AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agent, check_agents,
     first_start, forget_command, keyboard, mark_key_learned, mark_key_shown, remember_command,
-    remove_anthropic_key, remove_project, set_agent_model, set_key_bindings, set_project_agent,
-    set_project_care, set_project_finish_mode, set_project_reviewer_model,
-    set_project_worker_location, settings,
+    remove_anthropic_key, remove_project, set_key_bindings, set_project_agent,
+    set_project_builder_model, set_project_care, set_project_finish_mode,
+    set_project_reviewer_model, set_project_worker_location, settings,
 };
 use crewdeck_types::{
     AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState,
-    ProjectCommand, RemoveProject, SetAgentModel, SetFinishMode, SetKeyBindings, SetProjectAgent,
-    SetProjectCare, SetProjectReviewerModel, SetWorkerLocation,
+    ProjectCommand, RemoveProject, SetFinishMode, SetKeyBindings, SetProjectAgent,
+    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetWorkerLocation,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -197,32 +197,12 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
 
     let initial = settings(&state).await.unwrap();
     assert_eq!(initial.anthropic_key, None);
-    assert_eq!(initial.agent_models.len(), AgentKind::ALL.len());
     assert!(initial.projects.is_empty());
 
     memory.set_saved(true);
     assert_eq!(
         settings(&state).await.unwrap().anthropic_key,
         Some(KeyState::Saved)
-    );
-    let updated = set_agent_model(
-        &state,
-        SetAgentModel {
-            agent: AgentKind::Claude,
-            model: Some("claude-best".to_owned()),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        updated
-            .agent_models
-            .iter()
-            .find(|model| model.agent == AgentKind::Claude)
-            .unwrap()
-            .model
-            .as_deref(),
-        Some("claude-best")
     );
     let path = dir.path().join("crewdeck.db");
     state.store.close().await;
@@ -231,31 +211,6 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
         AppState::open_with_parts(&path, memory, profiles, dir.path().join("cache")).unwrap();
     let persisted = settings(&reopened).await.unwrap();
     assert_eq!(persisted.anthropic_key, Some(KeyState::Saved));
-    assert_eq!(
-        persisted
-            .agent_models
-            .iter()
-            .find(|model| model.agent == AgentKind::Claude)
-            .unwrap()
-            .model
-            .as_deref(),
-        Some("claude-best")
-    );
-    let cleared = set_agent_model(
-        &reopened,
-        SetAgentModel {
-            agent: AgentKind::Claude,
-            model: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        cleared
-            .agent_models
-            .iter()
-            .all(|model| model.model.is_none())
-    );
     let removed = remove_anthropic_key(&reopened).await.unwrap();
     assert_eq!(removed.anthropic_key, None);
     reopened.store.close().await;
@@ -1022,6 +977,19 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
     .await
     .unwrap();
     assert_eq!(view.projects[0].reviewer_model, None);
+
+    for model in [Some("claude-opus-5-6".to_owned()), None] {
+        let view = set_project_builder_model(
+            &state,
+            SetProjectBuilderModel {
+                project_id,
+                model: model.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.projects[0].claude_builder_model, model);
+    }
     state.store.close().await;
 }
 

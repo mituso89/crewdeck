@@ -73,6 +73,9 @@ enum Command {
     ReviewerModel {
         model: String,
     },
+    BuilderModel {
+        model: Option<String>,
+    },
     CrewAgent {
         agent: Option<String>,
     },
@@ -271,6 +274,7 @@ impl Command {
             | Self::WorkerLocation { .. }
             | Self::FinishMode { .. }
             | Self::ReviewerModel { .. }
+            | Self::BuilderModel { model: Some(_) }
             | Self::Answer { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
@@ -285,6 +289,7 @@ impl Command {
             Self::Tasks { .. }
             | Self::Task { .. }
             | Self::Cards { .. }
+            | Self::BuilderModel { model: None }
             | Self::CrewAgent { agent: None }
             | Self::AssistantAgent { agent: None }
             | Self::ReviewerAgent { agent: None } => false,
@@ -316,6 +321,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
         }
         Command::FinishMode { mode } => finish_mode(&data_dir, cli.project, mode.into()).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
+        Command::BuilderModel { model } => {
+            builder_model(&data_dir, cli.project, model.as_deref()).await
+        }
         Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
         Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
         Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
@@ -378,6 +386,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/worker-location", post(worker_location_handler))
         .route("/finish-mode", post(finish_mode_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
+        .route("/builder-model", post(builder_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
         .route("/schedules/pause", post(pause_schedule_handler))
         .route("/schedules/resume", post(resume_schedule_handler))
@@ -767,6 +776,22 @@ async fn reviewer_model_handler(
     Ok(Json(project))
 }
 
+async fn builder_model_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let project = crewdeck_core::set_project_builder_model(
+        &state.store,
+        Path::new(&input.project_path),
+        Some(input.value).filter(|model| model != AUTOMATIC),
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn crew_agent_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -1038,6 +1063,37 @@ async fn reviewer_model(
     Ok(())
 }
 
+async fn builder_model(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    model: Option<&str>,
+) -> Result<(), String> {
+    let (project, verb) = match model {
+        Some(model) => (
+            set_project_setting(data_dir, project, "builder-model", model).await?,
+            "is now",
+        ),
+        None => (shown_project(data_dir, project).await?, "is"),
+    };
+    let model = project
+        .claude_builder_model
+        .as_deref()
+        .map_or_else(|| "automatic".to_owned(), clean_line);
+    let unused = if project.crew_agent == AgentKind::Claude {
+        String::new()
+    } else {
+        format!(
+            "; it is used when the crew agent is claude, and now it is {}",
+            project.crew_agent
+        )
+    };
+    println!(
+        "project {} Claude builder model {verb} {model}{unused}",
+        project.name
+    );
+    Ok(())
+}
+
 async fn crew_agent(
     data_dir: &Path,
     project: Option<PathBuf>,
@@ -1054,6 +1110,15 @@ async fn crew_agent(
         );
         return Ok(());
     }
+    let project = shown_project(data_dir, project).await?;
+    println!(
+        "project {} crew agent is {}",
+        project.name, project.crew_agent
+    );
+    Ok(())
+}
+
+async fn shown_project(data_dir: &Path, project: Option<PathBuf>) -> Result<Project, String> {
     let path = match project {
         Some(path) => path,
         None => std::env::current_dir().map_err(|error| error.to_string())?,
@@ -1062,19 +1127,12 @@ async fn crew_agent(
         .await
         .map_err(|error| error.to_string())?;
     let root = root.to_string_lossy().into_owned();
-    let snapshot = read_snapshot(data_dir).await?;
-    let Some(project) = snapshot
+    read_snapshot(data_dir)
+        .await?
         .projects
-        .iter()
+        .into_iter()
         .find(|project| project.repo_path == root)
-    else {
-        return Err(format!("no project is registered for {root}"));
-    };
-    println!(
-        "project {} crew agent is {}",
-        project.name, project.crew_agent
-    );
-    Ok(())
+        .ok_or_else(|| format!("no project is registered for {root}"))
 }
 
 async fn assistant_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
@@ -1767,8 +1825,12 @@ mod tests {
     use super::*;
 
     const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
-    const READ_WITHOUT_VALUE_COMMANDS: [&str; 3] =
-        ["crew-agent", "assistant-agent", "reviewer-agent"];
+    const READ_WITHOUT_VALUE_COMMANDS: [&str; 4] = [
+        "builder-model",
+        "crew-agent",
+        "assistant-agent",
+        "reviewer-agent",
+    ];
 
     fn acts_as_user(path: &[&str], command: &clap::Command, all_values: bool) -> bool {
         let mut line = vec!["crewdeck-cli".to_owned()];

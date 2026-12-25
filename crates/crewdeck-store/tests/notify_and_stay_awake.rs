@@ -344,7 +344,17 @@ async fn older_databases_open_with_their_data_and_both_switches_on() {
         let reader = store.reader().unwrap();
         let settings = reader.settings().unwrap();
         assert!(settings.notify_cards && settings.stay_awake, "{version}");
-        assert_eq!(settings.agent_models[1].model.as_deref(), Some("opus"));
+        assert_eq!(
+            Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT model FROM agent_settings WHERE agent = 'claude'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "opus"
+        );
         let cards = reader.open_cards().unwrap();
         assert_eq!(cards.len(), 1, "{version}");
         assert_eq!(cards[0].title, "Which database?");

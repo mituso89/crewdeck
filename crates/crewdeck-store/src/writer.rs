@@ -181,7 +181,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -193,11 +193,12 @@ impl Writer {
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, String>(6)?,
                             row.get::<_, String>(7)?,
+                            row.get::<_, Option<String>>(8)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -218,6 +219,7 @@ impl Writer {
                         .parse::<crewdeck_types::WorkerLocation>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
                     reviewer_model,
+                    claude_builder_model,
                     crew_agent: crew_agent
                         .parse::<AgentKind>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
@@ -234,6 +236,7 @@ impl Writer {
                 care: CareLevel::Default,
                 worker_location: crewdeck_types::WorkerLocation::Local,
                 reviewer_model: None,
+                claude_builder_model: None,
                 crew_agent: queries::settings(tx)?
                     .assistant_agent
                     .unwrap_or(AgentKind::Devin),
@@ -387,6 +390,33 @@ impl Writer {
         project_id: ProjectId,
         model: Option<String>,
     ) -> Result<Project> {
+        self.set_project_model(
+            "UPDATE projects SET reviewer_model = ?1 WHERE id = ?2",
+            project_id,
+            model,
+        )
+        .await
+    }
+
+    pub async fn set_project_builder_model(
+        &self,
+        project_id: ProjectId,
+        model: Option<String>,
+    ) -> Result<Project> {
+        self.set_project_model(
+            "UPDATE projects SET claude_builder_model = ?1 WHERE id = ?2",
+            project_id,
+            model,
+        )
+        .await
+    }
+
+    async fn set_project_model(
+        &self,
+        update: &'static str,
+        project_id: ProjectId,
+        model: Option<String>,
+    ) -> Result<Project> {
         let model = model.and_then(|model| {
             let model = model.trim().to_owned();
             (!model.is_empty()).then_some(model)
@@ -398,10 +428,7 @@ impl Writer {
                     id: project_id.to_string(),
                 });
             }
-            tx.execute(
-                "UPDATE projects SET reviewer_model = ?1 WHERE id = ?2",
-                params![model, project_id.to_string()],
-            )?;
+            tx.execute(update, params![model, project_id.to_string()])?;
             queries::project(tx, project_id)?.ok_or_else(|| Error::NotFound {
                 kind: "project",
                 id: project_id.to_string(),
@@ -442,22 +469,6 @@ impl Writer {
             tx.execute(
                 "UPDATE app_settings SET reviewer_agent = ?1 WHERE id = 1",
                 [agent.map(AgentKind::as_str)],
-            )?;
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn set_agent_model(&self, agent: AgentKind, model: Option<String>) -> Result<()> {
-        let model = model.and_then(|model| {
-            let model = model.trim().to_owned();
-            (!model.is_empty()).then_some(model)
-        });
-        self.write(move |tx, _now| {
-            tx.execute(
-                "INSERT INTO agent_settings (agent, model) VALUES (?1, ?2)
-                 ON CONFLICT (agent) DO UPDATE SET model = excluded.model",
-                params![agent.as_str(), model],
             )?;
             Ok(())
         })
@@ -1663,7 +1674,7 @@ impl Writer {
                 )));
             }
             if let Some(request) = &review_request {
-                require_review_builder_model(tx, new.task_id, request.builder_model.as_deref())?;
+                require_review_builder_model(tx, new.task_id, request)?;
             }
             let open_session_sql = match new.role {
                 SessionRole::Builder => {
@@ -1693,6 +1704,7 @@ impl Writer {
                 task_id: new.task_id,
                 agent: new.agent,
                 model,
+                used_model: resolved_model.clone(),
                 mode,
                 acp_session_id,
                 worktree_path: new.worktree_path,
@@ -1972,10 +1984,21 @@ impl Writer {
                         "review session {session_id} has no review request"
                     )));
                 };
+                let sessions = queries::sessions(tx, session.task_id)?;
+                let models = queries::session_model_identities(tx, session.task_id)?;
+                let reviewer_model = models
+                    .get(&session_id)
+                    .unwrap_or(&request.reviewer_model)
+                    .clone();
+                if crewdeck_types::built_with_model(&sessions, &models, &reviewer_model) {
+                    return Err(Error::Invalid(format!(
+                        "this review does not count because it ran on {reviewer_model}, the model that built the work"
+                    )));
+                }
                 let review = Review {
                     head: request.head.clone(),
                     verdict,
-                    reviewer_model: request.reviewer_model.clone(),
+                    reviewer_model,
                     summary,
                     findings,
                     builder_model_unknown: request.builder_model.is_none(),
@@ -2020,12 +2043,19 @@ impl Writer {
                 kind: "session",
                 id: session_id.to_string(),
             })?;
+            tx.execute(
+                "UPDATE agent_sessions SET model_refused = 0 WHERE id = ?1",
+                [session_id.to_string()],
+            )?;
             if session.model == model && session.mode == mode {
                 return Ok(session);
             }
+            if session.model != model {
+                session.used_model = Some(model.clone());
+            }
             tx.execute(
-                "UPDATE agent_sessions SET model = ?1, mode = ?2 WHERE id = ?3",
-                params![model, mode, session_id.to_string()],
+                "UPDATE agent_sessions SET model = ?1, mode = ?2, resolved_model = ?3 WHERE id = ?4",
+                params![model, mode, session.used_model, session_id.to_string()],
             )?;
             session.model = model.clone();
             session.mode = mode.clone();
@@ -2090,6 +2120,21 @@ impl Writer {
             tx.execute(
                 "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
                 params![model, session_id.to_string()],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO session_models (session_id, model) VALUES (?1, ?2)",
+                params![session_id.to_string(), model],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn mark_session_model_refused(&self, session_id: AgentSessionId) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE agent_sessions SET model_refused = 1 WHERE id = ?1",
+                [session_id.to_string()],
             )?;
             Ok(())
         })
@@ -3624,6 +3669,14 @@ fn record_started_model(
     session: &AgentSession,
     reported: Option<&str>,
 ) -> Result<()> {
+    if !crewdeck_types::reports_model_each_turn(session.agent) {
+        tx.execute(
+            "INSERT OR IGNORE INTO session_models (session_id, model)
+             SELECT id, resolved_model FROM agent_sessions
+             WHERE id = ?1 AND resolved_model IS NOT NULL",
+            [session.id.to_string()],
+        )?;
+    }
     tx.execute(
         "UPDATE agent_sessions
          SET resolved_model = CASE WHEN ?1 THEN COALESCE(resolved_model, ?2) ELSE ?2 END
@@ -3640,19 +3693,23 @@ fn record_started_model(
 fn require_review_builder_model(
     tx: &Transaction<'_>,
     task_id: TaskId,
-    expected: Option<&str>,
+    request: &ReviewRequest,
 ) -> Result<()> {
     let sessions = queries::sessions(tx, task_id)?;
     let identities = queries::session_model_identities(tx, task_id)?;
     let found = crewdeck_types::builder_model_identity(&sessions, &identities);
-    if found.is_some_and(|found| found.known() == expected) {
-        Ok(())
-    } else {
-        Err(Error::Invalid(
+    if !found.is_some_and(|found| found.known() == request.builder_model.as_deref()) {
+        return Err(Error::Invalid(
             "review could not run because the builder model identity could not be verified"
                 .to_owned(),
-        ))
+        ));
     }
+    if crewdeck_types::built_with_model(&sessions, &identities, &request.reviewer_model) {
+        return Err(Error::Invalid(
+            "review could not run: no different model available".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn in_transaction<T>(

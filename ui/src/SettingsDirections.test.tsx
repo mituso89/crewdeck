@@ -22,13 +22,13 @@ const harbor: Project = {
   workerLocation: "local",
 finishMode: "land",
   reviewerModel: null,
+  claudeBuilderModel: null,
   crewAgent: "devin",
   createdAtMs: 1,
 };
 
 const view: SettingsView = {
   anthropicKey: null,
-  agentModels: [],
   projects: [harbor],
   rememberedCommands: [],
   crewModels: [],
