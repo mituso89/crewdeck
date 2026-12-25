@@ -93,10 +93,10 @@ impl Fixture {
     pub(crate) fn add_origin(&self) -> PathBuf {
         let origin = self.root().join("origin.git");
         if !origin.exists() {
-            git(
-                self.root(),
-                &["init", "-q", "--bare", &origin.to_string_lossy()],
-            );
+            let format = quiet_git(&self.repo, &["rev-parse", "--show-object-format"]);
+            let format = format!("--object-format={format}");
+            let folder = origin.to_string_lossy();
+            git(self.root(), &["init", "-q", "--bare", &format, &folder]);
         }
         let url = origin.to_string_lossy().into_owned();
         quiet_git(&self.repo, &["config", "remote.origin.url", &url]);
@@ -107,7 +107,7 @@ impl Fixture {
 
     pub(crate) async fn use_pull_request_calls(&self, worktree: &TaskWorktree) {
         let head = head(&worktree.path);
-        let main = quiet_git(&self.repo, &["rev-parse", "main"]);
+        let main = quiet_git(&self.repo, &["merge-base", "main", &head]);
         let earlier = git_output(&self.repo, &["config", "--get", "remote.origin.url"]);
         let origin = self.add_origin();
         let start = self
