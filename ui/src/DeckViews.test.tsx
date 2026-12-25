@@ -52,6 +52,27 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("a card that lands several tasks", () => {
+  const shared: Card = { ...card("shared", "merge"), taskId: "1", together: ["1", "2"] };
+  const names = {
+    keyOfTaskId: (id: string) => `CR-${id}`,
+    taskTitleOf: () => "Only the first task",
+    now,
+    onOpen: () => {},
+  };
+
+  it("names all its tasks in the list instead of the title of one", () => {
+    const { container } = mount(<DeckList waiting={[shared]} aside={[]} seen={new Set()} {...names} />);
+    expect(container.querySelector(".deck-row-title")?.textContent).toBe("shared title CR-1, CR-2");
+  });
+
+  it("names all its tasks in the conversation", () => {
+    const conversation: Conversation = { messages: [], cards: [shared] };
+    const { container } = mount(<ConversationView conversation={conversation} openIds={new Set()} {...names} />);
+    expect(container.querySelector(".thread-card .key")?.textContent).toBe("CR-1, CR-2");
+  });
+});
+
 interface BarCalls {
   views: DeckView[];
   pages: Array<1 | -1>;

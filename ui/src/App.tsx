@@ -20,6 +20,7 @@ import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance
 import { toNewAttachments } from "./attachments";
 import { commandForChord } from "./bindings";
 import { cardAcceptsNote, cardAnswerForKey, needsConfirm } from "./cardKeys";
+import { cardTaskKeys } from "./cardTasks";
 import { buildCommands, type Command, shortcutActs } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
@@ -314,7 +315,7 @@ export function App() {
       Promise.all([send(), leave])
         .then(() => {
           if (label !== null && task) {
-            setReceipt({ text: decisionReceipt(label, keyOfTask(task)), error: false, atMs: Date.now() });
+            setReceipt({ text: decisionReceipt(label, cardTaskKeys(card, keyOfTaskId)), error: false, atMs: Date.now() });
           } else {
             setReceipt({ text: noteReceipt(card.title), error: false, atMs: Date.now() });
           }
@@ -335,7 +336,7 @@ export function App() {
           setLeavingCard(null);
         });
     },
-    [tasksById, keyOfTask, refresh],
+    [tasksById, keyOfTaskId, refresh],
   );
 
   const answer = useCallback(
@@ -864,7 +865,7 @@ export function App() {
             <CardDeck
               key={shownCard.id}
               card={shownCard}
-              taskKeyLabel={keyOfTaskId(shownCard.taskId)}
+              taskKeyLabel={cardTaskKeys(shownCard, keyOfTaskId)}
               stackDepth={deck.order.length - deck.index}
               maximized={maximized}
               leaving={deck.leaving === shownCard.id}
