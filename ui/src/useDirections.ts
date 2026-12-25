@@ -14,17 +14,17 @@ export interface DirectionActions {
 }
 
 export function useDirections(): DirectionActions {
-  const { list, error, show } = useStoreList(directions);
+  const { list, error, change } = useStoreList(directions);
   const add = useCallback(
-    (projectId: string | null, text: string) => show(addDirection({ projectId, text })),
-    [show],
+    (projectId: string | null, text: string) => change(addDirection({ projectId, text })),
+    [change],
   );
   const update = useCallback(
     (directionId: string, projectId: string | null, text: string) =>
-      show(updateDirection({ directionId, projectId, text })),
-    [show],
+      change(updateDirection({ directionId, projectId, text })),
+    [change],
   );
-  const remove = useCallback((directionId: string) => show(deleteDirection(directionId)), [show]);
+  const remove = useCallback((directionId: string) => change(deleteDirection(directionId)), [change]);
 
   return { list, error, add, update, remove };
 }

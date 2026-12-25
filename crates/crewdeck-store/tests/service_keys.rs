@@ -2,6 +2,8 @@ use crewdeck_store::{Error, Store};
 use crewdeck_types::ServiceKeyId;
 use rusqlite::Connection;
 
+const CREATED_AT_MS: i64 = 1_000;
+
 #[tokio::test]
 async fn service_keys_are_listed_replaced_and_deleted_across_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -16,11 +18,14 @@ async fn service_keys_are_listed_replaced_and_deleted_across_a_reopen() {
                     ServiceKeyId::new(),
                     "Azure DevOps".to_owned(),
                     name.to_owned(),
+                    CREATED_AT_MS,
                 )
                 .await
                 .unwrap(),
         );
     }
+    assert_eq!(added[1].created_at_ms, CREATED_AT_MS);
+    assert!(added[1].updated_at_ms > CREATED_AT_MS);
     let replaced = writer.mark_service_key_replaced(added[1].id).await.unwrap();
     assert_eq!(replaced.created_at_ms, added[1].created_at_ms);
     assert!(replaced.updated_at_ms >= added[1].updated_at_ms);

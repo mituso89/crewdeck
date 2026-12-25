@@ -14,16 +14,16 @@ export interface ServiceKeyActions {
 }
 
 export function useServiceKeys(): ServiceKeyActions {
-  const { list, error, show } = useStoreList(serviceKeys);
+  const { list, error, change } = useStoreList(serviceKeys);
   const add = useCallback(
-    (service: string, name: string, value: string) => show(addServiceKey({ service, name, value })),
-    [show],
+    (service: string, name: string, value: string) => change(addServiceKey({ service, name, value })),
+    [change],
   );
   const replace = useCallback(
-    (serviceKeyId: string, value: string) => show(replaceServiceKey({ serviceKeyId, value })),
-    [show],
+    (serviceKeyId: string, value: string) => change(replaceServiceKey({ serviceKeyId, value })),
+    [change],
   );
-  const remove = useCallback((serviceKeyId: string) => show(deleteServiceKey(serviceKeyId)), [show]);
+  const remove = useCallback((serviceKeyId: string) => change(deleteServiceKey(serviceKeyId)), [change]);
 
   return { list, error, add, replace, remove };
 }

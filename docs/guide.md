@@ -466,7 +466,9 @@ So a copy of the data folder does not carry your keys to another computer.
 If the key store cannot be used, crewdeck keeps the key in memory and the row says so, with the reason.
 Such a key is gone when crewdeck quits, and you have to add it again.
 crewdeck never writes it to a file instead.
-Once the key store works, `Replace` moves the key there.
+If the key store was found but could not be used, for example because it was locked, `Replace` moves the key there once it works.
+On Linux outside WSL, crewdeck looks for a key store only once, when it first needs one.
+If no key store was running then, start the key store, restart crewdeck and add the key again.
 
 A crewmate's command that plainly reads one of these key stores is refused; see [What workers can read](#what-workers-can-read).
 

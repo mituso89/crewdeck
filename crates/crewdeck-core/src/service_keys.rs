@@ -243,7 +243,7 @@ impl ServiceKeys {
         let id = key.id;
         let writer = self.store.writer();
         writer
-            .add_service_key(id, key.service.clone(), key.name.clone())
+            .add_service_key(id, key.service.clone(), key.name.clone(), key.created_at_ms)
             .await?;
         let saving = value.clone();
         let saved = self

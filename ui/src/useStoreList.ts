@@ -8,26 +8,39 @@ export function useStoreList<T>(read: () => Promise<T[]>) {
   const started = useRef(0);
   const shown = useRef(0);
 
-  const show = useCallback(async (pending: Promise<T[]>) => {
+  const next = useCallback(() => {
     started.current += 1;
-    const seq = started.current;
-    const next = await pending;
+    return started.current;
+  }, []);
+
+  const show = useCallback((seq: number, answer: T[]) => {
     if (seq > shown.current) {
       shown.current = seq;
-      setList(next);
+      setList(answer);
       setError(null);
     }
   }, []);
+
+  const change = useCallback(
+    async (pending: Promise<T[]>) => {
+      const answer = await pending;
+      show(next(), answer);
+    },
+    [next, show],
+  );
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const load = () => {
-      show(read()).catch((cause: unknown) => {
-        if (!disposed) {
-          setError(errorText(cause));
-        }
-      });
+      const seq = next();
+      read()
+        .then((answer) => show(seq, answer))
+        .catch((cause: unknown) => {
+          if (!disposed && seq > shown.current) {
+            setError(errorText(cause));
+          }
+        });
     };
     onStoreChanged(load)
       .then((off) => {
@@ -43,7 +56,7 @@ export function useStoreList<T>(read: () => Promise<T[]>) {
       disposed = true;
       unlisten?.();
     };
-  }, [show, read]);
+  }, [next, show, read]);
 
-  return { list, error, show };
+  return { list, error, change };
 }

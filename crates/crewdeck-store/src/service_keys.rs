@@ -51,12 +51,13 @@ impl Writer {
         id: ServiceKeyId,
         service: String,
         name: String,
+        created_at_ms: i64,
     ) -> Result<ServiceKey> {
         self.write(move |tx, now| {
             tx.execute(
                 "INSERT INTO service_keys (id, service, name, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![id.to_string(), service, name, now],
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id.to_string(), service, name, created_at_ms, now],
             )?;
             service_key(tx, id)
         })

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crewdeck_core::{
     MemorySecretStore, SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, SecretError, SecretStore,
@@ -261,12 +262,15 @@ async fn a_key_in_memory_moves_to_the_key_store_when_it_is_replaced_and_the_stor
     fixture.system.set_broken(true);
     let key = fixture.added("Outreach").await;
     fixture.system.set_broken(false);
+    tokio::time::sleep(Duration::from_millis(20)).await;
     fixture
         .keys
         .replace(replacement(key.id, "second"))
         .await
         .unwrap();
     let moved = fixture.listed("Outreach").await;
+    assert!(moved.updated_at_ms > key.updated_at_ms);
+    assert_eq!(moved.created_at_ms, key.created_at_ms);
     assert_eq!((moved.id, moved.only_in_memory), (key.id, None));
     assert_eq!(fixture.keys.list().await.unwrap().len(), 1);
     let restarted = keys(&fixture.store, &fixture.system);

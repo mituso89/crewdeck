@@ -105,6 +105,34 @@ async function fillNewKey() {
 
 const titles = () => [...container.querySelectorAll(".service-key-title")].map((title) => title.textContent);
 
+function holdCommand(held: string) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  invokeMock.mockImplementation(async (command: string, args: Args) => {
+    if (command === held) {
+      await released;
+    }
+    return backend(command, args);
+  });
+  return () => act(async () => release());
+}
+
+const reads = () => invokeMock.mock.calls.filter(([command]) => command === "service_keys").length;
+
+async function storeChanged() {
+  const before = reads();
+  await act(async () => {
+    for (const [event, handler] of listenMock.mock.calls) {
+      if (event === "store-changed") {
+        handler({ payload: { version: 1 } });
+      }
+    }
+  });
+  expect(reads()).toBe(before + 1);
+}
+
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   kept = [serviceKey("k1", "Outreach"), serviceKey("k2", "Personal", "no secret service")];
@@ -154,6 +182,28 @@ describe("service keys in settings", () => {
       expect(field(label).value).toBe("");
     }
     expect(container.innerHTML).not.toContain("top-secret");
+  });
+
+  it("lists a new key when the store changed while it was being saved", async () => {
+    const release = holdCommand("add_service_key");
+    await fillNewKey();
+    await click("Save");
+    await storeChanged();
+    expect(titles()).not.toContain("Jira, Work");
+    await release();
+    expect(titles()).toContain("Jira, Work");
+  });
+
+  it("drops the note about quitting when the store changed while the key was being replaced", async () => {
+    const release = holdCommand("replace_service_key");
+    await click("Replace Azure DevOps, Personal");
+    const label = "New key for Azure DevOps, Personal";
+    await fill(label, "new-secret");
+    await act(async () => field(label).closest("form")?.requestSubmit());
+    await storeChanged();
+    expect(container.querySelector(".service-key-note")).not.toBeNull();
+    await release();
+    expect(container.querySelector(".service-key-note")).toBeNull();
   });
 
   it("shows why a key was refused and keeps what was typed", async () => {
