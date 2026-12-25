@@ -2089,7 +2089,7 @@ async fn a_refused_automatic_reviewer_after_a_replaced_pin_goes_on_to_the_next_m
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_selection_stops_when_only_fable_is_left_after_a_refusal() {
-    let refused = json!({"code":-32602,"message":"model not found"});
+    let refused = |message: &str| json!({"code":-32603,"message":message});
     let (fixture, assistant, crew, settle) = claude_review_with(
         AgentKind::Devin,
         Some(AgentKind::Claude),
@@ -2097,11 +2097,14 @@ async fn automatic_selection_stops_when_only_fable_is_left_after_a_refusal() {
         None,
         &json!({
             "configOptions":model_config(&["fable", "opus", "sonnet"]),
-            "refusedModels":{"sonnet":refused, "opus":refused}
+            "refusedModels":{
+                "sonnet":refused("sonnet is broken"),
+                "opus":refused("the account has no access")
+            }
         }),
     )
     .await;
-    assert_only_fable_is_left(&settle);
+    assert_refusals_left_only_fable(&settle, "the account has no access");
     let task_id = fixture.tasks().remove(0).id;
     assert!(reviewer_models(&fixture, task_id).is_empty());
     fixture.stop(assistant, crew).await;
@@ -2164,7 +2167,7 @@ async fn an_unresolved_short_name_that_starts_as_the_builder_model_is_skipped() 
                 .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
                 .await;
         } else {
-            assert_only_fable_is_left(&settle);
+            assert_refusals_left_only_fable(&settle, "model not found");
         }
         assert_eq!(
             reviewer_models(&fixture, task_id),
@@ -2236,6 +2239,24 @@ async fn devin_does_not_move_on_to_fable_when_the_next_model_is_the_builders() {
     let task_id = fixture.tasks().remove(0).id;
     assert!(reviewer_models(&fixture, task_id).is_empty());
     fixture.stop(assistant, crew).await;
+}
+
+fn assert_refusals_left_only_fable(settle: &Value, reason: &str) {
+    assert_eq!(settle["isError"], true, "{settle}");
+    let message = settle["content"][0]["text"].as_str().expect("error text");
+    for part in [
+        "no different model left to try",
+        "never uses Fable",
+        "did not accept the model",
+        reason,
+        "the task stays open",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        !message.contains("no different model available"),
+        "{message}"
+    );
 }
 
 fn assert_only_fable_is_left(settle: &Value) {

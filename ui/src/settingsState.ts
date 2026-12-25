@@ -403,8 +403,10 @@ export function reviewerModelChoices(
   offered: AgentModelOption[],
   builderNames: string[],
   checked: boolean,
+  reviewer: AgentKind,
 ): ModelChoice[] {
-  return automaticModelChoices(
+  const choices = reviewer === "claude" ? automaticModelChoices : modelChoices;
+  return choices(
     saved,
     offered.filter((model) => !isBuilderModel(model.id, offered, builderNames)),
     checked,

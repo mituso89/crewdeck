@@ -538,6 +538,21 @@ describe("the Claude builder model", () => {
     );
   });
 
+  it("says that a typed Claude reviewer model is not offered once Devin runs the review", async () => {
+    await openSection("Agents");
+    await choose("Reviewer agent", "claude");
+    await openSection("Projects");
+    await type("harbor reviewer model", "claude-opus-5-6");
+    await act(async () => button("Save")?.click());
+    expect(values("harbor reviewer model")).toContain("claude-opus-5-6");
+
+    await openSection("Agents");
+    await choose("Reviewer agent", "devin");
+    await openSection("Projects");
+    expect(select("harbor reviewer model").value).toBe("claude-opus-5-6");
+    expect(values("harbor reviewer model")).toContain("claude-opus-5-6 (not offered now)");
+  });
+
   it.each([
     [null, "claude-opus-5-6", false, undefined],
     [null, "claude-opus-5-5", false, undefined],
@@ -554,7 +569,7 @@ describe("the Claude builder model", () => {
     const builderNames = knownModelNames(builder ?? "opus", status.models);
     const help = reviewHelp({ ...project, reviewerModel: reviewer }, "claude", status, builderNames, false);
     expect(help.includes("is the builder's model")).toBe(same);
-    const offeredIds = reviewerModelChoices(null, status.models, builderNames, true).map((choice) => choice.value);
+    const offeredIds = reviewerModelChoices(null, status.models, builderNames, true, "claude").map((choice) => choice.value);
     expect(offeredIds.includes("opus")).toBe(builder === "claude-opus-5-6");
   });
 });

@@ -206,6 +206,7 @@ where
             reviewer_model_candidates(reviewer_agent, builder_model, pinned, &advertised)
                 .map_err(|error| with_settings_fix(error, builder_model, false))?;
         let mut index = 0;
+        let mut last_refusal = None;
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
             let request = ReviewRequest {
@@ -240,6 +241,7 @@ where
                 Ok(session) => session,
                 Err(error) => {
                     if automatic && was_refused(&error) {
+                        last_refusal = Some(error_chain(&error));
                         index += 1;
                         continue;
                     }
@@ -303,11 +305,13 @@ where
             }
             return Ok(GateOutcome::Waiting(waiting));
         }
-        Err(with_settings_fix(
-            NO_DIFFERENT_MODEL_ERROR,
-            builder_model,
-            false,
-        ))
+        let error = last_refusal.map_or_else(
+            || NO_DIFFERENT_MODEL_ERROR.to_owned(),
+            |refusal| format!(
+                "review could not run: automatic selection, which never uses Fable, has no different model left to try; the last refusal was: {refusal}"
+            ),
+        );
+        Err(with_settings_fix(error, builder_model, false))
     }
 
     fn failed_reviewers(&self, head: &str) -> FailedReviewers<'a> {

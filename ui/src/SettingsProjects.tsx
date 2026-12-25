@@ -52,6 +52,7 @@ function ProjectReview({
     reviewerStatus?.models ?? [],
     builderNames,
     !checking && reviewerStatus !== null,
+    reviewer,
   );
   return (
     <>
