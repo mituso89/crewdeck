@@ -780,12 +780,10 @@ mod tests {
         pid_file: &Path,
     ) -> (Option<OsString>, String) {
         let started = async {
-            let pid = tokio::time::timeout(
-                START_LIMIT,
-                crate::group_output::tests::child_pid(pid_file),
-            )
-            .await
-            .expect("the shell starts its program");
+            let pid =
+                tokio::time::timeout(START_LIMIT, crate::group_output::tests::child_pid(pid_file))
+                    .await
+                    .expect("the shell starts its program");
             tokio::time::pause();
             pid
         };
