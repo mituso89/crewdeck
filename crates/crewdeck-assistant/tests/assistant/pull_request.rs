@@ -246,12 +246,7 @@ fn option_ids(card: &Card) -> Vec<&str> {
 }
 
 fn open_cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .open_decisions(task_id)
-        .expect("open cards")
+    fixture.read(|reader| reader.open_decisions(task_id))
 }
 
 fn github_token_at_start(log: &Path) -> Vec<Value> {
@@ -796,13 +791,7 @@ async fn a_refused_press_tells_the_user_and_the_assistant_and_keeps_the_task_ope
         "{}",
         shown.body_html
     );
-    let open = started
-        .fixture
-        .store
-        .reader()
-        .expect("reader")
-        .open_decisions(started.task.id)
-        .expect("open cards");
+    let open = open_cards(&started.fixture, started.task.id);
     assert_eq!(open.len(), 1);
     assert_eq!(option_ids(&open[0]), ["check-again", "discard"]);
     started.stop().await;
@@ -821,25 +810,13 @@ async fn an_unclear_merge_is_reported_with_the_address_and_not_sent_again() {
     .await;
     assert!(note(&started.fixture, started.task.id, "Not merged").is_none());
 
-    let open = started
-        .fixture
-        .store
-        .reader()
-        .expect("reader")
-        .open_decisions(started.task.id)
-        .expect("open cards");
+    let open = open_cards(&started.fixture, started.task.id);
     assert_eq!(option_ids(&open[0]), ["check-again", "discard"]);
     assert!(open[0].body_html.contains(PR_URL));
     answer(&started.fixture, &open[0], "check-again").await;
     wait_until(
         || {
-            started
-                .fixture
-                .store
-                .reader()
-                .expect("reader")
-                .open_decisions(started.task.id)
-                .expect("open cards")
+            open_cards(&started.fixture, started.task.id)
                 .first()
                 .is_some_and(|card| card.id != open[0].id)
         },
@@ -911,16 +888,7 @@ async fn a_pull_request_merged_on_github_finishes_the_task_by_itself() {
 
     assert_eq!(started.gh.commands("merge"), 0);
     assert!(note(&started.fixture, started.task.id, "Merged").is_some());
-    assert!(
-        started
-            .fixture
-            .store
-            .reader()
-            .expect("reader")
-            .open_decisions(started.task.id)
-            .expect("open cards")
-            .is_empty()
-    );
+    assert!(open_cards(&started.fixture, started.task.id).is_empty());
     started.stop().await;
 }
 

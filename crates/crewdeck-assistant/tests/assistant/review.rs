@@ -206,14 +206,10 @@ async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: 
 }
 
 pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
-    let store = std::sync::Arc::clone(&fixture.store);
-    tokio::time::timeout(WAIT, async move {
+    tokio::time::timeout(WAIT, async {
         loop {
-            let requested = store
-                .reader()
-                .expect("reader")
-                .events(task_id)
-                .expect("events")
+            let requested = fixture
+                .read(|reader| reader.events(task_id))
                 .iter()
                 .any(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }));
             if requested {
