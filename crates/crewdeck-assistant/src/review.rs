@@ -8,8 +8,8 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
     SessionModels, SessionRole, SessionState, Task, TaskEventKind, builder_model_identity,
-    built_with_model, is_claude_family_name, latest_review_request, names_claude_model,
-    reviewer_agent, same_model, verified_review_at,
+    builder_models, built_with_model, is_claude_family_name, latest_review_request,
+    names_claude_model, reviewer_agent, same_model, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -194,12 +194,17 @@ where
         let pinned = configured.filter(|_| fallback.is_none());
         let mut automatic = pinned.is_none();
         let usable = |mut models: Vec<ModelOption>| {
-            models.retain(|model| !is_builder(model_identity(model)) && !failed.includes(model));
+            models.retain(|model| {
+                !builder_models(self.sessions, self.model_identities)
+                    .any(|builder| is_known_as(reviewer_agent, model, builder))
+                    && !failed.includes(reviewer_agent, model)
+            });
             automatic_order(reviewer_agent, models)
         };
         advertised = usable(advertised);
-        let mut candidates = reviewer_model_candidates(builder_model, pinned, &advertised)
-            .map_err(|error| with_settings_fix(error, builder_model, false))?;
+        let mut candidates =
+            reviewer_model_candidates(reviewer_agent, builder_model, pinned, &advertised)
+                .map_err(|error| with_settings_fix(error, builder_model, false))?;
         let mut index = 0;
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
@@ -259,11 +264,12 @@ where
                     automatic = true;
                     fallback = Some(PinFallback::IsBuilder);
                     advertised = usable(self.advertised_models(reviewer_agent).await?);
-                    candidates = reviewer_model_candidates(builder_model, None, &advertised)
-                        .map_err(|error| with_settings_fix(error, builder_model, false))?
-                        .into_iter()
-                        .filter(|candidate| Some(candidate.as_str()) != configured)
-                        .collect();
+                    candidates =
+                        reviewer_model_candidates(reviewer_agent, builder_model, None, &advertised)
+                            .map_err(|error| with_settings_fix(error, builder_model, false))?
+                            .into_iter()
+                            .filter(|candidate| Some(candidate.as_str()) != configured)
+                            .collect();
                     index = 0;
                     continue;
                 }
@@ -337,13 +343,13 @@ struct FailedReviewers<'a> {
 }
 
 impl FailedReviewers<'_> {
-    fn includes(&self, model: &ModelOption) -> bool {
+    fn includes(&self, agent: AgentKind, model: &ModelOption) -> bool {
         self.refused
             .iter()
             .chain(self.replaced.iter().map(|(request, _)| request))
             .any(|request| {
                 request.asked_model.as_deref() == Some(model.id.as_str())
-                    || same_model(&request.reviewer_model, model_identity(model))
+                    || is_known_as(agent, model, &request.reviewer_model)
             })
     }
 }
@@ -450,6 +456,7 @@ fn with_settings_fix(
 }
 
 pub(crate) fn reviewer_model_candidates(
+    agent: AgentKind,
     builder: Option<&str>,
     configured: Option<&str>,
     advertised: &[ModelOption],
@@ -460,7 +467,7 @@ pub(crate) fn reviewer_model_candidates(
     let candidates = advertised
         .iter()
         .filter(|model| {
-            !builder.is_some_and(|builder| same_model(builder, model_identity(model)))
+            !builder.is_some_and(|builder| is_known_as(agent, model, builder))
                 && model.id != "default"
                 && !routing_entry(model)
         })
@@ -472,8 +479,12 @@ pub(crate) fn reviewer_model_candidates(
     Ok(candidates)
 }
 
-fn model_identity(model: &ModelOption) -> &str {
-    model.resolved_model.as_deref().unwrap_or(&model.id)
+fn is_known_as(agent: AgentKind, model: &ModelOption, name: &str) -> bool {
+    match model.resolved_model.as_deref() {
+        Some(resolved) => same_model(resolved, name),
+        None if agent == AgentKind::Claude && is_claude_family_name(&model.id) => model.id == name,
+        None => same_model(&model.id, name),
+    }
 }
 
 fn routing_entry(model: &ModelOption) -> bool {
@@ -513,6 +524,7 @@ mod tests {
     fn a_configured_reviewer_model_wins() {
         assert_eq!(
             reviewer_model_candidates(
+                AgentKind::Devin,
                 Some("swe-2-1-medium"),
                 Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
@@ -524,7 +536,12 @@ mod tests {
     #[test]
     fn a_configured_reviewer_model_is_kept_for_the_review_time_identity_check() {
         assert_eq!(
-            reviewer_model_candidates(Some("swe-2-1-medium"), Some("swe-2-1-medium"), &[]),
+            reviewer_model_candidates(
+                AgentKind::Devin,
+                Some("swe-2-1-medium"),
+                Some("swe-2-1-medium"),
+                &[]
+            ),
             Ok(vec!["swe-2-1-medium".to_owned()])
         );
     }
@@ -539,7 +556,7 @@ mod tests {
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
         assert_eq!(
-            reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
+            reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
     }
@@ -548,6 +565,7 @@ mod tests {
     fn automatic_reviewer_candidates_exclude_the_builder_in_advertised_order() {
         assert_eq!(
             reviewer_model_candidates(
+                AgentKind::Devin,
                 Some("swe-2-1-medium"),
                 None,
                 &advertised(&["custom", "swe-2-1-medium", "opus"])
@@ -556,6 +574,7 @@ mod tests {
         );
         assert_eq!(
             reviewer_model_candidates(
+                AgentKind::Devin,
                 Some("opus"),
                 None,
                 &advertised(&["opus", "swe-1", "swe-2-1-medium"])
@@ -567,11 +586,16 @@ mod tests {
     #[test]
     fn an_unknown_builder_model_excludes_no_reviewer() {
         assert_eq!(
-            reviewer_model_candidates(None, None, &advertised(&["swe-2-1-medium", "opus"])),
+            reviewer_model_candidates(
+                AgentKind::Devin,
+                None,
+                None,
+                &advertised(&["swe-2-1-medium", "opus"])
+            ),
             Ok(vec!["swe-2-1-medium".to_owned(), "opus".to_owned()])
         );
         assert_eq!(
-            reviewer_model_candidates(None, Some("opus"), &[]),
+            reviewer_model_candidates(AgentKind::Devin, None, Some("opus"), &[]),
             Ok(vec!["opus".to_owned()])
         );
     }
@@ -585,7 +609,7 @@ mod tests {
             model("opus", "Opus", None),
         ];
         assert_eq!(
-            reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised),
+            reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised),
             Ok(vec!["opus".to_owned()])
         );
     }
@@ -600,34 +624,54 @@ mod tests {
             model("haiku", "Haiku", None),
             model("claude-opus-5", "Claude Opus 5", None),
         ];
-        let candidates = reviewer_model_candidates(Some("opus"), None, &advertised)
-            .expect("claude reviewer candidates");
+        let candidates =
+            reviewer_model_candidates(AgentKind::Devin, Some("opus"), None, &advertised)
+                .expect("claude reviewer candidates");
         assert!(!candidates.iter().any(|candidate| candidate == "default"));
     }
 
     #[test]
     fn claude_reviews_with_sonnet_then_opus_and_never_fable_by_itself() {
-        let advertised = automatic_order(
-            AgentKind::Claude,
-            advertised(&[
-                "default",
-                "fable",
-                "claude-fable-5-2",
-                "haiku",
-                "opus",
-                "sonnet",
-            ]),
-        );
-        for (builder, expected) in [
-            ("claude-opus-5-5", vec!["sonnet", "haiku"]),
-            ("opus", vec!["sonnet", "haiku"]),
-            ("claude-sonnet-5-5", vec!["opus", "haiku"]),
-            ("gpt-6-luna", vec!["sonnet", "opus", "haiku"]),
+        let unresolved = advertised(&[
+            "default",
+            "fable",
+            "claude-fable-5-2",
+            "haiku",
+            "opus",
+            "sonnet",
+        ]);
+        let mut resolved = unresolved.clone();
+        for model in &mut resolved {
+            model.resolved_model = match model.id.as_str() {
+                "opus" => Some("claude-opus-5-5".to_owned()),
+                "sonnet" => Some("claude-sonnet-5-5".to_owned()),
+                _ => None,
+            };
+        }
+        let all = vec!["sonnet", "opus", "haiku"];
+        for (models, builder, expected) in [
+            (&unresolved, "claude-opus-5-5", all.clone()),
+            (&unresolved, "claude-opus-5-6", all.clone()),
+            (&unresolved, "opus", vec!["sonnet", "haiku"]),
+            (&unresolved, "gpt-6-luna", all.clone()),
+            (&resolved, "claude-opus-5-5", vec!["sonnet", "haiku"]),
+            (&resolved, "claude-opus-5-6", all.clone()),
+            (&resolved, "claude-sonnet-5-5", vec!["opus", "haiku"]),
         ] {
-            let found = reviewer_model_candidates(Some(builder), None, &advertised);
+            let models = automatic_order(AgentKind::Claude, models.clone());
+            let found = reviewer_model_candidates(AgentKind::Claude, Some(builder), None, &models);
             let expected = expected.into_iter().map(str::to_owned).collect();
             assert_eq!(found, Ok(expected), "{builder}");
         }
+    }
+
+    #[test]
+    fn a_full_name_of_the_builder_model_is_never_an_automatic_claude_reviewer() {
+        let models = advertised(&["claude-opus-5-5[1m]", "claude-opus-5-6"]);
+        assert_eq!(
+            reviewer_model_candidates(AgentKind::Claude, Some("claude-opus-5-5"), None, &models),
+            Ok(vec!["claude-opus-5-6".to_owned()])
+        );
     }
 
     #[test]
@@ -643,8 +687,13 @@ mod tests {
     #[test]
     fn automatic_selection_is_refused_when_no_advertised_model_differs() {
         for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
-            let error = reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised)
-                .expect_err("automatic same-model selection must be refused");
+            let error = reviewer_model_candidates(
+                AgentKind::Devin,
+                Some("swe-2-1-medium"),
+                None,
+                &advertised,
+            )
+            .expect_err("automatic same-model selection must be refused");
             assert!(
                 error.contains("review could not run: no different model available"),
                 "{error}"
@@ -658,8 +707,9 @@ mod tests {
             model("adaptive", "Adaptive", None),
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
-        let error = reviewer_model_candidates(Some("swe-2-1-medium"), None, &advertised)
-            .expect_err("routing entries must not satisfy independent review");
+        let error =
+            reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised)
+                .expect_err("routing entries must not satisfy independent review");
         assert!(
             error.contains("review could not run: no different model available"),
             "{error}"

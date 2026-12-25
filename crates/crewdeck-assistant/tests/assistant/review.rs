@@ -2108,6 +2108,109 @@ async fn automatic_selection_stops_when_only_fable_is_left_after_a_refusal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unresolved_short_name_of_another_version_reviews_automatically() {
+    let (fixture, assistant, crew, settle) = claude_review_built_with(
+        Some("claude-opus-5-6"),
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        None,
+        &json!({
+            "configOptions":model_config(&["default", "fable", "opus", "sonnet"]),
+            "refusedModels":{"sonnet":{"code":-32602,"message":"model not found"}}
+        }),
+    )
+    .await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    let review = &settle["structuredContent"]["review"];
+    assert_eq!(review["builderModel"], "claude-opus-5-6");
+    assert_eq!(review["reviewerModel"], "claude-opus-5-5");
+    fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let task_id = fixture.tasks().remove(0).id;
+    assert_eq!(review_events(&fixture, task_id).len(), 1);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unresolved_short_name_that_starts_as_the_builder_model_is_skipped() {
+    for (options, reviewer) in [
+        (
+            model_config(&["default", "fable", "opus", "sonnet", "haiku"]),
+            Some("haiku"),
+        ),
+        (model_config(&["default", "fable", "opus", "sonnet"]), None),
+    ] {
+        let (fixture, assistant, crew, settle) = claude_review_with(
+            AgentKind::Claude,
+            Some(AgentKind::Claude),
+            None,
+            None,
+            &json!({
+                "configOptions":options,
+                "refusedModels":{"sonnet":{"code":-32602,"message":"model not found"}}
+            }),
+        )
+        .await;
+        let task_id = fixture.tasks().remove(0).id;
+        if let Some(reviewer) = reviewer {
+            assert_eq!(settle["isError"], false, "{settle}");
+            assert_eq!(
+                settle["structuredContent"]["review"]["reviewerModel"],
+                reviewer
+            );
+            fixture
+                .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+                .await;
+        } else {
+            assert_only_fable_is_left(&settle);
+        }
+        assert_eq!(
+            reviewer_models(&fixture, task_id),
+            reviewer.into_iter().collect::<Vec<_>>()
+        );
+        assert!(
+            review_events(&fixture, task_id)
+                .iter()
+                .all(|review| Some(review.reviewer_model.as_str()) == reviewer)
+        );
+        fixture.stop(assistant, crew).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_full_name_does_not_rule_out_the_short_name_of_another_version() {
+    let (fixture, assistant, crew, settle) = claude_review_built_with(
+        Some("claude-sonnet-5-5"),
+        AgentKind::Claude,
+        Some(AgentKind::Claude),
+        None,
+        Some("claude-opus-5-6"),
+        &json!({
+            "configOptions":model_config(&["default", "opus", "sonnet"]),
+            "answeredBy":{"claude-opus-5-6":"claude-sonnet-5-5"},
+            "limitedTurns":{"readOnly":[{
+                "steps":[{"type":"sleepMs","ms":1500}],
+                "response":{"stopReason":"end_turn","usage":null}
+            }]}
+        }),
+    )
+    .await;
+    assert_eq!(settle["isError"], false, "{settle}");
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let second = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert_eq!(second["isError"], false, "{second}");
+    assert_eq!(
+        second["structuredContent"]["review"]["reviewerModel"],
+        "claude-opus-5-5"
+    );
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn devin_does_not_move_on_to_fable_when_the_next_model_is_the_builders() {
     let builder_turns = json!([builder_turn("change\n", "build change", "built")]);
     let fixture = Fixture::new(

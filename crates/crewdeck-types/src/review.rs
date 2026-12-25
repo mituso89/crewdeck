@@ -224,17 +224,23 @@ impl SessionModels {
     }
 }
 
+pub fn builder_models<'a>(
+    sessions: &'a [AgentSession],
+    model_identities: &'a SessionModels,
+) -> impl Iterator<Item = &'a String> {
+    sessions
+        .iter()
+        .filter(|session| session.role == SessionRole::Builder)
+        .flat_map(|session| model_identities.all(&session.id))
+}
+
 #[must_use]
 pub fn built_with_model(
     sessions: &[AgentSession],
     model_identities: &SessionModels,
     model: &str,
 ) -> bool {
-    sessions
-        .iter()
-        .filter(|session| session.role == SessionRole::Builder)
-        .flat_map(|session| model_identities.all(&session.id))
-        .any(|builder| same_model(builder, model))
+    builder_models(sessions, model_identities).any(|builder| same_model(builder, model))
 }
 
 #[must_use]
