@@ -9,6 +9,9 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+#[path = "../../src/test_script.rs"]
+mod test_script;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,19 +54,15 @@ impl FakeFixture {
 
     pub fn wrapped_runtime(&self) -> AcpRuntime {
         let agent = env!("CARGO_BIN_EXE_crewdeck-fake-acp-agent");
-        let (name, contents) = if cfg!(windows) {
-            ("agent.cmd", format!("@echo off\r\n\"{agent}\" %*\r\n"))
+        let wrapper = if cfg!(windows) {
+            let wrapper = self.dir.path().join("agent.cmd");
+            std::fs::write(&wrapper, format!("@echo off\r\n\"{agent}\" %*\r\n")).unwrap();
+            wrapper
         } else {
-            ("agent", format!("#!/bin/sh\n\"{agent}\" \"$@\"\nexit $?\n"))
+            let wrapper = self.dir.path().join("agent");
+            test_script::write_script(&wrapper, &format!("\"{agent}\" \"$@\"\nexit $?"));
+            wrapper
         };
-        let wrapper = self.dir.path().join(name);
-        std::fs::write(&wrapper, contents).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(
-            &wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
         self.runtime_launched_as(AgentProfile::devin(), Launch::new(wrapper))
     }
 
