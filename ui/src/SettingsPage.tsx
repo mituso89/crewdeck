@@ -6,6 +6,7 @@ import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAg
 import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
+import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents, errorText } from "./ipc";
 import { KeyTip, useShortcuts } from "./Shortcuts";
@@ -227,6 +228,9 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     }
     if (id === "stay-awake") {
       return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
+    if (id === "updates") {
+      return <UpdatesRow key={id} />;
     }
     if (id === "add-project") {
       return (

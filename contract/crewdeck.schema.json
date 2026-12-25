@@ -3005,6 +3005,14 @@
       "type": "string",
       "format": "uuid"
     },
+    "UpdateBlock": {
+      "type": "string",
+      "enum": [
+        "debianPackage",
+        "unpackedAppImage",
+        "notInstalled"
+      ]
+    },
     "UpdateDirection": {
       "type": "object",
       "properties": {
@@ -3028,6 +3036,144 @@
       "required": [
         "directionId",
         "text"
+      ]
+    },
+    "UpdateStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "idle"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checking"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "upToDate"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "available"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "downloading"
+            },
+            "version": {
+              "type": "string"
+            },
+            "percent": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "installing"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        }
+      ]
+    },
+    "UpdateView": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "block": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateBlock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "step": {
+          "$ref": "#/$defs/UpdateStep"
+        }
+      },
+      "required": [
+        "version",
+        "step"
       ]
     },
     "Weekday": {

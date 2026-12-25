@@ -79,6 +79,8 @@ npm test
 npm run build
 ```
 
+CI also runs the release script tests; see [Update signing](#update-signing).
+
 ## Run the app
 
 On Linux, including WSL2 with WSLg, one command builds and runs the app off-screen under `xvfb-run`.
@@ -127,11 +129,28 @@ To see the window yourself:
 
 ## Publish a release
 
-Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers and publishes them with a `SHA256SUMS` file as a GitHub Release.
+Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers, signs the update files and publishes everything with `latest.json` and a `SHA256SUMS` file as a GitHub Release.
 The tag must be `v` followed by the workspace version in `Cargo.toml`.
 The release text comes from `docs/releases/<tag>.md`, which must be in the tagged commit.
 Use absolute links pinned to the tag in that file, because it is also the body of the release page.
 Running the workflow by hand only builds the installers and does not publish a release.
+
+### Update signing
+
+Installed apps read `latest.json` from the newest release and accept an update only when it is signed with the key whose public half is in `crates/crewdeck-app/tauri.conf.json`.
+The private key and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Only the `Sign the update files` step of the `sign` job gets them, after all packages are built, and only for a pushed `v*` tag in this repository.
+The next step checks each signature against the public key in the app before it writes `latest.json`, so a wrong key stops the release.
+
+`scripts/release-updates.mjs` does the signing and writes the file.
+Its tests make their own throwaway keys and run in CI.
+They need the UI packages from `npm ci` in `ui/`; run them from the repository root:
+
+```sh
+node --test scripts/*.test.mjs
+```
+
+If the private key is lost, installed apps cannot accept further updates and must be installed again by hand.
 
 ## Contract
 
