@@ -28,6 +28,8 @@ const CONTROL_FILE: &str = "cli-control.json";
 const CONTROL_POLL: Duration = Duration::from_millis(25);
 const CONTROL_WAIT: Duration = Duration::from_secs(5);
 const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_ANSWER_WAIT: Duration = Duration::from_secs(30);
+const CONTROL_STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(
@@ -438,7 +440,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     drop(control_file);
     let _ = stop_tx.send(());
-    let _ = server.await;
+    let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
         eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
@@ -947,9 +949,12 @@ async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<()
         .json(&Request { project_path, text })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    let body: SayResponse = response.json().await.map_err(|error| error.to_string())?;
+    let body: SayResponse = response
+        .json()
+        .await
+        .map_err(|error| request_error(&error))?;
     println!(
         "sent message {} to the assistant for project {}",
         body.message.id, body.project.name
@@ -971,9 +976,12 @@ async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), Stri
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    let card: Card = response.json().await.map_err(|error| error.to_string())?;
+    let card: Card = response
+        .json()
+        .await
+        .map_err(|error| request_error(&error))?;
     println!("answered card {} with {choice}", card.id);
     Ok(())
 }
@@ -1125,7 +1133,7 @@ async fn set_app_setting(data_dir: &Path, endpoint: &str, value: &str) -> Result
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     checked_response(response).await.map(|_| ())
 }
 
@@ -1158,9 +1166,9 @@ async fn set_project_setting(
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    response.json().await.map_err(|error| error.to_string())
+    response.json().await.map_err(|error| request_error(&error))
 }
 
 async fn schedule(
@@ -1194,10 +1202,12 @@ async fn schedule(
                 })
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| request_error(&error))?;
             let response = checked_response(response).await?;
-            let body: CreateScheduleResponse =
-                response.json().await.map_err(|error| error.to_string())?;
+            let body: CreateScheduleResponse = response
+                .json()
+                .await
+                .map_err(|error| request_error(&error))?;
             println!(
                 "created schedule {} for project {}: {}; next run {}",
                 body.schedule.id,
@@ -1236,7 +1246,7 @@ async fn schedule(
                 .json(&ScheduleRequest { schedule_id })
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| request_error(&error))?;
             checked_response(response).await?;
             println!("deleted schedule {schedule_id}");
             Ok(())
@@ -1271,9 +1281,9 @@ async fn change_schedule(
         .json(&ScheduleRequest { schedule_id })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    response.json().await.map_err(|error| error.to_string())
+    response.json().await.map_err(|error| request_error(&error))
 }
 
 fn next_run_text(schedule: &Schedule) -> String {
@@ -1661,9 +1671,29 @@ async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(CONTROL_WAIT)
+        .timeout(CONTROL_ANSWER_WAIT)
         .build()
         .map_err(|error| error.to_string())
+}
+
+fn request_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return format!(
+            "the crewdeck core did not answer within {} seconds; the request may still have been carried out, so check before you repeat it",
+            CONTROL_ANSWER_WAIT.as_secs()
+        );
+    }
+    if let Some(cause) = std::error::Error::source(error)
+        && cause.is::<serde_json::Error>()
+    {
+        return format!(
+            "the crewdeck core carried out the request, but its answer could not be read: {cause}"
+        );
+    }
+    format!(
+        "the connection to the crewdeck core failed: {}",
+        crewdeck_crew::error_chain(error)
+    )
 }
 
 async fn checked_response(response: reqwest::Response) -> Result<reqwest::Response, String> {
@@ -1732,9 +1762,9 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use clap::{CommandFactory, Parser};
+    use clap::CommandFactory;
 
-    use super::Cli;
+    use super::*;
 
     const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
     const READ_WITHOUT_VALUE_COMMANDS: [&str; 3] =
@@ -1785,5 +1815,74 @@ mod tests {
         for name in READ_COMMANDS.iter().chain(&READ_WITHOUT_VALUE_COMMANDS) {
             assert!(names.contains(name), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_core_that_never_answers_is_told_apart_from_a_lost_connection() {
+        let silent = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = silent.local_addr().unwrap();
+        let error = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .timeout(Duration::from_millis(100))
+            .send()
+            .await
+            .unwrap_err();
+        let text = request_error(&error);
+        assert!(text.contains("did not answer within 30 seconds"), "{text}");
+
+        drop(silent);
+        let error = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .send()
+            .await
+            .unwrap_err();
+        let text = request_error(&error);
+        assert!(
+            text.starts_with("the connection to the crewdeck core failed: "),
+            "{text}"
+        );
+    }
+
+    async fn read_error(answer: &'static str) -> String {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let core = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while std::io::BufRead::read_line(&mut request, &mut line).unwrap() > 2 {
+                line.clear();
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let response = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .send()
+            .await
+            .unwrap();
+        let error = response.json::<SayResponse>().await.err().unwrap();
+        core.join().unwrap();
+        request_error(&error)
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_told_apart_from_a_connection_lost_in_the_body() {
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
+        assert!(
+            text.starts_with(
+                "the crewdeck core carried out the request, but its answer could not be read: missing field"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{}").await;
+        assert!(
+            text.starts_with("the connection to the crewdeck core failed: "),
+            "{text}"
+        );
     }
 }
