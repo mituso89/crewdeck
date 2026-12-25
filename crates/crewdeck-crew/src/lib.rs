@@ -215,6 +215,7 @@ where
         config: CrewConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
+        crewdeck_git::allow_fetching_missing_files(&config.worktrees_dir);
         Self {
             inner: Arc::new(Inner {
                 inbox: Inbox::new(Arc::clone(&store)),
@@ -1500,15 +1501,18 @@ where
             .live
             .deliveries_stopped
             .store(true, Ordering::SeqCst);
+        crewdeck_git::stop_fetching_missing_files(self.worktrees_dir());
     }
 
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.inner.quit.cancel();
+        crewdeck_git::stop_fetching_missing_files(self.worktrees_dir());
         self.inner.checks.close();
         self.inner.checks.wait().await;
         self.finish_sessions().await;
         self.inner.runtimes.dropped_agents_ended().await;
+        crewdeck_git::end_fetching_missing_files(self.worktrees_dir()).await;
     }
 
     async fn finish_sessions(&self) {

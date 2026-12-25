@@ -1861,14 +1861,12 @@ async fn a_quit_does_not_wait_for_a_git_cleanup_that_hangs() {
         .path()
         .join("worktrees/reviews")
         .join(session.id.to_string());
-    let link = repo
+    let lock = repo
         .join(".git/worktrees")
         .join(session.id.to_string())
-        .join("gitdir");
-    let linked = std::fs::read(&link).expect("read the worktree link");
-    std::fs::remove_file(&link).expect("remove the worktree link");
+        .join("locked");
     let pipe = std::process::Command::new("mkfifo")
-        .arg(&link)
+        .arg(&lock)
         .status()
         .expect("run mkfifo");
     assert!(pipe.success());
@@ -1878,13 +1876,13 @@ async fn a_quit_does_not_wait_for_a_git_cleanup_that_hangs() {
         tokio::spawn(async move { supervisor.close(session.id).await })
     };
     let closing = close();
-    let opened = link.clone();
+    let opened = lock.clone();
     let mut hung_git = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         tokio::task::spawn_blocking(move || std::fs::File::options().write(true).open(opened)),
     )
     .await
-    .expect("git reads the worktree link")
+    .expect("git reads the worktree lock")
     .expect("join the pipe")
     .expect("open the pipe");
     let waiting = close();
@@ -1912,8 +1910,7 @@ async fn a_quit_does_not_wait_for_a_git_cleanup_that_hangs() {
     assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
     assert!(checkout.exists());
 
-    std::fs::remove_file(&link).expect("remove the pipe");
-    std::fs::write(&link, linked).expect("restore the worktree link");
+    std::fs::remove_file(&lock).expect("remove the pipe");
     drop(supervisor);
     let restarted = fixture.supervisor();
     restarted

@@ -31,6 +31,10 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
+Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
+This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
+
 ## Commands
 
 ### `run`
@@ -239,7 +243,8 @@ The review requirement described under `care` is checked again before `land` is 
 `crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
 To pick up discarded work again, use `Start again` in the desktop app; see [Starting a discarded task again](guide.md#starting-a-discarded-task-again).
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
-Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
+Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`.
+For what `discard` saves of the work that is not committed, see [Discard](guide.md#discard).
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
 Finishing a task locally does not support worktrees that use git submodules or contain a non-ignored embedded git repository yet.
 Settling such a task refuses before posting a merge card; if the submodule or embedded repository appears after the card is posted, `land` and `discard` refuse before changing anything.
@@ -351,7 +356,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `git.worktree.before-marker`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, and `assistant.answer.before-act`.
+The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, and `assistant.answer.before-act`.
 Release builds do not contain the hook.
 
 ## Restart recovery

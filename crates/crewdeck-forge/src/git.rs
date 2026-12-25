@@ -1,52 +1,36 @@
-use std::path::Path;
+use crewdeck_git::Git;
 
-use crate::{Error, Result, process};
-use process::argv;
+use crate::{Error, Result};
 
-pub(crate) async fn ensure_origin(dir: &Path) -> Result<()> {
-    let output = process::execute(
-        "git",
-        dir,
-        &argv!["remote", "get-url", "origin"],
-        None,
-        false,
-    )
-    .await
-    .map_err(|source| Error::Process {
-        command: "git remote get-url origin".to_owned(),
-        source,
-    })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(Error::NoRemote {
+pub(crate) async fn ensure_origin(git: &Git) -> Result<()> {
+    git.require_origin().await.map_err(|error| match error {
+        crewdeck_git::Error::Git { stderr, .. } => Error::NoRemote {
             remote: "origin".to_owned(),
-            stderr: output.stderr,
-        })
-    }
+            stderr,
+        },
+        error => Error::Worktree(error),
+    })
 }
 
-pub(crate) async fn push_branch(dir: &Path, branch: &str) -> Result<()> {
-    let args = argv!["push", "--set-upstream", "origin", branch.to_owned()];
-    let output = process::execute("git", dir, &args, None, false)
-        .await
-        .map_err(|source| Error::Process {
-            command: "git push".to_owned(),
-            source,
-        })?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let lower = output.stderr.to_ascii_lowercase();
-    if lower.contains("rejected") || lower.contains("failed to push some refs") {
-        Err(Error::PushRejected {
-            stderr: output.stderr,
-        })
-    } else {
-        Err(Error::Git {
-            command: output.command,
-            status: output.status.to_string(),
-            stderr: output.stderr,
-        })
-    }
+pub(crate) async fn push_branch(git: &Git, branch: &str) -> Result<()> {
+    git.push_branch(branch).await.map_err(|error| match error {
+        crewdeck_git::Error::Git { stderr, .. } if is_rejected(&stderr) => {
+            Error::PushRejected { stderr }
+        }
+        crewdeck_git::Error::Git {
+            command,
+            status,
+            stderr,
+        } => Error::Git {
+            command,
+            status,
+            stderr,
+        },
+        error => Error::Worktree(error),
+    })
+}
+
+fn is_rejected(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("rejected") || lower.contains("failed to push some refs")
 }

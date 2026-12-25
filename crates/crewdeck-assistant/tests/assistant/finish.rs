@@ -1439,6 +1439,120 @@ async fn settling_a_dirty_task_while_a_land_answer_waits_refuses_the_land_clearl
     stop_started(started).await;
 }
 
+async fn a_filter_refuses_the_answer(choice: &str) {
+    let started = start_settle_race().await;
+    let fixture = &started.fixture;
+    let repo = fixture.dir.path().join("repo");
+    let worktree = session_worktree(&started);
+    let ran = fixture.dir.path().join("ran.log");
+    let program = format!("touch '{}'; cat", ran.display());
+    git_output(&repo, &["config", "filter.f.clean", &program]);
+    std::fs::write(worktree.join(".gitattributes"), "README.md filter=f\n").expect("rule");
+    std::fs::write(worktree.join("README.md"), "edit\n").expect("edit");
+
+    let settled = &answer_while_the_assistant_settles(&started, choice).await;
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(
+        text.contains("this project uses a Git filter crewdeck will not run"),
+        "{text}"
+    );
+    assert!(text.contains("finish this task by hand"), "{text}");
+    assert!(!ran.exists());
+    assert_eq!(task(fixture, started.task.id).state, TaskState::Waiting);
+    assert_eq!(
+        git_output(&repo, &["rev-parse", "refs/heads/main"]),
+        started.base_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README.md")).expect("kept edit"),
+        "edit\n"
+    );
+    assert_eq!(
+        fixture.sessions(started.task.id)[0].state,
+        SessionState::Active
+    );
+    assert!(!ref_exists(&repo, &kept_ref(started.task.id)));
+
+    stop_started(started).await;
+}
+
+#[tokio::test]
+async fn landing_a_task_that_uses_a_git_filter_is_refused_with_a_plain_message() {
+    a_filter_refuses_the_answer("land").await;
+}
+
+#[tokio::test]
+async fn discarding_a_task_that_uses_a_git_filter_is_refused_with_a_plain_message() {
+    a_filter_refuses_the_answer("discard").await;
+}
+
+#[tokio::test]
+async fn settling_a_task_that_uses_a_git_filter_offers_no_card_until_it_is_finished_by_hand() {
+    let settle_later = json!({
+        "steps":[{"type":"mcpCall","tool":"settle_task","arguments":{
+            "taskId":"{{created.task.id}}",
+            "outcome":"done",
+            "reason":"hello.txt was committed"
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = quick_fixture(
+        &json!([
+            create_spawn_turn(),
+            immediate_turn(),
+            settle_later.clone(),
+            settle_later,
+            immediate_turn()
+        ]),
+        &json!([crew_commit_turn(), immediate_turn(), immediate_turn()]),
+    )
+    .await;
+    let repo = fixture.dir.path().join("repo");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() >= 2)
+        .await;
+    git_output(&repo, &["config", "filter.f.clean", "cat"]);
+    let created = fixture
+        .tasks()
+        .into_iter()
+        .find(|task| task.title == "Add hello.txt")
+        .expect("hello task");
+    let session = fixture.sessions(created.id)[0].clone();
+    let worktree = PathBuf::from(session.worktree_path.expect("worktree path"));
+    std::fs::write(repo.join(".git/info/attributes"), "*.md filter=f\n").unwrap();
+
+    fixture.post_user("finish the hello task").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[0]["result"];
+
+    assert_eq!(settled["isError"], true, "{settled}");
+    let text = settled.to_string();
+    assert!(text.contains("finish this task by hand"), "{text}");
+    assert!(cards(&fixture, created.id).is_empty());
+    assert!(worktree.is_dir());
+
+    let branch = format!("crewdeck/task/{}", created.id);
+    git_output(&repo, &["merge", "--ff-only", &branch]);
+    let folder = worktree.to_string_lossy().into_owned();
+    git_output(&repo, &["worktree", "remove", "--force", &folder]);
+    git_output(&repo, &["branch", "-D", &branch]);
+    fixture.post_user("it is merged now").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+    assert_ne!(settled["isError"], true, "{settled}");
+    assert_eq!(task(&fixture, created.id).state, TaskState::Done);
+
+    fixture.stop(assistant, crew).await;
+}
+
 #[tokio::test]
 async fn a_locked_target_checkout_during_land_is_retried_without_a_false_refusal() {
     let retry_settle_turn = json!({
@@ -3637,4 +3751,77 @@ async fn a_redelivered_land_after_partial_cleanup_removes_the_remaining_branch()
     );
 
     stop_started(started).await;
+}
+
+fn take_file_away(fixture: &Fixture, head: &str) -> (std::net::TcpListener, [PathBuf; 2]) {
+    let repo = fixture.dir.path().join("repo");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let silent = format!("git://{}/r.git", listener.local_addr().expect("address"));
+    for (key, value) in [
+        ("remote.origin.url", silent.as_str()),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialclonefilter", "blob:none"),
+    ] {
+        git_output(&repo, &["config", key, value]);
+    }
+    let blob = git_output(&repo, &["rev-parse", &format!("{head}:hello.txt")]);
+    let object = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let aside = fixture.dir.path().join("object");
+    std::fs::rename(&object, &aside).expect("take the file away");
+    (listener, [aside, object])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quit_during_the_fetch_for_a_land_keeps_the_answer() {
+    let StartedMerge {
+        fixture,
+        assistant,
+        crew,
+        task: landing,
+        card,
+        head,
+        ..
+    } = start_merge_card().await;
+    let repo = fixture.dir.path().join("repo");
+    git_output(&repo, &["switch", "-q", "-c", "elsewhere"]);
+    let checkout = fixture.dir.path().join("checkout");
+    let checkout = checkout.to_string_lossy();
+    git_output(&repo, &["worktree", "add", "-q", &checkout, "main"]);
+    let (origin, [aside, object]) = take_file_away(&fixture, &head);
+    answer(&fixture, &card, "land").await;
+    let mut connection = None;
+    wait_until(
+        || {
+            connection = connection.take().or_else(|| origin.accept().ok());
+            connection.is_some()
+        },
+        "the fetch to start",
+    )
+    .await;
+
+    crew.stop_deliveries();
+    assistant.shutdown().await.expect("assistant shutdown");
+    crew.shutdown().await;
+    drop(crew);
+
+    let was_refused = |fixture: &Fixture| {
+        events(fixture, landing.id)
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::LocalMergeRefused { .. }))
+    };
+    assert!(!was_refused(&fixture));
+    assert_ne!(git_output(&repo, &["rev-parse", "main"]), head);
+
+    std::fs::rename(aside, object).expect("bring the file back");
+    let (assistant, crew) = fixture.start().await;
+    wait_until(
+        || task(&fixture, landing.id).state == TaskState::Done,
+        "the answered land after the restart",
+    )
+    .await;
+
+    assert_eq!(git_output(&repo, &["rev-parse", "main"]), head);
+    assert!(!was_refused(&fixture));
+    fixture.stop(assistant, crew).await;
 }

@@ -181,6 +181,7 @@ async fn main() -> FakeResult<()> {
                 "ANTHROPIC_API_KEY":std::env::var("ANTHROPIC_API_KEY").ok(),
                 "ANTHROPIC_AUTH_TOKEN":std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
                 "PATH":std::env::var("PATH").ok(),
+                "CREWDECK_AGENT_SESSION":std::env::var("CREWDECK_AGENT_SESSION").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),
                 "CODEX_PATH":std::env::var("CODEX_PATH").ok(),
                 "TMPDIR":std::env::var("TMPDIR").ok(),

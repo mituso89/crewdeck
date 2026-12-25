@@ -93,10 +93,11 @@ struct OpenMergeCard {
 impl Forge {
     #[must_use]
     pub fn new(store: Arc<Store>, worktrees_dir: impl Into<PathBuf>) -> Self {
+        let worktrees_dir = worktrees_dir.into();
         Self {
             store,
-            worktrees_dir: worktrees_dir.into(),
-            gh: gh::Gh::with_search_path(None),
+            gh: gh::Gh::new(worktrees_dir.clone(), None),
+            worktrees_dir,
         }
     }
 
@@ -106,10 +107,11 @@ impl Forge {
         worktrees_dir: impl Into<PathBuf>,
         search_path: impl Into<OsString>,
     ) -> Self {
+        let worktrees_dir = worktrees_dir.into();
         Self {
             store,
-            worktrees_dir: worktrees_dir.into(),
-            gh: gh::Gh::with_search_path(Some(search_path.into())),
+            gh: gh::Gh::new(worktrees_dir.clone(), Some(search_path.into())),
+            worktrees_dir,
         }
     }
 
@@ -134,18 +136,19 @@ impl Forge {
                 base: inspection.base,
             });
         }
-        git::ensure_origin(&worktree.path).await?;
-        git::push_branch(&worktree.path, &worktree.branch).await?;
+        let repo = git.repo();
+        git::ensure_origin(&git).await?;
+        git::push_branch(&git, &worktree.branch).await?;
         let existing = self
             .gh
-            .list_open(&worktree.path, &worktree.branch, &worktree.base)
+            .list_open(repo, &worktree.branch, &worktree.base)
             .await?;
         let url = match existing.iter().find(|pr| !pr.cross_repository) {
             Some(pr) => pr.url.clone(),
             None => match self
                 .gh
                 .create(
-                    &worktree.path,
+                    repo,
                     &worktree.base,
                     &worktree.branch,
                     &task.title,
@@ -160,7 +163,7 @@ impl Forge {
                     }
                     let retry = self
                         .gh
-                        .list_open(&worktree.path, &worktree.branch, &worktree.base)
+                        .list_open(repo, &worktree.branch, &worktree.base)
                         .await?;
                     if let Some(pr) = retry.iter().find(|pr| !pr.cross_repository) {
                         pr.url.clone()
@@ -170,7 +173,7 @@ impl Forge {
                 }
             },
         };
-        let pr = self.gh.view(&worktree.path, &url).await?;
+        let pr = self.gh.view(repo, &url).await?;
         self.record_pull_request_opened_once(
             task_id,
             &pr.url,

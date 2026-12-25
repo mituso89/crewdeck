@@ -384,6 +384,75 @@ async fn open_creates_a_pull_request_and_records_its_url_and_head() {
 }
 
 #[tokio::test]
+async fn open_runs_no_hook_from_the_task_folder() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &argv!["config", "core.hooksPath", "hooks"]);
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.join("ran");
+    write_file(
+        &worktree.path,
+        "hooks/pre-push",
+        &format!(
+            "#!/bin/sh\ntouch '{}'\n",
+            marker.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            worktree.path.join("hooks/pre-push"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "hooks/\n");
+
+    fixture.forge.open_pr(task.id).await.unwrap();
+
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn open_starts_no_program_that_the_project_settings_name_in_a_task_folder() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let marker = fixture.repo.join("ran");
+    for program in ["hooks/pre-push", "hooks/post-index-change", "monitor"] {
+        let program = format!("own/{program}");
+        write_file(
+            &worktree.path,
+            &program,
+            &format!("#!/bin/sh\ntouch '{}'\n", slashes(&marker)),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                worktree.path.join(&program),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "own/\n");
+    let own = slashes(&worktree.path.join("own"));
+    let hooks = format!("{own}/hooks");
+    let monitor = format!("'{own}/monitor'");
+    git(&fixture.repo, &argv!["config", "core.hooksPath", hooks]);
+    git(&fixture.repo, &argv!["config", "core.fsmonitor", monitor]);
+
+    fixture.forge.open_pr(task.id).await.unwrap();
+
+    assert!(!marker.exists());
+    git(&fixture.repo, &argv!["config", "--unset", "core.hooksPath"]);
+    git(&fixture.repo, &argv!["config", "--unset", "core.fsmonitor"]);
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
+}
+
+#[tokio::test]
 async fn open_refuses_a_worktree_with_uncommitted_changes() {
     let fixture = Fixture::new();
     let (task, worktree, _) = fixture.task_with_worktree().await;

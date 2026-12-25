@@ -140,7 +140,7 @@ pub async fn start_task_again(
     state: &AppState,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
-    crewdeck_core::start_task_again(&state.store, task_id).await
+    crewdeck_core::start_task_again(&state.store, &state.check_root, task_id).await
 }
 
 pub async fn steer_task(

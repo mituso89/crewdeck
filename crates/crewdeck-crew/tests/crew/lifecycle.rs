@@ -1117,3 +1117,147 @@ async fn recover_after_restart_drops_replayed_history_from_the_reply() {
     );
     fixture.stop(supervisor).await;
 }
+
+struct SilentOrigin {
+    listener: std::net::TcpListener,
+    base: String,
+}
+
+impl SilentOrigin {
+    fn of(fixture: &crate::support::Fixture) -> Self {
+        let repo = fixture.dir.path().join("repo");
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .expect("git");
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let silent = format!("git://{}/r.git", listener.local_addr().expect("address"));
+        std::fs::write(repo.join("missing.txt"), "missing\n").expect("write");
+        run(&["add", "missing.txt"]);
+        let tree = run(&["write-tree"]);
+        let author = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let commit = [
+            &author[..],
+            &["commit-tree", "-p", "HEAD", "-m", "next", &tree],
+        ]
+        .concat();
+        let next = run(&commit);
+        let base = format!("crewdeck/task/{}", crewdeck_types::TaskId::new());
+        run(&["branch", &base, &next]);
+        let blob = run(&["rev-parse", ":missing.txt"]);
+        run(&["rm", "-q", "--cached", "missing.txt"]);
+        for (key, value) in [
+            ("remote.origin.url", silent.as_str()),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+        ] {
+            run(&["config", key, value]);
+        }
+        let object = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::rename(object, fixture.dir.path().join("object")).expect("remove object");
+        Self { listener, base }
+    }
+
+    fn start_task(&self, fixture: &crate::support::Fixture) -> NewFolder {
+        let git = crewdeck_git::Git::new(
+            fixture.dir.path().join("repo"),
+            fixture.dir.path().join("worktrees"),
+        );
+        let base = self.base.clone();
+        tokio::spawn(async move {
+            git.create_worktree(crewdeck_types::TaskId::new(), &base)
+                .await
+        })
+    }
+
+    async fn connection(&self) -> std::net::TcpStream {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                match self.listener.accept() {
+                    Ok((connection, _)) => return connection,
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                }
+            }
+        })
+        .await
+        .expect("a fetch started")
+    }
+}
+
+type NewFolder = tokio::task::JoinHandle<crewdeck_git::Result<crewdeck_git::TaskWorktree>>;
+
+async fn assert_stopped(task: NewFolder) {
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("the fetch ended")
+        .expect("join")
+        .expect_err("stopped");
+    assert!(
+        matches!(error, crewdeck_git::Error::MissingFilesStopped),
+        "{error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_running_fetch_of_missing_files() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let origin = SilentOrigin::of(&fixture);
+    let task = origin.start_task(&fixture);
+    let mut connection = origin.connection().await;
+
+    supervisor.shutdown().await;
+
+    assert_stopped(task).await;
+    if cfg!(unix) {
+        let ended = tokio::task::spawn_blocking(move || {
+            connection.set_nonblocking(false)?;
+            connection.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+            std::io::copy(&mut connection, &mut std::io::sink())
+        });
+        ended.await.expect("join").expect("the fetch let go");
+    }
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_waited_for_another_fetch_does_not_start_its_own_after_the_shutdown() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let supervisor = fixture.supervisor();
+    let origin = SilentOrigin::of(&fixture);
+    let first = origin.start_task(&fixture);
+    let _connection = origin.connection().await;
+    let second = origin.start_task(&fixture);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!second.is_finished());
+
+    supervisor.shutdown().await;
+
+    assert_stopped(first).await;
+    assert_stopped(second).await;
+    assert_stopped(origin.start_task(&fixture)).await;
+    assert!(origin.listener.accept().is_err(), "another fetch started");
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_supervisor_for_the_same_folder_can_fetch_missing_files_again() {
+    let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
+    let origin = SilentOrigin::of(&fixture);
+    fixture.supervisor().shutdown().await;
+    assert_stopped(origin.start_task(&fixture)).await;
+
+    let supervisor = fixture.supervisor();
+    let task = origin.start_task(&fixture);
+
+    origin.connection().await;
+    supervisor.shutdown().await;
+    assert_stopped(task).await;
+    fixture.stop(supervisor).await;
+}

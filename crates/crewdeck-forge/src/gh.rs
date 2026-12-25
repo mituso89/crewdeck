@@ -1,6 +1,7 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crewdeck_git::Git;
 use serde::Deserialize;
 
 use crate::pr::{CheckResult, CheckState, MergeState, Mergeable, PullRequest, PullRequestState};
@@ -24,14 +25,18 @@ impl MergeSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Gh {
+    worktrees_dir: PathBuf,
     search_path: Option<OsString>,
 }
 
 impl Gh {
-    pub(crate) fn with_search_path(search_path: Option<OsString>) -> Self {
-        Self { search_path }
+    pub(crate) fn new(worktrees_dir: PathBuf, search_path: Option<OsString>) -> Self {
+        Self {
+            worktrees_dir,
+            search_path,
+        }
     }
 
     pub(crate) async fn list_open(
@@ -153,7 +158,10 @@ impl Gh {
 
     async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<process::Executed> {
         let command = process::display_command("gh", &args);
-        let output = process::execute("gh", dir, &args, self.search_path.as_deref(), true)
+        let environment = Git::new(dir, self.worktrees_dir.clone())
+            .project_environment()
+            .await?;
+        let output = process::execute(dir, &args, self.search_path.as_deref(), environment)
             .await
             .map_err(|source| {
                 if source.kind() == std::io::ErrorKind::NotFound {
