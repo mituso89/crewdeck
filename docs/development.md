@@ -16,7 +16,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, and command operations |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, and the service key store |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -82,6 +82,13 @@ npm run build
 ```
 
 CI also runs the release script tests; see [Update signing](#update-signing).
+
+`cargo test` skips the test of the real key store, because it writes to the key store of your computer and then deletes what it wrote.
+CI runs that test by name on Linux, macOS and Windows; run it yourself after changing how crewdeck talks to a key store:
+
+```sh
+cargo test --locked -p crewdeck-core --test secret_stores -- --ignored --exact the_key_store_of_this_computer_keeps_replaces_and_deletes_a_value
+```
 
 ## Run the app
 
