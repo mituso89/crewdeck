@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::Write;
 
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, AttachmentType, InboxMessage,
@@ -338,7 +339,8 @@ pub(crate) fn add_to_task(
 
 pub(crate) fn log_failed_clean_up(cleaned: Result<()>) {
     if let Err(error) = cleaned {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "crewdeck: old attachments could not be removed; crewdeck tries again later: {error}"
         );
     }

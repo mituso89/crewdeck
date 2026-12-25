@@ -56,6 +56,8 @@ It also prints `assistant resumed its session` or `assistant started a fresh ses
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+On Linux and macOS, closing the terminal does the same as Ctrl-C, before and after the ready line.
+To keep the core running after the terminal is closed, start it with `nohup`.
 
 ### `say <TEXT>`
 

@@ -86,7 +86,9 @@ After fixing that cause, send the task again or restart crewdeck.
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
 A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
-A startup program that detaches itself can keep running; so can one that the shell puts in a process group of its own, as zsh does when crewdeck was started from a terminal.
+The shell runs in a session of its own, so its startup files cannot use the terminal crewdeck was started from.
+A startup program that detaches itself can keep running; so can one from a startup file that turns on job control itself, for example with `set -m` in `.bash_profile`.
+When the desktop app was started from a terminal, a hanging startup program can also keep running if that terminal is closed, or Ctrl-C is pressed in it, during those two seconds.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
@@ -1169,7 +1171,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   In a partial clone with a sparse checkout, a review needs the network when files outside the checked-out folders are missing.
   If the project also has a Git filter of its own, the same holds for Start again and for starting from another task's branch.
   On Windows, programs that Git started for the fetch can keep running after a quit.
-  If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
+  If crewdeck does not quit but is ended by the system or crashes, or on Windows loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
   An SSH key that asks for a passphrase in the terminal gets a message instead of the question, as with crewdeck's other fetches.
   In a partial clone, a quit ends the making of a new task folder at once and removes the folder; a hook of your project that runs at that moment ends too.

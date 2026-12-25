@@ -2,7 +2,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +25,21 @@ use crewdeck_types::{
     latest_review_request,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, broadcast, watch};
+
+macro_rules! print_line {
+    ($($line:tt)*) => {{
+        let _ = writeln!(std::io::stdout(), $($line)*);
+    }};
+}
+
+macro_rules! print_error_line {
+    ($($line:tt)*) => {{
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
 
 const AUTOMATIC: &str = "auto";
 const CONTROL_FILE: &str = "cli-control.json";
@@ -260,7 +278,7 @@ async fn main() {
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     if let Err(error) = result {
-        eprintln!("crewdeck-cli: {}", one_line(&error));
+        print_error_line!("crewdeck-cli: {}", one_line(&error));
         std::process::exit(1);
     }
 }
@@ -334,7 +352,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
 }
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
-    let mut ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let mut stop = tokio::spawn(stop_requested().await.map_err(|error| error.to_string())?);
     let profiles = AgentProfiles::from_env()?;
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
@@ -351,7 +369,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     );
     let settled = tokio::select! {
         biased;
-        interrupted = &mut ctrl_c => Err(interrupted),
+        interrupted = &mut stop => Err(interrupted),
         agent = crewdeck_core::settle_assistant_agent(&store, &profiles) => Ok(agent),
     };
     let agent = match settled {
@@ -407,7 +425,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             })
             .await;
         if let Err(error) = result {
-            eprintln!("crewdeck-cli: the control server stopped with an error: {error}");
+            print_error_line!("crewdeck-cli: the control server stopped with an error: {error}");
         }
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
@@ -418,7 +436,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         data_dir,
         profiles.assistant_runtime(agent),
         profiles.crew_runtimes(),
-        async { interrupted = Some((&mut ctrl_c).await) },
+        async { interrupted = Some((&mut stop).await) },
     )
     .await;
     let (quit, quit_requested) = watch::channel(false);
@@ -432,17 +450,14 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             assistant_changed,
             quit_requested,
         )));
-        println!(
+        print_line!(
             "crewdeck core running with data folder {}; press Ctrl-C to stop",
             data_dir.display()
         );
-        std::io::stdout()
-            .flush()
-            .map_err(|error| error.to_string())?;
     }
     let interrupted = match interrupted {
         Some(interrupted) => interrupted,
-        None => ctrl_c.await,
+        None => stop.await,
     };
     interrupted
         .map_err(|error| error.to_string())?
@@ -451,42 +466,71 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let _ = stop_tx.send(());
     let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
-        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+        print_error_line!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
     let _ = quit.send(true);
     if let Some(follower) = follower
         && let Err(error) = follower.await
     {
-        eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
+        print_error_line!("crewdeck-cli: the assistant stopped with an error: {error}");
     }
     stop_core(&store, lock).await
+}
+
+async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    #[cfg(unix)]
+    let hangup = hangup_unless_ignored().await?;
+    Ok(async move {
+        #[cfg(unix)]
+        if let Some(mut hangup) = hangup {
+            return tokio::select! {
+                interrupted = tokio::signal::ctrl_c() => interrupted,
+                _ = hangup.recv() => Ok(()),
+            };
+        }
+        tokio::signal::ctrl_c().await
+    })
+}
+
+#[cfg(unix)]
+async fn hangup_unless_ignored() -> std::io::Result<Option<Signal>> {
+    let hangup = SignalKind::hangup();
+    let ends_a_child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "kill -HUP $$"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.signal() == Some(hangup.as_raw_value()));
+    ends_a_child.then(|| signal(hangup)).transpose()
 }
 
 async fn stop_core(store: &Store, lock: DataDirLock) -> Result<(), String> {
     store.close().await;
     drop(lock);
-    println!("crewdeck core stopped");
-    std::io::stdout().flush().map_err(|error| error.to_string())
+    print_line!("crewdeck core stopped");
+    Ok(())
 }
 
 fn report_startup(seat: &AssistantSeat) {
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
-        eprintln!("crewdeck-cli: the assistant is down: {reason}");
+        print_error_line!("crewdeck-cli: the assistant is down: {reason}");
     }
     for (session_id, task_id, outcome) in seat.recovered() {
         match outcome {
             crewdeck_crew::ResumeOutcome::Resumed(_) => {
-                println!("resumed crewmate {session_id} for task {task_id}");
+                print_line!("resumed crewmate {session_id} for task {task_id}");
             }
             crewdeck_crew::ResumeOutcome::ClosedTaskFinished { state, .. } => {
-                println!(
+                print_line!(
                     "crewmate {session_id} for task {task_id} was stopped: the task is already {state}"
                 );
             }
             crewdeck_crew::ResumeOutcome::Failed(error) => {
-                println!(
+                print_line!(
                     "crewmate {session_id} for task {task_id} was stopped: {}",
                     one_line(&crewdeck_crew::error_chain(error))
                 );
@@ -498,8 +542,8 @@ fn report_startup(seat: &AssistantSeat) {
 
 fn print_first_session(seat: &AssistantSeat) {
     match seat.first_session_resumed() {
-        Some(true) => println!("assistant resumed its session"),
-        Some(false) => println!("assistant started a fresh session"),
+        Some(true) => print_line!("assistant resumed its session"),
+        Some(false) => print_line!("assistant started a fresh session"),
         None => {}
     }
 }
@@ -522,9 +566,9 @@ async fn follow_assistant_setting(
         }
         match seat.follow_setting(&store, &profiles, quit.clone()).await {
             Ok(true) => {
-                println!("the assistant now runs on {}", seat.agent());
+                print_line!("the assistant now runs on {}", seat.agent());
                 if let Some(reason) = seat.down_reason() {
-                    eprintln!("crewdeck-cli: the assistant is down: {reason}");
+                    print_error_line!("crewdeck-cli: the assistant is down: {reason}");
                 }
                 print_first_session(&seat);
                 printer = seat
@@ -532,7 +576,7 @@ async fn follow_assistant_setting(
                     .map(|events| tokio::spawn(print_events(events)));
             }
             Ok(false) => {}
-            Err(error) => eprintln!(
+            Err(error) => print_error_line!(
                 "crewdeck-cli: the assistant setting could not be read: {}",
                 error.message
             ),
@@ -548,36 +592,36 @@ async fn print_events(mut events: broadcast::Receiver<AssistantEvent>) {
     loop {
         match events.recv().await {
             Ok(AssistantEvent::TurnStarted { message_id }) => {
-                println!("assistant turn started for message {message_id}");
+                print_line!("assistant turn started for message {message_id}");
             }
             Ok(AssistantEvent::TurnEnded { message_id, .. }) => {
-                println!("assistant turn ended for message {message_id}");
+                print_line!("assistant turn ended for message {message_id}");
             }
             Ok(AssistantEvent::TurnFailed {
                 message_id, error, ..
             }) => {
-                println!(
+                print_line!(
                     "assistant turn failed for message {message_id}: {}",
                     one_line(&error)
                 );
             }
             Ok(AssistantEvent::Restarting { reason, .. }) => {
-                println!("assistant restarting: {}", one_line(&reason));
+                print_line!("assistant restarting: {}", one_line(&reason));
             }
             Ok(AssistantEvent::Stopped { reason }) => {
-                println!("assistant stopped: {}", one_line(&reason));
+                print_line!("assistant stopped: {}", one_line(&reason));
             }
             Ok(AssistantEvent::SessionOpened { resumed }) => {
                 if resumed {
-                    println!("assistant resumed its session");
+                    print_line!("assistant resumed its session");
                 } else {
-                    println!("assistant started a fresh session");
+                    print_line!("assistant started a fresh session");
                 }
             }
             Ok(AssistantEvent::Session(_)) => {}
             Err(broadcast::error::RecvError::Closed) => break,
             Err(broadcast::error::RecvError::Lagged(count)) => {
-                println!("missed {count} assistant events");
+                print_line!("missed {count} assistant events");
             }
         }
     }

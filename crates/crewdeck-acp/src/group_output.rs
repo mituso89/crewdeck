@@ -1,32 +1,42 @@
+#[cfg(unix)]
+use std::any::Any;
 use std::io;
 use std::process::{Output, Stdio};
 
+#[cfg(unix)]
+use process_wrap::tokio::{CommandWrap, ProcessSession};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 
 pub(crate) async fn group_output(command: &mut Command) -> io::Result<Output> {
     #[cfg(unix)]
     command.process_group(0);
-    owned_output(command).await
+    owned_output(prepared(command).spawn()?).await
 }
 
 #[cfg(unix)]
-pub(crate) async fn login_shell_output(command: &mut Command) -> io::Result<Output> {
-    let has_terminal = std::fs::File::open("/dev/tty").is_ok();
-    if !has_terminal {
-        command.process_group(0);
-    }
-    owned_output(command).await
+pub(crate) async fn session_output(mut command: Command) -> io::Result<Output> {
+    prepared(&mut command).stdin(Stdio::null());
+    let child: Box<dyn Any> = CommandWrap::from(command)
+        .wrap(ProcessSession)
+        .spawn()?
+        .into_inner();
+    let child = child
+        .downcast::<Child>()
+        .ok()
+        .ok_or_else(|| io::Error::other("the session has no child process"))?;
+    owned_output(*child).await
 }
 
-async fn owned_output(command: &mut Command) -> io::Result<Output> {
-    let mut leader = GroupLeader(
-        command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?,
-    );
+fn prepared(command: &mut Command) -> &mut Command {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+}
+
+async fn owned_output(child: Child) -> io::Result<Output> {
+    let mut leader = GroupLeader(child);
     let (stdout, stderr) = tokio::try_join!(
         read_all(leader.0.stdout.take()),
         read_all(leader.0.stderr.take())
