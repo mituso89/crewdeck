@@ -12,7 +12,8 @@ use crate::batches::{self, BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crate::queries::{self, CardOrigin};
 use crate::{Error, Result};
 
-const LANDED_TOGETHER: &str = "the task landed together with other tasks on one card";
+pub const LANDED_TOGETHER_REASON: &str =
+    "the task already landed together with other tasks through their shared card";
 
 impl Writer {
     pub async fn open_merge_batch(
@@ -129,9 +130,10 @@ impl Writer {
                         head: task.head.clone(),
                     },
                 )?;
+                refuse_waiting_answers(tx, task.task_id, now)?;
                 for card in queries::open_decisions(tx, task.task_id)? {
                     if card.purpose == CardPurpose::Merge {
-                        expire_decision_in_tx(tx, card.id, LANDED_TOGETHER, now)?;
+                        expire_decision_in_tx(tx, card.id, LANDED_TOGETHER_REASON, now)?;
                     }
                 }
             }
@@ -218,6 +220,62 @@ fn set_state(tx: &Transaction<'_>, id: Uuid, state: BatchState) -> Result<()> {
         "UPDATE merge_batches SET state = ?1 WHERE id = ?2",
         params![state.as_str(), id.to_string()],
     )?;
+    Ok(())
+}
+
+fn refuse_waiting_answers(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
+    let events = queries::events(tx, task_id)?;
+    for event in &events {
+        let TaskEventKind::LocalMergeCardPosted {
+            card_id,
+            branch,
+            base,
+            head,
+            ..
+        } = &event.kind
+        else {
+            continue;
+        };
+        let has_outcome = events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                TaskEventKind::LocalMerged { card_id: ended, .. }
+                    | TaskEventKind::LocalMergeRefused { card_id: ended, .. }
+                    | TaskEventKind::LocalDiscarded { card_id: ended, .. }
+                    if ended == card_id
+            )
+        });
+        if has_outcome {
+            continue;
+        }
+        let Some(CardShape::Decision {
+            answer: Some(answer),
+            ..
+        }) = queries::card(tx, *card_id)?.map(|card| card.shape)
+        else {
+            continue;
+        };
+        let Some(action) = [LocalMergeAction::Land, LocalMergeAction::Discard]
+            .into_iter()
+            .find(|action| action.option_id() == answer)
+        else {
+            continue;
+        };
+        queries::append_event(
+            tx,
+            task_id,
+            now,
+            TaskEventKind::LocalMergeRefused {
+                card_id: *card_id,
+                branch: branch.clone(),
+                base: base.clone(),
+                expected_head: head.clone(),
+                actual_head: None,
+                reason: LANDED_TOGETHER_REASON.to_owned(),
+                action,
+            },
+        )?;
+    }
     Ok(())
 }
 

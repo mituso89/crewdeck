@@ -1,7 +1,7 @@
 use crewdeck_crew::{CloudReloadAnswer, attachment_label};
 use crewdeck_forge::EndingKind;
 use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
-use crewdeck_store::{BatchState, MergeBatch, Reader};
+use crewdeck_store::{BatchState, LANDED_TOGETHER_REASON, MergeBatch, Reader};
 use crewdeck_types::{
     Attachment, Card, CardShape, InboxMessage, InboxMessageBody, Project, ReviewRequest,
     ReviewVerdict, SavedStart, SessionRole, Task, WorkerLocation,
@@ -524,6 +524,10 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 ) {
                     (Some(error), _, _) => format!(
                         "The user answered the local merge card on this task, but crewdeck could not finish it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nError: {error}\nPart of the choice may already be done: the target branch may already hold the work, or the task worktree may already be gone. Use read_state to check the task's events. If the error says the task worktree was already removed and the branch was left untouched, the merge itself is already done; tell the user with post_card that the commits now on the task branch remain there instead of retrying that cleanup.\nOtherwise, fix what blocked it, for example have a crewmate commit or remove leftover files in the task worktree: use spawn_crewmate when the task has no open crewmate session (its crewmate was closed), or recover_crewmate when its crewmate stopped. Then call settle_task with outcome done to clean up and finish the task.\nIf it is something only the user can fix, tell the user with post_card.",
+                        task_context(context)
+                    ),
+                    (None, Some(reason), _) if reason == LANDED_TOGETHER_REASON => format!(
+                        "The user answered the local merge card of this task alone, but crewdeck did not carry that answer out: {reason}.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nThe work is in the target branch, and nothing was discarded.\nIf the task is done, nothing more is needed for it. If it still waits, cleaning up after the landing failed: have uncommitted files in its worktree committed or removed, then call settle_task with outcome done for it.",
                         task_context(context)
                     ),
                     (None, Some(reason), _) => {

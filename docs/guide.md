@@ -1057,6 +1057,7 @@ crewdeck runs no tests, and a reviewer cannot run any, so run your tests after y
 crewdeck checks the target branch, each task's commit and the review again first.
 If something moved, or the target checkout has uncommitted changes to tracked files, nothing lands and a note says why.
 The same happens when you chose `Discard` for one of these tasks first: the Discard counts, and nothing lands.
+A Discard that you choose after the shared Land changes nothing, because the work already landed.
 Every task then finishes on its own: it gets its own receipt and record, its worktree and branch are removed, and its commits are kept at `refs/crewdeck/kept/<task-id>`.
 
 **When the card changes.**

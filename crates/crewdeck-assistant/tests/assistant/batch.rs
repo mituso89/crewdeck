@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
+use crewdeck_acp::AcpRuntime;
+use crewdeck_assistant::Assistant;
+use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::Git;
 use crewdeck_store::{BatchState, NewAgentSession};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, CareLevel, FinishMode, ReviewRequest,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
-    WorkerLocation,
+    AgentKind, AgentSessionId, Card, CardId, CardPurpose, CardShape, CareLevel, FinishMode,
+    LocalMergeAction, ReviewRequest, ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind,
+    TaskId, TaskState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -16,6 +19,7 @@ use crate::review::{install_crew_script, reviewer_turn};
 use crate::support::{Fixture, git_output, immediate_turn, mcp_results, received_prompts};
 
 const BUILDER: &str = "swe-2-1-medium";
+const LATE_DISCARD_PROMPT: &str = "crewdeck did not carry that answer out";
 
 struct Finished {
     id: TaskId,
@@ -260,6 +264,30 @@ fn after_signal(shelf: &Shelf, name: &str, mut turn: Value) -> Value {
     turn
 }
 
+fn steps_turn(steps: &Value) -> Value {
+    json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
+}
+
+fn was_discarded(fixture: &Fixture, id: TaskId) -> bool {
+    events(fixture, id)
+        .iter()
+        .any(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+}
+
+fn refused_actions(fixture: &Fixture, card_id: CardId, id: TaskId) -> Vec<LocalMergeAction> {
+    events(fixture, id)
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            TaskEventKind::LocalMergeRefused {
+                card_id: refused,
+                action,
+                ..
+            } if refused == card_id => Some(action),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn wait_for_prompt(fixture: &Fixture, text: &'static str) -> String {
     let lines = fixture
         .wait_for_assistant_log(move |lines| {
@@ -284,7 +312,7 @@ fn settle_results(fixture: &Fixture) -> Vec<Value> {
     .collect()
 }
 
-fn merged_with(fixture: &Fixture, id: TaskId) -> Vec<(crewdeck_types::CardId, String)> {
+fn merged_with(fixture: &Fixture, id: TaskId) -> Vec<(CardId, String)> {
     events(fixture, id)
         .into_iter()
         .filter_map(|event| match event.kind {
@@ -777,25 +805,31 @@ async fn discarding_or_cancelling_a_task_takes_it_off_the_shared_card() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_discard_pressed_after_the_shared_land_does_not_undo_the_record() {
     let (shelf, one, two) = quick_pair().await;
-    shelf.script(&[settle("done", &[&one, &two])]);
+    shelf.script(&[
+        settle("done", &[&one, &two]),
+        after_signal(&shelf, "pressed", steps_turn(&json!([]))),
+    ]);
     let (assistant, crew) = shelf.fixture.start().await;
     shelf.fixture.post_user("settle them").await;
     let card = shelf.wait_for_batch_card().await;
+    shelf.fixture.post_user("think for a while").await;
+    wait_for_prompt(&shelf.fixture, "think for a while").await;
     let single = shelf.single_card(two.id);
     answer(&shelf.fixture, &card, "land").await;
-    let pressed = shelf
-        .fixture
-        .store
-        .writer()
-        .answer_decision(single.id, "discard", None)
-        .await;
+    answer(&shelf.fixture, &single, "discard").await;
+    shelf.give_signal("pressed");
     shelf.wait_for_done(&[&one, &two]).await;
+    let told = wait_for_prompt(&shelf.fixture, LATE_DISCARD_PROMPT).await;
+    assert!(told.contains("nothing was discarded"), "{told}");
     shelf.fixture.wait_for_assistant_empty().await;
-    assert_eq!(merged_with(&shelf.fixture, two.id).len(), 1, "{pressed:?}");
-    assert!(
-        !events(&shelf.fixture, two.id)
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+    assert_eq!(
+        merged_with(&shelf.fixture, two.id),
+        [(card.id, two.head.clone())]
+    );
+    assert!(!was_discarded(&shelf.fixture, two.id));
+    assert_eq!(
+        refused_actions(&shelf.fixture, single.id, two.id),
+        [LocalMergeAction::Discard]
     );
     shelf.fixture.stop(assistant, crew).await;
 }
@@ -1104,15 +1138,18 @@ struct LateDiscard {
     one: Finished,
     two: Finished,
     stray: PathBuf,
+    card: Card,
+    base: String,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
 }
 
 impl LateDiscard {
-    async fn new() -> Self {
+    async fn landed(turns: impl FnOnce(&Shelf, &Finished) -> [Value; 2]) -> Self {
         let (shelf, one, two) = quick_pair().await;
         let stray = two.worktree.join("stray.txt");
-        let hooks = shelf.repo.join(".git").join("hooks");
-        std::fs::create_dir_all(&hooks).expect("hooks folder");
-        let hook = hooks.join("post-merge");
+        let hook = shelf.repo.join(".git").join("hooks").join("post-merge");
+        std::fs::create_dir_all(hook.parent().expect("hooks folder")).expect("hooks folder");
         std::fs::write(
             &hook,
             format!(
@@ -1127,30 +1164,14 @@ impl LateDiscard {
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
                 .expect("hook mode");
         }
-        Self {
-            shelf,
-            one,
-            two,
-            stray,
-        }
-    }
-
-    async fn run(self, after_the_failure: Value, settles_before_the_file_is_gone: usize) {
-        let Self {
-            shelf,
-            one,
-            two,
-            stray,
-        } = self;
+        let [after_the_land, after_the_discard] = turns(&shelf, &two);
         shelf.script(&[
             settle("done", &[&one, &two]),
-            after_signal(
-                &shelf,
-                "pressed",
-                json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
-            ),
-            after_the_failure,
+            after_signal(&shelf, "pressed", steps_turn(&json!([]))),
+            after_the_land,
+            after_the_discard,
         ]);
+        let base = shelf.main();
         let (assistant, crew) = shelf.fixture.start().await;
         shelf.fixture.post_user("settle them").await;
         let card = shelf.wait_for_batch_card().await;
@@ -1159,64 +1180,178 @@ impl LateDiscard {
         answer(&shelf.fixture, &card, "land").await;
         answer(&shelf.fixture, &shelf.single_card(two.id), "discard").await;
         shelf.give_signal("pressed");
-
         let told = wait_for_prompt(&shelf.fixture, "crewdeck could not finish it").await;
         assert!(
             told.contains(&format!("{}: worktree for task", two.key)),
             "{told}"
         );
-        let settles = 2 + settles_before_the_file_is_gone;
-        wait_until(
-            || settle_results(&shelf.fixture).len() == settles,
-            "the settles before the file is gone",
-        )
+        std::fs::remove_file(&hook).expect("remove hook");
+        Self {
+            shelf,
+            one,
+            two,
+            stray,
+            card,
+            base,
+            assistant,
+            crew,
+        }
+    }
+
+    async fn discard_refused() -> Self {
+        let late = Self::landed(|shelf, two| {
+            [
+                steps_turn(&json!([])),
+                after_signal(shelf, "ready", settle("done", &[two])),
+            ]
+        })
         .await;
+        let told = wait_for_prompt(&late.shelf.fixture, LATE_DISCARD_PROMPT).await;
+        assert!(told.contains("If it still waits"), "{told}");
+        late.assert_still_waiting();
+        late
+    }
+
+    fn assert_still_waiting(&self) {
         assert_eq!(
-            std::fs::read_to_string(&stray).expect("stray file").trim(),
+            std::fs::read_to_string(&self.stray)
+                .expect("stray file")
+                .trim(),
             "stray"
         );
-        assert_eq!(task(&shelf.fixture, two.id).state, TaskState::Waiting);
-        std::fs::remove_file(&stray).expect("remove stray file");
-        shelf.give_signal("cleaned");
-
-        shelf.wait_for_done(&[&one, &two]).await;
-        shelf.fixture.wait_for_assistant_empty().await;
         assert_eq!(
-            merged_with(&shelf.fixture, two.id),
-            [(card.id, two.head.clone())]
+            task(&self.shelf.fixture, self.two.id).state,
+            TaskState::Waiting
         );
-        assert!(
-            !events(&shelf.fixture, two.id)
-                .iter()
-                .any(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+        assert!(!was_discarded(&self.shelf.fixture, self.two.id));
+    }
+
+    async fn settled_again(&self) -> Value {
+        self.shelf.give_signal("ready");
+        wait_until(
+            || settle_results(&self.shelf.fixture).len() == 3,
+            "the settle after the failed clean-up",
+        )
+        .await;
+        settle_results(&self.shelf.fixture)[2].clone()
+    }
+
+    async fn fresh_card_after_a_rewind(&self) -> Card {
+        std::fs::remove_file(&self.stray).expect("remove stray file");
+        run_git(&self.shelf.repo, &["reset", "-q", "--hard", &self.base]);
+        let settled = self.settled_again().await;
+        assert_eq!(settled["waitingFor"], "localMerge", "{settled}");
+        let fresh = self.shelf.single_card(self.two.id);
+        assert!(is_open(&fresh));
+        fresh
+    }
+
+    async fn assert_finished_as_merged(self) {
+        self.shelf.wait_for_done(&[&self.one, &self.two]).await;
+        self.shelf.fixture.wait_for_assistant_empty().await;
+        assert_eq!(
+            merged_with(&self.shelf.fixture, self.two.id),
+            [(self.card.id, self.two.head.clone())]
         );
-        shelf.wait_for_note(two.id, "Merged: ").await;
-        assert!(!two.worktree.exists());
+        assert!(!was_discarded(&self.shelf.fixture, self.two.id));
+        assert!(!self.two.worktree.exists());
         run_git(
-            &shelf.repo,
-            &["merge-base", "--is-ancestor", &two.head, "main"],
+            &self.shelf.repo,
+            &["merge-base", "--is-ancestor", &self.two.head, "main"],
         );
-        shelf.fixture.stop(assistant, crew).await;
+        self.stop().await;
+    }
+
+    async fn stop(self) {
+        self.shelf.fixture.stop(self.assistant, self.crew).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_discard_finishes_a_landed_task_whose_clean_up_failed_as_merged() {
-    let late = LateDiscard::new().await;
-    let wait = after_signal(
-        &late.shelf,
-        "cleaned",
-        json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
-    );
-    late.run(wait, 0).await;
+async fn a_late_discard_after_a_failed_clean_up_leaves_the_task_to_finish_as_merged() {
+    let late = LateDiscard::discard_refused().await;
+    std::fs::remove_file(&late.stray).expect("remove stray file");
+    late.settled_again().await;
+    late.assert_finished_as_merged().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settling_a_landed_task_with_a_late_discard_never_discards_it() {
-    let late = LateDiscard::new().await;
-    let mut turn = after_signal(&late.shelf, "cleaned", settle("done", &[&late.two]));
-    let steps = turn["steps"].as_array_mut().expect("steps");
-    let settle_again = steps[1].clone();
-    steps.insert(0, settle_again);
-    late.run(turn, 1).await;
+    let late = LateDiscard::landed(|shelf, two| {
+        let step = settle("done", &[two])["steps"][0].clone();
+        let wait = json!({"type":"waitForFile","path":shelf.signal("ready")});
+        [
+            steps_turn(&json!([step, wait, step])),
+            steps_turn(&json!([])),
+        ]
+    })
+    .await;
+    wait_until(
+        || settle_results(&late.shelf.fixture).len() == 3,
+        "the settle while the file is there",
+    )
+    .await;
+    late.assert_still_waiting();
+    std::fs::remove_file(&late.stray).expect("remove stray file");
+    late.shelf.give_signal("ready");
+    late.assert_finished_as_merged().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_card_after_the_target_was_rewound_lands_on_land() {
+    let late = LateDiscard::discard_refused().await;
+    let fresh = late.fresh_card_after_a_rewind().await;
+    assert_eq!(late.shelf.main(), late.base);
+    answer(&late.shelf.fixture, &fresh, "land").await;
+    late.shelf.wait_for_done(&[&late.two]).await;
+    late.shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(late.shelf.main(), late.two.head);
+    assert_eq!(
+        merged_with(&late.shelf.fixture, late.two.id),
+        [
+            (late.card.id, late.two.head.clone()),
+            (fresh.id, late.two.head.clone())
+        ]
+    );
+    late.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_card_after_the_target_was_rewound_discards_on_discard() {
+    let late = LateDiscard::discard_refused().await;
+    let fresh = late.fresh_card_after_a_rewind().await;
+    answer(&late.shelf.fixture, &fresh, "discard").await;
+    late.shelf.wait_for_done(&[&late.two]).await;
+    late.shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(late.shelf.main(), late.base);
+    assert!(was_discarded(&late.shelf.fixture, late.two.id));
+    late.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_made_after_a_failed_clean_up_gets_a_new_card_and_is_never_lost() {
+    let late = LateDiscard::discard_refused().await;
+    let head = commit(&late.two.worktree, "stray.txt", "stray\n", "keep it");
+    let settled = late.settled_again().await;
+    assert_eq!(settled["waitingFor"], "localMerge", "{settled}");
+    let fresh = late.shelf.single_card(late.two.id);
+    assert!(is_open(&fresh));
+    assert!(
+        events(&late.shelf.fixture, late.two.id)
+            .iter()
+            .any(|event| matches!(
+                &event.kind,
+                TaskEventKind::LocalMergeCardPosted { card_id, head: offered, .. }
+                    if *card_id == fresh.id && *offered == head
+            ))
+    );
+    assert_eq!(git_output(&late.two.worktree, &["rev-parse", "HEAD"]), head);
+    answer(&late.shelf.fixture, &fresh, "discard").await;
+    late.shelf.wait_for_done(&[&late.two]).await;
+    late.shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(
+        git_output(&late.shelf.repo, &["rev-parse", &kept_ref(late.two.id)]),
+        head
+    );
+    late.stop().await;
 }

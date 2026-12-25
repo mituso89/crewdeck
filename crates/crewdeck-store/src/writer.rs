@@ -1,5 +1,7 @@
 mod batches;
 
+pub use batches::LANDED_TOGETHER_REASON;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread;

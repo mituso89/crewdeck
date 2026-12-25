@@ -10,6 +10,16 @@ pub enum LocalMergeAction {
     Discard,
 }
 
+impl LocalMergeAction {
+    #[must_use]
+    pub const fn option_id(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::Discard => "discard",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PullRequestEnd {

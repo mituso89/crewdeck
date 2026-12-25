@@ -19,8 +19,8 @@ use crate::backend::{
 use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
 
-pub(crate) const LAND_OPTION: &str = "land";
-pub(crate) const DISCARD_OPTION: &str = "discard";
+pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
+pub(crate) const DISCARD_OPTION: &str = LocalMergeAction::Discard.option_id();
 const SHORT_HEAD_CHARS: usize = 12;
 const MAX_LISTED_COMMITS: usize = 4;
 const MAX_LISTED_DIRTY_FILES: usize = 5;
@@ -419,14 +419,6 @@ where
                 "local merge card {card_id} has not been answered"
             )));
         };
-        if !has_local_merged(&state.events, card_id)
-            && latest_local_merged_head(&state.events).as_deref() == Some(record.head.as_str())
-        {
-            if !is_finished(state.task.state) {
-                self.finish_landed(&state, &record.head).await?;
-            }
-            return Ok(LocalMergeAnswer::Landed);
-        }
         match answer {
             LAND_OPTION | DISCARD_OPTION if has_local_refusal(&state.events, card_id) => {
                 Ok(LocalMergeAnswer::Refused)
@@ -555,18 +547,8 @@ where
         }
         self.refresh_overtaken_cards(&state.task, &record.base)
             .await?;
-        self.finish_landed(&state, &record.head).await?;
-        Ok(LocalMergeAnswer::Landed)
-    }
-
-    async fn finish_landed(
-        &self,
-        state: &LocalState,
-        head: &str,
-    ) -> Result<(), AssistantToolError> {
         self.close_crew(&state.sessions).await?;
-        self.git(&state.project)
-            .discard_task(state.task.id, head, DiscardUncommitted::No)
+        git.discard_task(state.task.id, &record.head, DiscardUncommitted::No)
             .await
             .map_err(|error| {
                 AssistantToolError::Internal(format!(
@@ -574,7 +556,8 @@ where
                     error_chain(&error)
                 ))
             })?;
-        self.settle_land(state.task.id).await
+        self.settle_land(state.task.id).await?;
+        Ok(LocalMergeAnswer::Landed)
     }
 
     async fn refresh_overtaken_cards(
