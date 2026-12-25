@@ -3,10 +3,12 @@ ALTER TABLE agent_sessions ADD COLUMN model_refused INTEGER NOT NULL DEFAULT 0 C
 CREATE TABLE session_models (
     session_id TEXT NOT NULL REFERENCES agent_sessions (id),
     model TEXT NOT NULL,
-    UNIQUE (session_id, model)
-);
+    PRIMARY KEY (session_id, model)
+) STRICT;
 
 INSERT INTO session_models (session_id, model)
 SELECT id, resolved_model
 FROM agent_sessions
-WHERE agent = 'claude' AND resolved_model LIKE '%claude-%';
+WHERE agent = 'claude'
+  AND lower(trim(substr(resolved_model, 1, instr(resolved_model || '[', '[') - 1)))
+      NOT IN ('', 'opus', 'sonnet', 'haiku', 'fable', 'default');

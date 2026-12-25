@@ -290,3 +290,180 @@ async fn a_review_is_kept_under_the_model_that_answered_and_never_under_the_buil
         store.close().await;
     }
 }
+
+#[tokio::test]
+async fn a_builder_model_from_before_a_load_still_cannot_review() {
+    for (agent, first, second) in [
+        (AgentKind::Devin, "swe-2-1", "gpt-6-luna"),
+        (AgentKind::Codex, "gpt-6-luna", "gpt-6-sol"),
+        (AgentKind::Claude, "claude-opus-5-5", "claude-sonnet-5-5"),
+    ] {
+        for fresh in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("crewdeck.db")).unwrap();
+            let writer = store.writer();
+            let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+            let task = writer
+                .create_task(project.id, "work", "brief")
+                .await
+                .unwrap();
+            let session = |agent, model: &str, role| NewAgentSession {
+                id: AgentSessionId::new(),
+                task_id: task.id,
+                agent,
+                model: Some(model.to_owned()),
+                mode: None,
+                acp_session_id: "acp".to_owned(),
+                worktree_path: None,
+                role,
+                worker_location: WorkerLocation::Local,
+            };
+            let builder = writer
+                .record_session(
+                    session(agent, first, SessionRole::Builder),
+                    "opening prompt".to_owned(),
+                )
+                .await
+                .unwrap();
+            let reports_each_turn = crewdeck_types::reports_model_each_turn(agent);
+            if reports_each_turn {
+                writer
+                    .record_session_model_identity(builder.id, first)
+                    .await
+                    .unwrap();
+            }
+            if fresh {
+                writer
+                    .replace_acp_session(builder.id, "fresh", Some(second.to_owned()))
+                    .await
+                    .unwrap();
+            } else {
+                writer
+                    .record_loaded_model_identity(builder.id, second)
+                    .await
+                    .unwrap();
+            }
+            if reports_each_turn {
+                writer
+                    .record_session_model_identity(builder.id, second)
+                    .await
+                    .unwrap();
+            }
+
+            let reader = store.reader().unwrap();
+            let sessions = reader.sessions(task.id).unwrap();
+            let models = reader.session_model_identities(task.id).unwrap();
+            drop(reader);
+            assert_eq!(models.get(&builder.id).map(String::as_str), Some(second));
+            for model in [first, second] {
+                assert!(
+                    built_with_model(&sessions, &models, model),
+                    "{agent} {model} fresh {fresh}"
+                );
+                let refused = writer
+                    .record_review_session(
+                        session(AgentKind::Devin, model, SessionRole::Reviewer),
+                        ReviewRequest {
+                            head: "head".to_owned(),
+                            base: "base".to_owned(),
+                            builder_model: Some(second.to_owned()),
+                            reviewer_model: model.to_owned(),
+                            asked_model: None,
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(
+                    refused.to_string().contains("no different model available"),
+                    "{agent} {model} fresh {fresh}: {refused}"
+                );
+            }
+            store.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_upgrade_keeps_every_full_claude_name_and_no_short_or_empty_one() {
+    for (resolved, kept) in [
+        (Some("claude-opus-5-5"), true),
+        (Some("claude-opus-5-5[1m]"), true),
+        (Some("us.anthropic.claude-opus-5-5-v1:0"), true),
+        (Some("glm-5"), true),
+        (Some("opus"), false),
+        (Some("Opus"), false),
+        (Some("opus[1m]"), false),
+        (Some("sonnet"), false),
+        (Some("haiku"), false),
+        (Some("fable"), false),
+        (Some("default"), false),
+        (Some(""), false),
+        (Some("  "), false),
+        (None, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crewdeck.db");
+        old_database(&path, BEFORE_CLAUDE_MODELS.len(), &[REAL_ROWS]);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE agent_sessions SET resolved_model = ?1 WHERE id = ?2",
+                rusqlite::params![resolved, BUILDER],
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        let rows: Vec<(String, String)> = Connection::open(&path)
+            .unwrap()
+            .prepare("SELECT session_id, model FROM session_models")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected: Vec<_> = resolved
+            .filter(|_| kept)
+            .map(|model| (BUILDER.to_owned(), model.to_owned()))
+            .into_iter()
+            .collect();
+        assert_eq!(rows, expected, "{resolved:?}");
+        store.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_model_history_takes_only_text_and_one_row_per_session_and_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    old_database(&path, BEFORE_CLAUDE_MODELS.len(), &[REAL_ROWS]);
+    let store = Store::open(&path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let insert = |model: &dyn rusqlite::ToSql| {
+        conn.execute(
+            "INSERT INTO session_models (session_id, model) VALUES (?1, ?2)",
+            rusqlite::params![BUILDER, model],
+        )
+        .map_err(|error| error.to_string())
+    };
+    let binary = insert(&vec![1_u8, 2]).unwrap_err();
+    assert!(binary.contains("cannot store BLOB value"), "{binary}");
+    let repeated = insert(&"claude-opus-5-5").unwrap_err();
+    assert!(repeated.contains("UNIQUE constraint failed"), "{repeated}");
+    let (strict, without_rowid): (bool, bool) = conn
+        .query_row(
+            "SELECT strict, wr FROM pragma_table_list WHERE name = 'session_models'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(strict);
+    assert!(!without_rowid);
+    let key: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('session_models') WHERE pk > 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(key, 2);
+    store.close().await;
+}

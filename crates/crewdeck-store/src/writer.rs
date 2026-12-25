@@ -3669,6 +3669,14 @@ fn record_started_model(
     session: &AgentSession,
     reported: Option<&str>,
 ) -> Result<()> {
+    if !crewdeck_types::reports_model_each_turn(session.agent) {
+        tx.execute(
+            "INSERT OR IGNORE INTO session_models (session_id, model)
+             SELECT id, resolved_model FROM agent_sessions
+             WHERE id = ?1 AND resolved_model IS NOT NULL",
+            [session.id.to_string()],
+        )?;
+    }
     tx.execute(
         "UPDATE agent_sessions
          SET resolved_model = CASE WHEN ?1 THEN COALESCE(resolved_model, ?2) ELSE ?2 END
