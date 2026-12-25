@@ -1,8 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use crewdeck_core::{
     MemorySecretStore, SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, SecretError, SecretStore,
@@ -152,7 +153,7 @@ async fn a_saved_key_is_listed_without_its_value_and_still_works_after_a_restart
     fixture.store.close().await;
 
     let restarted = keys(&open(fixture.dir.path()), &fixture.system);
-    assert_eq!(restarted.list().await.unwrap(), [key.clone()]);
+    assert_eq!(restarted.list().await.unwrap(), std::slice::from_ref(&key));
     assert_eq!(restarted.value(key.id).await.unwrap(), secret(VALUE));
 }
 
@@ -187,6 +188,52 @@ async fn without_a_key_store_a_key_lives_until_a_restart_and_says_why() {
 
     let restarted = keys(&fixture.store, &fixture.system);
     assert!(restarted.list().await.unwrap().is_empty());
+}
+
+struct SlowKeyStore {
+    asked: Mutex<Sender<()>>,
+    answer: Mutex<Receiver<()>>,
+}
+
+impl SecretStore for SlowKeyStore {
+    fn save(&self, _entry: &str, _value: &SecretText) -> Result<(), SecretError> {
+        self.asked.lock().unwrap().send(()).unwrap();
+        self.answer.lock().unwrap().recv().unwrap();
+        Ok(())
+    }
+
+    fn read(&self, _entry: &str) -> Result<Option<SecretText>, SecretError> {
+        Ok(None)
+    }
+
+    fn delete(&self, _entry: &str) -> Result<(), SecretError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_listed_only_after_the_key_store_has_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let (asked, was_asked) = channel();
+    let (answer, answered) = channel();
+    let keys = Arc::new(ServiceKeys::new(
+        Arc::clone(&store),
+        Arc::new(SlowKeyStore {
+            asked: Mutex::new(asked),
+            answer: Mutex::new(answered),
+        }),
+    ));
+    let adding = Arc::clone(&keys);
+    let added = tokio::spawn(async move { adding.add(request("Outreach", VALUE)).await });
+    tokio::task::spawn_blocking(move || was_asked.recv().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(store.reader().unwrap().service_keys().unwrap().len(), 1);
+    assert!(keys.list().await.unwrap().is_empty());
+    answer.send(()).unwrap();
+    added.await.unwrap().unwrap();
+    assert_eq!(keys.list().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -261,7 +308,10 @@ async fn a_saved_key_that_cannot_be_replaced_or_deleted_stays_and_says_why() {
         fixture.keys.value(key.id).await,
         Err(ServiceKeyError::NotRead(_))
     ));
-    assert_eq!(fixture.keys.list().await.unwrap(), [key.clone()]);
+    assert_eq!(
+        fixture.keys.list().await.unwrap(),
+        std::slice::from_ref(&key)
+    );
     fixture.system.set_broken(false);
     assert_eq!(fixture.value(key.id).await, VALUE);
 }

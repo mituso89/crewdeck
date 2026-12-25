@@ -1,5 +1,3 @@
-#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
-
 use crewdeck_store::{Error, Store};
 use crewdeck_types::ServiceKeyId;
 use rusqlite::Connection;

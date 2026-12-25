@@ -75,6 +75,7 @@ pub struct ServiceKeys {
     store: Arc<Store>,
     secrets: Arc<dyn SecretStore>,
     memory: Mutex<Vec<MemoryKey>>,
+    being_saved: Mutex<Option<ServiceKeyId>>,
     changing: tokio::sync::Mutex<()>,
 }
 
@@ -124,12 +125,15 @@ impl ServiceKeys {
             store,
             secrets,
             memory: Mutex::default(),
+            being_saved: Mutex::default(),
             changing: tokio::sync::Mutex::default(),
         }
     }
 
     pub async fn list(&self) -> Result<Vec<ServiceKey>, ServiceKeyError> {
         let mut keys = read(&self.store, Reader::service_keys).await?;
+        let being_saved = *self.being_saved();
+        keys.retain(|key| Some(key.id) != being_saved);
         for held in self.memory().iter() {
             keys.retain(|key| key.id != held.key.id);
             keys.push(held.key.clone());
@@ -225,6 +229,17 @@ impl ServiceKeys {
     }
 
     async fn keep(&self, key: ServiceKey, value: SecretText) -> Result<(), ServiceKeyError> {
+        *self.being_saved() = Some(key.id);
+        let kept = self.keep_unlisted(key, value).await;
+        *self.being_saved() = None;
+        kept
+    }
+
+    async fn keep_unlisted(
+        &self,
+        key: ServiceKey,
+        value: SecretText,
+    ) -> Result<(), ServiceKeyError> {
         let id = key.id;
         let writer = self.store.writer();
         writer
@@ -270,6 +285,12 @@ impl ServiceKeys {
             .iter()
             .find(|held| held.key.id == id)
             .map(take)
+    }
+
+    fn being_saved(&self) -> MutexGuard<'_, Option<ServiceKeyId>> {
+        self.being_saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn memory(&self) -> MutexGuard<'_, Vec<MemoryKey>> {

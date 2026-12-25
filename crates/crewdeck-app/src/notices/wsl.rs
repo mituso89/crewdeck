@@ -59,8 +59,8 @@ impl<L: NoticeService> WslNotices<L> {
     }
 
     fn ask_windows(&self, input: String) -> Result<(), WindowsFailure> {
-        let answer =
-            ask_windows(&self.locate, input.into_bytes(), self.limit).map_err(windows_failure)?;
+        let answer = ask_windows(&self.locate, input.into_bytes(), self.limit)
+            .map_err(|error| windows_failure(&error))?;
         read_exit(answer.status)
     }
 }
@@ -83,8 +83,8 @@ impl<L: NoticeService> NoticeService for WslNotices<L> {
     }
 }
 
-fn windows_failure(error: WindowsError) -> WindowsFailure {
-    let problem = match &error {
+fn windows_failure(error: &WindowsError) -> WindowsFailure {
+    let problem = match error {
         WindowsError::InteropOff => NotificationProblem::InteropOff,
         WindowsError::DriveMissing => NotificationProblem::WindowsDriveMissing,
         WindowsError::NotStarted(_) | WindowsError::Unclear(_) => {

@@ -138,6 +138,7 @@ describe("service keys in settings", () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("Kept only until crewdeck quits");
     expect(notes[0]).toContain("no secret service");
+    expect(container.textContent).toContain("Added 2026-12-26 09:05");
   });
 
   it("adds a key from a hidden field and clears the form", async () => {
@@ -168,6 +169,7 @@ describe("service keys in settings", () => {
     const label = "New key for Azure DevOps, Personal";
     expect(field(label).type).toBe("password");
     expect(field(label).value).toBe("");
+    expect(document.activeElement).toBe(field(label));
     await fill(label, "new-secret");
     await act(async () => field(label).closest("form")?.requestSubmit());
     expect(invokeMock).toHaveBeenLastCalledWith("replace_service_key", {

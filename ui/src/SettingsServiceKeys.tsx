@@ -13,7 +13,17 @@ import {
 import { useBusyAction } from "./useBusyAction";
 import type { ServiceKeyActions } from "./useServiceKeys";
 
-function KeyField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function KeyField({
+  label,
+  value,
+  autoFocus,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  autoFocus?: boolean;
+  onChange: (value: string) => void;
+}) {
   return (
     <input
       type="password"
@@ -23,6 +33,7 @@ function KeyField({ label, value, onChange }: { label: string; value: string; on
       autoComplete="new-password"
       spellCheck={false}
       aria-label={label}
+      autoFocus={autoFocus}
       onChange={(event) => onChange(event.target.value)}
     />
   );
@@ -46,7 +57,7 @@ function ReplaceKeyForm({
   return (
     <form className="service-key-form" aria-label={`Replace ${title}`} onSubmit={submit}>
       <div className="service-key-fields">
-        <KeyField label={`New key for ${title}`} value={value} onChange={setValue} />
+        <KeyField label={`New key for ${title}`} value={value} autoFocus onChange={setValue} />
         <button type="button" className="btn ghost" disabled={busy} onClick={onDone}>
           Cancel
         </button>

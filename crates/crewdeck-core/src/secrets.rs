@@ -143,8 +143,10 @@ impl SecretStore for WindowsSecretStore {
             || SecretError("Windows Credential Manager gave an unreadable answer".to_owned());
         let bytes = BASE64.decode(output).ok().ok_or_else(malformed)?;
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         let value = String::from_utf16(&units).ok().ok_or_else(malformed)?;
         Ok(Some(SecretText::new(value)))

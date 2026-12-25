@@ -190,8 +190,8 @@ export function serviceKeyTitle({ service, name }: ServiceKey): string {
   return `${service}, ${name}`;
 }
 
-export function serviceKeySaved({ updatedAtMs }: ServiceKey): string {
-  return `Saved ${dateTime(updatedAtMs)}`;
+export function serviceKeySaved({ updatedAtMs, onlyInMemory }: ServiceKey): string {
+  return `${onlyInMemory ? "Added" : "Saved"} ${dateTime(updatedAtMs)}`;
 }
 
 export function serviceKeyMemoryNote(reason: string): string {
