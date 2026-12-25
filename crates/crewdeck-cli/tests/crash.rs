@@ -1329,7 +1329,16 @@ async fn two_finished_tasks(fixture: &CrashFixture) -> Vec<(String, String)> {
         run_git(&worktree.path, &["add", "-A"]);
         run_git(
             &worktree.path,
-            &["commit", "-q", "-m", &format!("add {name}")],
+            &[
+                "-c",
+                "user.name=crewdeck-test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                &format!("add {name}"),
+            ],
         );
         let head = git_output(&worktree.path, &["rev-parse", "HEAD"]);
         finished.push((task.id.to_string(), head));
