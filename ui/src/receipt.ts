@@ -12,6 +12,14 @@ export function startAgainReceipt(from: string, key: string, created: boolean): 
   return created ? `${key} starts from the saved work of ${from}` : `${key} already continues ${from}`;
 }
 
+export function movedReceipt(key: string): string {
+  return `${key} is waiting on GitHub; open it from Moved tasks on the other computer`;
+}
+
+export function openedReceipt(key: string, created: boolean): string {
+  return created ? `${key} goes on with the moved work` : `${key} already goes on with the moved work`;
+}
+
 export function statusLine(running: number, projectName: string | null): string | null {
   if (running === 0) {
     return null;

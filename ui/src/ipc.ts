@@ -21,7 +21,11 @@ import type {
   MergeFileDiff,
   MergeFiles,
   MergeReview,
+  MoveTask,
+  MoveView,
+  MovedTasks,
   NotificationsChanged,
+  OpenMovedTask,
   PictureSupport,
   ProjectCommand,
   RemoveProject,
@@ -43,6 +47,7 @@ import type {
   SteerTask,
   StoreChanged,
   SubmitText,
+  Task,
   TaskRecord,
   TaskStartedAgain,
   UpdateDirection,
@@ -150,6 +155,22 @@ export function taskRecord(taskId: string): Promise<TaskRecord> {
 
 export function startTaskAgain(taskId: string): Promise<TaskStartedAgain> {
   return invoke<TaskStartedAgain>("start_task_again", { taskId });
+}
+
+export function movePreview(taskId: string): Promise<MoveView> {
+  return invoke<MoveView>("move_preview", { taskId });
+}
+
+export function moveTask(input: MoveTask): Promise<Task> {
+  return invoke<Task>("move_task", { input });
+}
+
+export function movedTasks(): Promise<MovedTasks> {
+  return invoke<MovedTasks>("moved_tasks");
+}
+
+export function openMovedTask(input: OpenMovedTask): Promise<TaskStartedAgain> {
+  return invoke<TaskStartedAgain>("open_moved_task", { input });
 }
 
 export function steerTask(input: SteerTask): Promise<InboxMessage> {

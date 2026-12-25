@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { TaskRecord } from "@contract";
+import type { MoveView, TaskRecord } from "@contract";
 
 import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
+import { AnswerList, MovePanel } from "./MovePanel";
 import { KeyTip } from "./Shortcuts";
 import {
   builderSession,
+  canMove,
   cardState,
   clockTime,
   dateTime,
@@ -17,6 +19,8 @@ import {
   openCards,
   type RecordTab,
   type LinkedTask,
+  movedAway,
+  movedHere,
   recordStatus,
   savedStart,
   savedWork,
@@ -40,6 +44,8 @@ interface RecordCardProps {
   linkedTask: (taskId: string) => LinkedTask;
   onOpenTask: (taskId: string) => void;
   onStartAgain: () => Promise<void>;
+  onMovePreview: () => Promise<MoveView>;
+  onMove: (version: string | null) => Promise<void>;
 }
 
 const TABS: { id: RecordTab; label: string }[] = [
@@ -65,6 +71,8 @@ function SavedWorkRows({
 }: Pick<RecordCardProps, "record" | "linkedTask" | "onOpenTask">) {
   const start = savedStart(record);
   const saved = savedWork(record);
+  const arrived = movedHere(record);
+  const left = movedAway(record);
   return (
     <>
       {start && (
@@ -92,9 +100,44 @@ function SavedWorkRows({
           </dd>
         </>
       )}
+      {arrived && (
+        <>
+          <dt>Moved here</dt>
+          <dd>
+            It was <span className="mono">{arrived.key}</span> on another computer. It lands on{" "}
+            <span className="mono">{arrived.saved.base}</span>.
+            {arrived.saved.head !== arrived.saved.start && (
+              <div className="unfinished">Includes unfinished edits that were never committed or reviewed.</div>
+            )}
+          </dd>
+          {arrived.report && (
+            <>
+              <dt>Report there</dt>
+              <dd className="record-brief">{arrived.report}</dd>
+            </>
+          )}
+          {arrived.answers.length > 0 && (
+            <>
+              <dt>Answered there</dt>
+              <dd>
+                <AnswerList answers={arrived.answers} />
+              </dd>
+            </>
+          )}
+        </>
+      )}
+      {left && (
+        <>
+          <dt>Moved away</dt>
+          <dd>
+            Sent to <span className="mono">{left.repo}</span>. The work is also kept here at{" "}
+            <span className="mono">{left.keptRef}</span>.
+          </dd>
+        </>
+      )}
       {record.startedAgainAs.length > 0 && (
         <>
-          <dt>Started again as</dt>
+          <dt>{left ? "Taken back as" : "Started again as"}</dt>
           <dd className="record-links">
             {record.startedAgainAs.map((id) => (
               <TaskLink key={id} task={linkedTask(id)} onOpenTask={onOpenTask} />
@@ -413,9 +456,12 @@ export function RecordCard({
   linkedTask,
   onOpenTask,
   onStartAgain,
+  onMovePreview,
+  onMove,
 }: RecordCardProps) {
   const [tab, setTab] = useState<RecordTab>("info");
   const [starting, setStarting] = useState(false);
+  const [moving, setMoving] = useState(false);
   const continued = record.startedAgainAs.map(linkedTask).find((task) => !task.finished) ?? null;
   const canStartAgain = savedWork(record) !== null && continued === null;
   const task = record.task;
@@ -439,73 +485,84 @@ export function RecordCard({
           </div>
         </div>
         <h3>{task.title}</h3>
-        <div className="tabs" role="tablist" aria-label="Task record">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={tab === item.id ? "tab active" : "tab"}
-              onClick={() => setTab(item.id)}
-            >
-              {item.label}
-              {item.id === "cards" && record.cards.length > 0 && (
-                <span className="tab-count mono">{record.cards.length}</span>
+        {moving && !finished ? (
+          <MovePanel load={onMovePreview} onMove={onMove} onCancel={() => setMoving(false)} />
+        ) : (
+          <>
+            <div className="tabs" role="tablist" aria-label="Task record">
+              {TABS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  className={tab === item.id ? "tab active" : "tab"}
+                  onClick={() => setTab(item.id)}
+                >
+                  {item.label}
+                  {item.id === "cards" && record.cards.length > 0 && (
+                    <span className="tab-count mono">{record.cards.length}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <div className={`record-body ${tab}`} role="tabpanel">
+              {tab === "info" && (
+                <InfoTab
+                  record={record}
+                  projectName={projectName}
+                  now={now}
+                  linkedTask={linkedTask}
+                  onOpenTask={onOpenTask}
+                />
               )}
-            </button>
-          ))}
-        </div>
-        <div className={`record-body ${tab}`} role="tabpanel">
-          {tab === "info" && (
-            <InfoTab
-              record={record}
-              projectName={projectName}
-              now={now}
-              linkedTask={linkedTask}
-              onOpenTask={onOpenTask}
-            />
-          )}
-          {tab === "timeline" && <TimelineTab record={record} now={now} />}
-          {tab === "cards" && (
-            <CardsTab record={record} now={now} shownCardIds={shownCardIds} onShowCard={onShowCard} />
-          )}
-          {tab === "activity" && <ActivityTab record={record} now={now} />}
-          {tab === "worker" && (
-            <WorkerTab record={record} shownCardIds={shownCardIds} onShowCard={onShowCard} onSteer={onSteer} />
-          )}
-        </div>
-        <div className="acts record-acts">
-          {!finished && (
-            <button type="button" className="btn danger" onClick={() => onRequest("cancel")}>
-              Cancel task
-            </button>
-          )}
-          <span style={{ flex: 1 }} />
-          {!finished && (
-            <button type="button" className="btn secondary" onClick={() => onRequest("done")}>
-              Mark done
-            </button>
-          )}
-          {canStartAgain && (
-            <button
-              type="button"
-              className={`btn ${firstOpen ? "secondary" : "primary"}`}
-              disabled={starting}
-              onClick={() => {
-                setStarting(true);
-                onStartAgain().finally(() => setStarting(false));
-              }}
-            >
-              Start again
-            </button>
-          )}
-          {firstOpen && (
-            <button type="button" className="btn primary" onClick={() => onShowCard(firstOpen.id)}>
-              Open card
-            </button>
-          )}
-        </div>
+              {tab === "timeline" && <TimelineTab record={record} now={now} />}
+              {tab === "cards" && (
+                <CardsTab record={record} now={now} shownCardIds={shownCardIds} onShowCard={onShowCard} />
+              )}
+              {tab === "activity" && <ActivityTab record={record} now={now} />}
+              {tab === "worker" && (
+                <WorkerTab record={record} shownCardIds={shownCardIds} onShowCard={onShowCard} onSteer={onSteer} />
+              )}
+            </div>
+            <div className="acts record-acts">
+              {!finished && (
+                <button type="button" className="btn danger" onClick={() => onRequest("cancel")}>
+                  Cancel task
+                </button>
+              )}
+              <span style={{ flex: 1 }} />
+              {canMove(record) && (
+                <button type="button" className="btn secondary" onClick={() => setMoving(true)}>
+                  Move
+                </button>
+              )}
+              {!finished && (
+                <button type="button" className="btn secondary" onClick={() => onRequest("done")}>
+                  Mark done
+                </button>
+              )}
+              {canStartAgain && (
+                <button
+                  type="button"
+                  className={`btn ${firstOpen ? "secondary" : "primary"}`}
+                  disabled={starting}
+                  onClick={() => {
+                    setStarting(true);
+                    onStartAgain().finally(() => setStarting(false));
+                  }}
+                >
+                  Start again
+                </button>
+              )}
+              {firstOpen && (
+                <button type="button" className="btn primary" onClick={() => onShowCard(firstOpen.id)}>
+                  Open card
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </article>
     </div>
   );

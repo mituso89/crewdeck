@@ -69,6 +69,14 @@ export function eventWords(event: TaskEvent): string {
       return "Discarded";
     case "startedAgain":
       return "Started from the saved work of a discarded task";
+    case "moveStarted":
+      return "Getting ready to move to another computer";
+    case "moveStopped":
+      return `Not moved: ${kind.reason}`;
+    case "movedAway":
+      return `Moved away through ${kind.repo}`;
+    case "movedHere":
+      return `Moved here from another computer, where it was ${kind.moved.key}`;
     case "sessionRecorded":
       return "Crewmate joined";
     case "agentSelfApprovalConfigured":
@@ -123,7 +131,9 @@ export function eventDot(event: TaskEvent): EventDot {
     kind.type === "pullRequestMerged" ||
     kind.type === "pullRequestMergeAccepted" ||
     kind.type === "localMerged" ||
-    kind.type === "localDiscarded"
+    kind.type === "localDiscarded" ||
+    kind.type === "movedAway" ||
+    kind.type === "movedHere"
   ) {
     return "accent";
   }

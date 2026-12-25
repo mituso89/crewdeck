@@ -149,6 +149,8 @@ function render(
         linkedTask={linkedTask}
         onOpenTask={handlers.onOpenTask}
         onStartAgain={handlers.onStartAgain}
+        onMovePreview={() => new Promise(() => {})}
+        onMove={() => Promise.resolve()}
       />,
     );
   });

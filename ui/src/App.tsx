@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, Schedule, Snapshot, Task, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, OpenMovedTask, Schedule, Snapshot, Task, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -10,6 +10,7 @@ import { ExchangeLine } from "./ExchangeLine";
 import { Figure } from "./Figure";
 import { FirstStart } from "./FirstStart";
 import { InputPill } from "./InputPill";
+import { MovedTasks } from "./MovedTasks";
 import { RecordCard } from "./RecordCard";
 import { Schedules } from "./Schedules";
 import { KeyTeaching, KeyTip, ShortcutsContext, useKeysWhileHeld, useShortcutState } from "./Shortcuts";
@@ -31,7 +32,11 @@ import {
   conversation,
   createSchedule,
   deleteSchedule,
+  movedTasks,
+  movePreview,
+  moveTask,
   onStoreChanged,
+  openMovedTask,
   schedules as loadSchedules,
   setSchedulePaused,
   snapshot,
@@ -43,7 +48,7 @@ import {
 import { chordFromEvent, isTextField } from "./keymap";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { projectLabel } from "./projectLabel";
-import { decisionReceipt, noteReceipt, startAgainReceipt, statusLine } from "./receipt";
+import { decisionReceipt, movedReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
 import { useAttachments } from "./useAttachments";
@@ -407,6 +412,30 @@ export function App() {
           });
         }),
     [keyOfTask],
+  );
+
+  const previewMove = useCallback(() => movePreview(recordTaskId ?? ""), [recordTaskId]);
+
+  const move = useCallback(
+    (task: Task, version: string | null): Promise<void> =>
+      moveTask({ taskId: task.id, version }).then(() => {
+        setReceipt({ text: movedReceipt(keyOfTask(task)), error: false, atMs: Date.now() });
+        refresh();
+      }),
+    [keyOfTask, refresh],
+  );
+
+  const openMoved = useCallback(
+    (input: OpenMovedTask): Promise<void> =>
+      openMovedTask(input).then(({ task, created }) =>
+        snapshot().then((next) => {
+          setSnap(next);
+          const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
+          setReceipt({ text: openedReceipt(key, created), error: false, atMs: Date.now() });
+          openRecord(task.id);
+        }),
+      ),
+    [openRecord],
   );
 
   const requestTask = useCallback(
@@ -826,6 +855,16 @@ export function App() {
             setOverlay("none");
           }}
           onOpen={(task) => openRecord(task.id)}
+          onMoved={() => setOverlay("moved")}
+        />
+      )}
+      {overlay === "moved" && (
+        <MovedTasks
+          projects={snap.projects}
+          now={now}
+          load={movedTasks}
+          onOpen={openMoved}
+          onClose={() => setOverlay("none")}
         />
       )}
       {overlay === "schedules" && (
@@ -856,6 +895,8 @@ export function App() {
           linkedTask={linkedTask}
           onOpenTask={openRecord}
           onStartAgain={() => startAgain(record.task)}
+          onMovePreview={previewMove}
+          onMove={(version) => move(record.task, version)}
         />
       )}
       {deckVisible && (
