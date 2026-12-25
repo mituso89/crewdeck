@@ -349,7 +349,7 @@ They trust the control file only after the control API answers an authorized che
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 They wait up to 30 seconds for the answer, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
-After the time ran out, the core may still have carried out the request, so check before you repeat it.
+After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
 
 `tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
