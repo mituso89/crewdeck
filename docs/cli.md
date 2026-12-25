@@ -305,6 +305,54 @@ The success output is:
 answered card <card-id> with <choice>
 ```
 
+### `move <TASK_ID> [--confirm <VERSION>]`
+
+```sh
+crewdeck-cli --data-dir ./data move 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
+crewdeck-cli --data-dir ./data move 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 --confirm 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+```
+
+`move` sends a task to your other computer through the project's GitHub repository; see [Moving a task to another computer](guide.md#moving-a-task-to-another-computer).
+Without `--confirm` it prints everything that would be sent and sends nothing.
+The last line of that output is the command that sends exactly this content.
+If the work changed since then, that command sends nothing and exits with status 1; run `move` without `--confirm` again.
+If an earlier move had reached GitHub but crewdeck was stopped before it closed the task, `move` without `--confirm` finishes that move.
+The success output is:
+
+```text
+moved task <task-id> (<title>); on the other computer, run crewdeck-cli moved
+```
+
+### `moved [--json]`
+
+```sh
+crewdeck-cli --data-dir ./data moved
+```
+
+`moved` asks GitHub for the moved tasks that wait in the registered projects.
+Plain output is one line per task:
+
+```text
+<task-id>  <owner/repo>  <key on the other computer>  <title>
+```
+
+A project that could not be asked, or a moved task that could not be read, adds a line `project <project-id>: <reason>`.
+Without waiting tasks it prints `No moved tasks are waiting.`.
+`--json` prints an object with the `tasks` and `problems` arrays.
+
+### `open-moved <TASK_ID>`
+
+```sh
+crewdeck-cli --data-dir ./data open-moved 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
+```
+
+`open-moved` opens a moved task on this computer; the id is the one that `moved` prints.
+Running it twice does not open two tasks.
+The success output is `opened task <new-task-id> (<title>)`, or `already opened here as task <task-id> (<title>)`.
+
+`move`, `moved` and `open-moved` require a running `crewdeck-cli run` process and wait up to 15 minutes, because they talk to GitHub.
+When the command is stopped before that, the core still finishes the work.
+
 ### `schedule`
 
 ```sh
@@ -363,11 +411,12 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
-They wait up to 30 seconds for the answer, because the core may run Git first, and Git can be slow the first time it runs on a computer.
+`move`, `moved` and `open-moved` wait up to 15 minutes for the answer.
+The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
@@ -399,7 +448,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, and `forge.merge.after-record`.
+The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, `forge.merge.after-record`, `forge.move.after-lock`, `forge.move.after-push`, and `forge.open-moved.after-claim`.
 Release builds do not contain the hook.
 
 ## Restart recovery
@@ -411,6 +460,7 @@ When session loading still fails with an RPC error and a local crewmate had not 
 Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the assistant is told, and `run` prints the `was stopped` line.
 A builder crewmate that had acknowledged a message is never restarted fresh.
 A cloud builder crewmate is never restarted fresh either; when its session cannot be loaded, crewdeck also posts a card that asks what to do, see [Devin cloud workers](guide.md#devin-cloud-workers).
+A builder crewmate of a task that was being moved to another computer is not resumed; press `Move` again, or run `move`, to finish or stop the move.
 Review crewmates are not resumed.
 An active review at startup is closed where possible, marked stopped with the reason, and the assistant is told to settle the task as done again for a fresh review.
 The assistant loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.
