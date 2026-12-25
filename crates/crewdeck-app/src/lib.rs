@@ -2029,6 +2029,12 @@ mod tests {
                 .unwrap();
             std::io::copy(&mut fetch, &mut std::io::sink()).expect("the file fetch ended");
         }
+        drop(fetch);
+        let new_folder = dir
+            .path()
+            .join("data/worktrees")
+            .join(fetching_task.to_string());
+        wait_until("the stopped task folder is gone", || !new_folder.exists()).await;
         drop(app);
         drop(store);
 
@@ -2046,10 +2052,8 @@ mod tests {
         })
         .await;
         wait_until("the waiting task starts", || working(&store, fetching_task)).await;
-        let sessions = store.reader().unwrap().sessions(fetching_task).unwrap();
-        let folder = PathBuf::from(sessions[0].worktree_path.as_ref().unwrap());
         assert_eq!(
-            std::fs::read_to_string(folder.join("missing.txt")).unwrap(),
+            std::fs::read_to_string(new_folder.join("missing.txt")).unwrap(),
             "missing\n"
         );
         seat.shutdown().await;
