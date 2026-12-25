@@ -2320,6 +2320,80 @@ async fn models_refused_in_their_turn_are_named_when_no_reviewer_is_left() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_that_failed_on_claude_is_ruled_out_there_but_not_on_devin() {
+    for (crew_agent, pin, offered, changes, blocked, reviewer) in [
+        (
+            AgentKind::Devin,
+            None,
+            ["default", "swe-2-1-medium", "fable", "sonnet"],
+            json!({"refusedTurns":{"claude-sonnet-5-5":{
+                "code":-32603,
+                "message":"There's an issue with the selected model (sonnet).",
+                "data":{"errorKind":"model_not_found"}
+            }}}),
+            "these models were refused: sonnet;",
+            "sonnet",
+        ),
+        (
+            AgentKind::Claude,
+            Some("claude-opus-5-6"),
+            ["default", "adaptive", "fable", "opus"],
+            json!({
+                "answeredBy":{"claude-opus-5-6":"claude-opus-5-5"},
+                "limitedTurns":{"readOnly":[{
+                    "steps":[{"type":"sleepMs","ms":1500}],
+                    "response":{"stopReason":"end_turn","usage":null}
+                }]}
+            }),
+            "no different model available",
+            "claude-opus-5-6",
+        ),
+    ] {
+        let mut changes = changes;
+        changes["configOptions"] = model_config(&offered);
+        let (fixture, assistant, crew, first) =
+            claude_review_with(crew_agent, Some(AgentKind::Claude), None, pin, &changes).await;
+        assert_eq!(first["isError"], false, "{first}");
+        let lines = fixture
+            .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+            .await;
+        let on_claude = &mcp_results(&lines, "settle_task")[1]["result"];
+        assert_eq!(on_claude["isError"], true, "{on_claude}");
+        assert!(on_claude.to_string().contains(blocked), "{on_claude}");
+        fixture.wait_for_assistant_empty().await;
+
+        install_crew_script(
+            &fixture,
+            &json!([builder_turn("change\n", "build change", "built")]),
+            reviewer,
+            &json!([reviewer_turn(
+                "looksGood",
+                "the change is sound",
+                &json!([])
+            )]),
+            &offered,
+        );
+        fixture
+            .store
+            .writer()
+            .set_reviewer_agent(Some(AgentKind::Devin))
+            .await
+            .expect("devin reviewer");
+        fixture.post_user("I changed the setting, continue").await;
+        let lines = fixture
+            .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+            .await;
+        let on_devin = &mcp_results(&lines, "settle_task")[2]["result"];
+        assert_eq!(on_devin["isError"], false, "{on_devin}");
+        let content = &on_devin["structuredContent"];
+        assert_eq!(content["reviewer"]["agent"], json!(AgentKind::Devin));
+        assert_eq!(content["review"]["reviewerModel"], reviewer);
+        assert!(content.get("note").is_none(), "{on_devin}");
+        fixture.stop(assistant, crew).await;
+    }
+}
+
 fn assert_refusals_left_only_fable(settle: &Value, models: &str, reason: Option<&str>) {
     assert_eq!(settle["isError"], true, "{settle}");
     let message = settle["content"][0]["text"].as_str().expect("error text");

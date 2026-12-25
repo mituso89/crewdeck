@@ -154,7 +154,7 @@ where
             .filter(|model| !model.is_empty());
         let is_builder =
             |model: &str| built_with_model(self.sessions, self.model_identities, model);
-        let failed = self.failed_reviewers(&head);
+        let failed = self.failed_reviewers(reviewer_agent, &head);
         let mut advertised = Vec::new();
         if configured.is_none() || reviewer_agent == AgentKind::Claude {
             advertised = self.advertised_models(reviewer_agent).await?;
@@ -320,7 +320,7 @@ where
         Err(with_settings_fix(error, builder_model, &refused, false))
     }
 
-    fn failed_reviewers(&self, head: &str) -> FailedReviewers<'a> {
+    fn failed_reviewers(&self, agent: AgentKind, head: &str) -> FailedReviewers<'a> {
         let mut failed = FailedReviewers::default();
         for event in self.events {
             let TaskEventKind::ReviewRequested {
@@ -330,7 +330,11 @@ where
             else {
                 continue;
             };
-            if request.head != head {
+            let ran_on_agent = self
+                .sessions
+                .iter()
+                .any(|session| session.id == *session_id && session.agent == agent);
+            if request.head != head || !ran_on_agent {
                 continue;
             }
             if self.model_identities.was_refused(session_id) {
