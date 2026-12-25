@@ -753,7 +753,7 @@ fn web_address(href: &str) -> Option<String> {
     (matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none())
-    .then(|| url.as_str().replace('|', "%7C"))
+    .then(|| url.as_str().to_owned())
 }
 
 fn without_empty(mut lines: Vec<String>) -> Vec<String> {
@@ -846,19 +846,15 @@ impl Line {
         match style {
             Style::Plain => {
                 let starts_line = self.text.is_empty() && self.place == Place::Block;
-                self.text.push_str(&escape(&words, starts_line));
+                self.text.push_str(&escape_text(&words, starts_line));
             }
             Style::Bold => {
                 self.text.push_str("<b>");
-                self.text.push_str(&escape(&words, false));
+                self.text.push_str(&escape_text(&words, false));
                 self.text.push_str("</b>");
             }
             Style::Code => self.push_code(&words),
-            Style::Address => {
-                self.text.push('<');
-                self.text.push_str(&words);
-                self.text.push('>');
-            }
+            Style::Address => self.text.push_str(&web_link(&words)),
             Style::Fixed => self.text.push_str(&words),
         }
         close_marks(&mut self.text, marks);
@@ -888,6 +884,98 @@ fn longest_backticks(text: &str) -> usize {
     text.split(|ch| ch != '`').map(str::len).max().unwrap_or(0)
 }
 
+fn escape_text(text: &str, starts_line: bool) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, mark) in text.match_indices("://") {
+        if at < done {
+            continue;
+        }
+        let before = text[done..at].trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
+        let start = done + before.len();
+        if !["http", "https", "ftp"]
+            .iter()
+            .any(|scheme| text[start..at].eq_ignore_ascii_case(scheme))
+        {
+            continue;
+        }
+        let word = &text[start..];
+        let address = without_punctuation(&word[..word.find(ends_address).unwrap_or(word.len())]);
+        if start + address.len() <= at + mark.len() {
+            continue;
+        }
+        escaped.push_str(&escape(before, starts_line && done == 0));
+        escaped.push_str(&web_link(address));
+        done = start + address.len();
+    }
+    escaped.push_str(&escape(&text[done..], starts_line && done == 0));
+    escaped
+}
+
+fn ends_address(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(
+            ch,
+            '<' | '>'
+                | '"'
+                | '`'
+                | '\u{ad}'
+                | '\u{61c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+        )
+}
+
+fn without_punctuation(address: &str) -> &str {
+    let mut unopened = [('(', ')'), ('[', ']'), ('{', '}')].map(|(open, close)| {
+        let closed = address.matches(close).count();
+        (close, closed.saturating_sub(address.matches(open).count()))
+    });
+    address.trim_end_matches(|ch: char| {
+        if let Some((_, left)) = unopened
+            .iter_mut()
+            .find(|(close, left)| *close == ch && *left > 0)
+        {
+            *left -= 1;
+            return true;
+        }
+        matches!(
+            ch,
+            '.' | ','
+                | ':'
+                | ';'
+                | '!'
+                | '?'
+                | '\''
+                | '*'
+                | '…'
+                | '”'
+                | '’'
+                | '»'
+                | '。'
+                | '、'
+                | '，'
+        )
+    })
+}
+
+fn web_link(address: &str) -> String {
+    let mut link = String::with_capacity(address.len() + 2);
+    link.push('<');
+    for (at, ch) in address.char_indices() {
+        match ch {
+            '|' => link.push_str("%7C"),
+            '&' if starts_entity(&address[at + 1..]) => link.push_str("&amp;"),
+            _ => link.push(ch),
+        }
+    }
+    link.push('>');
+    link
+}
+
 fn escape(text: &str, starts_line: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     let number = text.len()
@@ -906,6 +994,7 @@ fn escape(text: &str, starts_line: bool) -> String {
             '#' => before.is_none_or(char::is_whitespace),
             '&' => starts_entity(after),
             '-' | '+' | '=' | '>' => starts_line && at == 0,
+            '.' if text[..at].ends_with("www") => true,
             '.' | ')' => starts_line && number > 0 && at == number,
             _ => false,
         };
@@ -1003,23 +1092,23 @@ mod tests {
         for (html, text) in [
             (
                 "<p>!<img>(https://tracker.example/x.png)</p>",
-                "! (picture not included)(https://tracker.example/x.png)",
+                "! (picture not included)(<https://tracker.example/x.png>)",
             ),
             (
                 "<img>(https://evil.example)",
-                "(picture not included)(https://evil.example)",
+                "(picture not included)(<https://evil.example>)",
             ),
             (
                 "<p><img src=\"chart.png\">: https://ci.example/run/7</p>",
-                "(picture not included): https://ci.example/run/7",
+                "(picture not included): <https://ci.example/run/7>",
             ),
             (
                 "<p>[a]<img>[b]<math></math>(https://evil.example)</p>",
-                "\\[a\\] (picture not included)\\[b\\] (formula not included)(https://evil.example)",
+                "\\[a\\] (picture not included)\\[b\\] (formula not included)(<https://evil.example>)",
             ),
             (
                 "<p>www.example.com<img></p>",
-                "www.example.com (picture not included)",
+                "www\\.example.com (picture not included)",
             ),
         ] {
             assert_eq!(markdown(html), text, "{html}");
@@ -1288,7 +1377,7 @@ mod tests {
             markdown(
                 "<p>![x](https://tracker.example/x.png) &lt;img src=x&gt; *a* `b` _c_ snake_case $x$ &amp;amp; R&amp;D C#</p><p># no</p><p>- no</p><p>1. no</p><p>&gt; no</p>"
             ),
-            "!\\[x\\](https://tracker.example/x.png) \\<img src=x> \\*a\\* \\`b\\` \\_c\\_ snake_case \\$x\\$ \\&amp; R&D C#\n\n\\# no\n\n\\- no\n\n1\\. no\n\n\\> no"
+            "!\\[x\\](<https://tracker.example/x.png>) \\<img src=x> \\*a\\* \\`b\\` \\_c\\_ snake_case \\$x\\$ \\&amp; R&D C#\n\n\\# no\n\n\\- no\n\n1\\. no\n\n\\> no"
         );
     }
 
@@ -1300,7 +1389,7 @@ mod tests {
         );
         assert_eq!(
             markdown("<a href=\"https://example.com/\">https://example.com</a>"),
-            "https://example.com"
+            "<https://example.com>"
         );
         for href in [
             "javascript:alert(1)",
@@ -1318,6 +1407,127 @@ mod tests {
             markdown("<a href=\"https://example.com/home/someone/x\">x</a>"),
             "x ([removed])"
         );
+    }
+
+    #[test]
+    fn addresses_in_text_link_to_what_the_card_shows() {
+        for (html, text) in [
+            (
+                "<p>Run: https://ci.example/run/7<br>Next</p>",
+                "Run: <https://ci.example/run/7>\\\nNext",
+            ),
+            (
+                "<p>https://example.com/src/__tests__/a.ts and HTTP://example.com/~user/$a$/*[b]_</p>",
+                "<https://example.com/src/__tests__/a.ts> and <HTTP://example.com/~user/$a$/*[b]_>",
+            ),
+            (
+                "<p><b>see https://example.com/__a__</b>, git+ftp://example.com/_b</p>",
+                "<b>see <https://example.com/__a__></b>, git+<ftp://example.com/_b>",
+            ),
+            (
+                "<table><tr><td>https://example.com/a|b_</td><td>www.example.com/_a|b</td></tr></table>",
+                "| <https://example.com/a%7Cb_> | www\\.example.com/\\_a\\|b |\n| --- | --- |",
+            ),
+            (
+                "<a href=\"https://example.com/__a__\">https://example.com/__a__</a>",
+                "<https://example.com/__a__>",
+            ),
+            (
+                "<a href=\"https://example.com/?a|b&amp;copy;c\">x</a>",
+                "x (<https://example.com/?a%7Cb&amp;copy;c>)",
+            ),
+            (
+                "<p>www.example.com/~user/__x__<br><b>www.example.com/_a</b></p>",
+                "www\\.example.com/\\~user/\\_\\_x\\_\\_\\\n<b>www\\.example.com/\\_a</b>",
+            ),
+            (
+                "<p>(see https://example.com/a_(b)), \"https://example.com/c\". Or https://example.com/d?!</p>",
+                "(see <https://example.com/a_(b)>), \"<https://example.com/c>\". Or <https://example.com/d>?!",
+            ),
+            (
+                "<p>http:// and http://. xhttps://example.com/_a <code>https://example.com/_a</code></p><pre>https://example.com/_a</pre>",
+                "http:// and http://. xhttps://example.com/\\_a `https://example.com/_a`\n\n```\nhttps://example.com/_a\n```",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn titles_and_options_keep_their_addresses() {
+        let shape = CardShape::Decision {
+            options: vec![DecisionOption {
+                id: "a".to_owned(),
+                label: "Use https://example.com/__a__.".to_owned(),
+                recommended: true,
+            }],
+            answer: None,
+            expired_at_ms: None,
+        };
+        let text = card_markdown(
+            &card("Is https://example.com/~b ok?", "<p>x</p>", shape),
+            &[],
+        );
+        assert!(
+            text.starts_with("# Is <https://example.com/~b> ok?\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n- Use <https://example.com/__a__>. (recommended)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_address_cannot_leave_its_brackets_or_keep_private_text() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        for (html, text) in [
+            (
+                "<p>https://example.com/a&gt;&lt;img src=x&gt;*b*</p>".to_owned(),
+                "<https://example.com/a>>\\<img src=x>\\*b\\*",
+            ),
+            (
+                "<p>https://example.com/a&#10;[b](c)</p>".to_owned(),
+                "<https://example.com/a>\\\n\\[b\\](c)",
+            ),
+            (
+                "<p>https://example.com/a&#x202e;__b__&#x200b;`c`</p>".to_owned(),
+                "<https://example.com/a>\u{202e}\\_\\_b\\_\\_\u{200b}\\`c\\`",
+            ),
+            (
+                "<p>https://example.com/?a&amp;gt;b</p>".to_owned(),
+                "<https://example.com/?a&amp;gt;b>",
+            ),
+            (
+                "<p>https://example.com/home/someone/x now</p>".to_owned(),
+                "<https://example.com>[removed] now",
+            ),
+            (
+                format!("<p>https://example.com/?t={token} https://a:b@example.com/x</p>"),
+                "[removed] [removed]",
+            ),
+        ] {
+            assert_eq!(markdown(&html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn very_many_addresses_convert_quickly() {
+        let started = std::time::Instant::now();
+        for word in [
+            "https://a.b/_ ",
+            "https://a.b/_",
+            "http://",
+            "http://\"",
+            "www.",
+            "a://",
+            ")",
+            "&a",
+        ] {
+            let html = format!("<p>https://a{}</p>", word.repeat(64_000 / word.len()));
+            assert!(markdown(&html).len() < 200_000, "{word}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]
