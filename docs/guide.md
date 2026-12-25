@@ -755,6 +755,7 @@ The question starts on `Go back`, and number keys do nothing while it is open, s
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
+When several finished tasks fit together, one more merge card can land them in one press; see [Landing several tasks together](#landing-several-tasks-together).
 
 ### Card notifications
 
@@ -931,6 +932,7 @@ On either agent it never chooses `fable` by itself, also when another model was 
 If only `fable` is left, the review does not run and the task stays open.
 When other models were refused, the reason names them.
 A model that built any part of the task cannot review it, also when a later builder used another model.
+When tasks [land together](#landing-several-tasks-together), the combined work gets a review of its own, and a model that built any of those tasks cannot do it.
 If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
 It does the same for a picked name that is not a Claude model when Claude runs the review.
 If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
@@ -1014,6 +1016,52 @@ Landing also refuses when the target checkout has uncommitted changes to tracked
 After a successful Land, the work is in the target branch on this machine.
 The task worktree and task branch are gone.
 The landed commits are also kept at `refs/crewdeck/kept/<task-id>`.
+
+### Landing several tasks together
+
+Each Land moves the target branch, so the other finished tasks then need a rebase, and under `Default` care a new review.
+To save you that, crewdeck offers one extra card when two or more finished tasks of a `Land here` project can land on the same branch now: `Land these 3 tasks together?`.
+You do not ask for this card, and the assistant does not write it; crewdeck makes it.
+
+The card lists:
+
+- every task that lands, with every one of its commits;
+- the tasks that were left out, with the reason, for example the files where their changes conflict with the tasks above;
+- the combined commit, and the commit of the target branch it was made for.
+
+`See the change` shows the files and the diff of all the tasks together.
+Each task also keeps its own merge card.
+Use that card to land or discard one task alone, and press nothing on the shared card if you do not want it.
+
+**How the tasks are joined.**
+crewdeck adds each task to the target branch with one merge commit, named after the task, such as `Merge CR-4: Add search`.
+The commits of the task stay exactly as they were reviewed.
+crewdeck prepares this in Git's own storage, so no folder changes until you press Land.
+The merge commits carry the name and email from your Git settings and are not signed.
+Your own merge programs (`merge.<name>.driver`) do not run; files that need them are joined as text.
+
+**The review.**
+Under `Default` care, an independent reviewer first reads the combined work, and the card appears after its report.
+The reviewer's model differs from the model of every builder of these tasks.
+If the reviewer finds problems, the card still appears and shows them, but Land is not the bright button.
+If no such model is available, there is no shared card, and each task keeps its own.
+Under `Quick` care, the card appears at once.
+crewdeck runs no tests, and a reviewer cannot run any, so run your tests after you land tasks together.
+
+**What one press does.**
+`Land 3 tasks` lands exactly the commits on the card, all of them or none.
+crewdeck checks the target branch, each task's commit and the review again first.
+If something moved, or the target checkout has uncommitted changes to tracked files, nothing lands and a note says why.
+Every task then finishes on its own: it gets its own receipt and record, its worktree and branch are removed, and its commits are kept at `refs/crewdeck/kept/<task-id>`.
+
+**When the card changes.**
+crewdeck replaces the card when another task becomes ready, or when a task on it gets a new commit and is offered again.
+It takes the card away when the target branch moves through another Land, or when fewer than two of its tasks can still land together.
+A task that was left out, or that was not ready, needs a rebase after the others land, as after any Land.
+
+This needs Git 2.38 or newer.
+With an older Git, there is no shared card and everything else works as before.
+Tasks that finish through a pull request are never on a shared card.
 
 ### Discard
 
@@ -1590,6 +1638,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
+- Landing several tasks together works only for `Land here` projects, needs Git 2.38 or newer, and does not run your tests on the combined work.
+- The reviewer of tasks that land together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
