@@ -182,6 +182,7 @@ struct Writer<'a> {
     homes: &'a [String],
     out: String,
     runs: Vec<Run>,
+    link_start: (usize, usize),
     lists: Vec<Option<Numbers>>,
     last_mark: char,
     indents: Vec<Indent>,
@@ -201,6 +202,7 @@ impl<'a> Writer<'a> {
             homes,
             out: String::new(),
             runs: Vec::new(),
+            link_start: (0, 0),
             lists: Vec::new(),
             last_mark: ')',
             indents: Vec::new(),
@@ -244,6 +246,12 @@ impl<'a> Writer<'a> {
         }
         match name {
             "br" => self.text("\n"),
+            "a" => {
+                self.link_start = self
+                    .runs
+                    .last()
+                    .map_or((0, 0), |last| (self.runs.len() - 1, last.text.len()));
+            }
             "b" | "strong" | "dt" => self.bold += 1,
             "del" | "s" | "strike" => self.marks.push("del"),
             "sup" => self.marks.push("sup"),
@@ -274,7 +282,9 @@ impl<'a> Writer<'a> {
                     table.start_row();
                 }
             }
-            "td" | "th" | "caption" if self.outer_table().is_some() => self.runs.clear(),
+            "td" | "th" | "caption" if self.outer_table().is_some() => {
+                self.take_runs();
+            }
             _ => {}
         }
     }
@@ -351,11 +361,7 @@ impl<'a> Writer<'a> {
         let Some(url) = href.and_then(web_address) else {
             return;
         };
-        let last = self.runs.last().map_or("", |run| run.text.trim_end());
-        let shown = last.rsplit(char::is_whitespace).next().unwrap_or(last);
-        if (shown == url || Some(shown) == url.strip_suffix('/'))
-            && escape_text(shown, false) == web_link(shown)
-        {
+        if self.text_is_address(&url) {
             return;
         }
         self.push(Style::Plain, " (");
@@ -365,6 +371,46 @@ impl<'a> Writer<'a> {
             self.push(Style::Fixed, REMOVED);
         }
         self.push(Style::Plain, ")");
+    }
+
+    fn text_is_address(&mut self, url: &str) -> bool {
+        let (first, from) = self.link_start;
+        let mut text = String::new();
+        let mut marks = None;
+        for (index, run) in self.runs.iter().enumerate().skip(first) {
+            let own = &run.text[if index == first { from } else { 0 }..];
+            if own.is_empty() {
+                continue;
+            }
+            if *marks.get_or_insert_with(|| run.marks.clone()) != run.marks {
+                return false;
+            }
+            text.push_str(own);
+        }
+        let shown = text.trim();
+        if shown != url && Some(shown) != url.strip_suffix('/') {
+            return false;
+        }
+        if let Some(run) = self.runs.get_mut(first) {
+            run.text.truncate(from);
+        }
+        self.runs.truncate(first + 1);
+        let start = text.len() - text.trim_start().len();
+        let end = start + shown.len();
+        for (style, part) in [
+            (Style::Plain, &text[..start]),
+            (Style::Address, shown),
+            (Style::Plain, &text[end..]),
+        ] {
+            if !part.is_empty() {
+                self.runs.push(Run {
+                    style,
+                    marks: marks.clone().unwrap_or_default(),
+                    text: part.to_owned(),
+                });
+            }
+        }
+        true
     }
 
     fn open_numbers(&mut self, list: &NodeRef<'_>) {
@@ -489,7 +535,7 @@ impl<'a> Writer<'a> {
         if table.depth > 0 {
             return;
         }
-        self.runs.clear();
+        self.take_runs();
         let mut rows = self
             .table
             .take()
@@ -509,8 +555,13 @@ impl<'a> Writer<'a> {
         self.block(&rows.join("\n"));
     }
 
+    fn take_runs(&mut self) -> Vec<Run> {
+        self.link_start = (0, 0);
+        std::mem::take(&mut self.runs)
+    }
+
     fn take_lines(&mut self, place: Place) -> Vec<String> {
-        lines(std::mem::take(&mut self.runs), self.homes, place)
+        lines(self.take_runs(), self.homes, place)
     }
 
     fn end_block(&mut self) {
@@ -528,7 +579,7 @@ impl<'a> Writer<'a> {
 
     fn code_block(&mut self) {
         let mut code = String::new();
-        for run in without_private_runs(std::mem::take(&mut self.runs), self.homes) {
+        for run in without_private_runs(self.take_runs(), self.homes) {
             let text = run.text.replace('\r', "\n");
             if text.trim().is_empty() {
                 code.push_str(&text);
@@ -1459,15 +1510,15 @@ mod tests {
         for (html, text) in [
             (
                 "<p>See <a href=\"https://en.wikipedia.org/wiki/Washington,_D.C.\">https://en.wikipedia.org/wiki/Washington,_D.C.</a></p>",
-                "See <https://en.wikipedia.org/wiki/Washington,_D.C>. (<https://en.wikipedia.org/wiki/Washington,_D.C.>)",
+                "See <https://en.wikipedia.org/wiki/Washington,_D.C.>",
             ),
             (
                 "<a href=\"https://github.com/o/r/pull/7\">https://github.com/o/r/pull/<b>7</b></a>",
-                "<https://github.com/o/r/pull/><b>7</b> (<https://github.com/o/r/pull/7>)",
+                "<https://github.com/o/r/pull/7>",
             ),
             (
                 "<a href=\"https://example.com/?a`b\">https://example.com/?a`b</a>",
-                "<https://example.com/?a>\\`b (<https://example.com/?a`b>)",
+                "<https://example.com/?a`b>",
             ),
             (
                 "<a href=\"https://b.example/x\">https://a.example/?u=https://b.example/x</a>",
@@ -1479,6 +1530,100 @@ mod tests {
             ),
         ] {
             assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn text_around_a_link_that_shows_its_address_stays_out_of_it() {
+        let link = |url: &str| format!("<a href=\"{url}\">{url}</a>");
+        let one = link("https://example.com/1");
+        let two = link("https://example.com/2");
+        for (html, text) in [
+            (
+                format!("{one}<span>open</span>"),
+                "<https://example.com/1>open",
+            ),
+            (
+                format!("<p>{one}'s README</p>"),
+                "<https://example.com/1>'s README",
+            ),
+            (
+                format!("<p>({one}) PR:{two}</p>"),
+                "(<https://example.com/1>) PR:<https://example.com/2>",
+            ),
+            (
+                format!("<p>{one},{two}{one}</p>"),
+                "<https://example.com/1>,<https://example.com/2><https://example.com/1>",
+            ),
+            (
+                format!(
+                    "<p><s>{one}</s>x <a href=\"https://example.com/3\"><s>https://example.com/3</s></a>y</p>"
+                ),
+                "<del><https://example.com/1></del>x <del><https://example.com/3></del>y",
+            ),
+            (
+                "<p>1<a href=\"https://example.com/4\">. x</a></p>".to_owned(),
+                "1\\. x (<https://example.com/4>)",
+            ),
+            (
+                format!("<table><tr><td>a{one}b</td></tr></table><pre>a{two}b</pre>"),
+                "| a<https://example.com/1>b |\n| --- |\n\n```\nahttps://example.com/2b\n```",
+            ),
+        ] {
+            assert_eq!(markdown(&html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn links_across_blocks_or_without_an_end_keep_their_address() {
+        for (html, text) in [
+            (
+                "<p>some words <a href=\"https://example.com/1\">x</p><p>https://example.com/1</a>open</p>",
+                "some words x (<https://example.com/1>)\n\n<https://example.com/1>open",
+            ),
+            (
+                "<p>\u{e9}\u{e9}</p>\u{e9}<a href=\"https://example.com/1\"><div>\u{e9}</div>https://example.com/1</a>open",
+                "\u{e9}\u{e9}\n\n\u{e9}\n\n\u{e9}\n\n<https://example.com/1>open",
+            ),
+            (
+                "<p>see <a href=\"https://example.com/1\">https://example.com/1",
+                "see <https://example.com/1>",
+            ),
+            (
+                "a <a href=\"https://example.com/1\">b<marquee><a href=\"https://example.com/2\">https://example.com/2</a></marquee>c</a>d",
+                "a b<https://example.com/2>c (<https://example.com/1>)d",
+            ),
+            (
+                "long text <a href=\"https://example.com/1\"><table><tr><td>x</a></td></tr></table>y",
+                "long text\n\n| x |\n| --- |\n\ny (<https://example.com/1>)",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn private_text_across_a_link_that_shows_its_address_is_removed() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        for (html, text) in [
+            (
+                "<p>/home/someone/<a href=\"https://example.com/1\">https://example.com/1</a>x now</p>".to_owned(),
+                "[removed] now",
+            ),
+            (
+                "<p><a href=\"https://example.com/home/\">https://example.com/home/</a>someone/x now</p>".to_owned(),
+                "<https://example.com>[removed] now",
+            ),
+            (
+                "<p><a href=\"https://example.com/home/someone/x\">https://example.com/home/someone/x</a>y</p>".to_owned(),
+                "<https://example.com>[removed]",
+            ),
+            (
+                format!("<p><a href=\"https://example.com/?t={token}\">https://example.com/?t={token}</a>y now</p>"),
+                "[removed] now",
+            ),
+        ] {
+            assert_eq!(markdown(&html), text, "{html}");
         }
     }
 
