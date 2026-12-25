@@ -12,7 +12,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
-| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI and merge cards pinned to the reviewed head |
+| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI, merge cards pinned to the reviewed head, and cards shared as secret gists |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |

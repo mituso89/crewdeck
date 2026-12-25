@@ -779,7 +779,8 @@ The project itself does not have to be on GitHub.
 4. Press `Copy link` and send the link to the reader.
 
 **What is sent.**
-crewdeck puts one text file in a secret GitHub gist: the title, the text and the options of the card.
+crewdeck puts one text file in a secret GitHub gist: the title, the text and the options of the card, and a last line that says it is a copy.
+The description of the gist names crewdeck and the card's internal id.
 Your answer, your note, and later changes are not sent.
 Permission and merge cards have no Share button, because they can show commands and code details.
 Scripts, styles and pictures are removed, and the real address of each web link is written out.
@@ -794,11 +795,12 @@ Anyone who has the link can open it without signing in, and GitHub can read it t
 Press Share on the card again, or find the card under `Shared cards` at the end of Settings > Projects, and press `Remove link`.
 This deletes the gist.
 It cannot undo what someone already read or copied.
-Turning `Share cards` off, or removing the project from crewdeck, keeps the links that exist, and you can still remove them there.
+Turning `Share cards` off, or removing the project from crewdeck, keeps the links that exist, and you can still remove them in that list.
+If you add a removed project again, `Share cards` starts off.
 
 `gh` can be signed in to several accounts and uses one at a time; `gh auth switch` changes it.
 A link can only be removed with the account that made it, so crewdeck tells you when `gh` uses another one.
-While a link is being created, the card and the list show `Creating link...`; you can close the Share dialog and come back.
+While a link is being created, you can close the Share dialog and come back; the dialog and the list then show `Creating link...`.
 If GitHub does not confirm a new link, for example because the network failed, the card stays in the list without an address.
 Remove it there, then share the card again.
 
