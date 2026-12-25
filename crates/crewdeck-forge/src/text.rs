@@ -81,7 +81,7 @@ fn without_private_words(text: &str, homes: &[String]) -> String {
         .join(" ")
 }
 
-pub(crate) fn without_private_parts(text: &str, homes: &[String]) -> String {
+fn without_private_parts(text: &str, homes: &[String]) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut at = 0;
     for part in private_parts(text, homes) {
@@ -140,17 +140,18 @@ fn home_paths<'a>(text: &'a str, home: &'a str) -> impl Iterator<Item = Range<us
 }
 
 fn has_url_credentials(word: &str) -> bool {
-    url_user(word).is_some()
+    url_users(word).next().is_some()
 }
 
 fn has_url_password(word: &str) -> bool {
-    url_user(word).is_some_and(|user| user.contains(':'))
+    url_users(word).any(|user| user.contains(':'))
 }
 
-fn url_user(word: &str) -> Option<&str> {
-    let (_, rest) = word.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    authority.rsplit_once('@').map(|(user, _)| user)
+fn url_users(word: &str) -> impl Iterator<Item = &str> {
+    word.match_indices("://").filter_map(|(at, mark)| {
+        let authority = word[at + mark.len()..].split(['/', '?', '#']).next()?;
+        authority.rsplit_once('@').map(|(user, _)| user)
+    })
 }
 
 fn has_token(word: &str) -> bool {
@@ -191,6 +192,9 @@ mod tests {
             &format!("sk-ant-api03-{}", "a1B2".repeat(10)),
             "AKIAIOSFODNN7EXAMPLE",
             "postgres://app:hunter2@db.example.test/main",
+            r#"{"api":"http://x","db":"postgres://app:hunter2@db/main"}"#,
+            "http://a/,postgres://app:hunter2@db",
+            "https://host/?next=postgres://app:hunter2@db",
         ] {
             assert_eq!(
                 title_without(&format!("Fix the bug in {private} today"), &homes),
@@ -224,6 +228,7 @@ mod tests {
             "Fix /home/someone-else and /users/list",
             "Move ~/app docs to sk-learn-pipelines",
             "Clone ssh://git@github.com/acme/demo",
+            "Compare https://example.test/a,ssh://git@github.com/acme/demo",
             "Handle a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",
             "Visit Eyjafjallajokull with ghp_ prefixes",
         ] {
@@ -255,5 +260,9 @@ mod tests {
             "fatal: unable to access 'https://someone:hunter2@github.com/acme/demo/' with gho_abcdefghijklmnopqrstuvwxyz0123456789",
         );
         assert_eq!(message, "fatal: unable to access [removed] with [removed]");
+        assert_eq!(
+            command_message("proxy=http://a/,https://someone@github.com/acme/demo failed"),
+            "[removed] failed"
+        );
     }
 }

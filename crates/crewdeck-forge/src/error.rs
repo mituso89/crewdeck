@@ -87,6 +87,15 @@ pub enum Error {
         source: Box<Error>,
     },
     #[error(
+        "crewdeck could not save the link ({source}) and GitHub did not confirm that the copy is deleted ({removal}), so the secret gist {gist_id} may still exist; remove the link of this card, or delete the gist on GitHub"
+    )]
+    ShareNotSaved {
+        gist_id: String,
+        #[source]
+        source: crewdeck_store::Error,
+        removal: Box<Error>,
+    },
+    #[error(
         "this link belongs to the GitHub account `{owner}`, but gh now uses `{current}`; run `gh auth switch --user {owner}` in a terminal, then try again"
     )]
     ShareOwnedByAnother { owner: String, current: String },

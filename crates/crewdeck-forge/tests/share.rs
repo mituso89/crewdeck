@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crewdeck_forge::{Error, Forge};
 use crewdeck_store::{ShareError, Store};
@@ -360,6 +361,105 @@ async fn a_lost_answer_never_loses_the_link() {
         assert!(fixture.gists().is_empty(), "{mode}");
         assert!(fixture.listed().is_empty(), "{mode}");
     }
+}
+
+#[tokio::test]
+async fn removing_a_link_that_is_still_being_created_leaves_no_gist() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    let preview = fixture.preview(card.id).await;
+    fixture.set("gistMode", json!("createsSlowly"));
+    let forge = fixture.forge.clone();
+
+    let (shared, removed) = tokio::join!(fixture.forge.share_card(card.id, &preview), async {
+        while fixture.sent("POST") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        forge.remove_card_link(card.id).await
+    });
+
+    shared.unwrap();
+    removed.unwrap();
+    assert!(fixture.gists().is_empty());
+    assert!(fixture.listed().is_empty());
+}
+
+#[tokio::test]
+async fn a_gist_whose_link_cannot_be_saved_is_deleted_or_stays_listed() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    let preview = fixture.preview(card.id).await;
+    fixture.set("gistMode", json!("answerHasNoAddress"));
+
+    let error = fixture
+        .forge
+        .share_card(card.id, &preview)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Store(_)), "{error}");
+    assert_eq!(fixture.sent("POST"), 1);
+    assert!(fixture.gists().is_empty());
+    assert!(fixture.listed().is_empty());
+
+    let id = format!("{:032x}", 1);
+    let delete = format!("api gists/{id}");
+    fixture.set(
+        "fail",
+        json!({ delete: "error connecting to api.github.com" }),
+    );
+    let error = fixture
+        .forge
+        .share_card(card.id, &preview)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("the secret gist {id} may still exist")),
+        "{error}"
+    );
+    assert_eq!(fixture.gists().len(), 1);
+    let listed = fixture.listed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].url, None);
+
+    fixture.set("fail", json!({}));
+    fixture.forge.remove_card_link(card.id).await.unwrap();
+    assert!(fixture.gists().is_empty());
+    assert!(fixture.listed().is_empty());
+}
+
+#[tokio::test]
+async fn an_unconfirmed_gist_is_found_behind_many_newer_ones() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    let preview = fixture.preview(card.id).await;
+    fixture.set("gistMode", json!("answerIsLost"));
+    fixture
+        .forge
+        .share_card(card.id, &preview)
+        .await
+        .unwrap_err();
+    let gist = |id: String, description: &str| {
+        json!({
+            "id": id,
+            "html_url": format!("https://gist.github.com/{id}"),
+            "description": description,
+            "owner": { "login": "octo-tester" }
+        })
+    };
+    let mut gists = (0..230)
+        .map(|index| gist(format!("other{index}"), "something else"))
+        .collect::<Vec<_>>();
+    gists.push(gist("late".to_owned(), &preview.description));
+    fixture.set("gists", Value::from(gists));
+
+    fixture.forge.remove_card_link(card.id).await.unwrap();
+
+    let left = fixture.gists();
+    assert_eq!(left.len(), 230);
+    assert!(left.iter().all(|gist| gist["id"] != "late"));
+    assert!(fixture.listed().is_empty());
 }
 
 #[tokio::test]

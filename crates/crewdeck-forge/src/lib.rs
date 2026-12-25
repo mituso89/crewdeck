@@ -44,6 +44,7 @@ pub struct Forge {
     worktrees_dir: PathBuf,
     gh: gh::Gh,
     read_delay: Duration,
+    sharing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ impl Forge {
             gh: gh::Gh::new(worktrees_dir.clone()),
             worktrees_dir,
             read_delay: READ_DELAY,
+            sharing: Arc::default(),
         }
     }
 

@@ -2,11 +2,14 @@ use crewdeck_types::{Card, CardShape};
 use dom_query::{Document, NodeRef};
 use url::Url;
 
-use crate::text::{REMOVED, private_parts, without_private_parts};
+use crate::text::{REMOVED, private_parts};
 
 const FOOTER: &str = "This is a read-only copy of a card from crewdeck. Answers and comments on this page do not reach crewdeck.";
 const NO_PICTURE: &str = "[picture not included]";
 const DEEPEST_INDENT: usize = 6;
+const LARGEST_NUMBER: usize = 99_999;
+const SPANNED_COLUMNS: usize = 40;
+const SPANNED_ROWS: usize = 100;
 
 pub(crate) fn card_markdown(card: &Card, homes: &[String]) -> String {
     let mut blocks = vec![
@@ -41,6 +44,7 @@ pub(crate) fn card_markdown(card: &Card, homes: &[String]) -> String {
 fn one_line(text: &str, homes: &[String]) -> String {
     let runs = vec![Run {
         style: Style::Plain,
+        struck: false,
         text: text.to_owned(),
     }];
     without_empty(lines(runs, homes, Place::Block)).join(" ")
@@ -85,25 +89,96 @@ enum Place {
 
 struct Run {
     style: Style,
+    struck: bool,
     text: String,
 }
 
 struct Indent {
     marker: Option<String>,
     rest: String,
+    number: Option<usize>,
+    apart: bool,
+}
+
+struct Numbers {
+    next: usize,
+    down: bool,
+    shown: Option<usize>,
+    mark: char,
+}
+
+impl Numbers {
+    fn take(&mut self, value: Option<usize>) -> usize {
+        let number = value.unwrap_or(self.next);
+        self.next = if self.down {
+            number.saturating_sub(1)
+        } else {
+            number + 1
+        };
+        number
+    }
+
+    fn continues_with(&mut self, number: usize) -> bool {
+        let continues = self.shown.is_some_and(|shown| shown + 1 == number);
+        if self.shown.is_some() && !continues {
+            self.mark = other_mark(self.mark);
+        }
+        continues
+    }
 }
 
 struct Table {
     depth: usize,
     rows: Vec<Vec<String>>,
+    column: usize,
+    spans: [usize; SPANNED_COLUMNS],
+}
+
+impl Table {
+    fn new() -> Self {
+        Self {
+            depth: 1,
+            rows: Vec::new(),
+            column: 0,
+            spans: [0; SPANNED_COLUMNS],
+        }
+    }
+
+    fn start_row(&mut self) {
+        self.rows.push(Vec::new());
+        self.column = 0;
+        for left in &mut self.spans {
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    fn place(&mut self, cell: String, columns: usize, rows: usize) {
+        let Some(row) = self.rows.last_mut() else {
+            return;
+        };
+        while self.spans.get(self.column).is_some_and(|left| *left > 0) {
+            self.column += 1;
+        }
+        row.resize(self.column, String::new());
+        row.push(cell);
+        let end = self
+            .column
+            .saturating_add(columns)
+            .min(SPANNED_COLUMNS)
+            .max(self.column + 1);
+        for left in self.spans.iter_mut().take(end).skip(self.column) {
+            *left = rows.max(*left);
+        }
+        self.column = end;
+    }
 }
 
 struct Writer<'a> {
     homes: &'a [String],
     out: String,
     runs: Vec<Run>,
-    code_block: String,
-    lists: Vec<Option<usize>>,
+    lists: Vec<Option<Numbers>>,
+    last_mark: char,
     indents: Vec<Indent>,
     after_item: bool,
     table: Option<Table>,
@@ -111,6 +186,7 @@ struct Writer<'a> {
     pre: usize,
     code: usize,
     bold: usize,
+    struck: usize,
     heading: usize,
 }
 
@@ -120,8 +196,8 @@ impl<'a> Writer<'a> {
             homes,
             out: String::new(),
             runs: Vec::new(),
-            code_block: String::new(),
             lists: Vec::new(),
+            last_mark: ')',
             indents: Vec::new(),
             after_item: false,
             table: None,
@@ -129,6 +205,7 @@ impl<'a> Writer<'a> {
             pre: 0,
             code: 0,
             bold: 0,
+            struck: 0,
             heading: 0,
         }
     }
@@ -159,26 +236,27 @@ impl<'a> Writer<'a> {
         match name {
             "br" => self.text("\n"),
             "b" | "strong" | "dt" => self.bold += 1,
+            "del" | "s" | "strike" => self.struck += 1,
             "code" | "kbd" | "samp" => self.code += 1,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading += 1,
             "pre" => self.pre += 1,
             "ul" => self.lists.push(None),
-            "ol" => self.lists.push(Some(0)),
-            "li" => self.open_item(),
+            "ol" => self.open_numbers(node),
+            "li" => self.open_item(node),
             "blockquote" => self.indent("> ".to_owned(), "> ".to_owned()),
             "hr" if self.table.is_none() => self.block("---"),
             "table" => match &mut self.table {
                 Some(table) => table.depth += 1,
-                None => {
-                    self.table = Some(Table {
-                        depth: 1,
-                        rows: Vec::new(),
-                    });
-                }
+                None => self.table = Some(Table::new()),
             },
+            "thead" | "tbody" | "tfoot" => {
+                if let Some(table) = self.outer_table() {
+                    table.spans.fill(0);
+                }
+            }
             "tr" => {
                 if let Some(table) = self.outer_table() {
-                    table.rows.push(Vec::new());
+                    table.start_row();
                 }
             }
             "td" | "th" | "caption" if self.outer_table().is_some() => self.runs.clear(),
@@ -201,7 +279,7 @@ impl<'a> Writer<'a> {
             self.address(node.attr("href").as_deref());
         }
         match name {
-            "td" | "th" => self.close_cell(),
+            "td" | "th" => self.close_cell(node),
             "caption" if self.outer_table().is_some() => {
                 let lines = self.take_lines(Place::Block);
                 self.paragraphs(lines);
@@ -211,13 +289,17 @@ impl<'a> Writer<'a> {
         }
         match name {
             "b" | "strong" | "dt" => self.bold -= 1,
+            "del" | "s" | "strike" => self.struck -= 1,
             "code" | "kbd" | "samp" => self.code -= 1,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading -= 1,
             "pre" => self.pre -= 1,
             "ul" | "ol" => {
-                self.lists.pop();
+                if let Some(Some(numbers)) = self.lists.pop() {
+                    self.last_mark = numbers.mark;
+                }
             }
-            "li" | "blockquote" if self.table.is_none() => {
+            "li" if self.table.is_none() => self.close_item(),
+            "blockquote" if self.table.is_none() => {
                 self.indents.pop();
             }
             "table" => self.close_table(),
@@ -226,10 +308,6 @@ impl<'a> Writer<'a> {
     }
 
     fn text(&mut self, text: &str) {
-        if self.pre > 0 && self.table.is_none() {
-            self.code_block.push_str(text);
-            return;
-        }
         let style = if self.code > 0 || self.pre > 0 {
             Style::Code
         } else if self.bold > 0 {
@@ -241,14 +319,12 @@ impl<'a> Writer<'a> {
     }
 
     fn push(&mut self, style: Style, text: &str) {
-        if self.pre > 0 && self.table.is_none() {
-            self.code_block.push_str(text);
-            return;
-        }
+        let struck = self.struck > 0;
         match self.runs.last_mut() {
-            Some(last) if last.style == style => last.text.push_str(text),
+            Some(last) if last.style == style && last.struck == struck => last.text.push_str(text),
             _ => self.runs.push(Run {
                 style,
+                struck,
                 text: text.to_owned(),
             }),
         }
@@ -273,20 +349,64 @@ impl<'a> Writer<'a> {
         self.push(Style::Plain, ")");
     }
 
-    fn open_item(&mut self) {
-        if self.table.is_some() {
-            self.push(Style::Plain, "- ");
+    fn open_numbers(&mut self, list: &NodeRef<'_>) {
+        let down = list.has_attr("reversed");
+        let next = list_number(list, "start").unwrap_or_else(|| {
+            if down {
+                list.children_it(false)
+                    .filter(|item| item.node_name().is_some_and(|name| name.as_ref() == "li"))
+                    .count()
+            } else {
+                1
+            }
+        });
+        let mark = if self.after_item {
+            other_mark(self.last_mark)
+        } else {
+            '.'
+        };
+        self.lists.push(Some(Numbers {
+            next,
+            down,
+            shown: None,
+            mark,
+        }));
+    }
+
+    fn open_item(&mut self, item: &NodeRef<'_>) {
+        let in_table = self.table.is_some();
+        let Some(Some(numbers)) = self.lists.last_mut() else {
+            if in_table {
+                self.push(Style::Plain, "- ");
+            } else {
+                self.indent("- ".to_owned(), "  ".to_owned());
+            }
+            return;
+        };
+        let number = numbers.take(list_number(item, "value"));
+        if in_table {
+            self.push(Style::Plain, &format!("{number}. "));
             return;
         }
-        let marker = match self.lists.last_mut() {
-            Some(Some(number)) => {
-                *number += 1;
-                format!("{number}. ")
-            }
-            _ => "- ".to_owned(),
-        };
+        let apart = !numbers.continues_with(number) && number != 1;
+        let marker = format!("{number}{} ", numbers.mark);
         let rest = " ".repeat(marker.len());
         self.indent(marker, rest);
+        if let Some(indent) = self.indents.last_mut() {
+            indent.number = Some(number);
+            indent.apart = apart;
+        }
+    }
+
+    fn close_item(&mut self) {
+        let shown = self
+            .indents
+            .pop()
+            .filter(|indent| indent.marker.is_none())
+            .and_then(|indent| indent.number);
+        if let Some(Some(numbers)) = self.lists.last_mut() {
+            numbers.shown = shown.or(numbers.shown);
+        }
     }
 
     fn indent(&mut self, marker: String, rest: String) {
@@ -297,6 +417,8 @@ impl<'a> Writer<'a> {
         self.indents.push(Indent {
             marker: (!deep).then_some(marker),
             rest: if deep { String::new() } else { rest },
+            number: None,
+            apart: false,
         });
     }
 
@@ -304,14 +426,19 @@ impl<'a> Writer<'a> {
         self.table.as_mut().filter(|table| table.depth == 1)
     }
 
-    fn close_cell(&mut self) {
+    fn close_cell(&mut self, node: &NodeRef<'_>) {
         if self.outer_table().is_none() {
             self.push(Style::Plain, "\n");
             return;
         }
         let cell = without_empty(self.take_lines(Place::Cell)).join("<br>");
-        if let Some(row) = self.outer_table().and_then(|table| table.rows.last_mut()) {
-            row.push(cell);
+        let columns = attr_number(node, "colspan").unwrap_or(1);
+        let rows = match attr_number(node, "rowspan") {
+            Some(0) => SPANNED_ROWS,
+            rows => rows.unwrap_or(1).min(SPANNED_ROWS),
+        };
+        if let Some(table) = self.outer_table() {
+            table.place(cell, columns, rows);
         }
     }
 
@@ -352,17 +479,29 @@ impl<'a> Writer<'a> {
             self.push(Style::Plain, "\n");
             return;
         }
-        if !self.code_block.is_empty() {
-            let code = std::mem::take(&mut self.code_block).replace('\r', "\n");
-            let code = without_private_parts(&code, self.homes);
-            let code = code.trim_end().trim_start_matches('\n');
-            if !code.is_empty() {
-                let fence = "`".repeat(longest_backticks(code).max(2) + 1);
-                self.block(&format!("{fence}\n{code}\n{fence}"));
-            }
+        if self.pre > 0 {
+            self.code_block();
+            return;
         }
         let lines = self.take_lines(Place::Block);
         self.paragraphs(lines);
+    }
+
+    fn code_block(&mut self) {
+        let mut code = String::new();
+        for run in without_private_runs(std::mem::take(&mut self.runs), self.homes) {
+            let text = run.text.replace('\r', "\n");
+            if run.struck && !text.trim().is_empty() {
+                code.push_str(&format!("<del>{text}</del>"));
+            } else {
+                code.push_str(&text);
+            }
+        }
+        let code = code.trim_end().trim_start_matches('\n');
+        if !code.is_empty() {
+            let fence = "`".repeat(longest_backticks(code).max(2) + 1);
+            self.block(&format!("{fence}\n{code}\n{fence}"));
+        }
     }
 
     fn paragraphs(&mut self, lines: Vec<String>) {
@@ -381,9 +520,14 @@ impl<'a> Writer<'a> {
     }
 
     fn block(&mut self, text: &str) {
-        let starts_item = self.indents.iter().any(|indent| indent.marker.is_some());
+        let mut starting = self
+            .indents
+            .iter()
+            .filter(|indent| indent.marker.is_some())
+            .peekable();
+        let close = starting.peek().is_some() && starting.all(|indent| !indent.apart);
         if !self.out.is_empty() {
-            self.out.push_str(if starts_item && self.after_item {
+            self.out.push_str(if close && self.after_item {
                 "\n"
             } else {
                 "\n\n"
@@ -401,6 +545,24 @@ impl<'a> Writer<'a> {
         }
         self.after_item = !self.indents.is_empty();
     }
+}
+
+fn other_mark(mark: char) -> char {
+    if mark == '.' { ')' } else { '.' }
+}
+
+fn attr_number(node: &NodeRef<'_>, name: &str) -> Option<usize> {
+    let value = node.attr(name)?;
+    let value = value.trim_ascii_start();
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let end = value
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(value.len());
+    value[..end].parse().ok()
+}
+
+fn list_number(node: &NodeRef<'_>, name: &str) -> Option<usize> {
+    attr_number(node, name).filter(|number| *number <= LARGEST_NUMBER)
 }
 
 fn is_dropped(name: &str) -> bool {
@@ -482,7 +644,7 @@ fn lines(runs: Vec<Run>, homes: &[String], place: Place) -> Vec<String> {
                 lines.push(Line::new(place));
             }
             if let Some(line) = lines.last_mut() {
-                line.push(run.style, part);
+                line.push(run.style, run.struck, part);
             }
         }
     }
@@ -505,10 +667,12 @@ fn without_private_runs(runs: Vec<Run>, homes: &[String]) -> Vec<Run> {
             if part.start >= at {
                 kept.push(Run {
                     style: run.style,
+                    struck: run.struck,
                     text: text[at..part.start].to_owned(),
                 });
                 kept.push(Run {
                     style: Style::Fixed,
+                    struck: run.struck,
                     text: REMOVED.to_owned(),
                 });
             }
@@ -520,6 +684,7 @@ fn without_private_runs(runs: Vec<Run>, homes: &[String]) -> Vec<Run> {
         }
         kept.push(Run {
             style: run.style,
+            struck: run.struck,
             text: text[at..end].to_owned(),
         });
         start = end;
@@ -542,7 +707,7 @@ impl Line {
         }
     }
 
-    fn push(&mut self, style: Style, part: &str) {
+    fn push(&mut self, style: Style, struck: bool, part: &str) {
         let words = part.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
         if words.is_empty() {
             self.space |= !part.is_empty();
@@ -552,6 +717,9 @@ impl Line {
             self.text.push(' ');
         }
         self.space = part.ends_with(is_space);
+        if struck {
+            self.text.push_str("<del>");
+        }
         match style {
             Style::Plain => {
                 let starts_line = self.text.is_empty() && self.place == Place::Block;
@@ -569,6 +737,9 @@ impl Line {
                 self.text.push('>');
             }
             Style::Fixed => self.text.push_str(&words),
+        }
+        if struck {
+            self.text.push_str("</del>");
         }
     }
 
@@ -729,6 +900,102 @@ mod tests {
         assert_eq!(
             markdown("<pre>```\nx</pre><p><code>`tick`</code></p>"),
             "````\n```\nx\n````\n\n`` `tick` ``"
+        );
+    }
+
+    #[test]
+    fn spanned_cells_keep_later_values_under_their_header() {
+        for (rows, text) in [
+            (
+                "<tr><th>Store</th><th>Read</th><th>Write</th></tr><tr><td rowspan=\"2\">Redis</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td>Disk</td><td>5</td><td>6</td></tr>",
+                "| Store | Read | Write |\n| --- | --- | --- |\n| Redis | 1 | 2 |\n|  | 3 | 4 |\n| Disk | 5 | 6 |",
+            ),
+            (
+                "<tr><th colspan=\"2\">Name</th><th>Cost</th></tr><tr><td>a</td><td>b</td><td>7</td></tr><tr><td colspan=\"100\">total</td></tr>",
+                "| Name |  | Cost |\n| --- | --- | --- |\n| a | b | 7 |\n| total |",
+            ),
+            (
+                "<tr><th>A</th><th>B</th><th>C</th></tr><tr><td>1</td><td rowspan=\"2\" colspan=\"1\">2</td><td>3</td></tr><tr><td>4</td><td>5</td></tr>",
+                "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 |  | 5 |",
+            ),
+            (
+                "<thead><tr><th rowspan=\"5\">A</th><th>B</th></tr></thead><tbody><tr><td rowspan=\"0\">1</td><td>2</td></tr><tr><td>3</td></tr></tbody><tbody><tr><td>4</td><td>5</td></tr></tbody>",
+                "| A | B |\n| --- | --- |\n| 1 | 2 |\n|  | 3 |\n| 4 | 5 |",
+            ),
+        ] {
+            assert_eq!(markdown(&format!("<table>{rows}</table>")), text, "{rows}");
+        }
+    }
+
+    #[test]
+    fn numbered_lists_show_the_numbers_of_the_card() {
+        for (html, text) in [
+            ("<ol start=\"3\"><li>c</li><li>d</li></ol>", "3. c\n4. d"),
+            (
+                "<ol><li>a</li><li value=\"5\">e</li><li>f</li><li value=\"9\">i</li></ol>",
+                "1. a\n\n5) e\n6) f\n\n9. i",
+            ),
+            (
+                "<ol reversed><li>c</li><li>b</li><li>a</li></ol>",
+                "3. c\n\n2) b\n1. a",
+            ),
+            ("<ol><li>a</li></ol><ol><li>b</li></ol>", "1. a\n1) b"),
+            ("<ol><li>a</li><li></li><li>c</li></ol>", "1. a\n\n3) c"),
+            (
+                "<ul><li>Then<ol start=\"3\"><li>c</li></ol></li></ul>",
+                "- Then\n\n  3. c",
+            ),
+            (
+                "<table><tr><td><ol start=\"3\"><li>c</li><li>d</li></ol></td></tr></table>",
+                "| 3. c<br>4. d |\n| --- |",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn struck_text_stays_struck() {
+        for (html, text) in [
+            (
+                "<p>Use <s>Redis</s> <del>a*b</del> <strike><code>x</code></strike> disk</p>",
+                "Use <del>Redis</del> <del>a\\*b</del> <del>`x`</del> disk",
+            ),
+            (
+                "<table><tr><td><del>old|new</del></td></tr></table>",
+                "| <del>old\\|new</del> |\n| --- |",
+            ),
+            (
+                "<pre>a\n<del>b</del>\nc /home/<del>someone</del>/x</pre>",
+                "```\na\n<del>b</del>\nc [removed]\n```",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn huge_spans_and_list_numbers_stay_small() {
+        let huge = "9".repeat(18);
+        let cell = format!("<td colspan=\"{huge}\" rowspan=\"{huge}\">a");
+        for html in [
+            format!("<table><tr>{cell}<tr><td>b</table>"),
+            format!("<table><tr>{}</table>", cell.repeat(1_000)),
+            format!(
+                "<table><tr>{}{}</table>",
+                "<td rowspan=\"65534\">a".repeat(1_000),
+                "<tr><td>b".repeat(4_000)
+            ),
+            format!("<table>{}</table>", format!("<tr>{cell}").repeat(1_000)),
+        ] {
+            assert!(html.len() < 70_000);
+            assert!(markdown(&html).len() < 700_000);
+        }
+        assert_eq!(
+            markdown(&format!(
+                "<ol start=\"{huge}\"><li>a</li><li value=\"{huge}\">b</li><li value=\"-4\">c</li></ol>"
+            )),
+            "1. a\n2. b\n3. c"
         );
     }
 

@@ -79,6 +79,8 @@ enum GistMode {
     AnswerIsLost,
     AnswersAreLost,
     DeleteIsHidden,
+    CreatesSlowly,
+    AnswerHasNoAddress,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,10 +442,14 @@ fn gists(
             "POST" => create_gist(state_path, state),
             _ if state.gist_mode == GistMode::AnswersAreLost => Ok(lost_answer()),
             _ => {
+                let per_page = query_number(path, "per_page").unwrap_or(30).clamp(1, 100);
+                let page = query_number(path, "page").unwrap_or(1).max(1);
                 let own = state
                     .gists
                     .iter()
                     .filter(|gist| gist["owner"]["login"] == state.account.as_str())
+                    .skip(per_page * (page - 1))
+                    .take(per_page)
                     .collect::<Vec<_>>();
                 println!("{}", serde_json::to_string(&own)?);
                 Ok(0)
@@ -468,6 +474,15 @@ fn gists(
     Ok(0)
 }
 
+fn query_number(path: &str, name: &str) -> Option<usize> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| value.parse().ok())
+}
+
 fn create_gist(state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
     let mut gist: Value = serde_json::from_reader(std::io::stdin())?;
     if matches!(
@@ -475,6 +490,9 @@ fn create_gist(state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
         GistMode::AnswerIsLost | GistMode::AnswersAreLost
     ) {
         return Ok(lost_answer());
+    }
+    if state.gist_mode == GistMode::CreatesSlowly {
+        std::thread::sleep(std::time::Duration::from_secs(2));
     }
     let id = format!("{:032x}", state.gists.len() + 1);
     gist["html_url"] = Value::from(format!("https://gist.github.com/{}/{id}", state.account));
@@ -484,6 +502,9 @@ fn create_gist(state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
     save(state_path, state)?;
     if state.gist_mode == GistMode::CreatesButAnswerIsLost {
         return Ok(lost_answer());
+    }
+    if state.gist_mode == GistMode::AnswerHasNoAddress {
+        gist["html_url"] = Value::from("");
     }
     println!("{gist}");
     Ok(0)

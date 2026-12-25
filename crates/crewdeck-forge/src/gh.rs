@@ -200,17 +200,26 @@ impl Gh {
     }
 
     pub(crate) async fn find_gist(&self, description: &str) -> Result<Option<Gist>> {
-        let output = self
-            .account_api(
-                "gists?per_page=100",
-                argv!["--hostname", GIST_HOST, "--method", "GET"],
-                None,
-            )
-            .await?;
-        let gists: Vec<Gist> = parse(&output, "gist list")?;
-        Ok(gists
-            .into_iter()
-            .find(|gist| gist.description.as_deref() == Some(description)))
+        for page in 1_u32.. {
+            let output = self
+                .account_api(
+                    &format!("gists?per_page=100&page={page}"),
+                    argv!["--hostname", GIST_HOST, "--method", "GET"],
+                    None,
+                )
+                .await?;
+            let gists: Vec<Gist> = parse(&output, "gist list")?;
+            if gists.is_empty() {
+                break;
+            }
+            let found = gists
+                .into_iter()
+                .find(|gist| gist.description.as_deref() == Some(description));
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) async fn delete_gist(&self, id: &str) -> Result<()> {

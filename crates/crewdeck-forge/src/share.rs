@@ -22,6 +22,7 @@ impl Forge {
     }
 
     pub async fn share_card(&self, card_id: CardId, shown: &SharePreview) -> Result<SharedCard> {
+        let _sharing = self.sharing.lock().await;
         let preview = self.share_preview(card_id).await?;
         if preview != *shown {
             return Err(Error::SharePreviewChanged);
@@ -40,12 +41,17 @@ impl Forge {
             }
             Err(error) => self.gist_after_lost_answer(card_id, error).await?,
         };
-        Ok(writer
-            .finish_card_share(card_id, gist.id, gist.html_url)
-            .await?)
+        match writer
+            .finish_card_share(card_id, gist.id.clone(), gist.html_url)
+            .await
+        {
+            Ok(shared) => Ok(shared),
+            Err(error) => Err(self.undo_share(card_id, gist.id, error).await),
+        }
     }
 
     pub async fn remove_card_link(&self, card_id: CardId) -> Result<()> {
+        let _sharing = self.sharing.lock().await;
         let share = self
             .read_store(move |reader| reader.card_share(card_id))
             .await?
@@ -92,6 +98,25 @@ impl Forge {
             description: description(card_id),
             text,
         })
+    }
+
+    async fn undo_share(
+        &self,
+        card_id: CardId,
+        gist_id: String,
+        source: crewdeck_store::Error,
+    ) -> Error {
+        if let Err(removal) = self.gh.delete_gist(&gist_id).await {
+            return Error::ShareNotSaved {
+                gist_id,
+                source,
+                removal: Box::new(removal),
+            };
+        }
+        if let Err(error) = self.store.writer().forget_card_share(card_id).await {
+            tracing::warn!(%card_id, %error, "a card without a link stays in the list");
+        }
+        source.into()
     }
 
     async fn gist_after_lost_answer(&self, card_id: CardId, error: Error) -> Result<Gist> {
