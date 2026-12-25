@@ -86,7 +86,9 @@ After fixing that cause, send the task again or restart crewdeck.
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
 A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
-A startup program that detaches itself can keep running; so can one that the shell puts in a process group of its own, as zsh does when crewdeck was started from a terminal.
+The shell runs in a session of its own, so its startup files cannot use the terminal crewdeck was started from.
+A startup program that detaches itself can keep running; so can one from a startup file that turns on job control itself, for example with `set -m` in `.bash_profile`.
+When the desktop app was started from a terminal, a hanging startup program can also keep running if that terminal is closed, or Ctrl-C is pressed in it, during those two seconds.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
@@ -169,11 +171,39 @@ rm -r ~/.claude/projects/-tmp-crewdeck-review-<id>
 
 Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
 
-The Agents section also has model pickers.
-In v0.2 these choices are saved, but crewdeck does not use them for the assistant or crewmates.
+To choose the model of Claude builders or of reviewers, use the project's row in Settings > Projects; see [Choosing a Claude model](#choosing-a-claude-model).
 On Devin, the assistant uses Devin's default model.
 On Claude, it uses `sonnet`.
-Local Devin builders use `swe-2`, Claude builders use `opus`, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+Local Devin builders use `swe-2`, Claude builders use `opus` unless the project has another model, and Codex builders use `gpt-6-luna` when the account offers it and the Codex default model otherwise.
+
+### Choosing a Claude model
+
+Each project can set the model of its Claude builders and of its reviewer.
+Both start as `Automatic`, which is what crewdeck did before these choices existed: `opus` for a Claude builder, and a model different from the builder's for the reviewer.
+
+1. Open Settings > Projects and find the project.
+2. Set **Crew agent** to Claude to see **Claude builder model**.
+   **Reviewer model** is there for every crew agent.
+3. Pick a model from the list, or choose `Type a model name…`, type the full name, such as `claude-opus-5-6`, and choose `Save`.
+
+The list shows what the installed Claude offers.
+A short name such as `opus` means the version that the installed Claude Code gives to that name, so it can move to a newer version when Claude Code is updated.
+The Claude Code that crewdeck starts, 2.1.341, runs Opus 5.5 for `opus` and Sonnet 5.5 for `sonnet`, and does not list Opus 5.6.
+Type `claude-opus-5-6` to ask for Opus 5.6.
+Anthropic recommends Claude Code 2.1.354 or later for Opus 5.6 and Sonnet 5.6; until crewdeck starts such a version, a typed Opus 5.6 works with the general settings Claude Code uses for a model it does not know, such as a lower output limit.
+`fable` runs only when you pick or type it.
+
+A change applies to the next crewmate or review that starts.
+A running crewmate keeps its model, also after crewdeck restarts.
+The task record and the short task summary show the model that Claude reports it is using.
+
+When Claude does not accept the model, for example because your account cannot use it, crewdeck names the model and says how to go back to `Automatic`:
+
+- If Claude refuses it at the start, no crewmate is started and the task waits.
+- If Claude refuses it later, the crewmate stops and crewdeck keeps its message, however often that happens.
+  Change the model, then tell the assistant to continue: the same crewmate gets the kept message on the new model.
+
+The rules for reviewers are in [Review](#review).
 
 ## Adding a project
 
@@ -452,6 +482,48 @@ Cloud workers do not need this computer to be awake for their own work, so they 
 On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
 Inside WSL, crewdeck cannot keep Windows awake: Windows can go to sleep while a crewmate works, and Settings says so under the switch.
 
+## Updating crewdeck
+
+Open Settings > General.
+The `Version and updates` row shows the installed version.
+crewdeck looks for a newer version only when you press `Check for updates`; it never checks, downloads or installs by itself.
+
+When there is a newer version, the row names it and shows `Update and restart`.
+Nothing is downloaded before you press that button.
+crewdeck then:
+
+1. downloads the update over HTTPS,
+2. checks that the file is signed with crewdeck's update key for exactly that version,
+3. puts the new version in place, quits in the normal way and opens again.
+
+Running agents stop with the quit and go on after the restart, as after any other quit; see [What happens after a crash](#what-happens-after-a-crash) for what is kept.
+A review that is running has to start again, and an open permission card expires until the crewmate asks again.
+Finish or answer those first if you do not want to repeat them.
+
+If there is no connection, the download is cut off, the signature is wrong or the disk is full, the row says so and the installed version stays.
+crewdeck accepts an update only over HTTPS and only with crewdeck's signature, and neither check can be turned off.
+It never updates to an older version.
+
+### Which installs can update themselves
+
+| Install | In-app update |
+| --- | --- |
+| Linux AppImage | Yes. The `.AppImage` file is replaced where it is, under the same file name, so its folder must be writable for you. |
+| Windows installer | Yes. crewdeck closes, the installer runs with a progress bar, and crewdeck opens again. |
+| macOS app | Yes, when crewdeck is in a folder that can be changed, such as Applications. Opened straight from the `.dmg`, it cannot update. |
+| Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
+| Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
+
+crewdeck v0.2.0 has no updater, so the step from v0.2.0 to the next version is a normal download and install.
+
+On macOS, crewdeck is not signed with an Apple developer certificate.
+The update does not need one: it is checked with crewdeck's own update key.
+But macOS cannot tell that the new version is the same app as the old one, so it can ask again for permissions you already gave, such as access to a folder or the keychain.
+It can also ask whether crewdeck may change apps on this Mac.
+If macOS refuses the update or does not open the new version, install the new `.dmg` by hand as described in [the install guide](install.md#macos).
+
+On Windows, stop any running `crewdeck-cli` first, because the installer cannot replace a program that is in use.
+
 ## Cards and how to answer them
 
 Cards are how crewdeck asks for attention.
@@ -537,7 +609,7 @@ See [What workers can read](#what-workers-can-read) before approving access outs
 
 A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
 `crewdeck-cli` refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
-This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
+This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
 A crewmate can still ask to run such a command, and you see a card for it like for any other command.
 Choose Reject: a crewmate has no reason to run it.
 
@@ -853,9 +925,17 @@ If automatic model selection cannot find a reviewer model different from the bui
 Automatic selection uses the resolved model identity reported by the agent when there is one; a custom gateway row without one is compared by its option name.
 On Claude, crewdeck compares the exact model Claude reports when it runs, not a short name such as `opus`.
 Two effort levels of one model, such as `swe-2-high` and `swe-2-medium`, count as the same model.
-Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`, and skips the builder's model.
-It never chooses `fable` by itself, but you can pick it.
-If the reviewer model you picked resolves to the builder's model when the review starts, or Claude does not offer it, crewdeck uses automatic selection for that review instead and posts a note to the task.
+Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`; on Devin it follows the order Devin lists.
+It skips the builder's model.
+On either agent it never chooses `fable` by itself, also when another model was refused, but you can pick it.
+If only `fable` is left, the review does not run and the task stays open.
+When other models were refused, the reason names them.
+A model that built any part of the task cannot review it, also when a later builder used another model.
+If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
+It does the same for a picked name that is not a Claude model when Claude runs the review.
+If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
+If automatic selection meets a model your account cannot use, the next review tries another one.
+If your account cannot use the model you picked, the task waits until you change the model or tell the assistant to continue.
 If the model you picked cannot start on the reviewer's agent, for example a Claude model after the reviewer moved to Devin, crewdeck keeps your choice and the review does not run until you change it.
 When the review cannot run, the assistant tells you with a card, and you can fix it in the app:
 
@@ -867,12 +947,14 @@ When the review cannot run, the assistant tells you with a card, and you can fix
 The assistant then asks for the review again or, under `Quick` care, offers the work.
 `Automatic` lets crewdeck choose the reviewer model.
 The list shows the models offered by the agent that runs the review.
-It leaves out the model the project's local builders use: `swe-2` for Devin projects and `opus` for Claude projects.
+It leaves out the model the project's local builders use: `swe-2` for Devin projects, and `opus` or the chosen **Claude builder model** for Claude projects.
+It recognizes that model under another name only when the agent reports the full name behind a short one such as `opus`; otherwise crewdeck decides when the review starts.
+When Claude runs the review you can also type a full model name; see [Choosing a Claude model](#choosing-a-claude-model).
 For a `Devin cloud` project, `Automatic` can still choose `swe-2` when the cloud builder's model is unknown.
 If crewdeck refuses a change, the reason appears under the project and the saved setting stays as it was.
 
 You can also change both settings from the command line.
-The crew agent can also be changed with `crewdeck-cli`.
+The crew agent and the Claude builder model can also be changed with `crewdeck-cli`.
 Replace `opus` in the example with a different model offered by the agent that runs the review.
 The examples use `crewdeck-cli` as the command name.
 That works when the `.deb` package puts it on `PATH`, or after the optional PATH setup in [the install guide](install.md#headless-cli).
@@ -889,6 +971,8 @@ crewdeck-cli care --project /path/to/repo quick
 crewdeck-cli care --project /path/to/repo default
 crewdeck-cli reviewer-model --project /path/to/repo opus
 crewdeck-cli reviewer-model --project /path/to/repo auto
+crewdeck-cli builder-model --project /path/to/repo claude-opus-5-6
+crewdeck-cli builder-model --project /path/to/repo auto
 crewdeck-cli crew-agent --project /path/to/repo claude
 crewdeck-cli crew-agent --project /path/to/repo
 ```
@@ -897,7 +981,7 @@ Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
 The setting commands need a running `crewdeck-cli run` core on that same data folder.
 They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
-`crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
+`builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
@@ -1134,7 +1218,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   In a partial clone with a sparse checkout, a review needs the network when files outside the checked-out folders are missing.
   If the project also has a Git filter of its own, the same holds for Start again and for starting from another task's branch.
   On Windows, programs that Git started for the fetch can keep running after a quit.
-  If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
+  If crewdeck does not quit but is ended by the system or crashes, or on Windows loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
   An SSH key that asks for a passphrase in the terminal gets a message instead of the question, as with crewdeck's other fetches.
   In a partial clone, a quit ends the making of a new task folder at once and removes the folder; a hook of your project that runs at that moment ends too.
@@ -1486,12 +1570,16 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
+- The Debian package cannot update itself from the app; see [Updating crewdeck](#updating-crewdeck).
+- Updating from the app has been tried from start to end on Linux only, with the AppImage and a test release; macOS and Windows have not been tried yet.
+- After an update on macOS, the system can ask again for permissions you already gave, because the app has no Apple developer signature.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
 - A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
-- Agent model choices in Settings are saved, but v0.2 does not use them for the assistant or crewmates.
+- The model of the assistant and of Devin and Codex builders cannot be chosen.
+- If crewdeck does not know the model of an earlier builder of a task, for example a Devin cloud builder that never reported one, it cannot compare a reviewer with that builder and does not say so.
 - Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
 - Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
@@ -1513,7 +1601,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
-- On Windows, a quit ends the agent program that crewdeck started for a check, but programs that this one started itself can keep running.
+- On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.
@@ -1533,7 +1621,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the crew, assistant, and reviewer agents, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

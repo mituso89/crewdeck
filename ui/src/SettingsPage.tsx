@@ -6,6 +6,7 @@ import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAg
 import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
+import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { checkAgents, errorText } from "./ipc";
 import { KeyTip, useShortcuts } from "./Shortcuts";
@@ -65,9 +66,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     removeState,
     projectSettingError,
     keyError,
-    savedModels,
     reload,
-    changeModel,
     changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
@@ -79,6 +78,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeReviewerAgent,
     changeCare,
     changeReviewerModel,
+    changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
     startRemoveProject,
@@ -179,6 +179,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     settingError: projectSettingError,
     onCareChange: changeCare,
     onReviewerModelChange: changeReviewerModel,
+    onBuilderModelChange: changeBuilderModel,
     onFinishModeChange: changeFinishMode,
   };
 
@@ -203,10 +204,8 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     seats,
     statuses,
     checking,
-    savedModels,
     keyState: view?.anthropicKey ?? null,
     keyError,
-    onModelChange: changeModel,
     onCopyCommand: copySignInCommand,
     onRemoveKey: removeKey,
   };
@@ -229,6 +228,9 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     }
     if (id === "stay-awake") {
       return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
+    if (id === "updates") {
+      return <UpdatesRow key={id} />;
     }
     if (id === "add-project") {
       return (
@@ -276,8 +278,6 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
           agent={agent}
           status={statusForAgent(statuses, agent)}
           checking={checking}
-          savedModel={savedModels[agent] ?? null}
-          onModelChange={changeModel}
           onCopyCommand={copySignInCommand}
         />
       );

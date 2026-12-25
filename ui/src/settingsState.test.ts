@@ -7,7 +7,6 @@ import {
   failProjectRemove,
   filterSettings,
   modelChoices,
-  modelPickerDisabled,
   initialSettingsUiState,
   selectSection,
   setSettingsQuery,
@@ -43,7 +42,7 @@ const rows: SettingRowSpec[] = [
 
 describe("setting row specs", () => {
   it("includes project rows and the key row only when a legacy key is present", () => {
-    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, workerLocation: "local" as const, finishMode: "land" as const, crewAgent: "devin" as const, createdAtMs: 1 };
+    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, claudeBuilderModel: null, workerLocation: "local" as const, finishMode: "land" as const, crewAgent: "devin" as const, createdAtMs: 1 };
     const input = { projects: [project], statuses: null, checking: false, assistantAgent: null };
     const ids = settingRowSpecs({ ...input, anthropicKey: "saved" }).map((row) => row.id);
     expect(ids).toContain("project-p1");
@@ -111,7 +110,7 @@ describe("model choices", () => {
         { id: "beta", name: "Beta" },
       ], true),
     ).toEqual([
-      { value: null, label: "Agent default" },
+      { value: null, label: "Automatic" },
       { value: "alpha", label: "Alpha", description: "First" },
       { value: "beta", label: "Beta", description: undefined },
     ]);
@@ -124,24 +123,9 @@ describe("model choices", () => {
 
   it("does not call a saved model not offered before a check has returned", () => {
     expect(modelChoices("sonnet", [], false)).toEqual([
-      { value: null, label: "Agent default" },
+      { value: null, label: "Automatic" },
       { value: "sonnet", label: "sonnet" },
     ]);
-  });
-
-  it("lets the user pick an offered model while sign-in is unknown", () => {
-    const unknown = {
-      agent: "codex" as const,
-      status: "unknown" as const,
-      detail: "Unknown - open a session to check",
-      models: [{ id: "alpha", name: "Alpha" }],
-      signInCommand: null,
-    };
-    expect(modelPickerDisabled(unknown, false, null)).toBe(false);
-    expect(modelPickerDisabled({ ...unknown, models: [] }, false, null)).toBe(true);
-    expect(modelPickerDisabled({ ...unknown, models: [] }, false, "alpha")).toBe(false);
-    expect(modelPickerDisabled(unknown, true, "alpha")).toBe(true);
-    expect(modelPickerDisabled(null, false, null)).toBe(true);
   });
 });
 

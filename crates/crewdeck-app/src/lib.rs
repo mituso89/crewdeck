@@ -5,6 +5,7 @@ mod directions;
 mod merge_change;
 mod notices;
 mod secrets;
+mod updates;
 mod window;
 
 use std::collections::HashMap;
@@ -23,10 +24,11 @@ use crewdeck_types::{
     AnswerCard, AppSwitch, AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError,
     Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
     NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
-    RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView,
-    SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    RemoveProject, Schedule, ScheduleId, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
+    TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -42,6 +44,7 @@ pub use notices::{
     WslNotices, inside_wsl, notices_for, system_notices,
 };
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const UNKNOWN_SIGN_IN_DETAIL: &str = "Unknown - open a session to check";
@@ -198,7 +201,6 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     };
     Ok(SettingsView {
         anthropic_key,
-        agent_models: stored.agent_models,
         projects,
         remembered_commands,
         crew_models: crewdeck_core::crew_models(),
@@ -227,19 +229,6 @@ pub async fn set_app_switch(
         AppSwitch::StayAwake => writer.set_stay_awake(input.on).await,
     }
     .map_err(|error| command_error(&error))?;
-    settings(state).await
-}
-
-pub async fn set_agent_model(
-    state: &AppState,
-    input: SetAgentModel,
-) -> Result<SettingsView, CommandError> {
-    state
-        .store
-        .writer()
-        .set_agent_model(input.agent, input.model)
-        .await
-        .map_err(|error| command_error(&error))?;
     settings(state).await
 }
 
@@ -366,6 +355,14 @@ pub async fn set_project_reviewer_model(
     input: SetProjectReviewerModel,
 ) -> Result<SettingsView, CommandError> {
     crewdeck_core::set_reviewer_model(&state.store, input.project_id, input.model).await?;
+    settings(state).await
+}
+
+pub async fn set_project_builder_model(
+    state: &AppState,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    crewdeck_core::set_builder_model(&state.store, input.project_id, input.model).await?;
     settings(state).await
 }
 
@@ -619,6 +616,7 @@ async fn check_resolved_agent(
                     id: model.id,
                     name: model.name,
                     description: model.description,
+                    resolved_model: model.resolved_model,
                 })
                 .collect();
             if agent == AgentKind::Devin
@@ -936,14 +934,6 @@ async fn set_app_switch_command(
     set_app_switch(&state, input).await
 }
 
-#[tauri::command(rename = "set_agent_model")]
-async fn set_agent_model_command(
-    state: tauri::State<'_, AppState>,
-    input: SetAgentModel,
-) -> Result<SettingsView, CommandError> {
-    set_agent_model(&state, input).await
-}
-
 #[tauri::command(rename = "set_assistant_agent")]
 async fn set_assistant_agent_command(
     app: AppHandle,
@@ -1025,6 +1015,14 @@ async fn set_project_care_command(
     input: SetProjectCare,
 ) -> Result<SettingsView, CommandError> {
     set_project_care(&state, input).await
+}
+
+#[tauri::command(rename = "set_project_builder_model")]
+async fn set_project_builder_model_command(
+    state: tauri::State<'_, AppState>,
+    input: SetProjectBuilderModel,
+) -> Result<SettingsView, CommandError> {
+    set_project_builder_model(&state, input).await
 }
 
 #[tauri::command(rename = "set_project_reviewer_model")]
@@ -1294,12 +1292,55 @@ fn save_window(app: &AppHandle) {
     }
 }
 
+fn end_work(app: &AppHandle) {
+    save_window(app);
+    if let Some(keeper) = app.try_state::<AwakeKeeper>() {
+        keeper.stop();
+    }
+    if let Some(quit) = app.try_state::<AssistantQuit>() {
+        quit.0.send_replace(true);
+    }
+    tauri::async_runtime::block_on(end_agents(app));
+}
+
+async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.checks.stop().await;
+    }
+    if let Some(startups) = app.try_state::<StartupTaskSlot>()
+        && let Some(startup) = startups.0.lock().await.take()
+    {
+        let _ = startup.quit.send(());
+        if let Err(error) = startup.task.await {
+            eprintln!("crewdeck: startup stopped with an error: {error}");
+        }
+    }
+    if let Some(timers) = app.try_state::<TimerSlot>()
+        && let Some(driver) = timers.0.lock().await.take()
+        && let Err(error) = driver.shutdown().await
+    {
+        eprintln!("crewdeck: the timer driver stopped with an error: {error}");
+    }
+    if let Some(seats) = app.try_state::<SeatSlot>()
+        && let Some(seat) = seats.0.lock().await.take()
+    {
+        seat.shutdown().await;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.store.close().await;
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
     #[error(transparent)]
     DataFolder(#[from] crewdeck_core::Error),
     #[error("{0}")]
     App(String),
+}
+
+pub fn app_context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1332,6 +1373,7 @@ pub fn run() -> Result<(), StartupError> {
     let profiles = AgentProfiles::from_env().map_err(StartupError::App)?;
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let cache = app.path().app_cache_dir()?;
             std::fs::create_dir_all(&cache)?;
@@ -1350,6 +1392,14 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(attachments::DroppedPaths::default());
             #[cfg(not(any(target_os = "macos", windows)))]
             app.manage(attachments::Pastes::default());
+            let handle = app.handle().clone();
+            app.manage(Updates::new(
+                updates::installed_target(app.handle()),
+                move || {
+                    end_work(&handle);
+                    handle.cleanup_before_exit();
+                },
+            ));
             window::open(app.handle(), &data_dir)?;
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
@@ -1392,7 +1442,6 @@ pub fn run() -> Result<(), StartupError> {
             merge_change::merge_file_diff_command,
             settings_command,
             set_app_switch_command,
-            set_agent_model_command,
             set_assistant_agent_command,
             set_reviewer_agent_command,
             keyboard_command,
@@ -1404,6 +1453,7 @@ pub fn run() -> Result<(), StartupError> {
             remove_project_command,
             set_project_care_command,
             set_project_reviewer_model_command,
+            set_project_builder_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
             set_project_finish_mode_command,
@@ -1412,9 +1462,12 @@ pub fn run() -> Result<(), StartupError> {
             forget_command_command,
             choose_project_folder_command,
             check_agents_command,
-            check_agent_command
+            check_agent_command,
+            updates::update_view_command,
+            updates::check_for_update_command,
+            updates::install_update_command
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .map_err(|error| StartupError::App(error.to_string()))?
         .run(|app, event| match event {
             tauri::RunEvent::WindowEvent { label, event, .. } if label == window::MAIN_WINDOW => {
@@ -1431,41 +1484,14 @@ pub fn run() -> Result<(), StartupError> {
                     _ => {}
                 }
             }
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if !app.state::<Updates>().begin_quit() {
+                    api.prevent_exit();
+                }
+            }
             tauri::RunEvent::Exit => {
-                save_window(app);
-                if let Some(keeper) = app.try_state::<AwakeKeeper>() {
-                    keeper.stop();
-                }
-                if let Some(quit) = app.try_state::<AssistantQuit>() {
-                    quit.0.send_replace(true);
-                }
-                tauri::async_runtime::block_on(async {
-                    if let Some(state) = app.try_state::<AppState>() {
-                        state.checks.stop().await;
-                    }
-                    if let Some(startups) = app.try_state::<StartupTaskSlot>()
-                        && let Some(startup) = startups.0.lock().await.take()
-                    {
-                        let _ = startup.quit.send(());
-                        if let Err(error) = startup.task.await {
-                            eprintln!("crewdeck: startup stopped with an error: {error}");
-                        }
-                    }
-                    if let Some(timers) = app.try_state::<TimerSlot>()
-                        && let Some(driver) = timers.0.lock().await.take()
-                        && let Err(error) = driver.shutdown().await
-                    {
-                        eprintln!("crewdeck: the timer driver stopped with an error: {error}");
-                    }
-                    if let Some(seats) = app.try_state::<SeatSlot>()
-                        && let Some(seat) = seats.0.lock().await.take()
-                    {
-                        seat.shutdown().await;
-                    }
-                    if let Some(state) = app.try_state::<AppState>() {
-                        state.store.close().await;
-                    }
-                });
+                app.state::<Updates>().begin_quit();
+                end_work(app);
             }
             _ => {}
         });
@@ -1600,6 +1626,130 @@ mod tests {
         assert!(seat.is_down());
         seat.shutdown().await;
         store.close().await;
+    }
+
+    async fn app_with_a_waiting_crewmate(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
+        let repo = dir.join("repo");
+        let crew_dir = dir.join("crew");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&crew_dir).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["commit", "--allow-empty", "-m", "start"]);
+        let done = serde_json::json!({"stopReason":"end_turn","usage":null});
+        let assistant = scripted(
+            AgentProfile::devin(),
+            dir,
+            "swe-2-1-medium",
+            &serde_json::json!([{
+                "steps":[
+                    {"type":"mcpCall","tool":"create_task","arguments":{
+                        "title":"Add hello.txt",
+                        "brief":"add hello.txt to the repository"
+                    },"saveAs":"created"},
+                    {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                        "taskId":"{{created.task.id}}",
+                        "prompt":"create hello.txt"
+                    }}
+                ],
+                "response":done
+            }]),
+        );
+        let crew = scripted(
+            AgentProfile::devin(),
+            &crew_dir,
+            "swe-2",
+            &serde_json::json!([{
+                "steps":[{
+                    "type":"permission",
+                    "toolCall":{
+                        "toolCallId":"call-1",
+                        "title":"touch gate.txt",
+                        "kind":"execute",
+                        "rawInput":{"command":"touch gate.txt"}
+                    },
+                    "options":[
+                        {"optionId":"allow_once","name":"allow_once","kind":"allow_once"},
+                        {"optionId":"reject_once","name":"reject_once","kind":"reject_once"}
+                    ]
+                }],
+                "response":done
+            }]),
+        );
+        let profiles = AgentProfiles {
+            claude_assistant: assistant.clone(),
+            devin_assistant: assistant,
+            claude_program: fake_agent::fake_agent_path(),
+            crew: vec![crew],
+        };
+        let state = AppState::open_with_parts(
+            &dir.join("crewdeck.db"),
+            Arc::new(MemorySecretStore::default()),
+            HashMap::new(),
+            dir.to_path_buf(),
+        )
+        .unwrap();
+        let project = crewdeck_core::ensure_project(&state.store, &repo)
+            .await
+            .unwrap();
+        let start = async || {
+            start_assistant(
+                Arc::clone(&state.store),
+                &dir.join("data"),
+                profiles.assistant_runtime(AgentKind::Devin),
+                profiles.crew_runtimes(),
+            )
+            .await
+        };
+        let seat = start().await;
+        crewdeck_core::submit_text(
+            &state.store,
+            SubmitText {
+                project_id: project.id,
+                text: "add hello.txt".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        permission_card(&state.store).await;
+        seat.shutdown().await;
+        let seat = start().await;
+        assert_eq!(seat.recovered().len(), 1);
+        permission_card(&state.store).await;
+
+        let app = tauri::test::mock_app();
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        app.manage(TimerSlot(tokio::sync::Mutex::new(Some(start_timers(
+            Arc::clone(&state.store),
+        )))));
+        app.manage(state);
+        app
+    }
+
+    async fn permission_card(store: &Store) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while store.reader().unwrap().open_cards().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the crewmate asks for permission");
+    }
+
+    #[test]
+    fn a_quit_after_a_recovery_fits_the_main_thread_stack_of_windows() {
+        const WINDOWS_MAIN_STACK: usize = 1024 * 1024;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::async_runtime::block_on(app_with_a_waiting_crewmate(dir.path()));
+        let handle = app.handle().clone();
+        std::thread::Builder::new()
+            .stack_size(WINDOWS_MAIN_STACK / 4 * 3)
+            .spawn(move || tauri::async_runtime::block_on(end_agents(&handle)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(app.state::<SeatSlot>().0.try_lock().unwrap().is_none());
     }
 
     async fn install_claude_then_add_a_project(is_repo: bool) {
@@ -1841,5 +1991,206 @@ mod tests {
                 .map(|_| ())
         })
         .await;
+    }
+
+    fn git(folder: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn partial_clone_with_a_missing_file(dir: &Path, base: &str) -> PathBuf {
+        let source = dir.join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        std::fs::write(source.join("here.txt"), "here\n").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "first"]);
+        git(&source, &["switch", "-q", "-c", "next"]);
+        std::fs::write(source.join("missing.txt"), "missing\n").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "second"]);
+        git(&source, &["switch", "-q", "main"]);
+        git(dir, &["clone", "-q", "--bare", "source", "origin.git"]);
+        for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+            git(&dir.join("origin.git"), &["config", key, "true"]);
+        }
+        let options = ["clone", "-q", "--no-local", "--filter=blob:none"];
+        git(dir, &[&options[..], &["origin.git", "project"]].concat());
+        let repo = dir.join("project");
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        git(&repo, &["branch", "-q", base, "origin/next"]);
+        repo
+    }
+
+    fn lasting_turn(steps: &[serde_json::Value]) -> serde_json::Value {
+        let sleep = serde_json::json!({"type":"sleepMs","ms":600_000});
+        let steps = [steps, &[sleep]].concat();
+        serde_json::json!([{
+            "steps": steps,
+            "response": {"stopReason":"end_turn","usage":null}
+        }])
+    }
+
+    async fn seat_with_scripts(
+        store: &Arc<Store>,
+        dir: &Path,
+        run: &str,
+        assistant: &serde_json::Value,
+    ) -> AssistantSeat {
+        let agent = |name: &str, turns| {
+            let folder = dir.join(run).join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let profile = scripted(AgentProfile::devin(), &folder, "swe-2-1-medium", turns);
+            let script = folder.join("devin.json");
+            let written = std::fs::read_to_string(&script).unwrap();
+            std::fs::write(&script, written.replace("devin-session", run)).unwrap();
+            profile
+        };
+        let profiles = AgentProfiles {
+            devin_assistant: agent("assistant", assistant),
+            claude_assistant: AgentProfile::claude(),
+            claude_program: fake_agent::fake_agent_path(),
+            crew: vec![agent("crew", &lasting_turn(&[]))],
+        };
+        let seat = start_assistant(
+            Arc::clone(store),
+            &dir.join("data"),
+            profiles.assistant_runtime(AgentKind::Devin),
+            profiles.crew_runtimes(),
+        )
+        .await;
+        assert_eq!(seat.down_reason(), None);
+        seat
+    }
+
+    async fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    fn working(store: &Store, task: TaskId) -> bool {
+        let sessions = store.reader().unwrap().sessions(task).unwrap();
+        sessions
+            .iter()
+            .any(|session| session.state == crewdeck_types::SessionState::Active)
+    }
+
+    async fn install_an_update_during_a_file_fetch(base: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = partial_clone_with_a_missing_file(dir.path(), base);
+        let origin = git(&repo, &["config", "remote.origin.url"]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("git://{}/project.git", listener.local_addr().unwrap());
+        git(&repo, &["config", "remote.origin.url", &silent]);
+        let database = dir.path().join("crewdeck.db");
+        let state = AppState::open_with_parts(
+            &database,
+            Arc::new(MemorySecretStore::default()),
+            HashMap::new(),
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let store = Arc::clone(&state.store);
+        let project = store
+            .writer()
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let start = |title: &str, base: &str| {
+            [
+                serde_json::json!({"type":"mcpCall","tool":"create_task","saveAs":title,
+                    "arguments":{"title":title,"brief":title}}),
+                serde_json::json!({"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                    "taskId":format!("{{{{{title}.task.id}}}}"),"prompt":title,"base":base}}),
+            ]
+        };
+        let steps = [start("working", "main"), start("fetching", base)].concat();
+        let seat = seat_with_scripts(&store, dir.path(), "before", &lasting_turn(&steps)).await;
+        crewdeck_core::submit_text(
+            &store,
+            SubmitText {
+                project_id: project.id,
+                text: "do both".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let accepted = tokio::task::spawn_blocking(move || listener.accept());
+        let (mut fetch, _) = tokio::time::timeout(Duration::from_secs(60), accepted)
+            .await
+            .expect("the file fetch starts")
+            .unwrap()
+            .unwrap();
+        let tasks = store.reader().unwrap().tasks(project.id).unwrap();
+        let task = |title: &str| tasks.iter().find(|task| task.title == title).unwrap().id;
+        let (working_task, fetching_task) = (task("working"), task("fetching"));
+        assert!(working(&store, working_task));
+        assert!(!working(&store, fetching_task));
+
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        tokio::time::timeout(Duration::from_secs(30), end_agents(app.handle()))
+            .await
+            .expect("the update does not wait for the file fetch");
+
+        if cfg!(unix) {
+            fetch
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            std::io::copy(&mut fetch, &mut std::io::sink()).expect("the file fetch ended");
+        }
+        drop(fetch);
+        let new_folder = dir
+            .path()
+            .join("data/worktrees")
+            .join(fetching_task.to_string());
+        wait_until("the stopped task folder is gone", || !new_folder.exists()).await;
+        drop(app);
+        drop(store);
+
+        git(&repo, &["config", "remote.origin.url", &origin]);
+        let store = Arc::new(Store::open(&database).unwrap());
+        let again = [start("fetching", base)[1].clone()];
+        let mut again = lasting_turn(&again);
+        again[0]["steps"][0]["arguments"]["taskId"] = serde_json::json!(fetching_task);
+        let seat = seat_with_scripts(&store, dir.path(), "after", &again).await;
+
+        let crew_log = dir.path().join("after/crew/devin.jsonl");
+        wait_until("the working task goes on", || {
+            let log = std::fs::read_to_string(&crew_log).unwrap_or_default();
+            log.contains("\"session/load\"") && working(&store, working_task)
+        })
+        .await;
+        wait_until("the waiting task starts", || working(&store, fetching_task)).await;
+        assert_eq!(
+            std::fs::read_to_string(new_folder.join("missing.txt")).unwrap(),
+            "missing\n"
+        );
+        seat.shutdown().await;
+        store.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn installing_an_update_ends_a_file_fetch_and_the_tasks_go_on_after_the_restart() {
+        install_an_update_during_a_file_fetch("next").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn installing_an_update_ends_a_fetch_for_another_tasks_branch() {
+        install_an_update_during_a_file_fetch(&format!("crewdeck/task/{}", TaskId::new())).await;
     }
 }

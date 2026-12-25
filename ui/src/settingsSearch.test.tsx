@@ -18,7 +18,7 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
@@ -28,6 +28,7 @@ const review: ProjectReviewProps = {
   settingError: null,
   onCareChange: noop,
   onReviewerModelChange: noop, onFinishModeChange: noop,
+  onBuilderModelChange: noop,
 };
 
 const statuses: AgentStatusView[] = [
@@ -80,10 +81,8 @@ function renderAll(keyState: KeyState | null): string {
         seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}
         statuses={statuses}
         checking={false}
-        savedModels={{}}
         keyState={keyState}
         keyError={null}
-        onModelChange={noop}
         onCopyCommand={noop}
         onRemoveKey={noop}
       />
@@ -133,6 +132,7 @@ describe("find a setting", () => {
     expect(matchingIds(specs, "nodejs.org")).toContain("agent-codex");
     expect(matchingIds(specs, "proves")).toEqual([]);
     expect(matchingIds(specs, "reviewer model")).toEqual(["project-p1"]);
+    expect(matchingIds(specs, "model")).toEqual(["project-p1"]);
 
     const missingDevin: AgentStatusView = {
       agent: "devin",
@@ -168,8 +168,6 @@ describe("agent row while checking", () => {
         agent="devin"
         status={needsSignIn}
         checking={checking}
-        savedModel={null}
-        onModelChange={noop}
         onCopyCommand={noop}
       />,
     );
@@ -188,8 +186,6 @@ describe("agent row while checking", () => {
         agent="devin"
         status={{ ...needsSignIn, status: "signedIn", detail: null, signInCommand: null, programPath: "/home/u/.local/bin/devin" }}
         checking={false}
-        savedModel={null}
-        onModelChange={noop}
         onCopyCommand={noop}
       />,
     );
@@ -207,8 +203,6 @@ describe("agent row while checking", () => {
           installCommand: "curl -fsSL https://cli.devin.ai/install.sh | bash",
         }}
         checking={false}
-        savedModel={null}
-        onModelChange={noop}
         onCopyCommand={noop}
       />,
     );
@@ -227,8 +221,6 @@ describe("agent row while checking", () => {
           installCommand: null,
         }}
         checking={false}
-        savedModel={null}
-        onModelChange={noop}
         onCopyCommand={noop}
       />,
     );
@@ -253,8 +245,6 @@ describe("agent shell confinement warning", () => {
         agent={agent}
         status={statuses.find((status) => status.agent === agent) ?? null}
         checking={false}
-        savedModel={null}
-        onModelChange={noop}
         onCopyCommand={noop}
       />,
     );

@@ -523,3 +523,52 @@ async fn a_limited_session_reports_the_model_that_really_runs() {
     );
     close_session(started.session.clone()).await;
 }
+
+fn raw_answer(model: &str) -> Value {
+    json!({"type":"answeringModel","model":model})
+}
+
+#[tokio::test]
+async fn the_model_that_answers_is_reported_when_it_is_not_the_one_that_started() {
+    let mut script = base_script(&json!([
+        {
+            "steps":[raw_answer("claude-opus-5-6"), raw_answer("claude-opus-5-5")],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        {
+            "steps":[raw_answer("<synthetic>"), raw_answer("claude-opus-5-5-20260901")],
+            "response":{"stopReason":"end_turn","usage":null}
+        },
+        {
+            "steps":[raw_answer("claude-opus-5-6")],
+            "response":{"stopReason":"end_turn","usage":null}
+        }
+    ]));
+    script["configOptions"] = json!([{
+        "id":"model","name":"Model","category":"model","type":"select","currentValue":"default",
+        "options":[{"value":"default","name":"Default"}]
+    }]);
+    let fixture = FakeFixture::new(&script);
+    let mut request = limited_request(&fixture, Limit::ReadOnly);
+    request.model = Some("claude-opus-5-6".to_owned());
+    let mut started = fixture
+        .runtime_for(AgentProfile::claude())
+        .new_session(request)
+        .await
+        .unwrap();
+    for expected in [
+        &["claude-opus-5-6", "claude-opus-5-5"][..],
+        &[],
+        &["claude-opus-5-6"],
+    ] {
+        started.session.prompt("go".to_owned()).await.unwrap();
+        let mut reported = Vec::new();
+        while let Ok(event) = started.events.try_recv() {
+            if let SessionEvent::Model { model } = event {
+                reported.push(model);
+            }
+        }
+        assert_eq!(reported, expected);
+    }
+    close_session(started.session.clone()).await;
+}

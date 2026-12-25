@@ -1000,6 +1000,7 @@ fn transient_session_load_error(error: &Error) -> bool {
         error,
         Error::Agent(
             crewdeck_acp::Error::Rpc { .. }
+                | crewdeck_acp::Error::ModelRefused { .. }
                 | crewdeck_acp::Error::Io(_)
                 | crewdeck_acp::Error::Spawn(_)
                 | crewdeck_acp::Error::Closed
@@ -1104,6 +1105,7 @@ async fn gather_context(
         let mut session = None;
         let mut in_cloud = false;
         let mut review_recorded = false;
+        let mut pinned_reviewer_refused = false;
         let mut card = None;
         let mut local_merge_refusal = None;
         let mut saved = None;
@@ -1124,7 +1126,27 @@ async fn gather_context(
                 if let Some(found) = &session {
                     task = reader.task(found.task_id)?;
                     if found.role == crewdeck_types::SessionRole::Reviewer {
-                        review_recorded = reader.events(found.task_id)?.iter().any(|event| {
+                        let events = reader.events(found.task_id)?;
+                        let asked = events.iter().find_map(|event| match &event.kind {
+                            TaskEventKind::ReviewRequested {
+                                session_id: requested,
+                                request,
+                            } if requested == session_id => request.asked_model.as_deref(),
+                            _ => None,
+                        });
+                        pinned_reviewer_refused = reader
+                            .session_model_identities(found.task_id)?
+                            .was_refused(session_id)
+                            && task
+                                .as_ref()
+                                .map(|task| reader.project(task.project_id))
+                                .transpose()?
+                                .flatten()
+                                .is_some_and(|project| {
+                                    asked.is_some()
+                                        && project.reviewer_model.as_deref().map(str::trim) == asked
+                                });
+                        review_recorded = events.iter().any(|event| {
                             matches!(
                                 &event.kind,
                                 TaskEventKind::Reviewed {
@@ -1220,6 +1242,7 @@ async fn gather_context(
             saved_from,
             in_cloud,
             review_recorded,
+            pinned_reviewer_refused,
             card,
             local_merge_refusal,
             local_merge_failure: None,

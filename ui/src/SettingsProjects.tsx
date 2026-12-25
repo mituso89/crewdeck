@@ -1,14 +1,17 @@
 import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Project } from "@contract";
 
-import { SettingsRow, SettingsSelect } from "./SettingsControls";
+import { ModelPicker, SettingsRow, SettingsSelect } from "./SettingsControls";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import {
   addProjectCopy,
   agentCopy,
+  builderModelChoices,
   careChoices,
   cloudWorkerNote,
   finishChoices,
   finishHelp,
+  knownModelNames,
+  modelChangeNote,
   projectCopy,
   reviewerModelChoices,
   reviewHelp,
@@ -24,6 +27,7 @@ export interface ProjectReviewProps {
   settingError: ProjectSettingError | null;
   onCareChange: (project: Project, care: CareLevel) => void;
   onReviewerModelChange: (project: Project, model: string | null) => void;
+  onBuilderModelChange: (project: Project, model: string | null) => void;
   onFinishModeChange: (project: Project, mode: FinishMode) => void;
 }
 
@@ -35,18 +39,41 @@ function ProjectReview({
   checking,
   onCareChange,
   onReviewerModelChange,
-}: Omit<ProjectReviewProps, "settingError" | "onFinishModeChange"> & { project: Project }) {
+  onBuilderModelChange,
+  builderStatus,
+}: Omit<ProjectReviewProps, "settingError" | "onFinishModeChange"> & { project: Project; builderStatus: AgentStatusView | null }) {
+  const claudeBuilder = project.crewAgent === "claude";
+  const builderModel = claudeBuilder ? (project.claudeBuilderModel ?? null) : null;
   const saved = project.reviewerModel ?? null;
-  const crewModel = crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
+  const crewModel = builderModel ?? crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
+  const builderNames = knownModelNames(crewModel, builderStatus?.models ?? []);
   const choices = reviewerModelChoices(
     saved,
     reviewerStatus?.models ?? [],
-    crewModel,
+    builderNames,
     !checking && reviewerStatus !== null,
+    reviewer,
   );
   return (
     <>
       <div className="project-review">
+        {claudeBuilder && (
+          <div className="project-review-field">
+            <span className="control-label">Claude builder model</span>
+            <ModelPicker
+              value={builderModel}
+              choices={builderModelChoices(
+                builderModel,
+                builderStatus?.models ?? [],
+                !checking && builderStatus !== null,
+              )}
+              canType
+              disabled={checking}
+              ariaLabel={`${project.name} Claude builder model`}
+              onChange={(model) => onBuilderModelChange(project, model)}
+            />
+          </div>
+        )}
         <div className="project-review-field">
           <span className="control-label">Care</span>
           <SettingsSelect
@@ -63,22 +90,18 @@ function ProjectReview({
         </div>
         <div className="project-review-field">
           <span className="control-label">Reviewer model</span>
-          <SettingsSelect
-            value={saved ?? ""}
-            disabled={checking || choices.length === 1}
-            className="model-select"
+          <ModelPicker
+            value={saved}
+            choices={choices}
+            canType={reviewer === "claude"}
+            disabled={checking || (choices.length === 1 && reviewer !== "claude")}
             ariaLabel={`${project.name} reviewer model`}
-            onChange={(value) => onReviewerModelChange(project, value || null)}
-          >
-            {choices.map((choice) => (
-              <option key={choice.value ?? "automatic"} value={choice.value ?? ""} title={choice.description ?? undefined}>
-                {choice.label}
-              </option>
-            ))}
-          </SettingsSelect>
+            onChange={(model) => onReviewerModelChange(project, model)}
+          />
         </div>
       </div>
-      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, crewModel, checking)}</div>
+      <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, builderNames, checking)}</div>
+      {(claudeBuilder || project.care !== "quick") && <div className="project-review-help">{modelChangeNote}</div>}
     </>
   );
 }
@@ -193,7 +216,7 @@ export function ProjectRow({
     >
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
-      <ProjectReview project={project} {...reviewProps} />
+      <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
       <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>

@@ -77,6 +77,8 @@ describe("glanceWorker", () => {
   it("names the builder's agent and model", () => {
     const reviewer: AgentSession = { ...session, id: "s2", role: "reviewer", model: "opus" };
     expect(glanceWorker(record([], [session, reviewer]))).toBe("claude · sonnet");
+    const reported: AgentSession = { ...session, usedModel: "claude-sonnet-5-5" };
+    expect(glanceWorker(record([], [reported]))).toBe("claude · claude-sonnet-5-5");
     expect(glanceWorker(record([], [reviewer]))).toBeNull();
     expect(glanceWorker(null)).toBeNull();
   });

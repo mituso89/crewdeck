@@ -11,11 +11,11 @@ import {
   rememberCommand,
   removeAnthropicKey,
   removeProject,
-  setAgentModel,
   setAppSwitch,
   setAssistantAgent,
   setProjectAgent,
   setProjectCare,
+  setProjectBuilderModel,
   setProjectFinishMode,
   setProjectReviewerModel,
   setProjectWorkerLocation,
@@ -85,13 +85,6 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   const reportActionError = useCallback((cause: unknown) => {
     setActionError(errorText(cause));
   }, []);
-
-  const changeModel = useCallback(
-    (agent: AgentKind, value: string) => {
-      setAgentModel({ agent, model: value || null }).then(applyView).catch(reportActionError);
-    },
-    [applyView, reportActionError],
-  );
 
   const changeAssistantAgent = useCallback(
     (agent: AgentKind) => {
@@ -195,6 +188,13 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const changeBuilderModel = useCallback(
+    (project: Project, model: string | null) => {
+      void applyProjectSetting(project, setProjectBuilderModel({ projectId: project.id, model }));
+    },
+    [applyProjectSetting],
+  );
+
   const changeWorkerLocation = useCallback(
     (project: Project, location: string) => {
       void applyProjectSetting(
@@ -247,14 +247,6 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     void navigator.clipboard.writeText(command);
   }, []);
 
-  const savedModels = useMemo(() => {
-    const models: Partial<Record<AgentKind, string | null>> = {};
-    for (const model of view?.agentModels ?? []) {
-      models[model.agent] = model.model;
-    }
-    return models;
-  }, [view]);
-
   return {
     view,
     actionError,
@@ -263,9 +255,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     removeState,
     projectSettingError,
     keyError,
-    savedModels,
     reload,
-    changeModel,
     changeAssistantAgent,
     changeReviewerAgent,
     changeSwitch,
@@ -277,6 +267,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     confirmRemoveProject,
     changeCare,
     changeReviewerModel,
+    changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
     startRemoveProject,

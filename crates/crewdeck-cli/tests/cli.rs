@@ -209,6 +209,7 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["worker-location", "cloud"],
         &["finish-mode", "pull-request"],
         &["reviewer-model", "auto"],
+        &["builder-model", "auto"],
         &["crew-agent", "claude"],
         &["assistant-agent", "claude"],
         &["reviewer-agent", "auto"],
@@ -514,6 +515,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "opus".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("reviewer");
@@ -577,6 +579,7 @@ fn task_prints_the_latest_review_and_json_detail() {
                 base: "base".to_owned(),
                 builder_model: Some("swe-2-1-medium".to_owned()),
                 reviewer_model: "gemini".to_owned(),
+                asked_model: None,
             },
         ))
         .expect("pending reviewer");
@@ -731,6 +734,43 @@ fn care_and_reviewer_model_go_through_the_running_core() {
     );
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no project is registered"));
+}
+
+#[test]
+fn the_claude_builder_model_is_set_shown_and_put_back_to_automatic() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let repo = repo.to_str().unwrap();
+
+    for (args, expected) in [
+        (
+            &["builder-model", "claude-opus-5-6"][..],
+            "project repo Claude builder model is now claude-opus-5-6; it is used when the crew agent is claude, and now it is devin\n",
+        ),
+        (
+            &["crew-agent", "claude"],
+            "project repo crew agent is now claude\n",
+        ),
+        (
+            &["builder-model"],
+            "project repo Claude builder model is claude-opus-5-6\n",
+        ),
+        (
+            &["builder-model", "auto"],
+            "project repo Claude builder model is now automatic\n",
+        ),
+        (
+            &["builder-model"],
+            "project repo Claude builder model is automatic\n",
+        ),
+    ] {
+        let args = [args, &["--project", repo]].concat();
+        assert_eq!(printed(&data, &args), expected, "{args:?}");
+    }
 }
 
 fn printed(data: &std::path::Path, args: &[&str]) -> String {
@@ -1020,4 +1060,97 @@ fn finish_mode_goes_through_the_running_core() {
         &["finish-mode", "pull-request", "--project", repo_arg],
     );
     assert!(!stopped.status.success());
+}
+
+#[cfg(unix)]
+mod slow_git {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use crate::support::{
+        CoreRun, cli_command, init_repo, run_command, start_command, wait_for, wait_for_ready,
+    };
+
+    fn core_with_git(dir: &Path, body: &str) -> CoreRun {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let git = bin.join("git");
+        let path = std::env::var("PATH").expect("PATH");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n: > '{}'\nPATH='{path}'\n{body}\n",
+                dir.join("git-started").display()
+            ),
+        )
+        .expect("git script");
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut command = cli_command(&dir.join("data"));
+        command
+            .arg("run")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CREWDECK_ASSISTANT_COMMAND", r#"["/usr/bin/false"]"#)
+            .env("CREWDECK_CREW_COMMAND", r#"["/usr/bin/false"]"#);
+        let core = start_command(dir, command);
+        wait_for_ready(&core);
+        core
+    }
+
+    fn say(dir: &Path) -> std::process::Output {
+        let mut command = cli_command(&dir.join("data"));
+        command
+            .args(["say", "hello", "--project"])
+            .arg(dir.join("repo"));
+        run_command(command, crate::support::DEADLINE, "crewdeck-cli say")
+    }
+
+    #[test]
+    fn say_waits_for_a_core_whose_git_is_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(&dir.path().join("repo"));
+        let _core = core_with_git(dir.path(), "sleep 3\nexec git \"$@\"");
+
+        let output = say(dir.path());
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).starts_with("sent message "),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn a_quit_does_not_wait_for_a_stuck_request_and_say_names_the_lost_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repo(&dir.path().join("repo"));
+        let mut core = core_with_git(dir.path(), "exec sleep 25");
+        let folder = dir.path().to_path_buf();
+        let request = std::thread::spawn(move || say(&folder));
+        wait_for(|| dir.path().join("git-started").exists(), "the stuck git");
+
+        let started = Instant::now();
+        let mut interrupt = std::process::Command::new("kill");
+        interrupt.arg("-INT").arg(core.child.id().to_string());
+        assert!(
+            run_command(interrupt, crate::support::DEADLINE, "kill")
+                .status
+                .success()
+        );
+        let status = core.child.wait().unwrap();
+        let waited = started.elapsed();
+
+        assert!(status.success(), "{}", core.stderr());
+        assert!(waited < Duration::from_secs(15), "{waited:?}");
+        let output = request.join().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("the connection to the crewdeck core failed: "),
+            "{stderr}"
+        );
+    }
 }

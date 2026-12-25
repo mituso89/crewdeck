@@ -367,8 +367,15 @@ async fn older_databases_open_with_their_data_and_can_keep_directions() {
         assert_eq!(reader.tasks(projects[0].id).unwrap()[0].title, "work");
         assert_eq!(reader.open_cards().unwrap()[0].title, "Which database?");
         assert_eq!(
-            reader.settings().unwrap().agent_models[1].model.as_deref(),
-            Some("opus")
+            Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT model FROM agent_settings WHERE agent = 'claude'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "opus"
         );
         assert!(reader.directions().unwrap().is_empty(), "{version}");
         let waiting = reader

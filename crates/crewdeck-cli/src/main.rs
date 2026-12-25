@@ -2,7 +2,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::net::Ipv4Addr;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,13 +25,29 @@ use crewdeck_types::{
     latest_review_request,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, broadcast, watch};
+
+macro_rules! print_line {
+    ($($line:tt)*) => {{
+        let _ = writeln!(std::io::stdout(), $($line)*);
+    }};
+}
+
+macro_rules! print_error_line {
+    ($($line:tt)*) => {{
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
 
 const AUTOMATIC: &str = "auto";
 const CONTROL_FILE: &str = "cli-control.json";
 const CONTROL_POLL: Duration = Duration::from_millis(25);
 const CONTROL_WAIT: Duration = Duration::from_secs(5);
 const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_ANSWER_WAIT: Duration = Duration::from_secs(30);
+const CONTROL_STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(
@@ -70,6 +90,9 @@ enum Command {
     },
     ReviewerModel {
         model: String,
+    },
+    BuilderModel {
+        model: Option<String>,
     },
     CrewAgent {
         agent: Option<String>,
@@ -255,7 +278,7 @@ async fn main() {
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     if let Err(error) = result {
-        eprintln!("crewdeck-cli: {}", one_line(&error));
+        print_error_line!("crewdeck-cli: {}", one_line(&error));
         std::process::exit(1);
     }
 }
@@ -269,6 +292,7 @@ impl Command {
             | Self::WorkerLocation { .. }
             | Self::FinishMode { .. }
             | Self::ReviewerModel { .. }
+            | Self::BuilderModel { model: Some(_) }
             | Self::Answer { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
@@ -283,6 +307,7 @@ impl Command {
             Self::Tasks { .. }
             | Self::Task { .. }
             | Self::Cards { .. }
+            | Self::BuilderModel { model: None }
             | Self::CrewAgent { agent: None }
             | Self::AssistantAgent { agent: None }
             | Self::ReviewerAgent { agent: None } => false,
@@ -314,6 +339,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
         }
         Command::FinishMode { mode } => finish_mode(&data_dir, cli.project, mode.into()).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
+        Command::BuilderModel { model } => {
+            builder_model(&data_dir, cli.project, model.as_deref()).await
+        }
         Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
         Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
         Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
@@ -324,7 +352,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
 }
 
 async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), String> {
-    let mut ctrl_c = tokio::spawn(tokio::signal::ctrl_c());
+    let mut stop = tokio::spawn(stop_requested().await.map_err(|error| error.to_string())?);
     let profiles = AgentProfiles::from_env()?;
     fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
     let lock_dir = data_dir.to_path_buf();
@@ -341,7 +369,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     );
     let settled = tokio::select! {
         biased;
-        interrupted = &mut ctrl_c => Err(interrupted),
+        interrupted = &mut stop => Err(interrupted),
         agent = crewdeck_core::settle_assistant_agent(&store, &profiles) => Ok(agent),
     };
     let agent = match settled {
@@ -376,6 +404,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/worker-location", post(worker_location_handler))
         .route("/finish-mode", post(finish_mode_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
+        .route("/builder-model", post(builder_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
         .route("/schedules/pause", post(pause_schedule_handler))
         .route("/schedules/resume", post(resume_schedule_handler))
@@ -396,7 +425,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             })
             .await;
         if let Err(error) = result {
-            eprintln!("crewdeck-cli: the control server stopped with an error: {error}");
+            print_error_line!("crewdeck-cli: the control server stopped with an error: {error}");
         }
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
@@ -407,7 +436,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         data_dir,
         profiles.assistant_runtime(agent),
         profiles.crew_runtimes(),
-        async { interrupted = Some((&mut ctrl_c).await) },
+        async { interrupted = Some((&mut stop).await) },
     )
     .await;
     let (quit, quit_requested) = watch::channel(false);
@@ -421,61 +450,87 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             assistant_changed,
             quit_requested,
         )));
-        println!(
+        print_line!(
             "crewdeck core running with data folder {}; press Ctrl-C to stop",
             data_dir.display()
         );
-        std::io::stdout()
-            .flush()
-            .map_err(|error| error.to_string())?;
     }
     let interrupted = match interrupted {
         Some(interrupted) => interrupted,
-        None => ctrl_c.await,
+        None => stop.await,
     };
     interrupted
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     drop(control_file);
     let _ = stop_tx.send(());
-    let _ = server.await;
+    let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
-        eprintln!("crewdeck-cli: the timer driver stopped with an error: {error}");
+        print_error_line!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
     let _ = quit.send(true);
     if let Some(follower) = follower
         && let Err(error) = follower.await
     {
-        eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
+        print_error_line!("crewdeck-cli: the assistant stopped with an error: {error}");
     }
     stop_core(&store, lock).await
+}
+
+async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
+    #[cfg(unix)]
+    let hangup = hangup_unless_ignored().await?;
+    Ok(async move {
+        #[cfg(unix)]
+        if let Some(mut hangup) = hangup {
+            return tokio::select! {
+                interrupted = tokio::signal::ctrl_c() => interrupted,
+                _ = hangup.recv() => Ok(()),
+            };
+        }
+        tokio::signal::ctrl_c().await
+    })
+}
+
+#[cfg(unix)]
+async fn hangup_unless_ignored() -> std::io::Result<Option<Signal>> {
+    let hangup = SignalKind::hangup();
+    let ends_a_child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "kill -HUP $$"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.signal() == Some(hangup.as_raw_value()));
+    ends_a_child.then(|| signal(hangup)).transpose()
 }
 
 async fn stop_core(store: &Store, lock: DataDirLock) -> Result<(), String> {
     store.close().await;
     drop(lock);
-    println!("crewdeck core stopped");
-    std::io::stdout().flush().map_err(|error| error.to_string())
+    print_line!("crewdeck core stopped");
+    Ok(())
 }
 
 fn report_startup(seat: &AssistantSeat) {
     if seat.is_down()
         && let Some(reason) = seat.down_reason()
     {
-        eprintln!("crewdeck-cli: the assistant is down: {reason}");
+        print_error_line!("crewdeck-cli: the assistant is down: {reason}");
     }
     for (session_id, task_id, outcome) in seat.recovered() {
         match outcome {
             crewdeck_crew::ResumeOutcome::Resumed(_) => {
-                println!("resumed crewmate {session_id} for task {task_id}");
+                print_line!("resumed crewmate {session_id} for task {task_id}");
             }
             crewdeck_crew::ResumeOutcome::ClosedTaskFinished { state, .. } => {
-                println!(
+                print_line!(
                     "crewmate {session_id} for task {task_id} was stopped: the task is already {state}"
                 );
             }
             crewdeck_crew::ResumeOutcome::Failed(error) => {
-                println!(
+                print_line!(
                     "crewmate {session_id} for task {task_id} was stopped: {}",
                     one_line(&crewdeck_crew::error_chain(error))
                 );
@@ -487,8 +542,8 @@ fn report_startup(seat: &AssistantSeat) {
 
 fn print_first_session(seat: &AssistantSeat) {
     match seat.first_session_resumed() {
-        Some(true) => println!("assistant resumed its session"),
-        Some(false) => println!("assistant started a fresh session"),
+        Some(true) => print_line!("assistant resumed its session"),
+        Some(false) => print_line!("assistant started a fresh session"),
         None => {}
     }
 }
@@ -511,9 +566,9 @@ async fn follow_assistant_setting(
         }
         match seat.follow_setting(&store, &profiles, quit.clone()).await {
             Ok(true) => {
-                println!("the assistant now runs on {}", seat.agent());
+                print_line!("the assistant now runs on {}", seat.agent());
                 if let Some(reason) = seat.down_reason() {
-                    eprintln!("crewdeck-cli: the assistant is down: {reason}");
+                    print_error_line!("crewdeck-cli: the assistant is down: {reason}");
                 }
                 print_first_session(&seat);
                 printer = seat
@@ -521,7 +576,7 @@ async fn follow_assistant_setting(
                     .map(|events| tokio::spawn(print_events(events)));
             }
             Ok(false) => {}
-            Err(error) => eprintln!(
+            Err(error) => print_error_line!(
                 "crewdeck-cli: the assistant setting could not be read: {}",
                 error.message
             ),
@@ -537,36 +592,36 @@ async fn print_events(mut events: broadcast::Receiver<AssistantEvent>) {
     loop {
         match events.recv().await {
             Ok(AssistantEvent::TurnStarted { message_id }) => {
-                println!("assistant turn started for message {message_id}");
+                print_line!("assistant turn started for message {message_id}");
             }
             Ok(AssistantEvent::TurnEnded { message_id, .. }) => {
-                println!("assistant turn ended for message {message_id}");
+                print_line!("assistant turn ended for message {message_id}");
             }
             Ok(AssistantEvent::TurnFailed {
                 message_id, error, ..
             }) => {
-                println!(
+                print_line!(
                     "assistant turn failed for message {message_id}: {}",
                     one_line(&error)
                 );
             }
             Ok(AssistantEvent::Restarting { reason, .. }) => {
-                println!("assistant restarting: {}", one_line(&reason));
+                print_line!("assistant restarting: {}", one_line(&reason));
             }
             Ok(AssistantEvent::Stopped { reason }) => {
-                println!("assistant stopped: {}", one_line(&reason));
+                print_line!("assistant stopped: {}", one_line(&reason));
             }
             Ok(AssistantEvent::SessionOpened { resumed }) => {
                 if resumed {
-                    println!("assistant resumed its session");
+                    print_line!("assistant resumed its session");
                 } else {
-                    println!("assistant started a fresh session");
+                    print_line!("assistant started a fresh session");
                 }
             }
             Ok(AssistantEvent::Session(_)) => {}
             Err(broadcast::error::RecvError::Closed) => break,
             Err(broadcast::error::RecvError::Lagged(count)) => {
-                println!("missed {count} assistant events");
+                print_line!("missed {count} assistant events");
             }
         }
     }
@@ -765,6 +820,22 @@ async fn reviewer_model_handler(
     Ok(Json(project))
 }
 
+async fn builder_model_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let project = crewdeck_core::set_project_builder_model(
+        &state.store,
+        Path::new(&input.project_path),
+        Some(input.value).filter(|model| model != AUTOMATIC),
+    )
+    .await
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn crew_agent_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -947,9 +1018,12 @@ async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<()
         .json(&Request { project_path, text })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    let body: SayResponse = response.json().await.map_err(|error| error.to_string())?;
+    let body: SayResponse = response
+        .json()
+        .await
+        .map_err(|error| request_error(&error))?;
     println!(
         "sent message {} to the assistant for project {}",
         body.message.id, body.project.name
@@ -971,9 +1045,12 @@ async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), Stri
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    let card: Card = response.json().await.map_err(|error| error.to_string())?;
+    let card: Card = response
+        .json()
+        .await
+        .map_err(|error| request_error(&error))?;
     println!("answered card {} with {choice}", card.id);
     Ok(())
 }
@@ -1030,6 +1107,37 @@ async fn reviewer_model(
     Ok(())
 }
 
+async fn builder_model(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    model: Option<&str>,
+) -> Result<(), String> {
+    let (project, verb) = match model {
+        Some(model) => (
+            set_project_setting(data_dir, project, "builder-model", model).await?,
+            "is now",
+        ),
+        None => (shown_project(data_dir, project).await?, "is"),
+    };
+    let model = project
+        .claude_builder_model
+        .as_deref()
+        .map_or_else(|| "automatic".to_owned(), clean_line);
+    let unused = if project.crew_agent == AgentKind::Claude {
+        String::new()
+    } else {
+        format!(
+            "; it is used when the crew agent is claude, and now it is {}",
+            project.crew_agent
+        )
+    };
+    println!(
+        "project {} Claude builder model {verb} {model}{unused}",
+        project.name
+    );
+    Ok(())
+}
+
 async fn crew_agent(
     data_dir: &Path,
     project: Option<PathBuf>,
@@ -1046,6 +1154,15 @@ async fn crew_agent(
         );
         return Ok(());
     }
+    let project = shown_project(data_dir, project).await?;
+    println!(
+        "project {} crew agent is {}",
+        project.name, project.crew_agent
+    );
+    Ok(())
+}
+
+async fn shown_project(data_dir: &Path, project: Option<PathBuf>) -> Result<Project, String> {
     let path = match project {
         Some(path) => path,
         None => std::env::current_dir().map_err(|error| error.to_string())?,
@@ -1054,19 +1171,12 @@ async fn crew_agent(
         .await
         .map_err(|error| error.to_string())?;
     let root = root.to_string_lossy().into_owned();
-    let snapshot = read_snapshot(data_dir).await?;
-    let Some(project) = snapshot
+    read_snapshot(data_dir)
+        .await?
         .projects
-        .iter()
+        .into_iter()
         .find(|project| project.repo_path == root)
-    else {
-        return Err(format!("no project is registered for {root}"));
-    };
-    println!(
-        "project {} crew agent is {}",
-        project.name, project.crew_agent
-    );
-    Ok(())
+        .ok_or_else(|| format!("no project is registered for {root}"))
 }
 
 async fn assistant_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
@@ -1125,7 +1235,7 @@ async fn set_app_setting(data_dir: &Path, endpoint: &str, value: &str) -> Result
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     checked_response(response).await.map(|_| ())
 }
 
@@ -1158,9 +1268,9 @@ async fn set_project_setting(
         })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    response.json().await.map_err(|error| error.to_string())
+    response.json().await.map_err(|error| request_error(&error))
 }
 
 async fn schedule(
@@ -1194,10 +1304,12 @@ async fn schedule(
                 })
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| request_error(&error))?;
             let response = checked_response(response).await?;
-            let body: CreateScheduleResponse =
-                response.json().await.map_err(|error| error.to_string())?;
+            let body: CreateScheduleResponse = response
+                .json()
+                .await
+                .map_err(|error| request_error(&error))?;
             println!(
                 "created schedule {} for project {}: {}; next run {}",
                 body.schedule.id,
@@ -1236,7 +1348,7 @@ async fn schedule(
                 .json(&ScheduleRequest { schedule_id })
                 .send()
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| request_error(&error))?;
             checked_response(response).await?;
             println!("deleted schedule {schedule_id}");
             Ok(())
@@ -1271,9 +1383,9 @@ async fn change_schedule(
         .json(&ScheduleRequest { schedule_id })
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| request_error(&error))?;
     let response = checked_response(response).await?;
-    response.json().await.map_err(|error| error.to_string())
+    response.json().await.map_err(|error| request_error(&error))
 }
 
 fn next_run_text(schedule: &Schedule) -> String {
@@ -1661,9 +1773,29 @@ async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(CONTROL_WAIT)
+        .timeout(CONTROL_ANSWER_WAIT)
         .build()
         .map_err(|error| error.to_string())
+}
+
+fn request_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return format!(
+            "the crewdeck core did not answer within {} seconds; the request may still have been carried out, so check before you repeat it",
+            CONTROL_ANSWER_WAIT.as_secs()
+        );
+    }
+    if let Some(cause) = std::error::Error::source(error)
+        && cause.is::<serde_json::Error>()
+    {
+        return format!(
+            "the crewdeck core carried out the request, but its answer could not be read: {cause}"
+        );
+    }
+    format!(
+        "the connection to the crewdeck core failed: {}",
+        crewdeck_crew::error_chain(error)
+    )
 }
 
 async fn checked_response(response: reqwest::Response) -> Result<reqwest::Response, String> {
@@ -1732,13 +1864,17 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use clap::{CommandFactory, Parser};
+    use clap::CommandFactory;
 
-    use super::Cli;
+    use super::*;
 
     const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
-    const READ_WITHOUT_VALUE_COMMANDS: [&str; 3] =
-        ["crew-agent", "assistant-agent", "reviewer-agent"];
+    const READ_WITHOUT_VALUE_COMMANDS: [&str; 4] = [
+        "builder-model",
+        "crew-agent",
+        "assistant-agent",
+        "reviewer-agent",
+    ];
 
     fn acts_as_user(path: &[&str], command: &clap::Command, all_values: bool) -> bool {
         let mut line = vec!["crewdeck-cli".to_owned()];
@@ -1785,5 +1921,74 @@ mod tests {
         for name in READ_COMMANDS.iter().chain(&READ_WITHOUT_VALUE_COMMANDS) {
             assert!(names.contains(name), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_core_that_never_answers_is_told_apart_from_a_lost_connection() {
+        let silent = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = silent.local_addr().unwrap();
+        let error = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .timeout(Duration::from_millis(100))
+            .send()
+            .await
+            .unwrap_err();
+        let text = request_error(&error);
+        assert!(text.contains("did not answer within 30 seconds"), "{text}");
+
+        drop(silent);
+        let error = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .send()
+            .await
+            .unwrap_err();
+        let text = request_error(&error);
+        assert!(
+            text.starts_with("the connection to the crewdeck core failed: "),
+            "{text}"
+        );
+    }
+
+    async fn read_error(answer: &'static str) -> String {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let core = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while std::io::BufRead::read_line(&mut request, &mut line).unwrap() > 2 {
+                line.clear();
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let response = client()
+            .unwrap()
+            .get(format!("http://{address}/say"))
+            .send()
+            .await
+            .unwrap();
+        let error = response.json::<SayResponse>().await.err().unwrap();
+        core.join().unwrap();
+        request_error(&error)
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_answer_is_told_apart_from_a_connection_lost_in_the_body() {
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
+        assert!(
+            text.starts_with(
+                "the crewdeck core carried out the request, but its answer could not be read: missing field"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+
+        let text = read_error("HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{}").await;
+        assert!(
+            text.starts_with("the connection to the crewdeck core failed: "),
+            "{text}"
+        );
     }
 }

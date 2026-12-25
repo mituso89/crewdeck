@@ -20,6 +20,7 @@ export interface AgentModelOption {
   id: string;
   name: string;
   description?: string | null;
+  resolvedModel?: string | null;
 }
 
 export interface AgentSession {
@@ -27,6 +28,7 @@ export interface AgentSession {
   taskId: TaskId;
   agent: AgentKind;
   model: string;
+  usedModel?: string | null;
   mode?: string | null;
   acpSessionId: string;
   worktreePath?: string | null;
@@ -274,6 +276,7 @@ export interface Project {
   care: CareLevel;
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
+  claudeBuilderModel?: string | null;
   crewAgent: AgentKind;
   finishMode: FinishMode;
   createdAtMs: number;
@@ -320,6 +323,7 @@ export interface ReviewRequest {
   base: string;
   builderModel?: string | null;
   reviewerModel: string;
+  askedModel?: string | null;
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";
@@ -356,11 +360,6 @@ export type SessionRole = "builder" | "reviewer";
 
 export type SessionState = "active" | "dead" | "closed";
 
-export interface SetAgentModel {
-  agent: AgentKind;
-  model?: string | null;
-}
-
 export interface SetAppSwitch {
   switch: AppSwitch;
   on: boolean;
@@ -383,6 +382,11 @@ export interface SetKeyBindings {
 export interface SetProjectAgent {
   projectId: ProjectId;
   agent: AgentKind;
+}
+
+export interface SetProjectBuilderModel {
+  projectId: ProjectId;
+  model?: string | null;
 }
 
 export interface SetProjectCare {
@@ -411,7 +415,6 @@ export interface SetWorkerLocation {
 
 export interface SettingsView {
   anthropicKey?: KeyState | null;
-  agentModels: AgentModel[];
   projects: Project[];
   rememberedCommands: RememberedCommand[];
   crewModels: AgentModel[];
@@ -537,10 +540,27 @@ export interface Timer {
 
 export type TimerId = string;
 
+export type UpdateBlock = "debianPackage" | "unpackedAppImage" | "notInstalled";
+
 export interface UpdateDirection {
   directionId: DirectionId;
   projectId?: ProjectId | null;
   text: string;
+}
+
+export type UpdateStep =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "upToDate" }
+  | { kind: "available"; version: string }
+  | { kind: "downloading"; version: string; percent?: number | null }
+  | { kind: "installing"; version: string }
+  | { kind: "failed"; message: string };
+
+export interface UpdateView {
+  version: string;
+  block?: UpdateBlock | null;
+  step: UpdateStep;
 }
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";

@@ -1519,6 +1519,17 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   background: var(--bg);
   transform: translateX(14px);
 }
+.settings-status {
+  margin-top: 6px;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+.settings-status.detail {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
 .settings-note {
   margin-top: 6px;
   color: var(--hot);
@@ -1578,6 +1589,12 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 
 .project-path { width: 190px; }
+.model-name { width: 190px; }
+.model-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .key-state,
 .setting-value {
   color: var(--muted);

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,7 @@ pub struct ReviewRequest {
     pub base: String,
     pub builder_model: Option<String>,
     pub reviewer_model: String,
+    pub asked_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -179,6 +180,80 @@ pub fn reviewer_agent(chosen: Option<AgentKind>, assistant: Option<AgentKind>) -
     chosen.or(assistant).unwrap_or(AgentKind::Devin)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionModels {
+    current: HashMap<AgentSessionId, String>,
+    earlier: HashMap<AgentSessionId, Vec<String>>,
+    refused: HashSet<AgentSessionId>,
+}
+
+impl SessionModels {
+    #[must_use]
+    pub fn get(&self, session_id: &AgentSessionId) -> Option<&String> {
+        self.current.get(session_id)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.earlier.is_empty() && self.refused.is_empty()
+    }
+
+    pub fn set_current(&mut self, session_id: AgentSessionId, model: String) {
+        self.current.insert(session_id, model);
+    }
+
+    pub fn add_earlier(&mut self, session_id: AgentSessionId, model: String) {
+        self.earlier.entry(session_id).or_default().push(model);
+    }
+
+    pub fn mark_refused(&mut self, session_id: AgentSessionId) {
+        self.refused.insert(session_id);
+    }
+
+    #[must_use]
+    pub fn was_refused(&self, session_id: &AgentSessionId) -> bool {
+        self.refused.contains(session_id)
+    }
+
+    fn all(&self, session_id: &AgentSessionId) -> impl Iterator<Item = &String> {
+        self.earlier
+            .get(session_id)
+            .into_iter()
+            .flatten()
+            .chain(self.current.get(session_id))
+    }
+}
+
+pub fn builder_models<'a>(
+    sessions: &'a [AgentSession],
+    model_identities: &'a SessionModels,
+) -> impl Iterator<Item = &'a String> {
+    sessions
+        .iter()
+        .filter(|session| session.role == SessionRole::Builder)
+        .flat_map(|session| model_identities.all(&session.id))
+}
+
+#[must_use]
+pub fn built_with_model(
+    sessions: &[AgentSession],
+    model_identities: &SessionModels,
+    model: &str,
+) -> bool {
+    builder_models(sessions, model_identities).any(|builder| same_model(builder, model))
+}
+
+#[must_use]
+pub fn is_claude_family_name(model: &str) -> bool {
+    CLAUDE_FAMILIES.contains(&plain_model(model).as_str())
+}
+
+#[must_use]
+pub fn names_claude_model(model: &str) -> bool {
+    let model = plain_model(model);
+    model.starts_with("claude-") || model.split('-').any(|part| CLAUDE_FAMILIES.contains(&part))
+}
+
 #[must_use]
 pub fn same_model(left: &str, right: &str) -> bool {
     let left = plain_model(left);
@@ -230,7 +305,7 @@ fn names_same_claude_model(short: &str, long: &str) -> bool {
 
 pub fn builder_model_identity<'a>(
     sessions: &[AgentSession],
-    model_identities: &'a HashMap<AgentSessionId, String>,
+    model_identities: &'a SessionModels,
 ) -> Option<BuilderModel<'a>> {
     let builder = builder_session(sessions)?;
     match model_identities.get(&builder.id) {
@@ -245,7 +320,7 @@ pub fn builder_model_identity<'a>(
 pub fn verified_review_at<'a>(
     events: &'a [TaskEvent],
     sessions: &'a [AgentSession],
-    model_identities: &HashMap<AgentSessionId, String>,
+    model_identities: &SessionModels,
     head: &str,
 ) -> Option<(&'a AgentSession, &'a Review)> {
     let (reviewer_id, review) = latest_review_at(events, head)?;
@@ -260,11 +335,8 @@ pub fn verified_review_at<'a>(
     if reviewer_model != &review.reviewer_model {
         return None;
     }
-    let builder_model = builder_model_identity(sessions, model_identities)?;
-    let same = builder_model
-        .known()
-        .is_some_and(|builder| same_model(builder, reviewer_model));
-    (!same).then_some((reviewer, review))
+    builder_model_identity(sessions, model_identities)?;
+    (!built_with_model(sessions, model_identities, reviewer_model)).then_some((reviewer, review))
 }
 
 pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &ReviewRequest)> {
@@ -280,8 +352,9 @@ pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &R
 #[cfg(test)]
 mod tests {
     use super::{
-        Review, ReviewFinding, ReviewRequest, ReviewVerdict, latest_review, latest_review_at,
-        latest_review_request, reviewer_agent, same_model, verified_review_at,
+        Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels, latest_review,
+        latest_review_at, latest_review_request, names_claude_model, reviewer_agent, same_model,
+        verified_review_at,
     };
     use crate::{
         AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent,
@@ -377,6 +450,8 @@ mod tests {
             ("swe-2", "swe-2-1-medium"),
             ("claude-opus-5", "claude-opus-5-5"),
             ("claude-opus-5-5", "claude-sonnet-5-5"),
+            ("claude-opus-5-5", "claude-opus-5-6"),
+            ("claude-opus-5.6[1m]", "claude-opus-5-5"),
             ("opus", "sonnet"),
             ("opus", "claude-sonnet-5-5"),
             ("gpt-6-luna", "opus"),
@@ -429,7 +504,7 @@ mod tests {
                 review: review("head", ReviewVerdict::LooksGood, 0),
             },
         )];
-        let identities = [(reviewer.id, "opus".to_owned())].into();
+        let identities = models([(reviewer.id, "opus")]);
         let local = [builder.clone(), reviewer.clone()];
         assert!(verified_review_at(&events, &local, &identities, "head").is_none());
         builder.worker_location = crate::WorkerLocation::Cloud;
@@ -485,12 +560,39 @@ mod tests {
         );
     }
 
+    fn models<const N: usize>(reported: [(AgentSessionId, &str); N]) -> SessionModels {
+        let mut models = SessionModels::default();
+        for (session_id, model) in reported {
+            models.set_current(session_id, model.to_owned());
+        }
+        models
+    }
+
+    #[test]
+    fn claude_models_are_recognised_by_family_or_full_name() {
+        for name in [
+            "opus",
+            "Opus[1m]",
+            "fable",
+            "claude-opus-5-6",
+            "claude-opus-5.6",
+            "us.anthropic.claude-opus-5-6-v1:0",
+            "claude-next-1",
+        ] {
+            assert!(names_claude_model(name), "{name}");
+        }
+        for name in ["swe-2", "gemini", "gpt-6-luna", ""] {
+            assert!(!names_claude_model(name), "{name}");
+        }
+    }
+
     fn session(task_id: TaskId, role: SessionRole) -> AgentSession {
         AgentSession {
             id: AgentSessionId::new(),
             task_id,
             agent: AgentKind::Devin,
             model: "model".to_owned(),
+            used_model: None,
             mode: None,
             acp_session_id: "acp".to_owned(),
             worktree_path: None,
@@ -515,30 +617,44 @@ mod tests {
             },
         )];
         let sessions = vec![builder.clone(), reviewer.clone()];
-        let mut identities = std::collections::HashMap::from([
-            (builder.id, "swe-2-1-medium".to_owned()),
-            (reviewer.id, "opus".to_owned()),
-        ]);
+        let identities = models([(builder.id, "swe-2-1-medium"), (reviewer.id, "opus")]);
 
         let verified = verified_review_at(&events, &sessions, &identities, "head");
         assert_eq!(verified, Some((&reviewer, &found_review)));
 
-        identities.insert(reviewer.id, "swe-2-1-medium".to_owned());
-        assert_eq!(
-            verified_review_at(&events, &sessions, &identities, "head"),
-            None
-        );
-        identities.insert(reviewer.id, "gemini".to_owned());
-        assert_eq!(
-            verified_review_at(&events, &sessions, &identities, "head"),
-            None
-        );
-        identities.insert(reviewer.id, "opus".to_owned());
-        identities.remove(&builder.id);
-        assert_eq!(
-            verified_review_at(&events, &sessions, &identities, "head"),
-            None
-        );
+        let earlier_builder = session(task_id, SessionRole::Builder);
+        let with_earlier = vec![earlier_builder.clone(), builder.clone(), reviewer.clone()];
+        let mut replaced = identities.clone();
+        replaced.add_earlier(builder.id, "claude-opus-5-5".to_owned());
+        for (sessions, identities) in [
+            (
+                &sessions,
+                models([
+                    (builder.id, "swe-2-1-medium"),
+                    (reviewer.id, "swe-2-1-medium"),
+                ]),
+            ),
+            (
+                &sessions,
+                models([(builder.id, "swe-2-1-medium"), (reviewer.id, "gemini")]),
+            ),
+            (&sessions, models([(reviewer.id, "opus")])),
+            (&sessions, replaced),
+            (
+                &with_earlier,
+                models([
+                    (earlier_builder.id, "claude-opus-5-6"),
+                    (builder.id, "swe-2-1-medium"),
+                    (reviewer.id, "opus"),
+                ]),
+            ),
+        ] {
+            assert_eq!(
+                verified_review_at(&events, sessions, &identities, "head"),
+                None,
+                "{identities:?}"
+            );
+        }
     }
 
     #[test]
@@ -559,11 +675,8 @@ mod tests {
                         review: found_review,
                     },
                 )];
-                let identities = [
-                    (builder.id, builder_model.to_owned()),
-                    (reviewer.id, reviewer_model.to_owned()),
-                ]
-                .into();
+                let identities =
+                    models([(builder.id, builder_model), (reviewer.id, reviewer_model)]);
                 verified_review_at(&events, &[builder, reviewer], &identities, "head").is_some()
             };
         let (devin, claude, codex) = (AgentKind::Devin, AgentKind::Claude, AgentKind::Codex);
@@ -610,6 +723,7 @@ mod tests {
                         base: "base".to_owned(),
                         builder_model: Some("swe".to_owned()),
                         reviewer_model: "opus".to_owned(),
+                        asked_model: None,
                     },
                 },
             ),

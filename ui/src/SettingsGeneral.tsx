@@ -1,6 +1,7 @@
 import type { AppSwitch, SettingsView } from "@contract";
 
 import { SettingsRow, SwitchControl } from "./SettingsControls";
+import { UpdatesRow } from "./SettingsUpdates";
 import { crewActionsCopy, notificationProblemNotes, notifyCardsCopy, stayAwakeCopy, stayAwakeInWslNote } from "./settingsState";
 
 export function CrewActionsRow() {
@@ -59,6 +60,7 @@ export function GeneralSection(props: SwitchRowProps) {
       <CrewActionsRow />
       <NotifyCardsRow {...props} />
       <StayAwakeRow {...props} />
+      <UpdatesRow />
     </>
   );
 }

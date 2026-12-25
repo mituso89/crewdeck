@@ -24,9 +24,9 @@ use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
 use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
-    FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest, SessionRole,
-    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, picture_refusal, same_model,
-    saved_start,
+    FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
+    SessionModels, SessionRole, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation,
+    built_with_model, picture_refusal, same_model, saved_start,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -385,7 +385,7 @@ where
                 session_id,
                 BuilderStart {
                     checkout,
-                    model: crew_runtime.builder_model.clone(),
+                    model: builder_model(&project, agent, crew_runtime),
                     mode: request.mode,
                     github_tokens: github_tokens(&project),
                 },
@@ -400,10 +400,19 @@ where
             Ok(started) => started,
             Err(source) => {
                 self.inner.mcp.revoke(grant.id);
-                return Err(Error::Agent { session_id, source });
+                return Err(match source {
+                    refusal @ crewdeck_acp::Error::ModelRefused {
+                        agent: AgentKind::Claude,
+                        ..
+                    } => Error::BuilderModelRefused { refusal },
+                    source => Error::Agent { session_id, source },
+                });
             }
         };
-        let model = started.model.clone();
+        let model = started
+            .model
+            .clone()
+            .map(|reported| exact_model(typed_model(&project, agent), &reported));
         if model.is_none() && !cloud {
             if let Err(close_error) = started.session.close().await {
                 tracing::warn!(%close_error, session_id = %session_id, "agent cleanup after unknown model refusal failed");
@@ -614,6 +623,17 @@ where
                 return Err(error);
             }
         };
+        let built_with = async {
+            let sessions = self.sessions_for_task(task_id).await?;
+            Ok::<_, Error>((sessions, self.session_models(task_id).await?))
+        };
+        let (sessions, models) = match built_with.await {
+            Ok(found) => found,
+            Err(error) => {
+                self.remove_review_diff(session_id).await;
+                return Err(error);
+            }
+        };
         let prompt = match briefing::with_directions(&self.inner.store, project.id, prompt).await {
             Ok(prompt) => prompt,
             Err(error) => {
@@ -766,10 +786,11 @@ where
                 .await;
             return Err(Error::AgentModelUnknown { session_id });
         };
-        if request
-            .builder_model
-            .as_deref()
-            .is_some_and(|builder| same_model(builder, &reviewer_model))
+        if built_with_model(&sessions, &models, &reviewer_model)
+            || request
+                .builder_model
+                .as_deref()
+                .is_some_and(|builder| same_model(builder, &reviewer_model))
         {
             if let Err(close_error) = self
                 .close_untracked_reviewer_session(session_id, started.session, &checkout, agent)
@@ -1095,7 +1116,7 @@ where
             Reserve::Starting => return Err(Error::SessionStarting(session_id)),
             Reserve::ShuttingDown => return Err(Error::ShuttingDown),
         };
-        let row = self.session_row(session_id).await?;
+        let mut row = self.session_row(session_id).await?;
         if row.state == SessionState::Closed {
             return Err(Error::SessionClosed(session_id));
         }
@@ -1202,6 +1223,19 @@ where
                 .await;
             return Err(Error::DeliveryExhausted(reason));
         }
+        if self
+            .session_models(row.task_id)
+            .await?
+            .was_refused(&session_id)
+            && let Some(model) = builder_model(&project, row.agent, crew_runtime)
+        {
+            row = self
+                .inner
+                .store
+                .writer()
+                .update_session_settings(session_id, model, row.mode.clone())
+                .await?;
+        }
         let grant = match self
             .inner
             .mcp
@@ -1299,6 +1333,17 @@ where
             Err(error) => {
                 self.inner.mcp.revoke(grant.id);
                 let cause = match &error {
+                    Error::Agent {
+                        source:
+                            refusal @ crewdeck_acp::Error::ModelRefused {
+                                agent: AgentKind::Claude,
+                                ..
+                            },
+                        ..
+                    } => {
+                        self.mark_model_refused(session_id).await;
+                        error::builder_stopped_reason(refusal)
+                    }
                     Error::Agent { source, .. } => source.to_string(),
                     other => other.to_string(),
                 };
@@ -2335,6 +2380,26 @@ where
         }))
     }
 
+    async fn session_models(&self, task_id: TaskId) -> Result<SessionModels> {
+        let store = Arc::clone(&self.inner.store);
+        Ok(
+            tokio::task::spawn_blocking(move || store.reader()?.session_model_identities(task_id))
+                .await??,
+        )
+    }
+
+    async fn mark_model_refused(&self, session_id: AgentSessionId) {
+        if let Err(error) = self
+            .inner
+            .store
+            .writer()
+            .mark_session_model_refused(session_id)
+            .await
+        {
+            tracing::warn!(%error, session_id = %session_id, "model refusal could not be recorded");
+        }
+    }
+
     async fn session_row(
         &self,
         session_id: AgentSessionId,
@@ -2437,6 +2502,30 @@ struct DriverSetup {
 enum Refusal {
     Detach,
     MarkDead(String),
+}
+
+fn builder_model<R>(
+    project: &Project,
+    agent: AgentKind,
+    crew_runtime: &StoredCrewRuntime<R>,
+) -> Option<String> {
+    typed_model(project, agent)
+        .map(str::to_owned)
+        .or_else(|| crew_runtime.builder_model.clone())
+}
+
+fn typed_model(project: &Project, agent: AgentKind) -> Option<&str> {
+    project
+        .claude_builder_model
+        .as_deref()
+        .filter(|_| agent == AgentKind::Claude)
+}
+
+fn exact_model(chosen: Option<&str>, reported: &str) -> String {
+    chosen
+        .filter(|chosen| same_model(chosen, reported))
+        .unwrap_or(reported)
+        .to_owned()
 }
 
 fn is_finished(state: TaskState) -> bool {
@@ -2543,6 +2632,7 @@ fn transient_session_load_error(error: &crewdeck_acp::Error) -> bool {
     matches!(
         error,
         crewdeck_acp::Error::Rpc { .. }
+            | crewdeck_acp::Error::ModelRefused { .. }
             | crewdeck_acp::Error::Io(_)
             | crewdeck_acp::Error::Spawn(_)
             | crewdeck_acp::Error::Closed

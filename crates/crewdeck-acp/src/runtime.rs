@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+#[cfg(not(windows))]
+use agent_client_protocol::AcpAgent as AgentProcess;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -19,20 +21,22 @@ use agent_client_protocol::v1::schema::{
     SetSessionTitleRequest, TextContent, ToolCall as WireToolCall,
     ToolCallUpdate as WireToolCallUpdate, Usage,
 };
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
+use agent_client_protocol::{AcpAgentConfig, Agent, Client};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crewdeck_types::AgentKind;
+use crewdeck_types::{AgentKind, same_model};
 
 use crate::claude_folder::record_claude_folder;
 use crate::devin_auth::reports_signed_out;
+#[cfg(windows)]
+use crate::job_agent::JobAgent as AgentProcess;
 use crate::lockdown::{
-    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, SessionUse, ToolGuard, claude_meta,
-    mode_must_ask,
+    ClaudeInit, ClaudeSdkMessage, START_CHECK_COMMAND, SessionUse, ToolGuard, answering_model,
+    claude_meta, mode_must_ask,
 };
 use crate::programs::resolve_launch;
 use crate::{
@@ -424,7 +428,7 @@ async fn connect_check(
         async |_notification: SessionNotification, _cx| Ok(()),
         agent_client_protocol::on_receive_notification!(),
     );
-    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     let connection_task = tokio::spawn(async move {
@@ -678,6 +682,35 @@ fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     }
 }
 
+#[derive(Debug, Default)]
+struct ReportedModel {
+    at_start: Option<String>,
+    current: Option<String>,
+}
+
+impl ReportedModel {
+    fn start(&mut self, model: &str) -> bool {
+        if self.at_start.as_deref() == Some(model) {
+            return false;
+        }
+        self.at_start = Some(model.to_owned());
+        self.current = Some(model.to_owned());
+        true
+    }
+
+    fn answer(&mut self, model: &str) -> bool {
+        if self
+            .current
+            .as_deref()
+            .is_some_and(|current| same_model(current, model))
+        {
+            return false;
+        }
+        self.current = Some(model.to_owned());
+        true
+    }
+}
+
 struct Shared {
     profile: AgentProfile,
     permissions: Arc<dyn crate::PermissionHandler>,
@@ -693,6 +726,8 @@ struct Shared {
     guard: Option<ToolGuard>,
     start_check: Mutex<Option<String>>,
     init: Mutex<Option<ClaudeInit>>,
+    asked_model: Mutex<Option<String>>,
+    reported: Mutex<ReportedModel>,
     violation: Mutex<Option<String>>,
     kill: Notify,
 }
@@ -759,7 +794,37 @@ impl Shared {
             })
     }
 
+    fn asked_model(&self) -> String {
+        mutex_lock(&self.asked_model)
+            .clone()
+            .unwrap_or_else(|| "default".to_owned())
+    }
+
+    fn model_refusal(&self, error: &agent_client_protocol::Error) -> Option<Error> {
+        let kind = error.data.as_ref()?.get("errorKind")?.as_str()?;
+        let refused = match kind {
+            "model_not_found" => true,
+            "authentication_failed" => error.message.contains("API Error: 403"),
+            _ => false,
+        };
+        refused.then(|| Error::ModelRefused {
+            agent: self.profile.agent,
+            model: self.asked_model(),
+            reason: without_full_stop(&error.message),
+        })
+    }
+
     fn sdk_message(&self, notification: &ClaudeSdkMessage) {
+        if let Some(model) = answering_model(&notification.message) {
+            if !self.in_start_check(&notification.session_id)
+                && mutex_lock(&self.reported).answer(model)
+            {
+                self.emit(SessionEvent::Model {
+                    model: model.to_owned(),
+                });
+            }
+            return;
+        }
         let Some(init) = ClaudeInit::parse(&notification.message) else {
             return;
         };
@@ -771,6 +836,7 @@ impl Shared {
         }
         if !self.in_start_check(&notification.session_id)
             && let Some(model) = init.model.clone()
+            && mutex_lock(&self.reported).start(&model)
         {
             self.emit(SessionEvent::Model { model });
         }
@@ -1340,6 +1406,9 @@ impl AcpSession {
         }
         let response = self.shared.turn_response(response)?;
         let response = response.map_err(|error| {
+            if let Some(refusal) = self.shared.model_refusal(&error) {
+                return refusal;
+            }
             map_rpc_error(error, &self.profile, call_index == 0, &self.auth_methods)
         })?;
         if self.shared.guard.is_some() && mutex_lock(&self.shared.init).is_none() {
@@ -1456,6 +1525,8 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
         guard,
         start_check: Mutex::new(None),
         init: Mutex::new(None),
+        asked_model: Mutex::new(None),
+        reported: Mutex::new(ReportedModel::default()),
         violation: Mutex::new(None),
         kill: Notify::new(),
     });
@@ -1490,7 +1561,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
             },
             agent_client_protocol::on_receive_request!(),
         );
-    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     *mutex_lock(&connection.task) = Some(tokio::spawn(async move {
@@ -1756,7 +1827,7 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
             cx.send_request(SetSessionConfigOptionRequest::new(
                 session_id.clone(),
                 MODEL_CONFIG_ID,
-                SessionConfigOptionValue::value_id(model),
+                SessionConfigOptionValue::value_id(model.clone()),
             ))
             .block_task(),
             |error| {
@@ -1769,7 +1840,8 @@ async fn check_limits(check: LimitCheck<'_>) -> Result<Option<String>> {
                 )
             },
         )
-        .await?;
+        .await
+        .map_err(|error| model_refused(error, profile, &model))?;
     }
     let answered = session_startup_response(
         connection,
@@ -1841,7 +1913,9 @@ async fn configure_session(
         if let Some(chosen) = chosen {
             config_options = session
                 .set_config_option(deadline, MODEL_CONFIG_ID, &chosen)
-                .await?;
+                .await
+                .map_err(|error| model_refused(error, profile, &chosen))?;
+            *mutex_lock(&session.shared.asked_model) = Some(chosen.clone());
             current = current_model(&config_options).or(Some(chosen));
             if profile.ask_mode.is_some()
                 && let Some(mode) = config_select_value(&config_options, MODE_CONFIG_ID)
@@ -1869,6 +1943,30 @@ async fn configure_session(
         current = current_model(&config_options).filter(|model| !model.is_empty());
     }
     Ok(current.map(|model| resolved_model(&config_options, &model).unwrap_or(model)))
+}
+
+fn model_refused(error: Error, profile: &AgentProfile, model: &str) -> Error {
+    match error {
+        Error::Rpc {
+            message, details, ..
+        } => Error::ModelRefused {
+            agent: profile.agent,
+            model: model.to_owned(),
+            reason: without_full_stop(
+                &details
+                    .filter(|details| !message.contains(details.as_str()))
+                    .map_or_else(
+                        || message.clone(),
+                        |details| format!("{message}: {details}"),
+                    ),
+            ),
+        },
+        other => other,
+    }
+}
+
+fn without_full_stop(text: &str) -> String {
+    text.trim_end().trim_end_matches('.').to_owned()
 }
 
 const MODEL_CONFIG_ID: &str = "model";
@@ -2028,7 +2126,7 @@ mod tests {
     };
     use tokio::sync::{Notify, mpsc, watch};
 
-    use super::{Shared, choose_outcome};
+    use super::{ReportedModel, Shared, choose_outcome};
     use crate::{AgentProfile, Error, PermissionDecision, PermissionRequest};
 
     fn permission_request() -> RequestPermissionRequest {
@@ -2060,6 +2158,8 @@ mod tests {
             guard: None,
             start_check: Mutex::new(None),
             init: Mutex::new(None),
+            asked_model: Mutex::new(None),
+            reported: Mutex::new(ReportedModel::default()),
             violation: Mutex::new(None),
             kill: Notify::new(),
         })

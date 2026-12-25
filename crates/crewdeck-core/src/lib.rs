@@ -1,6 +1,7 @@
 mod merge_change;
 
 use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -342,7 +343,10 @@ impl AssistantSeat {
                 }
             };
             if let Err(error) = assistant.finish(hurry).await {
-                eprintln!("crewdeck: the assistant stopped with an error: {error}");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "crewdeck: the assistant stopped with an error: {error}"
+                );
             }
         }
         if quitting {
@@ -393,7 +397,10 @@ impl AssistantSeat {
         if let Some(mcp) = self.mcp.and_then(|mcp| Arc::try_unwrap(mcp).ok())
             && let Err(error) = mcp.shutdown().await
         {
-            eprintln!("crewdeck: the tool server did not stop cleanly: {error}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "crewdeck: the tool server did not stop cleanly: {error}"
+            );
         }
     }
 }
@@ -508,7 +515,10 @@ where
     let recovered = match crew.recover_after_restart().await {
         Ok(recovered) => recovered,
         Err(error) => {
-            eprintln!("crewdeck: crew recovery after restart failed: {error}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "crewdeck: crew recovery after restart failed: {error}"
+            );
             Vec::new()
         }
     };
@@ -563,7 +573,10 @@ where
 
 async fn stop_assistant(assistant: Assistant) {
     if let Err(error) = assistant.shutdown().await {
-        eprintln!("crewdeck: the assistant stopped with an error: {error}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "crewdeck: the assistant stopped with an error: {error}"
+        );
     }
 }
 
@@ -713,6 +726,27 @@ pub async fn set_reviewer_model(
     store
         .writer()
         .set_project_reviewer_model(project_id, model)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_project_builder_model(
+    store: &Arc<Store>,
+    path: &Path,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    set_builder_model(store, project.id, model).await
+}
+
+pub async fn set_builder_model(
+    store: &Arc<Store>,
+    project_id: ProjectId,
+    model: Option<String>,
+) -> Result<crewdeck_types::Project, CommandError> {
+    store
+        .writer()
+        .set_project_builder_model(project_id, model)
         .await
         .map_err(|error| command_error(&error))
 }

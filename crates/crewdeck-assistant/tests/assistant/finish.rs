@@ -148,12 +148,7 @@ async fn wait_for_task_merge_card(fixture: &Fixture, title: &str) -> (Task, Card
     tokio::time::timeout(WAIT, async {
         loop {
             if let Some(task) = fixture.tasks().iter().find(|task| task.title == title) {
-                let cards = fixture
-                    .store
-                    .reader()
-                    .expect("reader")
-                    .cards(task.id)
-                    .expect("cards");
+                let cards = cards(fixture, task.id);
                 if task.state == TaskState::Waiting
                     && let Some(card) = cards.iter().find(|card| {
                         card.title == format!("Merge \"{}\"?", task.title)
@@ -202,31 +197,15 @@ pub(crate) async fn answer_with_note(
 }
 
 pub(crate) fn events(fixture: &Fixture, task_id: TaskId) -> Vec<TaskEvent> {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .events(task_id)
-        .expect("events")
+    fixture.read(|reader| reader.events(task_id))
 }
 
 pub(crate) fn cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .cards(task_id)
-        .expect("cards")
+    fixture.read(|reader| reader.cards(task_id))
 }
 
 pub(crate) fn task(fixture: &Fixture, task_id: TaskId) -> Task {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .task(task_id)
-        .expect("task query")
-        .expect("task")
+    fixture.read(|reader| reader.task(task_id)).expect("task")
 }
 
 pub(crate) fn run_git(dir: &Path, args: &[&str]) {

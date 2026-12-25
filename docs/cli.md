@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -55,7 +55,9 @@ Before the ready line it prints one line for each builder crewmate recovery outc
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
-On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
+On Linux and macOS, closing the terminal does the same as Ctrl-C, before and after the ready line.
+To keep the core running after the terminal is closed, start it with `nohup`.
 
 ### `say <TEXT>`
 
@@ -162,9 +164,10 @@ crewdeck-cli --data-dir ./data reviewer-model --project ~/src/example auto
 
 `reviewer-model` pins the model used by review crewmates, or `auto` restores automatic selection.
 The pin names a model of the agent that runs the review; see [`reviewer-agent`](#reviewer-agent-autodevinclaude).
-If Claude runs the review and does not offer the pinned model, crewdeck uses automatic selection and posts a note to the task.
+If Claude runs the review, the pin can be a full Claude model name that Claude does not list, such as `claude-opus-5-6`; a name that is not a Claude model makes crewdeck use automatic selection and post a note to the task.
+If the reviewer's agent refuses the pinned model, the review does not run, the task stays open, and `auto` goes back to automatic selection.
 The pin is checked against the task's own builder when a review starts because a task keeps the agent of its first builder.
-If the pin resolves to that builder's model, crewdeck uses automatic selection for that review and posts a note to the task.
+If the pin resolves to the model of any builder of that task, crewdeck uses automatic selection for that review and posts a note to the task.
 Automatic selection compares the resolved model identity reported for a model option, such as a `behavesAs` target; a custom gateway row without a reported resolved identity is compared by its option name.
 If automatic selection cannot find a model different from the builder model, the review does not run and the task stays open.
 To continue, change the pin or set `quick` care, then tell the assistant to continue.
@@ -172,6 +175,23 @@ The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> reviewer model is now <model|automatic>`.
+
+### `builder-model [MODEL|auto]`
+
+```sh
+crewdeck-cli --data-dir ./data builder-model --project ~/src/example claude-opus-5-6
+crewdeck-cli --data-dir ./data builder-model --project ~/src/example auto
+crewdeck-cli --data-dir ./data builder-model --project ~/src/example
+```
+
+`builder-model` sets or shows the model of the project's Claude builder crewmates, and `auto` goes back to the default.
+The model is a name that Claude offers, such as `sonnet`, or a full model name; see [the user guide](guide.md#choosing-a-claude-model).
+It is used only when the project's crew agent is Claude.
+A change applies to the next crewmate that starts; a running one keeps its model.
+The desktop app has the same setting in Settings > Projects.
+The project is `--project` or the current directory.
+With a value, a running `crewdeck-cli run` process is required.
+The success output is `project <name> Claude builder model is now <model|automatic>`, and without a value `project <name> Claude builder model is <model|automatic>`; when the crew agent is not Claude, the line also says so.
 
 ### `crew-agent [devin|claude|codex]`
 
@@ -343,15 +363,19 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
+They wait up to 30 seconds for the answer, because the core may run Git first, and Git can be slow the first time it runs on a computer.
+When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
+After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
+When the answer could not be read, the core has already carried out the request.
 
-`tasks`, `task`, `cards`, `schedule list`, and `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `crew-agent` without a value reports that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `builder-model` and `crew-agent` without a value report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
 
 ## Exit codes
 
@@ -397,8 +421,8 @@ When the stop came before its confirmation, the redelivered prompt says that it 
 For the assistant, a message that never finishes after several attempts is reported as unhandled instead of looping.
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
-A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
-An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started; see [Known limits](guide.md#known-limits) in the user guide for the exception on Windows.
+A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process together with the programs it started, and then stops the crew as in any other quit.
+An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started; on Windows only the short lookups named in [Known limits](guide.md#known-limits) in the user guide are an exception.
 A quit does not wait for a Git command that hangs while it removes a finished reviewer's checkout: crewdeck ends that command after about one second and removes the checkout at the next start.
 A review turn that ends because the quit closes the reviewer does not count as finished either; the review itself counts only when the reviewer reported its verdict.
 A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.

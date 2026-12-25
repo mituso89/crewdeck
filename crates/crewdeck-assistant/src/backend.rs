@@ -1150,6 +1150,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
         | crewdeck_crew::Error::PicturesRefused(_)
+        | crewdeck_crew::Error::BuilderModelRefused { .. }
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             AssistantToolError::Refused(error_chain(&error))
         }

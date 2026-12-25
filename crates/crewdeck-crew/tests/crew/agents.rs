@@ -467,6 +467,7 @@ async fn reviewer_agent_case(
                 base: "main".to_owned(),
                 builder_model: Some(builder_model.to_owned()),
                 reviewer_model: reviewer_model.to_owned(),
+                asked_model: None,
             },
             prompt: "review this".to_owned(),
             diff_guard,
