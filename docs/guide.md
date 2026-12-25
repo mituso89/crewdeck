@@ -1524,6 +1524,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.
+- If crewdeck does not know the model of an earlier builder of a task, for example a Devin cloud builder that never reported one, it cannot compare a reviewer with that builder and does not say so.
 - Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
 - Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
