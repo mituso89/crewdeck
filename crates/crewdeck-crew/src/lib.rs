@@ -26,7 +26,7 @@ use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
     FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
     SessionModels, SessionRole, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation,
-    built_with_model, picture_refusal, same_model, saved_start,
+    built_with_model, picture_refusal, same_model, saved_start, unsettled_move,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -283,6 +283,9 @@ where
         }
         let sessions = self.sessions_for_task(task_id).await?;
         let events = self.events_for_task(task_id).await?;
+        if unsettled_move(&events).is_some() {
+            return Err(crewdeck_store::Error::TaskMoving(task_id).into());
+        }
         let saved = saved_start(&events);
         let (agent, worker_location) = project.next_builder(&sessions, saved);
         let crew_runtime = self.runtime_entry(agent)?;
@@ -1156,6 +1159,14 @@ where
         };
         if is_finished(task.state) {
             return Err(self.close_for_finished_task(&task, session_id).await);
+        }
+        if unsettled_move(&self.events_for_task(task.id).await?).is_some() {
+            self.mark_closed(
+                session_id,
+                "the task is on its way to another computer".to_owned(),
+            )
+            .await?;
+            return Err(crewdeck_store::Error::TaskMoving(task.id).into());
         }
         let git = Git::new(
             PathBuf::from(&project.repo_path),
