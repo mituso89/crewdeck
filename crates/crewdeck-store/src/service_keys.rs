@@ -46,20 +46,20 @@ impl Reader {
 }
 
 impl Writer {
-    pub async fn add_service_key(
-        &self,
-        id: ServiceKeyId,
-        service: String,
-        name: String,
-        created_at_ms: i64,
-    ) -> Result<ServiceKey> {
-        self.write(move |tx, now| {
+    pub async fn add_service_key(&self, key: ServiceKey) -> Result<ServiceKey> {
+        self.write(move |tx, _now| {
             tx.execute(
                 "INSERT INTO service_keys (id, service, name, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id.to_string(), service, name, created_at_ms, now],
+                params![
+                    key.id.to_string(),
+                    key.service,
+                    key.name,
+                    key.created_at_ms,
+                    key.updated_at_ms
+                ],
             )?;
-            service_key(tx, id)
+            service_key(tx, key.id)
         })
         .await
     }

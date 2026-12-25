@@ -1,8 +1,6 @@
 use crewdeck_store::{Error, Store};
-use crewdeck_types::ServiceKeyId;
+use crewdeck_types::{ServiceKey, ServiceKeyId};
 use rusqlite::Connection;
-
-const CREATED_AT_MS: i64 = 1_000;
 
 #[tokio::test]
 async fn service_keys_are_listed_replaced_and_deleted_across_a_reopen() {
@@ -12,23 +10,20 @@ async fn service_keys_are_listed_replaced_and_deleted_across_a_reopen() {
     let writer = store.writer();
     let mut added = Vec::new();
     for name in ["Outreach", "Personal"] {
-        added.push(
-            writer
-                .add_service_key(
-                    ServiceKeyId::new(),
-                    "Azure DevOps".to_owned(),
-                    name.to_owned(),
-                    CREATED_AT_MS,
-                )
-                .await
-                .unwrap(),
-        );
+        let key = ServiceKey {
+            id: ServiceKeyId::new(),
+            service: "Azure DevOps".to_owned(),
+            name: name.to_owned(),
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            only_in_memory: None,
+        };
+        assert_eq!(writer.add_service_key(key.clone()).await.unwrap(), key);
+        added.push(key);
     }
-    assert_eq!(added[1].created_at_ms, CREATED_AT_MS);
-    assert!(added[1].updated_at_ms > CREATED_AT_MS);
     let replaced = writer.mark_service_key_replaced(added[1].id).await.unwrap();
     assert_eq!(replaced.created_at_ms, added[1].created_at_ms);
-    assert!(replaced.updated_at_ms >= added[1].updated_at_ms);
+    assert!(replaced.updated_at_ms > added[1].updated_at_ms);
     store.close().await;
 
     let store = Store::open(&path).unwrap();
