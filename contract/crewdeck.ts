@@ -90,6 +90,7 @@ export interface Card {
   rememberCommand?: string | null;
   createdAtMs: number;
   resolvedAtMs?: number | null;
+  together?: TaskId[];
 }
 
 export type CardId = string;

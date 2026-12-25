@@ -14,7 +14,13 @@ const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, revie
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose, remember_command";
+const CARD_COLUMNS: &str = "cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command,
+     (SELECT json_group_array(task_id) FROM (
+         SELECT member.task_id FROM merge_batch_tasks AS member
+         JOIN merge_batches ON merge_batches.id = member.batch_id
+         WHERE merge_batches.card_id = cards.id AND member.left_out IS NULL
+         ORDER BY member.position
+     ))";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
@@ -164,6 +170,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         remember_command: row.get(11)?,
         created_at_ms: row.get(8)?,
         resolved_at_ms: row.get(9)?,
+        together: json(row, 12)?,
     })
 }
 
@@ -408,6 +415,15 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
 
 pub fn session_model_identities(conn: &Connection, task_id: TaskId) -> Result<SessionModels> {
     let mut models = SessionModels::default();
+    add_model_identities(conn, task_id, &mut models)?;
+    Ok(models)
+}
+
+pub fn add_model_identities(
+    conn: &Connection,
+    task_id: TaskId,
+    models: &mut SessionModels,
+) -> Result<()> {
     let mut statement = conn.prepare(
         "SELECT id, resolved_model, model_refused FROM agent_sessions WHERE task_id = ?1",
     )?;
@@ -439,7 +455,7 @@ pub fn session_model_identities(conn: &Connection, task_id: TaskId) -> Result<Se
         let (id, model) = row?;
         models.add_earlier(id, model);
     }
-    Ok(models)
+    Ok(())
 }
 
 pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {
@@ -692,8 +708,14 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
-    collect(conn, sql, [], card_row)
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         JOIN tasks ON tasks.id = cards.task_id
+         JOIN projects ON projects.id = tasks.project_id
+         WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL
+         ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id"
+    );
+    collect(conn, &sql, [], card_row)
 }
 
 pub fn unnoticed_cards(conn: &Connection) -> Result<Vec<WaitingCard>> {
@@ -755,8 +777,14 @@ pub fn local_crewmates_working(conn: &Connection, since_ms: i64) -> Result<bool>
 }
 
 pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
-    let mut cards = collect(conn, sql, [limit], card_row)?;
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         JOIN tasks ON tasks.id = cards.task_id
+         JOIN projects ON projects.id = tasks.project_id
+         WHERE projects.removed_at_ms IS NULL
+         ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1"
+    );
+    let mut cards = collect(conn, &sql, [limit], card_row)?;
     cards.reverse();
     Ok(cards)
 }

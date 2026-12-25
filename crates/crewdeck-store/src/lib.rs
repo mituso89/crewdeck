@@ -1,4 +1,5 @@
 mod attachments;
+mod batches;
 mod directions;
 mod error;
 mod migrations;
@@ -20,6 +21,7 @@ use tokio::sync::watch;
 pub use attachments::{
     AttachmentError, AttachmentFile, CONTENT_KEPT_MS, MessageContent, check_attachment,
 };
+pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;

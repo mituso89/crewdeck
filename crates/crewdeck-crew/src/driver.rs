@@ -481,8 +481,16 @@ async fn model_built_the_work<S>(context: &DriverContext<S>, model: &str) -> boo
         let Some(session) = reader.session(session_id)? else {
             return Ok(false);
         };
-        let sessions = reader.sessions(session.task_id)?;
-        let models = reader.session_model_identities(session.task_id)?;
+        let events = reader.events(session.task_id)?;
+        let head = events.iter().rev().find_map(|event| match &event.kind {
+            crewdeck_types::TaskEventKind::ReviewRequested {
+                session_id: requested,
+                request,
+            } if *requested == session_id => Some(request.head.as_str()),
+            _ => None,
+        });
+        let (sessions, models) =
+            reader.review_builders(session.task_id, head.unwrap_or_default())?;
         Ok::<_, crewdeck_store::Error>(crewdeck_types::built_with_model(&sessions, &models, &model))
     })
     .await;

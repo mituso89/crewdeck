@@ -15,6 +15,8 @@ pub struct Card {
     pub remember_command: Option<String>,
     pub created_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

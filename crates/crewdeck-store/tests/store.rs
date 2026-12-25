@@ -138,6 +138,8 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "inbox_messages",
             "key_bindings",
             "key_hints",
+            "merge_batch_tasks",
+            "merge_batches",
             "projects",
             "remembered_commands",
             "schedules",

@@ -1,3 +1,5 @@
+mod batches;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread;
@@ -1984,8 +1986,8 @@ impl Writer {
                         "review session {session_id} has no review request"
                     )));
                 };
-                let sessions = queries::sessions(tx, session.task_id)?;
-                let models = queries::session_model_identities(tx, session.task_id)?;
+                let (sessions, models) =
+                    crate::batches::review_builders(tx, session.task_id, &request.head)?;
                 let reviewer_model = models
                     .get(&session_id)
                     .unwrap_or(&request.reviewer_model)
@@ -3391,6 +3393,7 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         remember_command: draft.remember_command,
         created_at_ms: now,
         resolved_at_ms: None,
+        together: Vec::new(),
     };
     tx.execute(
         "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, purpose, resume_on_resolve, remember_command)
@@ -3695,8 +3698,7 @@ fn require_review_builder_model(
     task_id: TaskId,
     request: &ReviewRequest,
 ) -> Result<()> {
-    let sessions = queries::sessions(tx, task_id)?;
-    let identities = queries::session_model_identities(tx, task_id)?;
+    let (sessions, identities) = crate::batches::review_builders(tx, task_id, &request.head)?;
     let found = crewdeck_types::builder_model_identity(&sessions, &identities);
     if !found.is_some_and(|found| found.known() == request.builder_model.as_deref()) {
         return Err(Error::Invalid(

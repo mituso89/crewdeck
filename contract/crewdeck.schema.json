@@ -342,6 +342,12 @@
             "null"
           ],
           "format": "int64"
+        },
+        "together": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskId"
+          }
         }
       },
       "required": [
