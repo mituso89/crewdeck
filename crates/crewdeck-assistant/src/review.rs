@@ -203,9 +203,9 @@ where
         };
         advertised = usable(advertised);
         let mut candidates =
-            reviewer_model_candidates(reviewer_agent, builder_model, pinned, &advertised)
-                .map_err(|error| with_settings_fix(error, builder_model, false))?;
+            reviewer_model_candidates(reviewer_agent, builder_model, pinned, &advertised);
         let mut index = 0;
+        let mut refused = failed.refused_models();
         let mut last_refusal = None;
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
@@ -241,6 +241,7 @@ where
                 Ok(session) => session,
                 Err(error) => {
                     if automatic && was_refused(&error) {
+                        refused.push(request.reviewer_model.clone());
                         last_refusal = Some(error_chain(&error));
                         index += 1;
                         continue;
@@ -254,6 +255,7 @@ where
                                     error_chain(&error)
                                 ),
                                 builder_model,
+                                &[],
                                 true,
                             ),
                             _ => map_crew_error(error),
@@ -268,7 +270,6 @@ where
                     advertised = usable(self.advertised_models(reviewer_agent).await?);
                     candidates =
                         reviewer_model_candidates(reviewer_agent, builder_model, None, &advertised)
-                            .map_err(|error| with_settings_fix(error, builder_model, false))?
                             .into_iter()
                             .filter(|candidate| Some(candidate.as_str()) != configured)
                             .collect();
@@ -305,13 +306,18 @@ where
             }
             return Ok(GateOutcome::Waiting(waiting));
         }
-        let error = last_refusal.map_or_else(
-            || NO_DIFFERENT_MODEL_ERROR.to_owned(),
-            |refusal| format!(
-                "review could not run: automatic selection, which never uses Fable, has no different model left to try; the last refusal was: {refusal}"
-            ),
-        );
-        Err(with_settings_fix(error, builder_model, false))
+        let mut error = if refused.is_empty() {
+            NO_DIFFERENT_MODEL_ERROR.to_owned()
+        } else {
+            format!(
+                "review could not run: automatic selection, which never uses Fable, has no different model left to try; these models were refused: {}",
+                refused.join(", ")
+            )
+        };
+        if let Some(refusal) = last_refusal {
+            error = format!("{error}; the last refusal was: {refusal}");
+        }
+        Err(with_settings_fix(error, builder_model, &refused, false))
     }
 
     fn failed_reviewers(&self, head: &str) -> FailedReviewers<'a> {
@@ -347,6 +353,20 @@ struct FailedReviewers<'a> {
 }
 
 impl FailedReviewers<'_> {
+    fn refused_models(&self) -> Vec<String> {
+        let mut models = Vec::new();
+        for request in &self.refused {
+            let model = request
+                .asked_model
+                .as_ref()
+                .unwrap_or(&request.reviewer_model);
+            if !models.contains(model) {
+                models.push(model.clone());
+            }
+        }
+        models
+    }
+
     fn includes(&self, agent: AgentKind, model: &ModelOption) -> bool {
         self.refused
             .iter()
@@ -444,11 +464,20 @@ const NO_DIFFERENT_MODEL_ERROR: &str = "review could not run: no different model
 fn with_settings_fix(
     error: impl std::fmt::Display,
     builder_model: Option<&str>,
+    refused: &[String],
     pinned: bool,
 ) -> AssistantToolError {
-    let other_than = builder_model
-        .map(|model| format!(" other than the builder model {model}"))
-        .unwrap_or_default();
+    let excluded = builder_model
+        .map(|model| format!("the builder model {model}"))
+        .into_iter()
+        .chain((!refused.is_empty()).then(|| "the refused models".to_owned()))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let other_than = if excluded.is_empty() {
+        excluded
+    } else {
+        format!(" other than {excluded}")
+    };
     let automatic = if pinned {
         "set Reviewer model back to Automatic (or run `crewdeck-cli reviewer-model auto` in the project), "
     } else {
@@ -464,11 +493,11 @@ pub(crate) fn reviewer_model_candidates(
     builder: Option<&str>,
     configured: Option<&str>,
     advertised: &[ModelOption],
-) -> Result<Vec<String>, String> {
+) -> Vec<String> {
     if let Some(configured) = configured.map(str::trim).filter(|model| !model.is_empty()) {
-        return Ok(vec![configured.to_owned()]);
+        return vec![configured.to_owned()];
     }
-    let candidates = advertised
+    advertised
         .iter()
         .filter(|model| {
             !builder.is_some_and(|builder| is_known_as(agent, model, builder))
@@ -476,11 +505,7 @@ pub(crate) fn reviewer_model_candidates(
                 && !routing_entry(model)
         })
         .map(|model| model.id.clone())
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return Err(NO_DIFFERENT_MODEL_ERROR.to_owned());
-    }
-    Ok(candidates)
+        .collect()
 }
 
 fn is_known_as(agent: AgentKind, model: &ModelOption, name: &str) -> bool {
@@ -533,7 +558,7 @@ mod tests {
                 Some(" opus "),
                 &advertised(&["swe-2-1-medium"])
             ),
-            Ok(vec!["opus".to_owned()])
+            vec!["opus".to_owned()]
         );
     }
 
@@ -546,7 +571,7 @@ mod tests {
                 Some("swe-2-1-medium"),
                 &[]
             ),
-            Ok(vec!["swe-2-1-medium".to_owned()])
+            vec!["swe-2-1-medium".to_owned()]
         );
     }
 
@@ -561,7 +586,7 @@ mod tests {
         ];
         assert_eq!(
             reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised),
-            Ok(vec!["opus".to_owned()])
+            vec!["opus".to_owned()]
         );
     }
 
@@ -574,7 +599,7 @@ mod tests {
                 None,
                 &advertised(&["custom", "swe-2-1-medium", "opus"])
             ),
-            Ok(vec!["custom".to_owned(), "opus".to_owned()])
+            vec!["custom".to_owned(), "opus".to_owned()]
         );
         assert_eq!(
             reviewer_model_candidates(
@@ -583,7 +608,7 @@ mod tests {
                 None,
                 &advertised(&["opus", "swe-1", "swe-2-1-medium"])
             ),
-            Ok(vec!["swe-1".to_owned(), "swe-2-1-medium".to_owned()])
+            vec!["swe-1".to_owned(), "swe-2-1-medium".to_owned()]
         );
     }
 
@@ -596,11 +621,11 @@ mod tests {
                 None,
                 &advertised(&["swe-2-1-medium", "opus"])
             ),
-            Ok(vec!["swe-2-1-medium".to_owned(), "opus".to_owned()])
+            vec!["swe-2-1-medium".to_owned(), "opus".to_owned()]
         );
         assert_eq!(
             reviewer_model_candidates(AgentKind::Devin, None, Some("opus"), &[]),
-            Ok(vec!["opus".to_owned()])
+            vec!["opus".to_owned()]
         );
     }
 
@@ -614,7 +639,7 @@ mod tests {
         ];
         assert_eq!(
             reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised),
-            Ok(vec!["opus".to_owned()])
+            vec!["opus".to_owned()]
         );
     }
 
@@ -629,8 +654,7 @@ mod tests {
             model("claude-opus-5", "Claude Opus 5", None),
         ];
         let candidates =
-            reviewer_model_candidates(AgentKind::Devin, Some("opus"), None, &advertised)
-                .expect("claude reviewer candidates");
+            reviewer_model_candidates(AgentKind::Devin, Some("opus"), None, &advertised);
         assert!(!candidates.iter().any(|candidate| candidate == "default"));
     }
 
@@ -664,8 +688,8 @@ mod tests {
         ] {
             let models = automatic_order(AgentKind::Claude, models.clone());
             let found = reviewer_model_candidates(AgentKind::Claude, Some(builder), None, &models);
-            let expected = expected.into_iter().map(str::to_owned).collect();
-            assert_eq!(found, Ok(expected), "{builder}");
+            let expected = expected.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(found, expected, "{builder}");
         }
     }
 
@@ -674,7 +698,7 @@ mod tests {
         let models = advertised(&["claude-opus-5-5[1m]", "claude-opus-5-6"]);
         assert_eq!(
             reviewer_model_candidates(AgentKind::Claude, Some("claude-opus-5-5"), None, &models),
-            Ok(vec!["claude-opus-5-6".to_owned()])
+            vec!["claude-opus-5-6".to_owned()]
         );
     }
 
@@ -689,19 +713,15 @@ mod tests {
     }
 
     #[test]
-    fn automatic_selection_is_refused_when_no_advertised_model_differs() {
+    fn automatic_selection_has_no_candidate_when_no_advertised_model_differs() {
         for advertised in [advertised(&["swe-2-1-medium"]), Vec::new()] {
-            let error = reviewer_model_candidates(
+            let candidates = reviewer_model_candidates(
                 AgentKind::Devin,
                 Some("swe-2-1-medium"),
                 None,
                 &advertised,
-            )
-            .expect_err("automatic same-model selection must be refused");
-            assert!(
-                error.contains("review could not run: no different model available"),
-                "{error}"
             );
+            assert!(candidates.is_empty(), "{candidates:?}");
         }
     }
 
@@ -711,13 +731,9 @@ mod tests {
             model("adaptive", "Adaptive", None),
             model("swe-2-1-medium", "swe-2-1-medium", None),
         ];
-        let error =
-            reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised)
-                .expect_err("routing entries must not satisfy independent review");
-        assert!(
-            error.contains("review could not run: no different model available"),
-            "{error}"
-        );
+        let candidates =
+            reviewer_model_candidates(AgentKind::Devin, Some("swe-2-1-medium"), None, &advertised);
+        assert!(candidates.is_empty(), "{candidates:?}");
     }
 
     fn run_git(repo: &Path, args: &[&str]) {

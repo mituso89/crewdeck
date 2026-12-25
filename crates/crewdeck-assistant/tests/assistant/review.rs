@@ -2104,7 +2104,7 @@ async fn automatic_selection_stops_when_only_fable_is_left_after_a_refusal() {
         }),
     )
     .await;
-    assert_refusals_left_only_fable(&settle, "the account has no access");
+    assert_refusals_left_only_fable(&settle, "sonnet, opus", Some("the account has no access"));
     let task_id = fixture.tasks().remove(0).id;
     assert!(reviewer_models(&fixture, task_id).is_empty());
     fixture.stop(assistant, crew).await;
@@ -2167,7 +2167,7 @@ async fn an_unresolved_short_name_that_starts_as_the_builder_model_is_skipped() 
                 .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
                 .await;
         } else {
-            assert_refusals_left_only_fable(&settle, "model not found");
+            assert_refusals_left_only_fable(&settle, "sonnet", Some("model not found"));
         }
         assert_eq!(
             reviewer_models(&fixture, task_id),
@@ -2241,17 +2241,107 @@ async fn devin_does_not_move_on_to_fable_when_the_next_model_is_the_builders() {
     fixture.stop(assistant, crew).await;
 }
 
-fn assert_refusals_left_only_fable(settle: &Value, reason: &str) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn models_refused_in_their_turn_are_named_when_no_reviewer_is_left() {
+    let refused = json!({
+        "code":-32603,
+        "message":"There's an issue with the selected model.",
+        "data":{"errorKind":"model_not_found"}
+    });
+    let no_access = json!({"code":-32603,"message":"the account has no access"});
+    let all = model_config(&["default", "fable", "opus", "sonnet"]);
+    for (crew_agent, pin, changes, models, reason) in [
+        (
+            AgentKind::Devin,
+            None,
+            json!({
+                "configOptions":all,
+                "refusedTurns":{"claude-sonnet-5-5":refused, "claude-opus-5-5":refused}
+            }),
+            "sonnet, opus",
+            None,
+        ),
+        (
+            AgentKind::Devin,
+            None,
+            json!({
+                "configOptions":all,
+                "refusedTurns":{"claude-sonnet-5-5":refused},
+                "refusedModels":{"opus":no_access}
+            }),
+            "sonnet, opus",
+            Some("the account has no access"),
+        ),
+        (
+            AgentKind::Claude,
+            None,
+            json!({"configOptions":all, "refusedTurns":{"claude-sonnet-5-5":refused}}),
+            "sonnet",
+            None,
+        ),
+        (
+            AgentKind::Claude,
+            Some("claude-opus-5-6"),
+            json!({
+                "configOptions":model_config(&["default", "fable", "sonnet"]),
+                "resolvedModels":{
+                    "opus":"claude-opus-5-5",
+                    "claude-opus-5-6":"claude-opus-5-5",
+                    "sonnet":"claude-sonnet-5-5"
+                },
+                "refusedTurns":{"claude-sonnet-5-5":refused}
+            }),
+            "sonnet",
+            None,
+        ),
+    ] {
+        let (fixture, assistant, crew, first) =
+            claude_review_with(crew_agent, Some(AgentKind::Claude), None, pin, &changes).await;
+        assert_eq!(first["isError"], false, "{first}");
+        let failed = |lines: &[Value]| {
+            mcp_results(lines, "settle_task")
+                .into_iter()
+                .map(|line| line["result"].clone())
+                .find(|settle| settle["isError"] == true)
+        };
+        let lines = fixture
+            .wait_for_assistant_log(move |lines| failed(lines).is_some())
+            .await;
+        let settle = failed(&lines).expect("refused settle");
+        assert_refusals_left_only_fable(&settle, models, reason);
+        let task_id = fixture.tasks().remove(0).id;
+        assert!(review_events(&fixture, task_id).is_empty());
+        assert!(
+            reviewer_models(&fixture, task_id)
+                .iter()
+                .all(|model| !model.contains("fable"))
+        );
+        fixture.stop(assistant, crew).await;
+    }
+}
+
+fn assert_refusals_left_only_fable(settle: &Value, models: &str, reason: Option<&str>) {
     assert_eq!(settle["isError"], true, "{settle}");
     let message = settle["content"][0]["text"].as_str().expect("error text");
     for part in [
         "no different model left to try",
         "never uses Fable",
-        "did not accept the model",
-        reason,
+        &format!("these models were refused: {models};"),
         "the task stays open",
+        "pick a Reviewer model other than",
+        "the refused models",
+        "set Care to Quick",
+        "tell you to continue",
     ] {
         assert!(message.contains(part), "{part}: {message}");
+    }
+    assert_eq!(
+        message.contains("the last refusal was"),
+        reason.is_some(),
+        "{message}"
+    );
+    if let Some(reason) = reason {
+        assert!(message.contains(reason), "{reason}: {message}");
     }
     assert!(
         !message.contains("no different model available"),

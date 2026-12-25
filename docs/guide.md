@@ -885,6 +885,7 @@ Automatic selection on Claude tries `sonnet`, then `opus`, then `haiku`; on Devi
 It skips the builder's model.
 On either agent it never chooses `fable` by itself, also when another model was refused, but you can pick it.
 If only `fable` is left, the review does not run and the task stays open.
+When other models were refused, the reason names them.
 A model that built any part of the task cannot review it, also when a later builder used another model.
 If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
 It does the same for a picked name that is not a Claude model when Claude runs the review.
