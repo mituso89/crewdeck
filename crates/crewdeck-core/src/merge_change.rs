@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_git::{ChangedFile, DiffLimits, FileVersion, Git};
-use crewdeck_store::Store;
+use crewdeck_store::{MergeBatch, Store};
 use crewdeck_types::{
     CardId, CommandError, FileNote, MergeFile, MergeFileDiff, MergeFileRequest, MergeFiles,
     MergeReview, TaskEvent, TaskEventKind, latest_review_at,
@@ -28,7 +28,8 @@ pub async fn merge_review(
             return Ok(None);
         };
         let events = reader.events(card.task_id)?;
-        let Some(Offered { head, .. }) = offered_commits(&events, card_id) else {
+        let batch = reader.merge_batch_on_card(card_id)?;
+        let Some(Offered { head, .. }) = offered_commits(&events, batch.as_ref(), card_id) else {
             return Ok(None);
         };
         let review = latest_review_at(&events, head).map(|(_, review)| review);
@@ -49,7 +50,18 @@ struct Offered<'a> {
     pull_request: bool,
 }
 
-fn offered_commits(events: &[TaskEvent], card_id: CardId) -> Option<Offered<'_>> {
+fn offered_commits<'a>(
+    events: &'a [TaskEvent],
+    batch: Option<&'a MergeBatch>,
+    card_id: CardId,
+) -> Option<Offered<'a>> {
+    if let Some(batch) = batch {
+        return Some(Offered {
+            base_head: Some(&batch.base_head),
+            head: &batch.head,
+            pull_request: false,
+        });
+    }
     events.iter().find_map(|event| match &event.kind {
         TaskEventKind::LocalMergeCardPosted {
             card_id: posted,
@@ -137,11 +149,12 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
             return Ok(None);
         };
         let events = reader.events(card.task_id)?;
+        let batch = reader.merge_batch_on_card(card_id)?;
         let Some(Offered {
             base_head,
             head,
             pull_request,
-        }) = offered_commits(&events, card_id)
+        }) = offered_commits(&events, batch.as_ref(), card_id)
         else {
             return Ok(None);
         };

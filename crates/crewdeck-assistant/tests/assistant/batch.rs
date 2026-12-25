@@ -1,0 +1,826 @@
+use std::path::PathBuf;
+
+use crewdeck_git::Git;
+use crewdeck_store::{BatchState, NewAgentSession};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, CareLevel, FinishMode, ReviewRequest,
+    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    WorkerLocation,
+};
+use serde_json::{Value, json};
+
+use crate::finish::{
+    answer, answer_with_note, cards, events, kept_ref, ref_exists, run_git, task, wait_until,
+};
+use crate::review::{install_crew_script, reviewer_turn};
+use crate::support::{Fixture, git_output, immediate_turn, mcp_results, received_prompts};
+
+const BUILDER: &str = "swe-2-1-medium";
+
+struct Finished {
+    id: TaskId,
+    key: String,
+    head: String,
+    worktree: PathBuf,
+}
+
+struct Shelf {
+    fixture: Fixture,
+    repo: PathBuf,
+}
+
+impl Shelf {
+    async fn new(care: CareLevel) -> Self {
+        let fixture = Fixture::new(&json!([]), &json!([immediate_turn()])).await;
+        fixture
+            .store
+            .writer()
+            .set_project_care(fixture.project.id, care)
+            .await
+            .expect("care");
+        let repo = fixture.dir.path().join("repo");
+        Self { fixture, repo }
+    }
+
+    fn git(&self) -> Git {
+        Git::new(&self.repo, self.fixture.dir.path().join("worktrees"))
+    }
+
+    fn main(&self) -> String {
+        git_output(&self.repo, &["rev-parse", "refs/heads/main"])
+    }
+
+    async fn finished(&self, title: &str, file: &str, content: &str) -> Finished {
+        self.finished_with(title, file, content, BUILDER).await
+    }
+
+    async fn finished_with(&self, title: &str, file: &str, content: &str, model: &str) -> Finished {
+        let project = &self.fixture.project;
+        let writer = self.fixture.store.writer();
+        let task = writer
+            .create_task(project.id, title, format!("brief of {title}"))
+            .await
+            .expect("task");
+        let worktree = self
+            .git()
+            .create_worktree(task.id, "main")
+            .await
+            .expect("worktree");
+        let head = commit(&worktree.path, file, content, title);
+        self.closed_session(task.id, SessionRole::Builder, model, None)
+            .await;
+        let done = Finished {
+            id: task.id,
+            key: project.task_key(task.number),
+            head,
+            worktree: worktree.path,
+        };
+        self.review(&done, model).await;
+        done
+    }
+
+    async fn review(&self, done: &Finished, builder: &str) {
+        let head = git_output(&done.worktree, &["rev-parse", "HEAD"]);
+        let request = ReviewRequest {
+            head,
+            base: self.main(),
+            builder_model: Some(builder.to_owned()),
+            reviewer_model: "single-reviewer".to_owned(),
+            asked_model: None,
+        };
+        self.closed_session(
+            done.id,
+            SessionRole::Reviewer,
+            "single-reviewer",
+            Some(request),
+        )
+        .await;
+        for message in self.fixture.assistant_messages() {
+            self.fixture
+                .store
+                .writer()
+                .acknowledge_inbox_message(message.id)
+                .await
+                .expect("acknowledge");
+        }
+    }
+
+    async fn closed_session(
+        &self,
+        task_id: TaskId,
+        role: SessionRole,
+        model: &str,
+        request: Option<ReviewRequest>,
+    ) {
+        let writer = self.fixture.store.writer();
+        let new = NewAgentSession {
+            id: AgentSessionId::new(),
+            task_id,
+            agent: AgentKind::Devin,
+            model: Some(model.to_owned()),
+            mode: None,
+            acp_session_id: AgentSessionId::new().to_string(),
+            worktree_path: None,
+            role,
+            worker_location: WorkerLocation::Local,
+        };
+        let id = new.id;
+        match request {
+            Some(request) => {
+                writer
+                    .record_review_session(new, request)
+                    .await
+                    .expect("review session");
+                writer
+                    .record_review(
+                        id,
+                        ReviewVerdict::LooksGood,
+                        "fine alone".to_owned(),
+                        Vec::new(),
+                    )
+                    .await
+                    .expect("review");
+            }
+            None => {
+                writer.record_session(new, "build").await.expect("session");
+            }
+        }
+        writer
+            .set_session_state(id, SessionState::Closed, None)
+            .await
+            .expect("close session");
+    }
+
+    fn script(&self, turns: &[Value]) {
+        let mut turns = turns.to_vec();
+        turns.extend((0..12).map(|_| immediate_turn()));
+        self.fixture
+            .replace_assistant_script(&crate::support::base_script(
+                "assistant-session",
+                &json!(turns),
+            ));
+    }
+
+    fn batch_cards(&self) -> Vec<Card> {
+        let mut found = self
+            .fixture
+            .tasks()
+            .iter()
+            .flat_map(|task| cards(&self.fixture, task.id))
+            .filter(|card| !card.together.is_empty())
+            .collect::<Vec<_>>();
+        found.sort_by_key(|card| card.id);
+        found
+    }
+
+    fn open_batch_card(&self) -> Option<Card> {
+        self.batch_cards().into_iter().find(is_open)
+    }
+
+    async fn wait_for_batch_card(&self) -> Card {
+        wait_until(
+            || self.open_batch_card().is_some(),
+            "the card that lands tasks together",
+        )
+        .await;
+        self.open_batch_card().expect("open batch card")
+    }
+
+    fn single_card(&self, id: TaskId) -> Card {
+        cards(&self.fixture, id)
+            .into_iter()
+            .rfind(|card| card.purpose == CardPurpose::Merge && card.together.is_empty())
+            .expect("single merge card")
+    }
+
+    async fn wait_for_done(&self, tasks: &[&Finished]) {
+        wait_until(
+            || {
+                tasks
+                    .iter()
+                    .all(|done| task(&self.fixture, done.id).state == TaskState::Done)
+            },
+            "the tasks to finish",
+        )
+        .await;
+    }
+
+    async fn wait_for_note(&self, id: TaskId, title: &str) -> Card {
+        let found = || {
+            cards(&self.fixture, id)
+                .into_iter()
+                .find(|card| card.title.starts_with(title))
+        };
+        wait_until(|| found().is_some(), title).await;
+        found().expect("note card")
+    }
+}
+
+fn is_open(card: &Card) -> bool {
+    matches!(
+        card.shape,
+        CardShape::Decision {
+            answer: None,
+            expired_at_ms: None,
+            ..
+        }
+    )
+}
+
+fn commit(dir: &std::path::Path, file: &str, content: &str, message: &str) -> String {
+    std::fs::write(dir.join(file), content).expect("write");
+    run_git(dir, &["add", "--", file]);
+    run_git(dir, &["commit", "-q", "-m", message]);
+    git_output(dir, &["rev-parse", "HEAD"])
+}
+
+fn settle(outcome: &str, tasks: &[&Finished]) -> Value {
+    let steps = tasks
+        .iter()
+        .map(|done| {
+            json!({"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":done.id,"outcome":outcome,"reason":"the work is finished"
+            }})
+        })
+        .collect::<Vec<_>>();
+    json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
+}
+
+fn settle_results(fixture: &Fixture) -> Vec<Value> {
+    mcp_results(
+        &crate::support::read_log_lines(&fixture.assistant_log),
+        "settle_task",
+    )
+    .into_iter()
+    .map(|line| line["result"]["structuredContent"].clone())
+    .collect()
+}
+
+fn merged_with(fixture: &Fixture, id: TaskId) -> Vec<(crewdeck_types::CardId, String)> {
+    events(fixture, id)
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            TaskEventKind::LocalMerged { card_id, head, .. } => Some((card_id, head)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn batch_state(fixture: &Fixture, card: &Card) -> BatchState {
+    fixture
+        .read(|reader| reader.merge_batch_on_card(card.id))
+        .expect("batch")
+        .state
+}
+
+fn batch_refs(shelf: &Shelf) -> String {
+    git_output(
+        &shelf.repo,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/crewdeck/batches/",
+        ],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_card_lands_the_finished_tasks_together_and_leaves_out_a_conflict() {
+    let shelf = Shelf::new(CareLevel::Quick).await;
+    let one = shelf.finished("Add one", "shared.txt", "one\n").await;
+    let clash = shelf.finished("Add <clash>", "shared.txt", "clash\n").await;
+    let mut two = shelf.finished("Add two", "two.txt", "two\n").await;
+    let first_of_two = two.head.clone();
+    two.head = commit(&two.worktree, "three.txt", "three\n", "And three");
+    shelf.script(&[settle("done", &[&one, &clash, &two])]);
+    let base = shelf.main();
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    wait_until(
+        || settle_results(&shelf.fixture).len() == 3,
+        "three settles",
+    )
+    .await;
+    let card = shelf.wait_for_batch_card().await;
+
+    assert_eq!(card.title, "Land these 2 tasks together?");
+    assert_eq!(card.purpose, CardPurpose::Merge);
+    assert_eq!(card.together, [one.id, two.id]);
+    let CardShape::Decision { options, .. } = &card.shape else {
+        panic!("a decision card");
+    };
+    assert_eq!(options.len(), 1);
+    assert_eq!(
+        (
+            options[0].id.as_str(),
+            options[0].label.as_str(),
+            options[0].recommended
+        ),
+        ("land", "Land 2 tasks", true)
+    );
+    for text in [
+        one.key.as_str(),
+        two.key.as_str(),
+        &one.head[..12],
+        &first_of_two[..12],
+        &two.head[..12],
+        "And three",
+        &base[..12],
+        "Add &lt;clash&gt;: its changes conflict with the tasks above in shared.txt",
+    ] {
+        assert!(card.body_html.contains(text), "{text}: {}", card.body_html);
+    }
+    assert!(!card.body_html.contains(&clash.head[..12]));
+    assert_eq!(shelf.main(), base);
+    let results = settle_results(&shelf.fixture);
+    assert_eq!(results[0]["landTogether"], Value::Null);
+    assert!(
+        results[2]["landTogether"]
+            .as_str()
+            .expect("news")
+            .starts_with(&format!(
+                "One card offers to land {} and {} together.",
+                one.key, two.key
+            ))
+    );
+    for done in [&one, &clash, &two] {
+        assert!(is_open(&shelf.single_card(done.id)));
+    }
+
+    answer(&shelf.fixture, &card, "land").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+
+    let merges = git_output(
+        &shelf.repo,
+        &[
+            "log",
+            "--first-parent",
+            "--format=%s %P",
+            &format!("{base}..main"),
+        ],
+    );
+    let merges = merges.lines().collect::<Vec<_>>();
+    assert_eq!(merges.len(), 2, "{merges:?}");
+    assert!(merges[0].starts_with(&format!("Merge {}: Add two ", two.key)));
+    assert!(merges[0].ends_with(&two.head));
+    assert!(merges[1].ends_with(&format!("{base} {}", one.head)));
+    assert_eq!(git_output(&shelf.repo, &["status", "--porcelain"]), "");
+    for done in [&one, &two] {
+        assert_eq!(
+            merged_with(&shelf.fixture, done.id),
+            [(card.id, done.head.clone())]
+        );
+        assert!(!is_open(&shelf.single_card(done.id)));
+        assert!(!done.worktree.exists());
+        assert!(ref_exists(&shelf.repo, &kept_ref(done.id)));
+        let receipt = shelf.wait_for_note(done.id, "Merged: ").await;
+        let other = if done.id == one.id {
+            &two.key
+        } else {
+            &one.key
+        };
+        assert!(
+            receipt
+                .body_html
+                .contains(&format!("landed together with {other}")),
+            "{}",
+            receipt.body_html
+        );
+    }
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
+    assert_eq!(batch_refs(&shelf), "");
+    assert_eq!(task(&shelf.fixture, clash.id).state, TaskState::Waiting);
+    let left = shelf.single_card(clash.id);
+    assert!(
+        matches!(&left.shape, CardShape::Decision { options, .. } if options.iter().all(|option| option.id == "discard"))
+    );
+    assert!(shelf.open_batch_card().is_none());
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_care_reviews_the_combined_work_with_a_model_no_builder_used() {
+    let shelf = Shelf::new(CareLevel::Default).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf
+        .finished_with("Add two", "two.txt", "two\n", "opus")
+        .await;
+    install_crew_script(
+        &shelf.fixture,
+        &json!([immediate_turn()]),
+        "sonnet",
+        &json!([reviewer_turn("looksGood", "they fit", &json!([]))]),
+        &[BUILDER, "opus", "sonnet"],
+    );
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start_with_nested_crew_state().await;
+    shelf.fixture.post_user("settle them").await;
+    wait_until(|| settle_results(&shelf.fixture).len() == 2, "two settles").await;
+    assert!(shelf.batch_cards().is_empty());
+    assert!(
+        settle_results(&shelf.fixture)[1]["landTogether"]
+            .as_str()
+            .expect("news")
+            .starts_with("An independent review now looks at ")
+    );
+
+    let card = shelf.wait_for_batch_card().await;
+    let request = events(&shelf.fixture, one.id)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("combined review request");
+    assert_eq!(request.reviewer_model, "sonnet");
+    assert_eq!(request.base, shelf.main());
+    assert!(
+        card.body_html.starts_with(&format!(
+            "<p>Review: looks good · sonnet on Devin · head {}</p>",
+            &request.head[..12]
+        )),
+        "{}",
+        card.body_html
+    );
+    let brief = received_prompts(&crate::support::read_log_lines(&shelf.fixture.crew_log))
+        .into_iter()
+        .find(|prompt| prompt.contains("2 finished tasks of one project"))
+        .expect("combined review brief");
+    for text in ["brief of Add one", "brief of Add two", "one.txt", "two.txt"] {
+        assert!(brief.contains(text), "{text}");
+    }
+    let lines = shelf
+        .fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines).iter().any(|prompt| {
+                prompt.contains("joined into one commit, not at the task named above")
+            })
+        })
+        .await;
+    let told = received_prompts(&lines).pop().expect("review message");
+    assert!(told.contains("You need to do nothing more for this review."));
+    assert!(!told.contains("call settle_task with outcome done again to offer the work"));
+
+    answer(&shelf.fixture, &card, "land").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    assert_eq!(shelf.main(), request.head);
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_combined_review_that_needs_changes_shows_it_and_does_not_recommend_land() {
+    let shelf = Shelf::new(CareLevel::Default).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf.finished("Add two", "two.txt", "two\n").await;
+    install_crew_script(
+        &shelf.fixture,
+        &json!([immediate_turn()]),
+        "opus",
+        &json!([reviewer_turn(
+            "needsChanges",
+            "they clash",
+            &json!([{"file":"two.txt","line":1,"note":"uses what one removed"}])
+        )]),
+        &[BUILDER, "opus"],
+    );
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start_with_nested_crew_state().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    assert!(card.body_html.contains("needs changes (1 finding)"));
+    assert!(matches!(&card.shape, CardShape::Decision { options, .. } if !options[0].recommended));
+    let lines = shelf
+        .fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("find the task it belongs to"))
+        })
+        .await;
+    drop(lines);
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_model_that_no_builder_used_the_tasks_keep_only_their_own_cards() {
+    let shelf = Shelf::new(CareLevel::Default).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf
+        .finished_with("Add two", "two.txt", "two\n", "opus")
+        .await;
+    install_crew_script(
+        &shelf.fixture,
+        &json!([immediate_turn()]),
+        "opus",
+        &json!([reviewer_turn("looksGood", "never asked", &json!([]))]),
+        &[BUILDER, "opus"],
+    );
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start_with_nested_crew_state().await;
+    shelf.fixture.post_user("settle them").await;
+    wait_until(|| settle_results(&shelf.fixture).len() == 2, "two settles").await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    let news = settle_results(&shelf.fixture)[1]["landTogether"].clone();
+    assert!(
+        news.as_str()
+            .expect("news")
+            .contains("no different model available"),
+        "{news}"
+    );
+    assert!(shelf.batch_cards().is_empty());
+    for done in [&one, &two] {
+        assert!(is_open(&shelf.single_card(done.id)));
+    }
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+async fn quick_pair() -> (Shelf, Finished, Finished) {
+    let shelf = Shelf::new(CareLevel::Quick).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf.finished("Add two", "two.txt", "two\n").await;
+    (shelf, one, two)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_moves_replaces_the_card() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two]), settle("done", &[&two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let old = shelf.wait_for_batch_card().await;
+    let head = commit(&two.worktree, "more.txt", "more\n", "more");
+    shelf.fixture.post_user("settle it again").await;
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|card| card.id != old.id)
+        },
+        "a new card",
+    )
+    .await;
+    let new = shelf.open_batch_card().expect("new card");
+    assert!(new.body_html.contains(&head[..12]));
+    assert_eq!(batch_state(&shelf.fixture, &old), BatchState::Replaced);
+    assert_eq!(
+        shelf
+            .batch_cards()
+            .iter()
+            .filter(|card| is_open(card))
+            .count(),
+        1
+    );
+    assert_eq!(batch_refs(&shelf).lines().count(), 1);
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pressing_land_after_a_task_moved_lands_nothing() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    let base = shelf.main();
+    commit(&two.worktree, "more.txt", "more\n", "more");
+    answer(&shelf.fixture, &card, "land").await;
+    let note = shelf
+        .wait_for_note(one.id, "Could not land 2 tasks together")
+        .await;
+    assert!(
+        note.body_html
+            .contains(&format!("{}: the task branch moved", two.key)),
+        "{}",
+        note.body_html
+    );
+    let lines = shelf
+        .fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("The card was for landing these tasks together"))
+        })
+        .await;
+    drop(lines);
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(shelf.main(), base);
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Refused);
+    for done in [&one, &two] {
+        assert!(merged_with(&shelf.fixture, done.id).is_empty());
+        assert_eq!(task(&shelf.fixture, done.id).state, TaskState::Waiting);
+    }
+    assert!(shelf.open_batch_card().is_none());
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pressing_land_after_the_target_moved_lands_nothing() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    let own = commit(&shelf.repo, "own.txt", "own\n", "own work");
+    answer(&shelf.fixture, &card, "land").await;
+    let note = shelf
+        .wait_for_note(one.id, "Could not land 2 tasks together")
+        .await;
+    assert!(note.body_html.contains("the target branch moved"));
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(shelf.main(), own);
+    assert!(shelf.open_batch_card().is_none());
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dirty_target_checkout_refuses_the_land_and_the_card_is_offered_again() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    std::fs::write(shelf.repo.join("README.md"), "edited\n").expect("edit");
+    answer(&shelf.fixture, &card, "land").await;
+    shelf
+        .wait_for_note(one.id, "Could not land 2 tasks together")
+        .await;
+    let again = shelf.wait_for_batch_card().await;
+    assert_ne!(again.id, card.id);
+    run_git(&shelf.repo, &["checkout", "--", "README.md"]);
+    answer(&shelf.fixture, &again, "land").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_made_without_a_review_does_not_land_once_the_project_asks_for_one() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    let base = shelf.main();
+    shelf
+        .fixture
+        .store
+        .writer()
+        .set_project_care(shelf.fixture.project.id, CareLevel::Default)
+        .await
+        .expect("care");
+    answer(&shelf.fixture, &card, "land").await;
+    let note = shelf
+        .wait_for_note(one.id, "Could not land 2 tasks together")
+        .await;
+    assert!(note.body_html.contains("has no matching review"));
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(shelf.main(), base);
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn landing_one_task_alone_withdraws_the_shared_card() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    let single = shelf.single_card(two.id);
+    answer(&shelf.fixture, &single, "land").await;
+    shelf.wait_for_done(&[&two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(shelf.main(), two.head);
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
+    assert!(shelf.open_batch_card().is_none());
+    assert_eq!(batch_refs(&shelf), "");
+    assert_eq!(task(&shelf.fixture, one.id).state, TaskState::Waiting);
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discarding_or_cancelling_a_task_takes_it_off_the_shared_card() {
+    let (shelf, one, two) = quick_pair().await;
+    let three = shelf.finished("Add three", "three.txt", "three\n").await;
+    let four = shelf.finished("Add four", "four.txt", "four\n").await;
+    shelf.script(&[
+        settle("done", &[&one, &two, &three, &four]),
+        settle("cancelled", &[&two]),
+    ]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|card| card.together.len() == 4)
+        },
+        "a card for four tasks",
+    )
+    .await;
+    answer(&shelf.fixture, &shelf.single_card(one.id), "discard").await;
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|card| card.together == [two.id, three.id, four.id])
+        },
+        "a card without the discarded task",
+    )
+    .await;
+    shelf.fixture.post_user("cancel the second").await;
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|card| card.together == [three.id, four.id])
+        },
+        "a card without the cancelled task",
+    )
+    .await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discard_pressed_after_the_shared_land_does_not_undo_the_record() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    let single = shelf.single_card(two.id);
+    answer(&shelf.fixture, &card, "land").await;
+    let pressed = shelf
+        .fixture
+        .store
+        .writer()
+        .answer_decision(single.id, "discard", None)
+        .await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(merged_with(&shelf.fixture, two.id).len(), 1, "{pressed:?}");
+    assert!(
+        !events(&shelf.fixture, two.id)
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+    );
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_on_the_shared_card_reaches_the_assistant_with_every_landed_task() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    answer_with_note(&shelf.fixture, &card, "land", Some("now write the notes")).await;
+    let lines = shelf
+        .fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("now write the notes"))
+        })
+        .await;
+    let told = received_prompts(&lines).pop().expect("prompt");
+    assert!(told.contains("crewdeck landed all the tasks on this card"));
+    for done in [&one, &two] {
+        assert!(told.contains(&format!("- {} ", done.key)), "{told}");
+    }
+    shelf.fixture.wait_for_assistant_empty().await;
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_that_finishes_with_pull_requests_gets_no_shared_card() {
+    let (shelf, one, two) = quick_pair().await;
+    shelf.script(&[settle("done", &[&one, &two]), settle("done", &[&one])]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    shelf
+        .fixture
+        .store
+        .writer()
+        .set_project_finish_mode(shelf.fixture.project.id, FinishMode::PullRequest)
+        .await
+        .expect("finish mode");
+    shelf.fixture.post_user("settle one again").await;
+    wait_until(
+        || settle_results(&shelf.fixture).len() == 3,
+        "a third settle",
+    )
+    .await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
+    assert!(shelf.open_batch_card().is_none());
+    let waiting: Vec<Task> = shelf.fixture.tasks();
+    assert!(waiting.iter().all(|task| task.state == TaskState::Waiting));
+    shelf.fixture.stop(assistant, crew).await;
+}

@@ -1,3 +1,5 @@
+mod batch;
+
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
@@ -56,6 +58,7 @@ pub(crate) struct LandedCleanup {
 pub(crate) enum LocalMergeAnswer {
     NotLocal,
     Landed,
+    LandedTogether,
     Discarded,
     Refused,
 }
@@ -416,6 +419,12 @@ where
                 "local merge card {card_id} has not been answered"
             )));
         };
+        if is_finished(state.task.state)
+            && !has_local_merged(&state.events, card_id)
+            && latest_local_merged_head(&state.events).as_deref() == Some(record.head.as_str())
+        {
+            return Ok(LocalMergeAnswer::Landed);
+        }
         match answer {
             LAND_OPTION | DISCARD_OPTION if has_local_refusal(&state.events, card_id) => {
                 Ok(LocalMergeAnswer::Refused)
@@ -564,6 +573,9 @@ where
     ) -> Result<(), AssistantToolError> {
         let landed_id = landed.id;
         let project_id = landed.project_id;
+        let project = self.state(landed_id).await?.project;
+        self.withdraw_batches(&project, base, TARGET_MOVED_REASON)
+            .await?;
         let others = read_store(&self.store, move |reader| {
             Ok(unfinished_tasks(reader, project_id)?
                 .into_iter()
