@@ -1,4 +1,5 @@
 mod merge_change;
+mod moving;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -27,6 +28,7 @@ use crewdeck_types::{
     SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
+pub use moving::TaskMover;
 use tokio::sync::{broadcast, watch};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
@@ -233,6 +235,11 @@ impl AssistantSeat {
     #[must_use]
     pub fn agent(&self) -> AgentKind {
         self.agent
+    }
+
+    #[must_use]
+    pub fn crew(&self) -> Option<CrewSupervisor<AcpRuntime>> {
+        self.crew.clone()
     }
 
     #[must_use]

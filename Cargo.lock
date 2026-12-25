@@ -1000,6 +1000,7 @@ dependencies = [
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-crew",
+ "crewdeck-forge",
  "crewdeck-git",
  "crewdeck-inbox",
  "crewdeck-mcp",
