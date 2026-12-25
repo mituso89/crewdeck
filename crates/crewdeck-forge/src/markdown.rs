@@ -351,10 +351,11 @@ impl<'a> Writer<'a> {
         let Some(url) = href.and_then(web_address) else {
             return;
         };
-        let shown = self.runs.iter().map(|run| run.text.as_str());
-        let shown = shown.collect::<String>();
-        let shown = shown.trim_end();
-        if shown.ends_with(url.trim_end_matches('/')) || shown.ends_with(&url) {
+        let last = self.runs.last().map_or("", |run| run.text.trim_end());
+        let shown = last.rsplit(char::is_whitespace).next().unwrap_or(last);
+        if (shown == url || Some(shown) == url.strip_suffix('/'))
+            && escape_text(shown, false) == web_link(shown)
+        {
             return;
         }
         self.push(Style::Plain, " (");
@@ -1447,6 +1448,34 @@ mod tests {
             (
                 "<p>http:// and http://. xhttps://example.com/_a <code>https://example.com/_a</code></p><pre>https://example.com/_a</pre>",
                 "http:// and http://. xhttps://example.com/\\_a `https://example.com/_a`\n\n```\nhttps://example.com/_a\n```",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_link_that_shows_its_address_never_loses_its_target() {
+        for (html, text) in [
+            (
+                "<p>See <a href=\"https://en.wikipedia.org/wiki/Washington,_D.C.\">https://en.wikipedia.org/wiki/Washington,_D.C.</a></p>",
+                "See <https://en.wikipedia.org/wiki/Washington,_D.C>. (<https://en.wikipedia.org/wiki/Washington,_D.C.>)",
+            ),
+            (
+                "<a href=\"https://github.com/o/r/pull/7\">https://github.com/o/r/pull/<b>7</b></a>",
+                "<https://github.com/o/r/pull/><b>7</b> (<https://github.com/o/r/pull/7>)",
+            ),
+            (
+                "<a href=\"https://example.com/?a`b\">https://example.com/?a`b</a>",
+                "<https://example.com/?a>\\`b (<https://example.com/?a`b>)",
+            ),
+            (
+                "<a href=\"https://b.example/x\">https://a.example/?u=https://b.example/x</a>",
+                "<https://a.example/?u=https://b.example/x> (<https://b.example/x>)",
+            ),
+            (
+                "<p>See <a href=\"https://example.com/a\"> https://example.com/a </a>.</p>",
+                "See <https://example.com/a> .",
             ),
         ] {
             assert_eq!(markdown(html), text, "{html}");
