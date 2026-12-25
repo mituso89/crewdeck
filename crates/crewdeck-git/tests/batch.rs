@@ -189,6 +189,58 @@ async fn a_conflicting_task_is_left_out_and_the_others_still_join() {
 }
 
 #[tokio::test]
+async fn the_oldest_tasks_are_left_out_when_only_later_ones_fit_together() {
+    let fixture = Fixture::new();
+    let mut old = Vec::new();
+    for name in ["first", "second"] {
+        let (worktree, _) = fixture.task("both.txt", name, name).await;
+        commit(&worktree.path, "left.txt", name, name);
+        let head = commit(&worktree.path, "right.txt", name, name);
+        old.push(joining(&head, name));
+    }
+    let left = fixture.task("left.txt", "left\n", "left").await;
+    let right = fixture.task("right.txt", "right\n", "right").await;
+    let fitting = [joining(&left.1, "left"), joining(&right.1, "right")];
+    let alone = fixture
+        .git
+        .combine(&fixture.main(), &fitting)
+        .await
+        .unwrap();
+
+    let all = [old, fitting.to_vec()].concat();
+    let combined = fixture.git.combine(&fixture.main(), &all).await.unwrap();
+
+    let conflicts = JoinOutcome::Conflicts(vec!["left.txt".to_owned(), "right.txt".to_owned()]);
+    assert_eq!(
+        combined.outcomes,
+        [
+            conflicts.clone(),
+            conflicts,
+            JoinOutcome::Joined,
+            JoinOutcome::Joined,
+        ]
+    );
+    assert_eq!(combined.head, alone.head);
+}
+
+#[tokio::test]
+async fn tasks_that_all_conflict_never_join_two() {
+    let fixture = Fixture::new();
+    let mut tasks = Vec::new();
+    for name in ["first", "second", "third"] {
+        let (_, head) = fixture.task("same.txt", name, name).await;
+        tasks.push(joining(&head, name));
+    }
+    let combined = fixture.git.combine(&fixture.main(), &tasks).await.unwrap();
+    assert_eq!(combined.outcomes.len(), 3);
+    let joined = combined
+        .outcomes
+        .iter()
+        .filter(|outcome| **outcome == JoinOutcome::Joined);
+    assert_eq!(joined.count(), 1);
+}
+
+#[tokio::test]
 async fn a_merge_program_from_the_project_settings_never_runs() {
     let fixture = Fixture::new();
     let marker = fixture.repo.with_file_name("ran");

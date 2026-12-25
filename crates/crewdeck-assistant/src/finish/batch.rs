@@ -7,13 +7,15 @@ use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, DecisionOption, FinishMode, Project, ProjectId,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEventKind, TaskId, verified_review_at,
+    ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
+    verified_review_at,
 };
 
 use super::{
-    LAND_OPTION, LocalFinish, LocalMergeAnswer, LocalMergeCard, LocalState, MAX_LISTED_DIRTY_FILES,
-    PrepareFailure, SHORT_HEAD_CHARS, decision_answer, is_internal_git_error, map_git_error,
-    offers_land, open_local_merge_card, plural, review_html_at, unfinished_tasks,
+    DISCARD_OPTION, LAND_OPTION, LocalFinish, LocalMergeAnswer, LocalMergeCard, LocalState,
+    MAX_LISTED_DIRTY_FILES, PrepareFailure, SHORT_HEAD_CHARS, decision_answer, has_local_outcome,
+    is_internal_git_error, local_merge_cards, map_git_error, offers_land, open_local_merge_card,
+    plural, review_html_at, unfinished_tasks,
 };
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::prompt::batch_reviewer_brief;
@@ -477,6 +479,20 @@ where
         if batch.state == BatchState::Replaced {
             return Ok(Some((CHANGED_REASON.to_owned(), None)));
         }
+        let land_answered = members
+            .iter()
+            .find_map(|(state, _)| answered_at(&state.events, card.id));
+        if let Some((state, _)) = members.iter().find(|(state, _)| {
+            discard_waits_since(state).is_some_and(|at| Some(at) < land_answered)
+        }) {
+            return Ok(Some((
+                format!(
+                    "{}: Discard was chosen on its own card before Land was chosen on this one, so these tasks cannot land together",
+                    key_of(state)
+                ),
+                None,
+            )));
+        }
         let mut worktrees = Vec::new();
         for ((state, head), task) in members.iter().zip(batch.joined()) {
             let record = LocalMergeCard {
@@ -617,6 +633,27 @@ where
         }
         Ok(())
     }
+}
+
+fn answered_at(events: &[TaskEvent], card_id: CardId) -> Option<i64> {
+    events.iter().find_map(|event| match &event.kind {
+        TaskEventKind::DecisionAnswered {
+            card_id: answered, ..
+        } if *answered == card_id => Some(event.seq),
+        _ => None,
+    })
+}
+
+fn discard_waits_since(state: &LocalState) -> Option<i64> {
+    local_merge_cards(&state.events)
+        .into_iter()
+        .filter(|record| !has_local_outcome(&state.events, record.card_id))
+        .filter(|record| {
+            state.cards.iter().any(|card| {
+                card.id == record.card_id && decision_answer(card) == Some(DISCARD_OPTION)
+            })
+        })
+        .find_map(|record| answered_at(&state.events, record.card_id))
 }
 
 async fn candidate(git: &Git, state: LocalState) -> crewdeck_git::Result<Option<Candidate>> {

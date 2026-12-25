@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 
 use crate::filters::{WorkIn, in_task_folder};
@@ -33,6 +34,15 @@ pub struct Commit {
     pub subject: String,
 }
 
+impl Combined {
+    fn joined(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| **outcome == JoinOutcome::Joined)
+            .count()
+    }
+}
+
 struct Author {
     name: String,
     email: String,
@@ -41,6 +51,27 @@ struct Author {
 impl Git {
     pub async fn combine(&self, base_head: &str, tasks: &[Joining]) -> Result<Combined> {
         let author = self.merge_author().await?;
+        let mut combined = self.join_in_order(&author, base_head, tasks).await?;
+        let mut dropped = Vec::new();
+        while combined.joined() < 2 && tasks.len() - dropped.len() > 2 {
+            let rest = self
+                .join_in_order(&author, base_head, &tasks[dropped.len() + 1..])
+                .await?;
+            dropped.push(std::mem::replace(&mut combined, rest).outcomes);
+        }
+        for against_dropped in dropped.into_iter().rev() {
+            let files = conflicts_with_joined(&against_dropped[1..], &combined.outcomes);
+            combined.outcomes.insert(0, JoinOutcome::Conflicts(files));
+        }
+        Ok(combined)
+    }
+
+    async fn join_in_order(
+        &self,
+        author: &Author,
+        base_head: &str,
+        tasks: &[Joining],
+    ) -> Result<Combined> {
         let mut tip = base_head.to_owned();
         let mut date = self.commit_date(base_head).await?;
         let mut outcomes = Vec::with_capacity(tasks.len());
@@ -51,7 +82,7 @@ impl Git {
                 Ok(tree) => {
                     date = date.max(self.commit_date(&task.head).await?);
                     tip = self
-                        .join_commit(&author, date, &tree, [&tip, &task.head], &task.message)
+                        .join_commit(author, date, &tree, [&tip, &task.head], &task.message)
                         .await?;
                     outcomes.push(JoinOutcome::Joined);
                 }
@@ -264,4 +295,19 @@ impl Git {
         .await?;
         Ok(())
     }
+}
+
+fn conflicts_with_joined(against_dropped: &[JoinOutcome], outcomes: &[JoinOutcome]) -> Vec<String> {
+    against_dropped
+        .iter()
+        .zip(outcomes)
+        .filter_map(|pair| match pair {
+            (JoinOutcome::Conflicts(files), JoinOutcome::Joined) => Some(files),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }

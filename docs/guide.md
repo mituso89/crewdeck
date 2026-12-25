@@ -1038,6 +1038,8 @@ crewdeck adds each task to the target branch with one merge commit, named after 
 The commits of the task stay exactly as they were reviewed.
 crewdeck prepares this in Git's own storage, so no folder changes until you press Land.
 The merge commits carry the name and email from your Git settings and are not signed.
+crewdeck starts with the oldest task and adds each later task that fits.
+If no other task fits with the oldest one, crewdeck leaves the oldest one out and tries again with the rest.
 Your own merge programs (`merge.<name>.driver`) do not run; files that need them are joined as text.
 
 **The review.**
@@ -1054,6 +1056,7 @@ crewdeck runs no tests, and a reviewer cannot run any, so run your tests after y
 `Land 3 tasks` lands exactly the commits on the card, all of them or none.
 crewdeck checks the target branch, each task's commit and the review again first.
 If something moved, or the target checkout has uncommitted changes to tracked files, nothing lands and a note says why.
+The same happens when you chose `Discard` for one of these tasks first: the Discard counts, and nothing lands.
 Every task then finishes on its own: it gets its own receipt and record, its worktree and branch are removed, and its commits are kept at `refs/crewdeck/kept/<task-id>`.
 
 **When the card changes.**
