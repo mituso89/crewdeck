@@ -2,6 +2,7 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod moving;
 mod pr;
 mod process;
 mod text;
@@ -23,6 +24,7 @@ use ending::{Ended, Standing, TaskWork};
 pub use card::address_html;
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
+pub use moving::MoveStep;
 pub use pr::{
     CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
     ReviewDecision,

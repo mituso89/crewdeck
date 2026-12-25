@@ -77,6 +77,16 @@ pub enum Error {
     MergeCardUnanswered(CardId),
     #[error("merge card {card_id} has unexpected answer `{answer}`")]
     UnexpectedAnswer { card_id: CardId, answer: String },
+    #[error("{0}")]
+    MoveRefused(String),
+    #[error(
+        "the task changed after you looked at what is sent, so nothing was sent; look at it again and press Move once more"
+    )]
+    MoveChanged,
+    #[error(
+        "crewdeck could not find out whether GitHub got the task, so it stays locked here; press Move again when GitHub can be reached. The error was: {0}"
+    )]
+    MoveUnclear(Box<Error>),
     #[error("a blocking store read failed to join")]
     Join(#[from] tokio::task::JoinError),
 }

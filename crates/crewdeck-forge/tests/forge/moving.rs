@@ -1,0 +1,964 @@
+use crewdeck_forge::MoveStep;
+use crewdeck_git::{Claim, TaskWorktree};
+use crewdeck_store::AttachmentFile;
+use crewdeck_types::{
+    InboxMessageBody, InboxRecipient, MovePreview, MoveView, MovedTasks, Project, RepoVisibility,
+    TaskState, WorkerLocation, moved_here, saved_start, unsettled_move,
+};
+
+use super::*;
+
+const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+type Forged<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
+
+struct Computer {
+    repo: PathBuf,
+    worktrees: PathBuf,
+    store: Arc<Store>,
+    forge: Forge,
+    project: Project,
+}
+
+impl Computer {
+    async fn new(fixture: &Fixture, name: &str) -> Self {
+        let dir = fixture.state_path.with_file_name(name);
+        fs::create_dir(&dir).unwrap();
+        let repo = dir.join("repo");
+        git(
+            &dir,
+            &argv![
+                "clone",
+                "-q",
+                "-b",
+                "main",
+                "-c",
+                format!("url.{}.insteadOf={ORIGIN}", fixture.remote.display()),
+                "-c",
+                "core.autocrlf=false",
+                ORIGIN,
+                repo.clone(),
+            ],
+        );
+        git(&repo, &argv!["config", "user.name", "crewdeck test"]);
+        git(
+            &repo,
+            &argv!["config", "user.email", "crewdeck@example.test"],
+        );
+        let store = Arc::new(Store::open(dir.join("crewdeck.db")).unwrap());
+        let project = store
+            .writer()
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let worktrees = dir.join("worktrees");
+        Self {
+            forge: Forge::new(Arc::clone(&store), worktrees.clone())
+                .with_gh_search_path(fixture.search_path.clone()),
+            repo,
+            worktrees,
+            store,
+            project,
+        }
+    }
+
+    fn git(&self) -> Git {
+        Git::new(self.repo.clone(), self.worktrees.clone())
+    }
+
+    async fn waiting(&self) -> MovedTasks {
+        self.forge.moved_tasks().await.unwrap()
+    }
+
+    async fn open(&self, id: TaskId) -> crewdeck_forge::Result<Task> {
+        self.forge
+            .open_moved(self.project.id, id)
+            .await
+            .map(|(task, _)| task)
+    }
+
+    async fn start_work(&self, task: TaskId) -> TaskWorktree {
+        let events = self.store.reader().unwrap().events(task).unwrap();
+        self.git()
+            .create_worktree_from_saved(task, saved_start(&events).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn tasks(&self) -> Vec<Task> {
+        self.store.reader().unwrap().snapshot().unwrap().tasks
+    }
+}
+
+impl Fixture {
+    async fn moving_task(&self) -> (Task, TaskWorktree, String) {
+        let (task, worktree, head) = self.task_with_worktree().await;
+        self.start_builder(task.id, WorkerLocation::Local).await;
+        (task, worktree, head)
+    }
+
+    async fn start_builder(&self, task: TaskId, location: WorkerLocation) -> AgentSessionId {
+        let session = self
+            .store
+            .writer()
+            .record_session(builder(task, location), "opening prompt".to_owned())
+            .await
+            .unwrap();
+        session.id
+    }
+
+    async fn ready(&self, task: TaskId) -> MovePreview {
+        match self.forge.move_view(task).await.unwrap() {
+            MoveView::Ready { preview } => *preview,
+            MoveView::Sent { repo } => panic!("already sent to {repo}"),
+        }
+    }
+
+    async fn send(&self, task: TaskId) -> Task {
+        let preview = self.ready(task).await;
+        let step = self
+            .forge
+            .lock_for_move(task, Some(&preview.version))
+            .await
+            .unwrap();
+        assert_eq!(step, MoveStep::Locked);
+        self.forge.send_move(task, step).await.unwrap()
+    }
+
+    async fn refusal(&self, task: TaskId) -> String {
+        let message = self.forge.move_view(task).await.unwrap_err().to_string();
+        assert_eq!(self.moved_refs(), Vec::<String>::new());
+        message
+    }
+
+    fn moved_refs(&self) -> Vec<String> {
+        git(
+            &self.remote,
+            &argv!["for-each-ref", "--format=%(refname)", "refs/crewdeck"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    fn is_moving(&self, task: TaskId) -> bool {
+        unsettled_move(&self.store.reader().unwrap().events(task).unwrap()).is_some()
+    }
+
+    fn push_from_outside(&self, id: TaskId, commit: &str) {
+        git(
+            &self.repo,
+            &argv![
+                "push",
+                "-q",
+                "origin",
+                format!("{commit}:refs/crewdeck/moved/{id}")
+            ],
+        );
+    }
+
+    fn commit_files(&self, files: &[(&str, &str)], parents: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &argv!["init", "-q"]);
+        let mut args = argv!["-c", "user.name=x", "-c", "user.email=x@example.test"];
+        args.extend(argv!["commit", "-q", "-m", "forged"]);
+        for (name, content) in files {
+            write_file(dir.path(), name, content);
+        }
+        git(dir.path(), &argv!["add", "."]);
+        git(dir.path(), &args);
+        git(
+            &self.repo,
+            &argv!["fetch", "-q", dir.path().to_path_buf(), "HEAD"],
+        );
+        let tree = git(&self.repo, &argv!["rev-parse", "FETCH_HEAD^{tree}"]);
+        let mut args = argv!["commit-tree", tree, "-m", "forged"];
+        for parent in parents {
+            args.extend(argv!["-p", *parent]);
+        }
+        git(&self.repo, &args)
+    }
+}
+
+fn builder(task: TaskId, worker_location: WorkerLocation) -> NewAgentSession {
+    NewAgentSession {
+        id: AgentSessionId::new(),
+        task_id: task,
+        agent: AgentKind::Claude,
+        model: Some("opus".to_owned()),
+        mode: None,
+        acp_session_id: format!("builder-{}", AgentSessionId::new()),
+        worktree_path: None,
+        role: SessionRole::Builder,
+        worker_location,
+    }
+}
+
+#[tokio::test]
+async fn a_task_moves_with_its_commits_edits_brief_report_answers_and_files() {
+    let fixture = Fixture::new();
+    let project = fixture.task().await.project_id;
+    let writer = fixture.store.writer();
+    let message = writer
+        .post_user_message_with_files(
+            project,
+            "look".to_owned(),
+            vec![AttachmentFile {
+                name: "notes.md".to_owned(),
+                content: b"remember the edge case\n".to_vec(),
+            }],
+        )
+        .await
+        .unwrap();
+    let (task, _) = writer
+        .create_task_from_message(
+            project,
+            "Fix the bug",
+            "line one\n\nline two",
+            message.id,
+            None,
+        )
+        .await
+        .unwrap();
+    let far_git = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+    let worktree = far_git.create_worktree(task.id, "main").await.unwrap();
+    write_file(&worktree.path, "feature.txt", "feature\n");
+    git(&worktree.path, &argv!["add", "."]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "feature"]);
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    write_file(&worktree.path, "draft.txt", "half done\n");
+    let session = fixture.start_builder(task.id, WorkerLocation::Local).await;
+    writer
+        .report_session_status(session, TaskState::Running, "half of it works".to_owned())
+        .await
+        .unwrap();
+    let card = writer
+        .emit_card(
+            task.id,
+            "Which store?",
+            "<p>?</p>",
+            CardShape::Decision {
+                options: vec![crewdeck_types::DecisionOption {
+                    id: "sqlite".to_owned(),
+                    label: "SQLite".to_owned(),
+                    recommended: true,
+                }],
+                answer: None,
+                expired_at_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    writer
+        .answer_decision(card.id, "sqlite", Some("keep it small".to_owned()))
+        .await
+        .unwrap();
+    let main_before = fixture.remote_branch_head("refs/heads/main");
+
+    let preview = fixture.ready(task.id).await;
+
+    assert_eq!(fixture.moved_refs(), Vec::<String>::new());
+    assert_eq!(preview.repo, "acme/demo");
+    assert_eq!(preview.visibility, RepoVisibility::Private);
+    assert_eq!(preview.brief, "line one\n\nline two");
+    assert_eq!(preview.report.as_deref(), Some("half of it works"));
+    assert_eq!(preview.commits, ["feature"]);
+    assert_eq!(preview.files, ["draft.txt", "feature.txt"]);
+    assert!(preview.unfinished);
+    assert_eq!(preview.attachments[0].name, "notes.md");
+    assert_eq!(preview.answers[0].question, "Which store?");
+    assert_eq!(preview.answers[0].answer, "SQLite");
+    assert_eq!(preview.answers[0].note.as_deref(), Some("keep it small"));
+
+    let moved = fixture.send(task.id).await;
+
+    assert_eq!(moved.state, TaskState::Done);
+    assert_eq!(fixture.moved_refs(), [preview.reference]);
+    assert_eq!(
+        git(
+            &fixture.remote,
+            &argv![
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/tags"
+            ]
+        ),
+        "refs/heads/main"
+    );
+    assert_eq!(fixture.remote_branch_head("refs/heads/main"), main_before);
+    assert!(!worktree.path.exists());
+    let kept = Git::kept_ref(task.id);
+    assert_eq!(
+        git(&fixture.repo, &argv!["show", format!("{kept}:draft.txt")]),
+        "half done"
+    );
+    assert_eq!(
+        fixture.count(task.id, |kind| matches!(
+            kind,
+            TaskEventKind::MovedAway { .. }
+        )),
+        1
+    );
+
+    let there = Computer::new(&fixture, "there").await;
+    let waiting = there.waiting().await;
+    assert!(waiting.problems.is_empty(), "{:?}", waiting.problems);
+    assert_eq!(waiting.tasks.len(), 1);
+    assert_eq!(waiting.tasks[0].id, task.id);
+    assert_eq!(waiting.tasks[0].title, "Fix the bug");
+    assert!(waiting.tasks[0].unfinished);
+    assert_eq!(waiting.tasks[0].attachments[0].name, "notes.md");
+
+    let opened = there.open(task.id).await.unwrap();
+
+    assert_eq!(
+        (opened.title.as_str(), opened.brief.as_str()),
+        ("Fix the bug", "line one\n\nline two")
+    );
+    assert_eq!(opened.state, TaskState::Queued);
+    let reader = there.store.reader().unwrap();
+    let events = reader.events(opened.id).unwrap();
+    let arrived = moved_here(&events).unwrap();
+    assert_eq!(arrived.saved.head, head);
+    assert_eq!(arrived.report.as_deref(), Some("half of it works"));
+    assert_eq!(arrived.answers, preview.answers);
+    let files = reader.task_attachments(opened.id).unwrap();
+    assert_eq!(
+        reader.attachment_content(files[0].id).unwrap().unwrap(),
+        b"remember the edge case\n"
+    );
+    let messages = reader
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+        .unwrap();
+    assert_eq!(
+        messages[0].body,
+        InboxMessageBody::TaskStartedAgain { task_id: opened.id }
+    );
+    let arrived = there.start_work(opened.id).await;
+    assert_eq!(
+        fs::read_to_string(arrived.path.join("feature.txt")).unwrap(),
+        "feature\n"
+    );
+    assert_eq!(
+        fs::read_to_string(arrived.path.join("draft.txt")).unwrap(),
+        "half done\n"
+    );
+    assert_eq!(git(&arrived.path, &argv!["rev-parse", "HEAD~1"]), head);
+
+    assert!(there.waiting().await.tasks.is_empty());
+    assert!(fixture.forge.moved_tasks().await.unwrap().tasks.is_empty());
+    assert_eq!(there.open(task.id).await.unwrap().id, opened.id);
+    assert_eq!(there.tasks().len(), 1);
+}
+
+#[tokio::test]
+async fn work_that_changed_after_the_preview_is_not_sent() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    let preview = fixture.ready(task.id).await;
+    write_file(&worktree.path, "late.txt", "late\n");
+
+    for version in [Some(preview.version.as_str()), Some("guess"), None] {
+        let refused = fixture.forge.lock_for_move(task.id, version).await;
+        assert!(matches!(refused, Err(Error::MoveChanged)), "{refused:?}");
+    }
+    assert!(!fixture.is_moving(task.id));
+
+    let preview = fixture.ready(task.id).await;
+    let step = fixture
+        .forge
+        .lock_for_move(task.id, Some(&preview.version))
+        .await
+        .unwrap();
+    write_file(&worktree.path, "later.txt", "later\n");
+    let refused = fixture.forge.send_move(task.id, step).await;
+
+    assert!(matches!(refused, Err(Error::MoveChanged)), "{refused:?}");
+    assert!(!fixture.is_moving(task.id));
+    assert!(worktree.path.join("later.txt").exists());
+    assert_eq!(fixture.moved_refs(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn work_that_holds_a_secret_is_never_sent() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    write_file(&worktree.path, "app/.env", "A=1\n");
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("app/.env"), "{message}");
+    fs::remove_file(worktree.path.join("app/.env")).unwrap();
+
+    write_file(&worktree.path, "config.txt", &format!("key={TOKEN}\n"));
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("config.txt"), "{message}");
+    assert!(!message.contains(TOKEN), "{message}");
+
+    git(&worktree.path, &argv!["add", "config.txt"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "oops"]);
+    git(&worktree.path, &argv!["rm", "-q", "config.txt"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "take it out"]);
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("config.txt"), "{message}");
+}
+
+#[tokio::test]
+async fn taking_out_a_secret_that_origin_already_has_can_move() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".env", &format!("KEY={TOKEN}\n"));
+    git(&fixture.repo, &argv!["add", "-f", ".env"]);
+    git(&fixture.repo, &argv!["commit", "-q", "-m", "old mistake"]);
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    let (task, worktree, _) = fixture.moving_task().await;
+    git(&worktree.path, &argv!["rm", "-q", ".env"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "-m", "remove the key"],
+    );
+
+    assert_eq!(fixture.send(task.id).await.state, TaskState::Done);
+}
+
+#[tokio::test]
+async fn private_words_and_files_stay_on_this_computer() {
+    let fixture = Fixture::new();
+    let project = fixture.task().await.project_id;
+    let writer = fixture.store.writer();
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap();
+    let files = [
+        ("keys.txt", format!("key {TOKEN}\n")),
+        ("plan.txt", "a plan\n".to_owned()),
+    ];
+    let message = writer
+        .post_user_message_with_files(
+            project,
+            "look".to_owned(),
+            files
+                .into_iter()
+                .map(|(name, content)| AttachmentFile {
+                    name: name.to_owned(),
+                    content: content.into_bytes(),
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let (task, _) = writer
+        .create_task_from_message(
+            project,
+            format!("Use {TOKEN}"),
+            format!("Look in {home}/app\nand use {TOKEN}\nplease"),
+            message.id,
+            None,
+        )
+        .await
+        .unwrap();
+    Git::new(fixture.repo.clone(), fixture.worktrees.clone())
+        .create_worktree(task.id, "main")
+        .await
+        .unwrap();
+    fixture.start_builder(task.id, WorkerLocation::Local).await;
+
+    let preview = fixture.ready(task.id).await;
+
+    assert_eq!(preview.title, "Use [removed]");
+    assert_eq!(
+        preview.brief,
+        "Look in [removed]\nand use [removed]\nplease"
+    );
+    assert_eq!(preview.attachments.len(), 1);
+    assert_eq!(preview.attachments[0].name, "plan.txt");
+    assert_eq!(preview.left_out[0].name, "keys.txt");
+    fixture.send(task.id).await;
+    let sent = git(
+        &fixture.remote,
+        &argv!["log", "-p", "--format=%B", preview.reference],
+    );
+    assert!(!sent.contains(TOKEN) && !sent.contains(&home), "{sent}");
+}
+
+#[tokio::test]
+async fn the_preview_says_who_can_read_the_repository() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    for (answer, expected) in [
+        ("PUBLIC", RepoVisibility::Public),
+        ("PRIVATE", RepoVisibility::Private),
+        ("INTERNAL", RepoVisibility::Internal),
+        ("NEW", RepoVisibility::Unknown),
+    ] {
+        fixture.set("repository", json!({ "visibility": answer }));
+        assert_eq!(fixture.ready(task.id).await.visibility, expected);
+    }
+    fixture.set("fail", json!({ "repo view": "not signed in" }));
+    assert_eq!(
+        fixture.ready(task.id).await.visibility,
+        RepoVisibility::Unknown
+    );
+    fixture.set("fail", json!({}));
+    fixture.set("repository", json!({ "viewerPermission": "READ" }));
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("may not push to acme/demo"), "{message}");
+}
+
+#[tokio::test]
+async fn a_task_that_cannot_move_says_why() {
+    let fixture = Fixture::new();
+    let task = fixture.task().await;
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("no crewmate has started"), "{message}");
+
+    fixture.start_builder(task.id, WorkerLocation::Cloud).await;
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("Devin's cloud"), "{message}");
+
+    git(
+        &fixture.repo,
+        &argv![
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.test/acme/demo.git"
+        ],
+    );
+    let message = fixture.refusal(task.id).await;
+    assert!(
+        message.contains("not a repository on github.com"),
+        "{message}"
+    );
+
+    fixture
+        .store
+        .writer()
+        .transition_task(task.id, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    git(&fixture.repo, &argv!["remote", "set-url", "origin", ORIGIN]);
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("already cancelled"), "{message}");
+}
+
+#[tokio::test]
+async fn a_task_with_a_pull_request_or_unpushed_base_commits_does_not_move() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.moving_task().await;
+    git(
+        &fixture.repo,
+        &argv!["commit", "-q", "--allow-empty", "-m", "only here"],
+    );
+    let ahead = fixture
+        .store
+        .writer()
+        .create_task(task.project_id, "Second", "brief")
+        .await
+        .unwrap();
+    Git::new(fixture.repo.clone(), fixture.worktrees.clone())
+        .create_worktree(ahead.id, "main")
+        .await
+        .unwrap();
+    let message = fixture.refusal(ahead.id).await;
+    assert!(message.contains("main"), "{message}");
+
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains(PR_URL), "{message}");
+}
+
+#[tokio::test]
+async fn a_moving_task_takes_no_new_crewmate_no_card_answer_and_no_other_ending() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    let writer = fixture.store.writer();
+    let card = writer
+        .emit_card(
+            task.id,
+            "Which?",
+            "",
+            CardShape::Decision {
+                options: vec![crewdeck_types::DecisionOption {
+                    id: "a".to_owned(),
+                    label: "A".to_owned(),
+                    recommended: false,
+                }],
+                answer: None,
+                expired_at_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    let sessions = fixture.store.reader().unwrap().sessions(task.id).unwrap();
+    for session in sessions {
+        writer
+            .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+            .await
+            .unwrap();
+    }
+    let preview = fixture.ready(task.id).await;
+    fixture
+        .forge
+        .lock_for_move(task.id, Some(&preview.version))
+        .await
+        .unwrap();
+
+    let spawned = writer
+        .record_session(builder(task.id, WorkerLocation::Local), "go".to_owned())
+        .await;
+    assert!(
+        matches!(spawned, Err(crewdeck_store::Error::TaskMoving(id)) if id == task.id),
+        "{spawned:?}"
+    );
+    let answered = writer.answer_decision(card.id, "a", None).await;
+    assert!(
+        matches!(answered, Err(crewdeck_store::Error::TaskMoving(_))),
+        "{answered:?}"
+    );
+    let settled = writer
+        .settle_task(
+            task.id,
+            TaskState::Cancelled,
+            "not needed".to_owned(),
+            "Cancelled".to_owned(),
+            String::new(),
+        )
+        .await;
+    assert!(
+        matches!(settled, Err(crewdeck_store::Error::TaskMoving(_))),
+        "{settled:?}"
+    );
+
+    fixture.forge.unlock_move(task.id, "stopped").await.unwrap();
+    writer.answer_decision(card.id, "a", None).await.unwrap();
+    writer
+        .record_session(builder(task.id, WorkerLocation::Local), "go".to_owned())
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_push_that_github_refuses_leaves_the_task_open_here() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    let preview = fixture.ready(task.id).await;
+    let hook = fixture.remote.join("hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let step = fixture
+        .forge
+        .lock_for_move(task.id, Some(&preview.version))
+        .await
+        .unwrap();
+
+    fixture.forge.send_move(task.id, step).await.unwrap_err();
+
+    assert!(!fixture.is_moving(task.id));
+    assert!(worktree.path.exists());
+    assert_eq!(fixture.moved_refs(), Vec::<String>::new());
+    fs::remove_file(hook).unwrap();
+    assert_eq!(fixture.send(task.id).await.state, TaskState::Done);
+}
+
+#[tokio::test]
+async fn a_move_with_an_unknown_result_stays_locked_until_github_answers() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    let preview = fixture.ready(task.id).await;
+    let step = fixture
+        .forge
+        .lock_for_move(task.id, Some(&preview.version))
+        .await
+        .unwrap();
+    let away = fixture.remote.with_extension("away");
+    fs::rename(&fixture.remote, &away).unwrap();
+
+    let error = fixture.forge.send_move(task.id, step).await.unwrap_err();
+
+    assert!(matches!(error, Error::MoveUnclear(_)), "{error:?}");
+    assert!(fixture.is_moving(task.id));
+    fixture.forge.move_view(task.id).await.unwrap_err();
+    assert!(fixture.is_moving(task.id));
+    fs::rename(&away, &fixture.remote).unwrap();
+    fixture.ready(task.id).await;
+    assert!(!fixture.is_moving(task.id));
+}
+
+#[tokio::test]
+async fn a_move_that_stopped_after_the_push_is_finished_later() {
+    for opened_meanwhile in [false, true] {
+        let fixture = Fixture::new();
+        let (task, worktree, _) = fixture.moving_task().await;
+        let preview = fixture.ready(task.id).await;
+        fixture
+            .forge
+            .lock_for_move(task.id, Some(&preview.version))
+            .await
+            .unwrap();
+        let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+        let commit = unsettled_move(&events).unwrap().commit.clone();
+        let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+        git_repo.push_move(task.id, &commit).await.unwrap();
+        if opened_meanwhile {
+            Computer::new(&fixture, "there")
+                .await
+                .open(task.id)
+                .await
+                .unwrap();
+        }
+
+        let view = fixture.forge.move_view(task.id).await.unwrap();
+        assert!(matches!(view, MoveView::Sent { .. }), "{view:?}");
+        let step = fixture.forge.lock_for_move(task.id, None).await.unwrap();
+        assert_eq!(step, MoveStep::AlreadySent);
+        let moved = fixture.forge.send_move(task.id, step).await.unwrap();
+
+        assert_eq!(moved.state, TaskState::Done);
+        assert!(!worktree.path.exists());
+        assert_eq!(fixture.moved_refs().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn only_one_computer_opens_a_task_and_its_words_leave_github() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    fixture.send(task.id).await;
+    let first = Computer::new(&fixture, "first").await;
+    let second = Computer::new(&fixture, "second").await;
+    assert_eq!(first.waiting().await.tasks.len(), 1);
+    assert_eq!(second.waiting().await.tasks.len(), 1);
+
+    let (one, two) = tokio::join!(first.open(task.id), second.open(task.id));
+
+    let (winner, refused) = match (one, two) {
+        (Ok(_), Err(error)) => (&first, error),
+        (Err(error), Ok(_)) => (&second, error),
+        other => panic!("exactly one computer opens the task: {other:?}"),
+    };
+    assert!(
+        refused.to_string().contains("another computer opened it"),
+        "{refused}"
+    );
+    assert_eq!(winner.tasks().len(), 1);
+    assert_eq!(first.tasks().len() + second.tasks().len(), 1);
+    assert_eq!(
+        git(
+            &fixture.remote,
+            &argv!["ls-tree", "-r", "--name-only", Git::moved_ref(task.id)]
+        ),
+        "opened"
+    );
+    assert!(first.waiting().await.tasks.is_empty());
+    assert!(second.waiting().await.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn an_opening_that_stopped_halfway_is_finished_by_the_same_computer() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    fixture.send(task.id).await;
+    let there = Computer::new(&fixture, "there").await;
+    let arrived = there.git().arrived_tasks().await.unwrap();
+    let claim = there
+        .git()
+        .claim_move(task.id, &arrived[0].commit)
+        .await
+        .unwrap();
+    assert_eq!(claim, Claim::Ours);
+    let other = Computer::new(&fixture, "other").await;
+    assert!(other.waiting().await.tasks.is_empty());
+    assert_eq!(there.waiting().await.tasks[0].title, "Fix the bug");
+
+    let opened = there.open(task.id).await.unwrap();
+
+    assert_eq!(opened.title, "Fix the bug");
+    assert_eq!(there.tasks().len(), 1);
+}
+
+#[tokio::test]
+async fn an_opened_task_that_never_started_can_be_opened_again() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    fixture.send(task.id).await;
+    let there = Computer::new(&fixture, "there").await;
+    let first = there.open(task.id).await.unwrap();
+    there
+        .store
+        .writer()
+        .transition_task(first.id, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+
+    assert_eq!(there.waiting().await.tasks.len(), 1);
+    let second = there.open(task.id).await.unwrap();
+
+    assert_ne!(first.id, second.id);
+    there.start_work(second.id).await;
+}
+
+#[tokio::test]
+async fn a_computer_that_is_behind_is_asked_to_pull_and_claims_nothing() {
+    let fixture = Fixture::new();
+    let there = Computer::new(&fixture, "there").await;
+    git(
+        &fixture.repo,
+        &argv!["commit", "-q", "--allow-empty", "-m", "newer"],
+    );
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    let (task, _, _) = fixture.moving_task().await;
+    fixture.send(task.id).await;
+
+    let error = there.open(task.id).await.unwrap_err();
+
+    assert!(
+        error.to_string().contains("pull `main` here first"),
+        "{error}"
+    );
+    git(&there.repo, &argv!["checkout", "-q", "-b", "other"]);
+    git(&there.repo, &argv!["branch", "-q", "-D", "main"]);
+    let error = there.open(task.id).await.unwrap_err();
+    assert!(
+        error.to_string().contains("git branch main origin/main"),
+        "{error}"
+    );
+    assert!(there.tasks().is_empty());
+    git(&there.repo, &argv!["fetch", "-q"]);
+    git(&there.repo, &argv!["branch", "main", "origin/main"]);
+    there.open(task.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_can_be_taken_back_and_keeps_its_earlier_words() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    let session = fixture.store.reader().unwrap().sessions(task.id).unwrap()[0].id;
+    fixture
+        .store
+        .writer()
+        .report_session_status(session, TaskState::Running, "first report".to_owned())
+        .await
+        .unwrap();
+    fixture.send(task.id).await;
+
+    let (back, created) = fixture
+        .forge
+        .open_moved(task.project_id, task.id)
+        .await
+        .unwrap();
+
+    assert!(created);
+    let record = fixture
+        .store
+        .reader()
+        .unwrap()
+        .task_record(task.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.started_again_as, [back.id]);
+    let events = fixture.store.reader().unwrap().events(back.id).unwrap();
+    Git::new(fixture.repo.clone(), fixture.worktrees.clone())
+        .create_worktree_from_saved(back.id, saved_start(&events).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.ready(back.id).await.report.as_deref(),
+        Some("first report")
+    );
+}
+
+#[tokio::test]
+async fn forged_tasks_on_github_are_reported_and_do_not_hide_the_good_one() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    let main = git(&fixture.repo, &argv!["rev-parse", "main"]);
+    fixture.send(task.id).await;
+    let huge = "x".repeat(1_100_000);
+    let details = |head: &str, base: &str| {
+        json!({
+            "format": 1, "key": "XX-1", "title": "Forged", "brief": "", "report": null,
+            "answers": [], "base": base, "fork": main, "head": head, "tree": "", "files": [],
+        })
+        .to_string()
+    };
+    let forged: [Forged<'_>; 5] = [
+        (&[("task.json", "nonsense")], &[&main], "damaged"),
+        (
+            &[("task.json", "{}"), ("run.sh", "x")],
+            &[&main],
+            "does not know",
+        ),
+        (&[("task.json", &huge)], &[&main], "too large"),
+        (&[("other.json", "{}")], &[&main], "does not know"),
+        (&[("task.json", "{}")], &[], "one commit"),
+    ];
+    for (files, parents, _) in forged {
+        let commit = fixture.commit_files(files, parents);
+        fixture.push_from_outside(TaskId::new(), &commit);
+    }
+    let there = Computer::new(&fixture, "there").await;
+
+    let waiting = there.waiting().await;
+
+    assert_eq!(waiting.tasks.len(), 1);
+    assert_eq!(waiting.tasks[0].id, task.id);
+    assert_eq!(waiting.problems.len(), forged.len());
+    for (_, _, reason) in forged {
+        assert!(
+            waiting
+                .problems
+                .iter()
+                .any(|problem| problem.message.contains(reason)),
+            "{reason}: {:?}",
+            waiting.problems
+        );
+    }
+
+    let unrelated = fixture.commit_files(&[("a.txt", "a")], &[]);
+    for (head, base) in [
+        (unrelated.as_str(), "main"),
+        (main.as_str(), "--upload-pack=x"),
+        (main.as_str(), "missing"),
+    ] {
+        let id = TaskId::new();
+        let text = details(head, base);
+        let commit = fixture.commit_files(&[("task.json", &text)], &[head]);
+        fixture.push_from_outside(id, &commit);
+        there.open(id).await.unwrap_err();
+        assert_eq!(
+            git(&fixture.remote, &argv!["rev-parse", Git::moved_ref(id)]),
+            commit
+        );
+    }
+    assert!(there.tasks().is_empty());
+}
+
+#[tokio::test]
+async fn a_project_without_github_has_no_moved_tasks_and_an_unreachable_one_says_so() {
+    let fixture = Fixture::new();
+    fixture.task().await;
+    git(
+        &fixture.repo,
+        &argv![
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.test/acme/demo.git"
+        ],
+    );
+    assert_eq!(
+        fixture.forge.moved_tasks().await.unwrap(),
+        MovedTasks::default()
+    );
+    git(&fixture.repo, &argv!["remote", "set-url", "origin", ORIGIN]);
+    fs::rename(&fixture.remote, fixture.remote.with_extension("away")).unwrap();
+
+    let waiting = fixture.forge.moved_tasks().await.unwrap();
+
+    assert!(waiting.tasks.is_empty());
+    assert_eq!(waiting.problems.len(), 1);
+}

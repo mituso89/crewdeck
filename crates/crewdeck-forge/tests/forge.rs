@@ -33,6 +33,9 @@ macro_rules! argv {
     }};
 }
 
+#[path = "forge/moving.rs"]
+mod moving;
+
 const ORIGIN: &str = "https://github.com/acme/demo.git";
 const PR_URL: &str = "https://github.com/acme/demo/pull/1";
 

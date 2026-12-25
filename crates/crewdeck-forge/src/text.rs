@@ -83,6 +83,23 @@ fn without_private_words(text: &str, homes: &[String]) -> String {
         .join(" ")
 }
 
+pub(crate) fn without_private_text(text: &str) -> String {
+    let mut text = text.to_owned();
+    for home in home_folders() {
+        text = without_home_folder(&text, &home);
+    }
+    text.split_inclusive(char::is_whitespace)
+        .map(|part| {
+            let word = part.trim_end_matches(char::is_whitespace);
+            if has_token(word) || has_url_credentials(word) {
+                format!("{REMOVED}{}", &part[word.len()..])
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
+}
+
 fn without_home_folder(text: &str, home: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
@@ -115,7 +132,7 @@ fn has_url_credentials(word: &str) -> bool {
     })
 }
 
-fn has_token(word: &str) -> bool {
+pub(crate) fn has_token(word: &str) -> bool {
     word.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
         .any(|part| {
             TOKEN_FORMATS.iter().any(|(prefix, length)| {
@@ -136,7 +153,9 @@ fn shorten(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_message, pull_request_body, pull_request_title, title_without};
+    use super::{
+        command_message, pull_request_body, pull_request_title, title_without, without_private_text,
+    };
 
     #[test]
     fn titles_drop_the_real_home_folder_and_known_tokens() {
@@ -196,5 +215,14 @@ mod tests {
             "fatal: unable to access 'https://someone:hunter2@github.com/acme/demo/' with gho_abcdefghijklmnopqrstuvwxyz0123456789",
         );
         assert_eq!(message, "fatal: unable to access [removed] with [removed]");
+    }
+    #[test]
+    fn longer_texts_keep_their_lines_without_the_private_words() {
+        assert_eq!(
+            without_private_text(
+                "Use  it:\n\n- key ghp_abcdefghijklmnopqrstuvwxyz0123456789\n- https://me:pw@example.test/x\tand https://example.test/y\n"
+            ),
+            "Use  it:\n\n- key [removed]\n- [removed]\tand https://example.test/y\n"
+        );
     }
 }
