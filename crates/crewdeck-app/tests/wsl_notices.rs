@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crewdeck_app::{Notice, NoticeError, NoticeService, Notices, WindowsProgram, WslNotices};
+use crewdeck_app::{Notice, NoticeError, NoticeService, Notices, WslNotices};
+use crewdeck_core::{WindowsError, WindowsProgram};
 use crewdeck_types::NotificationProblem;
 
 const PATIENT: Duration = Duration::from_secs(20);
@@ -45,26 +46,16 @@ impl LinuxService {
     }
 }
 
-type Located = Result<WindowsProgram, NoticeError>;
+type Located = Result<WindowsProgram, WindowsError>;
 
 fn clear_failures() -> Vec<(fn() -> Located, NotificationProblem)> {
     vec![
         (
-            || {
-                Err(NoticeError {
-                    problem: NotificationProblem::InteropOff,
-                    detail: "interop is off".to_owned(),
-                })
-            },
+            || Err(WindowsError::InteropOff),
             NotificationProblem::InteropOff,
         ),
         (
-            || {
-                Err(NoticeError {
-                    problem: NotificationProblem::WindowsDriveMissing,
-                    detail: "no drive".to_owned(),
-                })
-            },
+            || Err(WindowsError::DriveMissing),
             NotificationProblem::WindowsDriveMissing,
         ),
         (
@@ -250,7 +241,7 @@ fn a_slow_windows_program_is_given_up_on_without_asking_linux() {
 fn a_windows_drive_that_does_not_answer_is_given_up_on_without_asking_linux() {
     assert_unclear(Duration::ZERO, || {
         std::thread::sleep(HANG);
-        Err(NoticeError::no_service(&"too late"))
+        Err(WindowsError::InteropOff)
     });
 }
 

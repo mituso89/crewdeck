@@ -8,9 +8,10 @@ use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, attachment_content, checked_picture, conversation,
-    picture_support, read_dropped, submit_text,
+    AppState, attachment_content, checked_picture, conversation, picture_support, read_dropped,
+    submit_text,
 };
+use crewdeck_core::MemorySecretStore;
 use crewdeck_types::{
     AgentKind, NewAttachment, PictureSupport, ProjectId, SubmitText, WorkerLocation,
 };

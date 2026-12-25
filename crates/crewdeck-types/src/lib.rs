@@ -13,6 +13,7 @@ mod remembered;
 mod review;
 mod schedule;
 mod secret_names;
+mod service_key;
 mod session;
 mod settings;
 mod task;
@@ -37,7 +38,7 @@ pub use event::{
 };
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
-    TaskId, TimerId,
+    ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -61,6 +62,7 @@ pub use schedule::{
     parse_time,
 };
 pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
+pub use service_key::{AddServiceKey, ReplaceServiceKey, SecretText, ServiceKey};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,

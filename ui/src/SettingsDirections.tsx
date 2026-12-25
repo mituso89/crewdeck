@@ -3,8 +3,8 @@ import { type FormEvent, useState } from "react";
 import type { Direction, Project } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
-import { errorText } from "./ipc";
 import { addDirectionCopy, directionScope, directionsIntro } from "./settingsState";
+import { useBusyAction } from "./useBusyAction";
 import type { DirectionActions } from "./useDirections";
 
 function ScopeSelect({
@@ -28,20 +28,6 @@ function ScopeSelect({
       ))}
     </SettingsSelect>
   );
-}
-
-function useBusyAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = (work: () => Promise<void>, done: () => void) => {
-    setBusy(true);
-    setError(null);
-    work()
-      .then(done)
-      .catch((cause: unknown) => setError(errorText(cause)))
-      .finally(() => setBusy(false));
-  };
-  return { busy, error, setError, run };
 }
 
 function DirectionForm({

@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crewdeck_app::{
-    AppState, CardWatch, MemorySecretStore, Notice, NoticeError, NoticeService, Notices,
-    open_settings, set_app_switch, settings,
+    AppState, CardWatch, Notice, NoticeError, NoticeService, Notices, open_settings,
+    set_app_switch, settings,
 };
+use crewdeck_core::MemorySecretStore;
 use crewdeck_store::Store;
 use crewdeck_types::{AppSwitch, CardShape, DecisionOption, SetAppSwitch, TaskId};
 use tempfile::TempDir;

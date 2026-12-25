@@ -1,0 +1,351 @@
+#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crewdeck_core::{
+    MemorySecretStore, SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, SecretError, SecretStore,
+    ServiceKeyError, ServiceKeys,
+};
+use crewdeck_store::Store;
+use crewdeck_types::{AddServiceKey, ReplaceServiceKey, SecretText, ServiceKey, ServiceKeyId};
+use tempfile::TempDir;
+
+const VALUE: &str = "pat-3f9c1e-top-secret";
+const NO_SERVICE: &str = "no secret service on this session";
+
+#[derive(Default)]
+struct KeyStore {
+    values: MemorySecretStore,
+    broken: AtomicBool,
+}
+
+impl KeyStore {
+    fn works(&self) -> Result<(), SecretError> {
+        if self.broken.load(Ordering::SeqCst) {
+            Err(SecretError(NO_SERVICE.to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn set_broken(&self, broken: bool) {
+        self.broken.store(broken, Ordering::SeqCst);
+    }
+
+    fn holds(&self, id: ServiceKeyId) -> bool {
+        self.values
+            .read(&format!("service-key-{id}"))
+            .unwrap()
+            .is_some()
+    }
+}
+
+impl SecretStore for KeyStore {
+    fn save(&self, entry: &str, value: &SecretText) -> Result<(), SecretError> {
+        self.works()?;
+        self.values.save(entry, value)
+    }
+
+    fn read(&self, entry: &str) -> Result<Option<SecretText>, SecretError> {
+        self.works()?;
+        self.values.read(entry)
+    }
+
+    fn delete(&self, entry: &str) -> Result<(), SecretError> {
+        self.works()?;
+        self.values.delete(entry)
+    }
+}
+
+struct Fixture {
+    dir: TempDir,
+    store: Arc<Store>,
+    system: Arc<KeyStore>,
+    keys: ServiceKeys,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let system = Arc::new(KeyStore::default());
+        let keys = keys(&store, &system);
+        Self {
+            dir,
+            store,
+            system,
+            keys,
+        }
+    }
+
+    async fn added(&self, name: &str) -> ServiceKey {
+        self.keys.add(request(name, VALUE)).await.unwrap();
+        self.listed(name).await
+    }
+
+    async fn listed(&self, name: &str) -> ServiceKey {
+        self.keys
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|key| key.name == name)
+            .unwrap()
+    }
+
+    async fn value(&self, id: ServiceKeyId) -> String {
+        self.keys.value(id).await.unwrap().reveal().to_owned()
+    }
+
+    fn saved_rows(&self) -> usize {
+        self.store.reader().unwrap().service_keys().unwrap().len()
+    }
+}
+
+fn open(dir: &Path) -> Arc<Store> {
+    Arc::new(Store::open(dir.join("crewdeck.db")).unwrap())
+}
+
+fn keys(store: &Arc<Store>, system: &Arc<KeyStore>) -> ServiceKeys {
+    let secrets: Arc<dyn SecretStore> = Arc::<KeyStore>::clone(system);
+    ServiceKeys::new(Arc::clone(store), secrets)
+}
+
+fn secret(value: &str) -> SecretText {
+    SecretText::new(value.to_owned())
+}
+
+fn request(name: &str, value: &str) -> AddServiceKey {
+    AddServiceKey {
+        service: "Azure DevOps".to_owned(),
+        name: name.to_owned(),
+        value: secret(value),
+    }
+}
+
+fn replacement(service_key_id: ServiceKeyId, value: &str) -> ReplaceServiceKey {
+    ReplaceServiceKey {
+        service_key_id,
+        value: secret(value),
+    }
+}
+
+#[tokio::test]
+async fn a_saved_key_is_listed_without_its_value_and_still_works_after_a_restart() {
+    let fixture = Fixture::new();
+    fixture
+        .keys
+        .add(AddServiceKey {
+            service: " Azure   DevOps ".to_owned(),
+            name: "Outreach\n".to_owned(),
+            value: secret(&format!("  {VALUE}\n")),
+        })
+        .await
+        .unwrap();
+    let key = fixture.listed("Outreach").await;
+    assert_eq!(key.service, "Azure DevOps");
+    assert_eq!(key.only_in_memory, None);
+    assert_eq!(key.created_at_ms, key.updated_at_ms);
+    assert!(!format!("{key:?}").contains(VALUE));
+    fixture.store.close().await;
+
+    let restarted = keys(&open(fixture.dir.path()), &fixture.system);
+    assert_eq!(restarted.list().await.unwrap(), [key.clone()]);
+    assert_eq!(restarted.value(key.id).await.unwrap(), secret(VALUE));
+}
+
+#[tokio::test]
+async fn a_value_never_reaches_the_data_folder() {
+    let fixture = Fixture::new();
+    fixture.added("saved").await;
+    fixture.system.set_broken(true);
+    fixture.added("only in memory").await;
+    fixture.store.close().await;
+    for file in std::fs::read_dir(fixture.dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        let content = std::fs::read(&path).unwrap();
+        assert!(
+            !content
+                .windows(VALUE.len())
+                .any(|window| window == VALUE.as_bytes()),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn without_a_key_store_a_key_lives_until_a_restart_and_says_why() {
+    let fixture = Fixture::new();
+    fixture.system.set_broken(true);
+    let key = fixture.added("Outreach").await;
+    assert_eq!(key.only_in_memory.as_deref(), Some(NO_SERVICE));
+    assert_eq!(fixture.value(key.id).await, VALUE);
+    assert_eq!(fixture.saved_rows(), 0);
+
+    let restarted = keys(&fixture.store, &fixture.system);
+    assert!(restarted.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_key_in_memory_can_be_replaced_and_deleted() {
+    let fixture = Fixture::new();
+    fixture.system.set_broken(true);
+    let key = fixture.added("Outreach").await;
+    fixture
+        .keys
+        .replace(replacement(key.id, "second"))
+        .await
+        .unwrap();
+    assert_eq!(fixture.value(key.id).await, "second");
+    let replaced = fixture.listed("Outreach").await;
+    assert_eq!(replaced.id, key.id);
+    assert_eq!(replaced.created_at_ms, key.created_at_ms);
+    fixture.keys.delete(key.id).await.unwrap();
+    assert!(fixture.keys.list().await.unwrap().is_empty());
+    assert!(fixture.keys.value(key.id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_key_in_memory_moves_to_the_key_store_when_it_is_replaced_and_the_store_works() {
+    let fixture = Fixture::new();
+    fixture.system.set_broken(true);
+    let key = fixture.added("Outreach").await;
+    fixture.system.set_broken(false);
+    fixture
+        .keys
+        .replace(replacement(key.id, "second"))
+        .await
+        .unwrap();
+    let moved = fixture.listed("Outreach").await;
+    assert_eq!((moved.id, moved.only_in_memory), (key.id, None));
+    assert_eq!(fixture.keys.list().await.unwrap().len(), 1);
+    let restarted = keys(&fixture.store, &fixture.system);
+    assert_eq!(restarted.value(key.id).await.unwrap(), secret("second"));
+}
+
+#[tokio::test]
+async fn replacing_a_saved_key_changes_only_its_value_and_date() {
+    let fixture = Fixture::new();
+    let key = fixture.added("Outreach").await;
+    fixture
+        .keys
+        .replace(replacement(key.id, "second"))
+        .await
+        .unwrap();
+    assert_eq!(fixture.value(key.id).await, "second");
+    let replaced = fixture.listed("Outreach").await;
+    assert!(replaced.updated_at_ms >= key.updated_at_ms);
+    assert_eq!(
+        ServiceKey {
+            updated_at_ms: key.updated_at_ms,
+            ..replaced
+        },
+        key
+    );
+}
+
+#[tokio::test]
+async fn a_saved_key_that_cannot_be_replaced_or_deleted_stays_and_says_why() {
+    let fixture = Fixture::new();
+    let key = fixture.added("Outreach").await;
+    fixture.system.set_broken(true);
+    let replaced = fixture.keys.replace(replacement(key.id, "second")).await;
+    assert!(matches!(replaced, Err(ServiceKeyError::NotReplaced(_))));
+    let deleted = fixture.keys.delete(key.id).await.unwrap_err();
+    assert!(matches!(deleted, ServiceKeyError::NotDeleted(_)));
+    assert!(deleted.to_string().contains(NO_SERVICE), "{deleted}");
+    assert!(matches!(
+        fixture.keys.value(key.id).await,
+        Err(ServiceKeyError::NotRead(_))
+    ));
+    assert_eq!(fixture.keys.list().await.unwrap(), [key.clone()]);
+    fixture.system.set_broken(false);
+    assert_eq!(fixture.value(key.id).await, VALUE);
+}
+
+#[tokio::test]
+async fn deleting_a_saved_key_removes_its_value_and_its_row() {
+    let fixture = Fixture::new();
+    let key = fixture.added("Outreach").await;
+    assert!(fixture.system.holds(key.id));
+    fixture.keys.delete(key.id).await.unwrap();
+    assert!(!fixture.system.holds(key.id));
+    assert_eq!(fixture.saved_rows(), 0);
+    assert!(fixture.keys.delete(key.id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_name_is_used_once_for_each_service() {
+    let fixture = Fixture::new();
+    fixture.added("Outreach").await;
+    fixture.system.set_broken(true);
+    fixture.added("Personal").await;
+    for taken in ["outreach", "PERSONAL"] {
+        let refused = fixture.keys.add(request(taken, "other")).await;
+        assert!(
+            matches!(refused, Err(ServiceKeyError::AlreadySaved { .. })),
+            "{refused:?}"
+        );
+    }
+    fixture
+        .keys
+        .add(AddServiceKey {
+            service: "Jira".to_owned(),
+            ..request("Outreach", "other")
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_right_is_refused_without_repeating_it() {
+    let fixture = Fixture::new();
+    let long_name = "n".repeat(SERVICE_KEY_NAME_MAX_CHARS + 1);
+    let long_value = "k".repeat(SERVICE_KEY_MAX_CHARS + 1);
+    let two_lines = format!("{VALUE}\n{VALUE}");
+    for (name, value, reason) in [
+        (" ", VALUE, "write the name first"),
+        ("Outreach", " \n", "write the key first"),
+        (long_name.as_str(), VALUE, "at most 60 characters"),
+        ("Outreach", long_value.as_str(), "at most 1280 characters"),
+        ("Outreach", two_lines.as_str(), "one line"),
+    ] {
+        let refused = fixture
+            .keys
+            .add(request(name, value))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(reason), "{refused}");
+        assert!(!refused.contains(VALUE), "{refused}");
+    }
+    let nameless = AddServiceKey {
+        service: String::new(),
+        ..request("Outreach", VALUE)
+    };
+    assert_eq!(
+        fixture.keys.add(nameless).await.unwrap_err().to_string(),
+        "write the service first"
+    );
+    assert!(fixture.keys.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_value_that_was_removed_outside_crewdeck_is_reported_by_name() {
+    let fixture = Fixture::new();
+    let key = fixture.added("Outreach").await;
+    fixture
+        .system
+        .delete(&format!("service-key-{}", key.id))
+        .unwrap();
+    let missing = fixture.keys.value(key.id).await.unwrap_err();
+    assert!(
+        missing.to_string().contains("Azure DevOps Outreach"),
+        "{missing}"
+    );
+    fixture.keys.delete(key.id).await.unwrap();
+    assert!(fixture.keys.list().await.unwrap().is_empty());
+}

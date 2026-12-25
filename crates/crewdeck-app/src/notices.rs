@@ -10,7 +10,7 @@ use crewdeck_types::{CardPurpose, CommandError, NotificationProblem};
 use tokio::sync::watch;
 
 pub use system::SystemNotices;
-pub use wsl::{WindowsProgram, WslNotices, inside_wsl};
+pub use wsl::WslNotices;
 
 const TITLE_MAX_CHARS: usize = 80;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);

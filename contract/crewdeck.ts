@@ -9,6 +9,12 @@ export interface AddProject {
   path: string;
 }
 
+export interface AddServiceKey {
+  service: string;
+  name: string;
+  value: string;
+}
+
 export type AgentKind = "devin" | "claude" | "codex";
 
 export interface AgentModel {
@@ -303,6 +309,11 @@ export interface RemoveProject {
   projectId: ProjectId;
 }
 
+export interface ReplaceServiceKey {
+  serviceKeyId: ServiceKeyId;
+  value: string;
+}
+
 export interface Review {
   head: string;
   verdict: ReviewVerdict;
@@ -355,6 +366,17 @@ export interface ScheduleRule {
   minute: number;
   timezone: string;
 }
+
+export interface ServiceKey {
+  id: ServiceKeyId;
+  service: string;
+  name: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  onlyInMemory?: string | null;
+}
+
+export type ServiceKeyId = string;
 
 export type SessionRole = "builder" | "reviewer";
 

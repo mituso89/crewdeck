@@ -8,6 +8,7 @@ import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
 import { checkAgents, errorText } from "./ipc";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
@@ -17,6 +18,7 @@ import {
   filterSettings,
   initialSettingsUiState,
   selectSection,
+  serviceKeyRowSpecs,
   setSettingsQuery,
   settingRowSpecs,
   settingsSections,
@@ -26,6 +28,7 @@ import {
   type SettingsSection,
 } from "./settingsState";
 import { useDirections } from "./useDirections";
+import { useServiceKeys } from "./useServiceKeys";
 import { useSettingsActions } from "./useSettingsActions";
 
 function sectionTitle(name: SettingsSection): string {
@@ -40,6 +43,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Directions";
     case "agents":
       return "Agents";
+    case "serviceKeys":
+      return "Service keys";
   }
 }
 
@@ -58,6 +63,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
   const { clicked } = useShortcuts();
 
   const directions = useDirections();
+  const serviceKeys = useServiceKeys();
   const {
     view,
     actionError,
@@ -147,8 +153,9 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
         assistantAgent: view?.assistantAgent ?? null,
       }),
       ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
+      ...serviceKeyRowSpecs(serviceKeys.list ?? []),
     ],
-    [view, statuses, checking, directions.list],
+    [view, statuses, checking, directions.list, serviceKeys.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -252,6 +259,13 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
       return direction ? (
         <DirectionRow key={id} direction={direction} projects={view.projects} actions={directions} />
       ) : null;
+    }
+    if (id === "add-service-key") {
+      return <AddServiceKeyRow key={id} actions={serviceKeys} />;
+    }
+    if (id.startsWith("service-key-")) {
+      const serviceKey = serviceKeys.list?.find((candidate) => `service-key-${candidate.id}` === id);
+      return serviceKey ? <ServiceKeyRow key={id} serviceKey={serviceKey} actions={serviceKeys} /> : null;
     }
     if (id === "anthropic-key") {
       if (!view.anthropicKey) {
@@ -375,6 +389,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
+              {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}
             </div>
           )}
         </div>

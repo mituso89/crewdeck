@@ -39,7 +39,7 @@ async fn seeded() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open_with_parts(
         &dir.path().join("crewdeck.db"),
-        Arc::new(crewdeck_app::MemorySecretStore::default()),
+        Arc::new(crewdeck_core::MemorySecretStore::default()),
         std::collections::HashMap::new(),
         dir.path().to_path_buf(),
     )
