@@ -10,6 +10,7 @@ import type {
   AnswerCard,
   AttachmentContent,
   Card,
+  CardSharing,
   ClipboardPicture,
   DroppedFiles,
   FileDrag,
@@ -36,8 +37,11 @@ import type {
   SetProjectReviewerModel,
   SetReviewerAgent,
   SetSchedulePaused,
+  SetShareCards,
   SetWorkerLocation,
   SettingsView,
+  ShareCard,
+  SharedCard,
   Snapshot,
   StartupView,
   SteerTask,
@@ -254,6 +258,26 @@ export function setProjectWorkerLocation(input: SetWorkerLocation): Promise<Sett
 
 export function setProjectFinishMode(input: SetFinishMode): Promise<SettingsView> {
   return invoke<SettingsView>("set_project_finish_mode", { input });
+}
+
+export function setShareCards(input: SetShareCards): Promise<SettingsView> {
+  return invoke<SettingsView>("set_share_cards", { input });
+}
+
+export function cardSharing(cardId: string): Promise<CardSharing> {
+  return invoke<CardSharing>("card_sharing", { cardId });
+}
+
+export function creatingLink(): Promise<string | null> {
+  return invoke<string | null>("creating_link");
+}
+
+export function shareCard(input: ShareCard): Promise<SharedCard> {
+  return invoke<SharedCard>("share_card", { input });
+}
+
+export function removeCardLink(cardId: string): Promise<SettingsView> {
+  return invoke<SettingsView>("remove_card_link", { cardId });
 }
 
 export function chooseProjectFolder(): Promise<string | null> {

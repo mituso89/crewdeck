@@ -5,6 +5,7 @@ mod migrations;
 mod picture;
 mod queries;
 mod reader;
+mod shares;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
+pub use shares::{ShareError, StoredShare};
 pub use writer::{
     LocalMergeCardDetails, LocalMergeDetails, NewAgentSession, PullRequestCardDetails, Writer,
 };

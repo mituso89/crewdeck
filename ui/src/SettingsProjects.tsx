@@ -1,7 +1,8 @@
 import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Project } from "@contract";
 
-import { ModelPicker, SettingsRow, SettingsSelect } from "./SettingsControls";
+import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./SettingsControls";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
+import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
 import {
   addProjectCopy,
   agentCopy,
@@ -15,6 +16,7 @@ import {
   projectCopy,
   reviewerModelChoices,
   reviewHelp,
+  shareCardsHelp,
   type ProjectRemoveState,
   type ProjectSettingError,
 } from "./settingsState";
@@ -29,6 +31,7 @@ export interface ProjectReviewProps {
   onReviewerModelChange: (project: Project, model: string | null) => void;
   onBuilderModelChange: (project: Project, model: string | null) => void;
   onFinishModeChange: (project: Project, mode: FinishMode) => void;
+  onShareCardsChange: (project: Project, on: boolean) => void;
 }
 
 function ProjectReview({
@@ -41,7 +44,7 @@ function ProjectReview({
   onReviewerModelChange,
   onBuilderModelChange,
   builderStatus,
-}: Omit<ProjectReviewProps, "settingError" | "onFinishModeChange"> & { project: Project; builderStatus: AgentStatusView | null }) {
+}: Omit<ProjectReviewProps, "settingError" | "onFinishModeChange" | "onShareCardsChange"> & { project: Project; builderStatus: AgentStatusView | null }) {
   const claudeBuilder = project.crewAgent === "claude";
   const builderModel = claudeBuilder ? (project.claudeBuilderModel ?? null) : null;
   const saved = project.reviewerModel ?? null;
@@ -133,6 +136,27 @@ function ProjectFinish({
   );
 }
 
+function ProjectSharing({
+  project,
+  onShareCardsChange,
+}: Pick<ProjectReviewProps, "onShareCardsChange"> & { project: Project }) {
+  return (
+    <>
+      <div className="project-review">
+        <div className="project-review-field">
+          <span className="control-label">Share cards</span>
+          <SwitchControl
+            label={`${project.name} share cards`}
+            on={project.shareCards}
+            onChange={(on) => onShareCardsChange(project, on)}
+          />
+        </div>
+      </div>
+      <div className="project-review-help">{shareCardsHelp(project.shareCards)}</div>
+    </>
+  );
+}
+
 export function ProjectRow({
   project,
   removeState,
@@ -177,7 +201,7 @@ export function ProjectRow({
     );
   }
   const copy = projectCopy(project);
-  const { settingError, onFinishModeChange, ...reviewProps } = review;
+  const { settingError, onFinishModeChange, onShareCardsChange, ...reviewProps } = review;
   const agentSentence = agentCopy(project.crewAgent, agentStatus, review.checking).sentence;
   return (
     <SettingsRow
@@ -218,6 +242,7 @@ export function ProjectRow({
       <div className="project-agent-status">{agentSentence}</div>
       <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
       <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
+      <ProjectSharing project={project} onShareCardsChange={onShareCardsChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
   );
@@ -273,6 +298,7 @@ export interface ProjectsSectionProps {
   removeState: ProjectRemoveState;
   review: ProjectReviewProps;
   remembered?: RememberedCommandsProps;
+  shared: SharedCardsProps;
   newProjectPath: string;
   addProjectError: string | null;
   statuses: AgentStatusView[] | null;
@@ -291,6 +317,7 @@ export function ProjectsSection({
   removeState,
   review,
   remembered,
+  shared,
   newProjectPath,
   addProjectError,
   statuses,
@@ -333,6 +360,7 @@ export function ProjectsSection({
         onAdd={onAddProject}
         onChoose={onChooseFolder}
       />
+      <SharedCardsList {...shared} />
     </>
   );
 }

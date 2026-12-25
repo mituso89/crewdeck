@@ -13,6 +13,7 @@ agent-client-protocol = { version = "5.9", features = ["process", "unstable_end_
 axum = "0.8.9"
 base64 = "0.23.1"
 dirs = "7.0.0"
+dom_query = { version = "0.30.0", default-features = false }
 dunce = "1.0.5"
 glob = "0.3.4"
 crewdeck-acp = { path = "crates/crewdeck-acp" }

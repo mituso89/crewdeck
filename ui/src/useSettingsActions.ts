@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
 import {
   addProject,
+  cardSharing,
   chooseProjectFolder,
   errorText,
   forgetCommand,
   onNotificationsChanged,
   rememberCommand,
   removeAnthropicKey,
+  removeCardLink,
   removeProject,
   setAppSwitch,
   setAssistantAgent,
@@ -20,9 +22,10 @@ import {
   setProjectReviewerModel,
   setProjectWorkerLocation,
   setReviewerAgent,
+  setShareCards,
   settings,
 } from "./ipc";
-import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError } from "./settingsState";
+import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError, type SharedCardError } from "./settingsState";
 
 export function useSettingsActions(onProjectAdded?: () => void) {
   const [loadedView, setView] = useState<SettingsView | null>(null);
@@ -32,6 +35,8 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const [removeState, setRemoveState] = useState(clearProjectRemove());
   const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
+  const [removingLink, setRemovingLink] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<SharedCardError | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
 
   const applied = useRef(0);
@@ -69,6 +74,23 @@ export function useSettingsActions(onProjectAdded?: () => void) {
       unlisten?.();
     };
   }, [reload]);
+
+  const creatingLink = loadedView?.creatingLink ?? null;
+  useEffect(() => {
+    if (creatingLink === null) {
+      return;
+    }
+    let left = false;
+    const show = () => {
+      if (!left) {
+        void reload();
+      }
+    };
+    cardSharing(creatingLink).then(show, show);
+    return () => {
+      left = true;
+    };
+  }, [creatingLink, reload]);
 
   const view = useMemo(
     () =>
@@ -212,6 +234,28 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const changeShareCards = useCallback(
+    (project: Project, on: boolean) => {
+      void applyProjectSetting(project, setShareCards({ projectId: project.id, on }));
+    },
+    [applyProjectSetting],
+  );
+
+  const removeLink = useCallback(
+    ({ cardId }: SharedCard) => {
+      setRemovingLink(cardId);
+      setLinkError(null);
+      removeCardLink(cardId)
+        .then(applyView)
+        .catch((cause: unknown) => {
+          setLinkError({ cardId, message: errorText(cause) });
+          void reload();
+        })
+        .finally(() => setRemovingLink(null));
+    },
+    [applyView, reload],
+  );
+
   const rememberProjectCommand = useCallback(
     (project: Project, command: string) =>
       applyProjectSetting(project, rememberCommand({ projectId: project.id, command })),
@@ -262,6 +306,10 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
+    changeShareCards,
+    removingLink,
+    linkError,
+    removeLink,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

@@ -62,6 +62,26 @@ struct FixtureState {
     auth_error: Option<String>,
     #[serde(default)]
     views_left: Option<u64>,
+    #[serde(default = "default_account")]
+    account: String,
+    #[serde(default)]
+    gists: Vec<Value>,
+    #[serde(default)]
+    gist_mode: GistMode,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum GistMode {
+    #[default]
+    Works,
+    CreatesButAnswerIsLost,
+    AnswerIsLost,
+    AnswersAreLost,
+    DeleteIsHidden,
+    CreatesSlowly,
+    CreatesWhenReleased,
+    AnswerHasNoAddress,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +100,10 @@ enum MergeMode {
 
 fn default_next_number() -> u64 {
     1
+}
+
+fn default_account() -> String {
+    "octo-tester".to_owned()
 }
 
 fn default_mergeable() -> String {
@@ -126,6 +150,13 @@ fn run() -> FakeResult<i32> {
         Some(("pr", "view")) => view(&args, &invocation.state_path, &mut state),
         Some(("pr", "merge")) => merge(&args, &invocation.state_path, &mut state),
         Some(("api", "graphql")) => merge_snapshot(&args, &state),
+        Some(("api", "user")) => {
+            println!("{}", json!({ "login": state.account }));
+            Ok(0)
+        }
+        Some(("api", path)) if path.starts_with("gists") => {
+            gists(path, &args, &invocation.state_path, &mut state)
+        }
         _ => {
             eprintln!("unsupported fixture command: {}", args.join(" "));
             Ok(2)
@@ -394,6 +425,95 @@ fn merge_snapshot(args: &[String], state: &FixtureState) -> FakeResult<i32> {
         })
     });
     println!("{}", json!({ "data": { "resource": resource } }));
+    Ok(0)
+}
+
+fn gists(
+    path: &str,
+    args: &[String],
+    state_path: &Path,
+    state: &mut FixtureState,
+) -> FakeResult<i32> {
+    if value_after(args, "--hostname") != Some("github.com") {
+        return Err(FakeError::Usage("gists need github.com".to_owned()));
+    }
+    let method = value_after(args, "--method").unwrap_or("GET");
+    let Some(id) = path.strip_prefix("gists/") else {
+        return match method {
+            "POST" => create_gist(state_path, state),
+            _ if state.gist_mode == GistMode::AnswersAreLost => Ok(lost_answer()),
+            _ => {
+                let per_page = query_number(path, "per_page").unwrap_or(30).clamp(1, 100);
+                let page = query_number(path, "page").unwrap_or(1).max(1);
+                let own = state
+                    .gists
+                    .iter()
+                    .filter(|gist| gist["owner"]["login"] == state.account.as_str())
+                    .skip(per_page * (page - 1))
+                    .take(per_page)
+                    .collect::<Vec<_>>();
+                println!("{}", serde_json::to_string(&own)?);
+                Ok(0)
+            }
+        };
+    };
+    let Some(index) = state.gists.iter().position(|gist| gist["id"] == id) else {
+        eprintln!("gh: Not Found (HTTP 404)");
+        return Ok(1);
+    };
+    if method != "DELETE" {
+        println!("{}", state.gists[index]);
+        return Ok(0);
+    }
+    let own = state.gists[index]["owner"]["login"] == state.account.as_str();
+    if !own || state.gist_mode == GistMode::DeleteIsHidden {
+        eprintln!("gh: Not Found (HTTP 404)");
+        return Ok(1);
+    }
+    state.gists.remove(index);
+    save(state_path, state)?;
+    Ok(0)
+}
+
+fn query_number(path: &str, name: &str) -> Option<usize> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| value.parse().ok())
+}
+
+fn create_gist(state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
+    let mut gist: Value = serde_json::from_reader(std::io::stdin())?;
+    while state.gist_mode == GistMode::CreatesWhenReleased {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if let Ok(next) = serde_json::from_str(&std::fs::read_to_string(state_path)?) {
+            *state = next;
+        }
+    }
+    if matches!(
+        state.gist_mode,
+        GistMode::AnswerIsLost | GistMode::AnswersAreLost
+    ) {
+        return Ok(lost_answer());
+    }
+    if state.gist_mode == GistMode::CreatesSlowly {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    let id = format!("{:032x}", state.gists.len() + 1);
+    gist["html_url"] = Value::from(format!("https://gist.github.com/{}/{id}", state.account));
+    gist["id"] = Value::from(id);
+    gist["owner"] = json!({ "login": state.account });
+    state.gists.push(gist.clone());
+    save(state_path, state)?;
+    if state.gist_mode == GistMode::CreatesButAnswerIsLost {
+        return Ok(lost_answer());
+    }
+    if state.gist_mode == GistMode::AnswerHasNoAddress {
+        gist["html_url"] = Value::from("");
+    }
+    println!("{gist}");
     Ok(0)
 }
 

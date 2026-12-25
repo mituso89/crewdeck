@@ -93,6 +93,12 @@ pub enum TaskEventKind {
         card_id: CardId,
         reason: String,
     },
+    CardShared {
+        card_id: CardId,
+    },
+    CardLinkRemoved {
+        card_id: CardId,
+    },
     PullRequestOpened {
         url: String,
         head: String,

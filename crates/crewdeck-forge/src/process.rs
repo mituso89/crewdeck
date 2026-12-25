@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 const GH_ENV: [&str; 5] = ["GH_DEBUG", "DEBUG", "GH_REPO", "GH_HOST", "GH_FORCE_TTY"];
@@ -37,6 +39,7 @@ pub(crate) async fn execute(
     search_path: Option<&OsStr>,
     timeout: Duration,
     environment: Vec<(String, OsString)>,
+    input: Option<Vec<u8>>,
 ) -> std::io::Result<Executed> {
     let mut process = match search_path {
         Some(path) => {
@@ -55,14 +58,25 @@ pub(crate) async fn execute(
     process.env("GH_NO_UPDATE_NOTIFIER", "1");
     process.env("NO_COLOR", "1");
     process.envs(environment);
-    let running = process
+    let mut child = process
         .current_dir(dir)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output();
+        .spawn()?;
+    let stdin = child.stdin.take();
+    let write = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            let _ = stdin.write_all(&input).await;
+        }
+    };
+    let running = async { tokio::join!(child.wait_with_output(), write).0 };
     let output = tokio::time::timeout(timeout, running)
         .await
         .map_err(|elapsed| std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed))??;

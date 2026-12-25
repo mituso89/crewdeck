@@ -1,13 +1,14 @@
-import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Card } from "@contract";
 import plexSans400 from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?inline";
 
-import { cardAcceptsNote } from "./cardKeys";
+import { cardAcceptsNote, cardCanBeShared } from "./cardKeys";
 import { buildCardDocument } from "./carddoc";
 import { MergeChange } from "./MergeChange";
 import { decisionOptions } from "./options";
 import { RememberChoice } from "./RememberChoice";
+import { ShareDialog } from "./ShareDialog";
 import { ariaKeys, KeyHint, KeyTip, useShortcuts } from "./Shortcuts";
 
 export type EnterMotion = "rise" | "delayed" | "slide-next" | "slide-prev" | null;
@@ -21,6 +22,7 @@ interface CardDeckProps {
   enterMotion: EnterMotion;
   note: string;
   confirming: boolean;
+  sharingOn: boolean;
   replyRef?: RefObject<HTMLInputElement | null>;
   onNoteChange: (note: string) => void;
   onAnswer: (card: Card, optionId: string | null) => void;
@@ -115,6 +117,7 @@ export function CardDeck({
   enterMotion,
   note,
   confirming,
+  sharingOn,
   replyRef,
   onNoteChange,
   onAnswer,
@@ -131,6 +134,7 @@ export function CardDeck({
   const actsRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const { clicked, hint } = useShortcuts();
+  const [sharing, setSharing] = useState(false);
 
   useEffect(() => {
     const onBlur = () => {
@@ -185,6 +189,14 @@ export function CardDeck({
           <span className="key">{taskKeyLabel}</span>
           <span style={{ flex: 1 }} />
           <div className="card-tools">
+            {sharingOn && cardCanBeShared(card) && (
+              <button type="button" className="tool-btn" onClick={() => setSharing(true)} aria-label="Share card as a link">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M6 7.5V1M3.5 3.5 6 1l2.5 2.5M2 6.5V11h8V6.5" />
+                </svg>
+                <KeyTip name="Share card as a link" />
+              </button>
+            )}
             <button
               type="button"
               className="tool-btn"
@@ -278,6 +290,7 @@ export function CardDeck({
           <RememberChoice command={card.rememberCommand} onRemember={() => onAllowAndRemember(card)} />
         )}
       </article>
+      {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
     </>
   );
 }

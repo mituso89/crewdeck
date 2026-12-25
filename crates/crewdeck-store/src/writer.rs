@@ -181,7 +181,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -194,11 +194,12 @@ impl Writer {
                             row.get::<_, String>(6)?,
                             row.get::<_, String>(7)?,
                             row.get::<_, Option<String>>(8)?,
+                            row.get::<_, bool>(9)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -226,6 +227,7 @@ impl Writer {
                     finish_mode: finish_mode
                         .parse::<crewdeck_types::FinishMode>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    share_cards,
                     created_at_ms,
                 });
             }
@@ -241,6 +243,7 @@ impl Writer {
                     .assistant_agent
                     .unwrap_or(AgentKind::Devin),
                 finish_mode: crewdeck_types::FinishMode::Land,
+                share_cards: false,
                 created_at_ms: now,
             };
             tx.execute(
@@ -275,7 +278,7 @@ impl Writer {
                 return Err(Error::ProjectHasOpenTasks(project_id));
             }
             tx.execute(
-                "UPDATE projects SET removed_at_ms = ?1 WHERE id = ?2",
+                "UPDATE projects SET removed_at_ms = ?1, share_cards = 0 WHERE id = ?2",
                 params![now, project_id.to_string()],
             )?;
             tx.execute(

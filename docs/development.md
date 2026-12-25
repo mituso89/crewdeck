@@ -12,7 +12,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, and kept refs |
-| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI and merge cards pinned to the reviewed head |
+| `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI, merge cards pinned to the reviewed head, and cards shared as secret gists |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
@@ -37,7 +37,7 @@ SQLite is bundled, so the store crates need no extra system packages.
 `crewdeck-git`, `crewdeck-crew`, `crewdeck-forge` and their tests need `git` on your `PATH`.
 The `crewdeck-acp` tests need `git` and `node` on your `PATH`, and on Linux and macOS also `/bin/bash` and `/bin/zsh`.
 The `crewdeck-cli` tests also need `/bin/bash` and `/bin/zsh` on Linux and macOS.
-Projects that finish with a pull request also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
+Projects that finish with a pull request or share cards also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
 
 On Linux the Tauri app needs the WebKitGTK development packages:

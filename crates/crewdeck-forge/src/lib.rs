@@ -2,8 +2,10 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod markdown;
 mod pr;
 mod process;
+mod share;
 mod text;
 
 use std::ffi::OsString;
@@ -16,6 +18,7 @@ use crewdeck_store::{AssistantAction, PullRequestCardDetails, Store};
 use crewdeck_types::{
     Card, CardId, Project, Task, TaskEvent, TaskId, crash_point, unsettled_pull_request_merge,
 };
+use tokio::sync::{Mutex, watch};
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 use ending::{Ended, Standing, TaskWork};
@@ -42,6 +45,8 @@ pub struct Forge {
     worktrees_dir: PathBuf,
     gh: gh::Gh,
     read_delay: Duration,
+    sharing: Arc<Mutex<()>>,
+    creating: Arc<watch::Sender<Option<CardId>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +89,8 @@ impl Forge {
             gh: gh::Gh::new(worktrees_dir.clone()),
             worktrees_dir,
             read_delay: READ_DELAY,
+            sharing: Arc::default(),
+            creating: Arc::new(watch::Sender::new(None)),
         }
     }
 

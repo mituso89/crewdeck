@@ -64,6 +64,7 @@ function renderCard(shown: Card, maximized = false): Rendered {
         enterMotion={null}
         note=""
         confirming={false}
+        sharingOn={false}
         onConfirm={() => {}}
         onKeep={() => {}}
         onNoteChange={() => {}}

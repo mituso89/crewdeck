@@ -37,6 +37,8 @@ pub enum Error {
     Direction(#[from] crate::DirectionError),
     #[error(transparent)]
     Attachment(#[from] crate::AttachmentError),
+    #[error(transparent)]
+    Share(#[from] crate::ShareError),
     #[error("already exists: {0}")]
     AlreadyExists(String),
     #[error("corrupt row: {0}")]
