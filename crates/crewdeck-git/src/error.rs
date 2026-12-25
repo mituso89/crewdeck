@@ -201,6 +201,16 @@ pub enum Error {
         "the task branch `{branch}` on origin has commits that this computer does not have; crewdeck never force pushes, so nothing was pushed"
     )]
     TaskBranchDiverged { branch: String },
+    #[error(
+        "the work was built on newer commits of `{base}` than this computer has; pull `{base}` here first, then try again"
+    )]
+    BaseBehindMovedTask { base: String },
+    #[error(
+        "the work lands on `{base}`, which is not a local branch on this computer; create it first, for example with `git branch {base} origin/{base}`, then try again"
+    )]
+    MovedTaskBaseMissing { base: String },
+    #[error("the moved task on origin cannot be read: {reason}")]
+    MovedTaskUnreadable { reason: String },
     #[error("HEAD is detached")]
     DetachedHead,
 }

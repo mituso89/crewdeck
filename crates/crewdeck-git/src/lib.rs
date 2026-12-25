@@ -5,6 +5,7 @@ mod fetches;
 mod file_diff;
 mod filters;
 mod guard;
+mod moved;
 mod process;
 mod settings;
 
@@ -28,6 +29,7 @@ pub use fetches::{
     allow_fetching_missing_files, end_fetching_missing_files, stop_fetching_missing_files,
 };
 pub use file_diff::DiffLimits;
+pub use moved::{ArrivedTask, Claim, MovedContent, MovingWork, WrittenMove};
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
