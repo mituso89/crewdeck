@@ -4104,8 +4104,17 @@ async fn card_purpose_follows_the_insert_path() {
             "Merge pull request",
             "body",
             decision(&["merge", "decline"]),
-            "https://example.test/pr/1",
-            "head",
+            crewdeck_store::PullRequestCardDetails {
+                url: "https://example.test/pr/1".to_owned(),
+                head: "head".to_owned(),
+                base: "main".to_owned(),
+                base_head: Some("base".to_owned()),
+                checks: vec!["build: passed".to_owned()],
+                task_head: "head".to_owned(),
+                ended: None,
+                need: Some(crewdeck_types::PullRequestNeed::Merge),
+            },
+            None,
         )
         .await
         .unwrap();
@@ -5954,6 +5963,169 @@ async fn migration_from_version_19_defaults_project_crew_agents_to_devin() {
     let project = store.reader().unwrap().projects().unwrap().remove(0);
     assert_eq!(project.crew_agent, AgentKind::Devin);
     store.close().await;
+}
+
+#[tokio::test]
+async fn databases_from_before_finish_modes_open_with_their_rows_and_keep_landing_here() {
+    const BEFORE: [&str; 27] = [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+        include_str!("../migrations/0006_settings.sql"),
+        include_str!("../migrations/0007_first_mate.sql"),
+        include_str!("../migrations/0008_first_mate_cards.sql"),
+        include_str!("../migrations/0009_first_mate_reply.sql"),
+        include_str!("../migrations/0010_waiting_decisions.sql"),
+        include_str!("../migrations/0011_card_resume.sql"),
+        include_str!("../migrations/0012_card_purpose.sql"),
+        include_str!("../migrations/0013_recovery.sql"),
+        include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+        include_str!("../migrations/0015_review.sql"),
+        include_str!("../migrations/0016_session_model_identity.sql"),
+        include_str!("../migrations/0017_assistant.sql"),
+        include_str!("../migrations/0018_keyboard.sql"),
+        include_str!("../migrations/0019_key_hints_shown.sql"),
+        include_str!("../migrations/0020_schedules.sql"),
+        include_str!("../migrations/0021_worker_location.sql"),
+        include_str!("../migrations/0022_project_crew_agent.sql"),
+        include_str!("../migrations/0023_notify_and_stay_awake.sql"),
+        include_str!("../migrations/0024_directions.sql"),
+        include_str!("../migrations/0025_attachments.sql"),
+        include_str!("../migrations/0026_remembered_commands.sql"),
+        include_str!("../migrations/0027_assistant_agent.sql"),
+    ];
+    const V0_2_0: usize = 21;
+    const ROWS: &str = r#"INSERT INTO projects (id, name, repo_path, care, reviewer_model, created_at_ms) VALUES
+            ('00000000-0000-7000-8000-000000000001', 'demo', '/repos/demo', 'quick', NULL, 1);
+         INSERT INTO tasks (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms) VALUES
+            ('00000000-0000-7000-8000-000000000002', '00000000-0000-7000-8000-000000000001', 'work', 'brief', 'running', 1, 1, 1);
+         INSERT INTO task_events (task_id, at_ms, body) VALUES
+            ('00000000-0000-7000-8000-000000000002', 1, '{"type":"pullRequestMergeCardPosted","cardId":"00000000-0000-7000-8000-000000000003","url":"https://github.com/acme/demo/pull/1","head":"abc"}');"#;
+    const NEWEST_ROWS: &str = "INSERT INTO directions (id, project_id, text, created_at_ms, updated_at_ms) VALUES
+            ('00000000-0000-7000-8000-000000000004', '00000000-0000-7000-8000-000000000001', 'Keep it short.', 1, 1);
+         INSERT INTO remembered_commands (project_id, command, created_at_ms) VALUES
+            ('00000000-0000-7000-8000-000000000001', 'cargo test --locked', 1);
+         UPDATE projects SET crew_agent = 'codex';
+         UPDATE app_settings SET assistant_agent = 'claude', reviewer_agent = 'devin';";
+
+    for (version, rows, crew_agent, assistant, remembered) in [
+        (V0_2_0, "", AgentKind::Devin, AgentKind::Devin, 0),
+        (
+            BEFORE.len(),
+            NEWEST_ROWS,
+            AgentKind::Codex,
+            AgentKind::Claude,
+            1,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crewdeck.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for migration in &BEFORE[..version] {
+                connection.execute_batch(migration).unwrap();
+            }
+            connection
+                .pragma_update(None, "user_version", i64::try_from(version).unwrap())
+                .unwrap();
+            connection.execute_batch(ROWS).unwrap();
+            connection.execute_batch(rows).unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+
+        let reader = store.reader().unwrap();
+        let project = reader.projects().unwrap().remove(0);
+        assert_eq!(project.finish_mode, crewdeck_types::FinishMode::Land);
+        assert_eq!(project.care, CareLevel::Quick);
+        assert_eq!(project.crew_agent, crew_agent);
+        let settings = reader.settings().unwrap();
+        assert_eq!(settings.assistant_agent, Some(assistant));
+        assert_eq!(reader.remembered_commands().unwrap().len(), remembered);
+        assert_eq!(reader.directions().unwrap().len(), remembered);
+        let task = reader.tasks(project.id).unwrap().remove(0);
+        assert_eq!((task.title.as_str(), task.number), ("work", 1));
+        let events = reader.events(task.id).unwrap();
+        assert!(
+            matches!(
+                &events[0].kind,
+                TaskEventKind::PullRequestMergeCardPosted { base: None, checks: None, head, .. }
+                    if head == "abc"
+            ),
+            "{events:?}"
+        );
+        drop(reader);
+        store.close().await;
+    }
+}
+
+#[tokio::test]
+async fn project_finish_mode_starts_at_land_and_survives_adding_the_project_again() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    assert_eq!(project.finish_mode, crewdeck_types::FinishMode::Land);
+
+    let changed = writer
+        .set_project_finish_mode(project.id, crewdeck_types::FinishMode::PullRequest)
+        .await
+        .unwrap();
+    assert_eq!(changed.finish_mode, crewdeck_types::FinishMode::PullRequest);
+    let stored = fixture.store.reader().unwrap().project(project.id).unwrap();
+    assert_eq!(stored, Some(changed));
+
+    let error = writer
+        .set_project_finish_mode(ProjectId::new(), crewdeck_types::FinishMode::PullRequest)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not found"), "{error}");
+    fixture.store.close().await;
+}
+
+#[tokio::test]
+async fn a_second_merge_is_refused_by_the_store_until_the_first_is_settled() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let task = fixture.task_in(TaskState::Running).await;
+    let (first, second) = (CardId::new(), CardId::new());
+    let url = "https://github.com/acme/demo/pull/1";
+    writer
+        .record_pull_request_merge_sent(task.id, first, url, "head")
+        .await
+        .unwrap();
+
+    for card in [first, second] {
+        let error = writer
+            .record_pull_request_merge_sent(task.id, card, url, "head")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already sent"), "{error}");
+    }
+    writer
+        .record_pull_request_merge_refused(task.id, second, url, "head", None, "unrelated")
+        .await
+        .unwrap();
+    writer
+        .record_pull_request_merge_sent(task.id, second, url, "head")
+        .await
+        .unwrap_err();
+
+    writer
+        .record_pull_request_merge_refused(task.id, first, url, "head", None, "refused")
+        .await
+        .unwrap();
+    let error = writer
+        .record_pull_request_merge_sent(task.id, first, url, "head")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already sent"), "{error}");
+    writer
+        .record_pull_request_merge_sent(task.id, second, url, "head")
+        .await
+        .unwrap();
+    fixture.store.close().await;
 }
 
 fn saved_from(task: TaskId) -> SavedStart {

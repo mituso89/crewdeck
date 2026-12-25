@@ -26,7 +26,9 @@ pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
-pub use writer::{LocalMergeCardDetails, LocalMergeDetails, NewAgentSession, Writer};
+pub use writer::{
+    LocalMergeCardDetails, LocalMergeDetails, NewAgentSession, PullRequestCardDetails, Writer,
+};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);

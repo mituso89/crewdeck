@@ -93,9 +93,13 @@ fn type_of(schema: &Value) -> Result<String, String> {
     match schema.get("type") {
         Some(Value::String(ty)) => primitive(ty, schema),
         Some(Value::Array(types)) => union(types.iter().map(|ty| {
-            ty.as_str()
-                .ok_or_else(|| format!("unsupported type {ty}"))
-                .and_then(|ty| primitive(ty, schema))
+            let name = ty
+                .as_str()
+                .ok_or_else(|| format!("unsupported type {ty}"))?;
+            if name == "null" && types.iter().any(|other| other == "array") {
+                return Ok(name.to_owned());
+            }
+            primitive(name, schema)
         })),
         _ => Err(format!("unsupported schema {schema}")),
     }
@@ -206,6 +210,21 @@ mod tests {
             out,
             "export interface X {\n  id: Id;\n  tags: (string | null)[];\n  note?: string | null;\n}"
         );
+    }
+
+    #[test]
+    fn renders_nullable_array_and_still_refuses_items_without_an_array() {
+        let out = render_one(&json!({
+            "type": "object",
+            "properties": {
+                "checks": { "type": ["array", "null"], "items": { "type": "string" } }
+            }
+        }))
+        .unwrap();
+        assert_eq!(out, "export interface X {\n  checks?: string[] | null;\n}");
+        let err = render_one(&json!({ "type": ["string", "null"], "items": { "type": "string" } }))
+            .unwrap_err();
+        assert!(err.contains("items"), "{err}");
     }
 
     #[test]

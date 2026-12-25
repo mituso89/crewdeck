@@ -1,75 +1,68 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crewdeck_git::Git;
 use serde::Deserialize;
 
-use crate::pr::{CheckResult, CheckState, MergeState, Mergeable, PullRequest, PullRequestState};
+use crate::pr::{
+    CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
+    ReviewDecision,
+};
 use crate::{Error, Result, process};
 use process::argv;
 
 const PR_FIELDS: &str = "number,url,title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup";
 
-const MERGE_SNAPSHOT_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { state headRefOid isInMergeQueue autoMergeRequest { enabledAt } } } }";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MergeSnapshot {
-    pub(crate) state: PullRequestState,
-    pub(crate) head: String,
-    pub(crate) queued: bool,
-}
-
-impl MergeSnapshot {
-    pub(crate) fn dropped(&self) -> bool {
-        self.state == PullRequestState::Open && !self.queued
-    }
-}
+const RULES_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt } reviewDecision baseRepository { viewerPermission squashMergeAllowed } } } }";
 
 #[derive(Debug, Clone)]
 pub(crate) struct Gh {
     worktrees_dir: PathBuf,
-    search_path: Option<OsString>,
+    pub(crate) search_path: Option<OsString>,
+    pub(crate) timeout: Duration,
 }
 
 impl Gh {
-    pub(crate) fn new(worktrees_dir: PathBuf, search_path: Option<OsString>) -> Self {
+    pub(crate) fn new(worktrees_dir: PathBuf) -> Self {
         Self {
             worktrees_dir,
-            search_path,
+            search_path: None,
+            timeout: process::COMMAND_TIMEOUT,
         }
     }
 
     pub(crate) async fn list_open(
         &self,
         dir: &Path,
+        repo: &str,
         branch: &str,
-        base: &str,
-    ) -> Result<Vec<PullRequest>> {
+    ) -> Result<Vec<OpenPullRequest>> {
         let output = self
             .execute(
                 dir,
                 argv![
                     "pr",
                     "list",
+                    "--repo",
+                    host_repo(repo),
                     "--head",
                     branch.to_owned(),
-                    "--base",
-                    base.to_owned(),
                     "--state",
                     "open",
                     "--json",
-                    PR_FIELDS,
+                    "url,isCrossRepository",
                 ],
             )
             .await?;
-        let raw: Vec<RawPullRequest> = serde_json::from_slice(&output.stdout)
-            .map_err(|error| Error::MalformedOutput(format!("pull request list JSON: {error}")))?;
-        raw.into_iter().map(PullRequest::try_from_raw).collect()
+        serde_json::from_slice(&output.stdout)
+            .map_err(|error| Error::MalformedOutput(format!("pull request list JSON: {error}")))
     }
 
     pub(crate) async fn create(
         &self,
         dir: &Path,
+        repo: &str,
         base: &str,
         branch: &str,
         title: &str,
@@ -81,6 +74,8 @@ impl Gh {
                 argv![
                     "pr",
                     "create",
+                    "--repo",
+                    host_repo(repo),
                     "--base",
                     base.to_owned(),
                     "--head",
@@ -107,7 +102,8 @@ impl Gh {
             .await?;
         let raw: RawPullRequest = serde_json::from_slice(&output.stdout)
             .map_err(|error| Error::MalformedOutput(format!("pull request JSON: {error}")))?;
-        PullRequest::try_from_raw(raw)
+        let rules = self.rules(dir, &raw.url).await?;
+        PullRequest::try_from_raw(raw, rules)
     }
 
     pub(crate) async fn merge(&self, dir: &Path, pr: &str, head: &str) -> Result<()> {
@@ -126,7 +122,7 @@ impl Gh {
         Ok(())
     }
 
-    pub(crate) async fn merge_snapshot(&self, dir: &Path, pr: &str) -> Result<MergeSnapshot> {
+    async fn rules(&self, dir: &Path, pr: &str) -> Result<MergeRules> {
         let output = self
             .execute(
                 dir,
@@ -136,66 +132,72 @@ impl Gh {
                     "--hostname",
                     url_host(pr)?.to_owned(),
                     "-f",
-                    format!("query={MERGE_SNAPSHOT_QUERY}"),
+                    format!("query={RULES_QUERY}"),
                     "-f",
                     format!("url={pr}"),
                 ],
             )
             .await?;
-        let raw: RawMergeSnapshot = serde_json::from_slice(&output.stdout)
-            .map_err(|error| Error::MalformedOutput(format!("merge queue JSON: {error}")))?;
-        let Some(resource) = raw.data.resource else {
-            return Err(Error::MalformedOutput(format!(
-                "merge queue lookup found no pull request at {pr}"
-            )));
-        };
-        Ok(MergeSnapshot {
-            state: PullRequestState::parse(&resource.state),
-            head: resource.head_ref_oid,
-            queued: resource.is_in_merge_queue || resource.auto_merge_request.is_some(),
+        let raw: RawRules = serde_json::from_slice(&output.stdout)
+            .map_err(|error| Error::MalformedOutput(format!("merge rules JSON: {error}")))?;
+        let resource = raw.data.resource.ok_or_else(|| {
+            Error::MalformedOutput(format!("GitHub found no pull request at {pr}"))
+        })?;
+        let repository = resource.base_repository.ok_or_else(|| {
+            Error::MalformedOutput(format!("GitHub reported no repository for {pr}"))
+        })?;
+        Ok(MergeRules {
+            queued: resource.is_in_merge_queue,
+            auto_merge: resource.auto_merge_request.is_some(),
+            merge_queue: resource.is_merge_queue_enabled,
+            can_write: matches!(
+                repository.viewer_permission.as_deref(),
+                Some("ADMIN" | "MAINTAIN" | "WRITE")
+            ),
+            squash_allowed: repository.squash_merge_allowed,
+            review: match resource.review_decision.as_deref() {
+                None | Some("APPROVED" | "") => ReviewDecision::Settled,
+                Some("CHANGES_REQUESTED") => ReviewDecision::ChangesRequested,
+                Some(_) => ReviewDecision::Required,
+            },
         })
     }
 
     async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<process::Executed> {
-        let command = process::display_command("gh", &args);
         let environment = Git::new(dir, self.worktrees_dir.clone())
             .project_environment()
-            .await?;
-        let output = process::execute(dir, &args, self.search_path.as_deref(), environment)
             .await
-            .map_err(|source| {
-                if source.kind() == std::io::ErrorKind::NotFound {
-                    Error::GhMissing { command, source }
-                } else {
-                    Error::Process { command, source }
-                }
+            .map_err(|source| Error::GhNotStarted { source })?;
+        let search_path = self.search_path.as_deref();
+        let output = process::execute(dir, &args, search_path, self.timeout, environment)
+            .await
+            .map_err(|source| match source.kind() {
+                std::io::ErrorKind::NotFound => Error::GhMissing { source },
+                std::io::ErrorKind::TimedOut => Error::TimedOut,
+                _ => Error::Process { source },
             })?;
         if output.status.success() {
             return Ok(output);
         }
-        let stderr = output.stderr.clone();
-        let lower = stderr.to_ascii_lowercase();
-        if lower.contains("not logged")
-            || lower.contains("authentication")
-            || lower.contains("bad credentials")
-            || lower.contains("no oauth token")
-            || lower.contains("gh auth login")
-            || lower.contains("401")
-        {
-            return Err(Error::NotSignedIn { stderr });
-        }
-        if lower.contains("no git remotes") || lower.contains("no git remote") {
-            return Err(Error::NoRemote {
-                remote: "origin".to_owned(),
-                stderr,
-            });
-        }
-        Err(Error::Gh {
-            command: output.command,
-            status: output.status.to_string(),
-            stderr,
-        })
+        let action = args
+            .iter()
+            .take(2)
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(Error::from_gh(&action, &output.stderr))
     }
+}
+
+fn host_repo(repo: &str) -> String {
+    format!("github.com/{repo}")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OpenPullRequest {
+    pub(crate) url: String,
+    pub(crate) is_cross_repository: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,22 +218,30 @@ struct RawPullRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawMergeSnapshot {
-    data: RawMergeSnapshotData,
+struct RawRules {
+    data: RawRulesData,
 }
 
 #[derive(Debug, Deserialize)]
-struct RawMergeSnapshotData {
-    resource: Option<RawMergeSnapshotResource>,
+struct RawRulesData {
+    resource: Option<RawRulesResource>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawMergeSnapshotResource {
-    state: String,
-    head_ref_oid: String,
+struct RawRulesResource {
     is_in_merge_queue: bool,
+    is_merge_queue_enabled: bool,
     auto_merge_request: Option<serde_json::Value>,
+    review_decision: Option<String>,
+    base_repository: Option<RawRulesRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRulesRepository {
+    viewer_permission: Option<String>,
+    squash_merge_allowed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,6 +250,10 @@ struct RawCheck {
     typename: Option<String>,
     name: Option<String>,
     context: Option<String>,
+    #[serde(rename = "workflowName")]
+    workflow_name: Option<String>,
+    #[serde(rename = "startedAt")]
+    started_at: Option<String>,
     status: Option<String>,
     conclusion: Option<String>,
     state: Option<String>,
@@ -250,7 +264,7 @@ struct RawCheck {
 }
 
 impl PullRequest {
-    fn try_from_raw(raw: RawPullRequest) -> Result<Self> {
+    fn try_from_raw(raw: RawPullRequest, rules: MergeRules) -> Result<Self> {
         if raw.number == 0 {
             return Err(Error::MalformedOutput(
                 "pull request number was zero".to_owned(),
@@ -269,7 +283,12 @@ impl PullRequest {
         }
         let checks = raw.status_check_rollup.map_or_else(
             || vec![missing_checks()],
-            |raw_checks| raw_checks.into_iter().map(check_result).collect(),
+            |raw_checks| {
+                without_replaced_runs(raw_checks)
+                    .into_iter()
+                    .map(check_result)
+                    .collect()
+            },
         );
         Ok(Self {
             number: raw.number,
@@ -284,6 +303,7 @@ impl PullRequest {
             base: raw.base_ref_name,
             cross_repository: raw.is_cross_repository,
             checks,
+            rules,
         })
     }
 }
@@ -302,6 +322,44 @@ fn missing_checks() -> CheckResult {
         state: CheckState::Unknown,
         url: None,
     }
+}
+
+impl RawCheck {
+    fn started(&self) -> Option<&str> {
+        self.started_at
+            .as_deref()
+            .filter(|at| !at.is_empty() && !at.starts_with("0001-"))
+    }
+
+    fn is_same_check(&self, other: &Self) -> bool {
+        self.typename == other.typename
+            && self.name == other.name
+            && self.context == other.context
+            && self.workflow_name == other.workflow_name
+    }
+
+    fn is_replaced_by(&self, other: &Self) -> bool {
+        self.conclusion
+            .as_deref()
+            .is_some_and(|conclusion| conclusion.eq_ignore_ascii_case("CANCELLED"))
+            && self.is_same_check(other)
+            && self
+                .started()
+                .zip(other.started())
+                .is_some_and(|(own, newer)| own < newer)
+    }
+}
+
+fn without_replaced_runs(checks: Vec<RawCheck>) -> Vec<RawCheck> {
+    let stays = checks
+        .iter()
+        .map(|check| !checks.iter().any(|other| check.is_replaced_by(other)))
+        .collect::<Vec<_>>();
+    checks
+        .into_iter()
+        .zip(stays)
+        .filter_map(|(check, stays)| stays.then_some(check))
+        .collect()
 }
 
 fn check_result(raw: RawCheck) -> CheckResult {

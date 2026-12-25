@@ -61,6 +61,7 @@ async fn every_step_refuses(fixture: &Fixture, worktree: &TaskWorktree, expected
             git.has_ignored_files(&worktree.path).await.map(|_| ()),
         ),
         ("land", git.land(worktree).await.map(|_| ())),
+        ("push", git.push_task_branch(worktree, &task_head).await),
         (
             "cloud work",
             git.apply_task_branch(worktree, &next, &[main])
@@ -497,5 +498,41 @@ async fn a_remote_of_the_project_that_names_a_task_folder_is_not_used() {
             "{key}: {fetched:?}"
         );
         fixture.assert_quiet(&key);
+
+        let task_head = head(&worktree.path);
+        let started = fixture
+            .git
+            .change_start_on_origin("main", &task_head, true)
+            .await
+            .map(|_| ());
+        let pushed = fixture.git.push_task_branch(&worktree, &task_head).await;
+        for result in [started, pushed] {
+            assert!(
+                matches!(&result, Err(Error::ProgramInTaskFolder { setting }) if setting.eq_ignore_ascii_case(&key)),
+                "{key}: {result:?}"
+            );
+        }
+        fixture.assert_quiet(&key);
     }
+}
+
+#[tokio::test]
+async fn a_push_uses_the_project_folders_own_hook() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &["config", "core.hooksPath", "tools/hooks"]);
+    fixture.script(&fixture.repo, "tools/hooks/pre-push", "project", "");
+    commit(&fixture.repo, "own hook");
+    let worktree = fixture.task().await;
+    fixture.script(&worktree.path, "tools/hooks/pre-push", "crewmate", "");
+    let task_head = commit(&worktree.path, "work");
+    let origin = fixture.add_origin();
+
+    fixture
+        .git
+        .push_task_branch(&worktree, &task_head)
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.ran(), "project\n");
+    assert_eq!(git(&origin, &["rev-parse", &worktree.branch]), task_head);
 }

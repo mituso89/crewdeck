@@ -90,6 +90,45 @@ impl Fixture {
             .unwrap()
     }
 
+    pub(crate) fn add_origin(&self) -> PathBuf {
+        let origin = self.root().join("origin.git");
+        if !origin.exists() {
+            git(
+                self.root(),
+                &["init", "-q", "--bare", &origin.to_string_lossy()],
+            );
+        }
+        let url = origin.to_string_lossy().into_owned();
+        quiet_git(&self.repo, &["config", "remote.origin.url", &url]);
+        quiet_git(&self.repo, &["push", "-q", "--no-verify", "origin", "main"]);
+        self.ran();
+        origin
+    }
+
+    pub(crate) async fn use_pull_request_calls(&self, worktree: &TaskWorktree) {
+        let head = head(&worktree.path);
+        let main = quiet_git(&self.repo, &["rev-parse", "main"]);
+        let earlier = git_output(&self.repo, &["config", "--get", "remote.origin.url"]);
+        let origin = self.add_origin();
+        let start = self
+            .git
+            .change_start_on_origin("main", &head, true)
+            .await
+            .unwrap();
+        self.assert_quiet("start of the change");
+        assert_eq!(start, Some(main));
+        rewrite_later(&worktree.path, "work.txt");
+        self.git.push_task_branch(worktree, &head).await.unwrap();
+        self.assert_quiet("push");
+        assert_eq!(git(&origin, &["rev-parse", &worktree.branch]), head);
+        if earlier.status.success() {
+            let url = String::from_utf8(earlier.stdout).unwrap();
+            quiet_git(&self.repo, &["config", "remote.origin.url", url.trim()]);
+        } else {
+            quiet_git(&self.repo, &["config", "--unset", "remote.origin.url"]);
+        }
+    }
+
     pub(crate) async fn use_every_call(&self, worktree: &TaskWorktree) -> TaskWorktree {
         let path = &worktree.path;
         let task = worktree.task_id;
@@ -102,6 +141,7 @@ impl Fixture {
         rewrite_later(path, "work.txt");
         self.git.has_ignored_files(path).await.unwrap();
         self.assert_quiet("ignored files");
+        self.use_pull_request_calls(worktree).await;
 
         let head = head(path);
         let next = child_commit(&self.repo, &head);

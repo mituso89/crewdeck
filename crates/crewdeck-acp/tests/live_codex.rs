@@ -111,6 +111,7 @@ fn start_request(
         review_only: false,
         placement: crewdeck_acp::Placement::Local,
         sandbox,
+        github_tokens: crewdeck_acp::GitHubTokens::Inherited,
     }
 }
 

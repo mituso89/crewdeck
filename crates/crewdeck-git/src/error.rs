@@ -191,6 +191,28 @@ pub enum Error {
         "the origin remote `{url}` is not a GitHub repository; cloud workers need a GitHub repository connected to your Devin organization"
     )]
     UnsupportedOrigin { url: String },
+    #[error("the target branch `{base}` is not on origin; push it first")]
+    BaseNotOnOrigin { base: String },
+    #[error(
+        "the target branch `{base}` on this computer has commits that are not on origin, and the task branch is built on them; push `{base}` first"
+    )]
+    BaseAheadOfOrigin { base: String },
+    #[error(
+        "the task branch `{branch}` on origin has commits that this computer does not have; crewdeck never force pushes, so nothing was pushed"
+    )]
+    TaskBranchDiverged { branch: String },
     #[error("HEAD is detached")]
     DetachedHead,
+}
+
+impl Error {
+    #[must_use]
+    pub fn moved_head(&self) -> Option<&str> {
+        match self {
+            Self::HeadMoved { actual, .. } | Self::PartialCleanupHeadMoved { actual, .. } => {
+                Some(actual)
+            }
+            _ => None,
+        }
+    }
 }

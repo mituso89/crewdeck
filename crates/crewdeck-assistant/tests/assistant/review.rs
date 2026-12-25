@@ -92,7 +92,7 @@ fn review_report_step(verdict: &str, summary: &str, findings: &Value, once: bool
     })
 }
 
-fn reviewer_turn(verdict: &str, summary: &str, findings: &Value) -> Value {
+pub(crate) fn reviewer_turn(verdict: &str, summary: &str, findings: &Value) -> Value {
     json!({
         "steps":[
             {"type":"sleepMs","ms":400},
@@ -132,7 +132,7 @@ fn crew_script(
     script
 }
 
-fn install_crew_script(
+pub(crate) fn install_crew_script(
     fixture: &Fixture,
     builder_turns: &Value,
     reviewer_model: &str,
@@ -205,7 +205,7 @@ async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: 
     wait_for_task_state(fixture, task_id, TaskState::Done).await;
 }
 
-async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
+pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
     let store = std::sync::Arc::clone(&fixture.store);
     tokio::time::timeout(WAIT, async move {
         loop {
@@ -1683,6 +1683,23 @@ async fn claude_review(
     .await
 }
 
+pub(crate) fn claude_review_script(builder_turns: &Value, review: &Value) -> Value {
+    let mut script = crew_script(
+        builder_turns,
+        "unused",
+        review,
+        &["default", "swe-2", "fable", "opus", "sonnet"],
+        true,
+    );
+    script["limitedTurns"] = json!({"readOnly":review});
+    script["resolvedModels"] = json!({
+        "opus":"claude-opus-5-5",
+        "sonnet":"claude-sonnet-5-5",
+        "fable":"claude-fable-5-2"
+    });
+    script
+}
+
 async fn claude_review_with_start_check(
     crew_agent: AgentKind,
     reviewer_agent: Option<AgentKind>,
@@ -1705,20 +1722,8 @@ async fn claude_review_with_start_check(
         "the change is sound",
         &json!([])
     )]);
-    let mut script = crew_script(
-        &builder_turns,
-        "unused",
-        &review,
-        &["default", "swe-2", "fable", "opus", "sonnet"],
-        true,
-    );
-    script["limitedTurns"] = json!({"readOnly":review});
+    let mut script = claude_review_script(&builder_turns, &review);
     script["startCheckInit"] = start_check.clone();
-    script["resolvedModels"] = json!({
-        "opus":"claude-opus-5-5",
-        "sonnet":"claude-sonnet-5-5",
-        "fable":"claude-fable-5-2"
-    });
     fixture.replace_crew_script(&script);
     let writer = fixture.store.writer();
     writer

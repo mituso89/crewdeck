@@ -33,6 +33,7 @@ const alpha: Project = {
   repoPath: "/repos/alpha",
   care: "default",
   workerLocation: "local",
+finishMode: "land",
   crewAgent: "claude",
   createdAtMs: 0,
 };

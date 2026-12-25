@@ -173,16 +173,9 @@ impl Git {
         process::run_network(&self.project_place(self.repo()).await?, args, limit).await
     }
 
-    pub async fn require_origin(&self) -> Result<()> {
-        self.run(self.repo(), argv!["remote", "get-url", "origin"])
-            .await?;
-        Ok(())
-    }
-
-    pub async fn push_branch(&self, branch: &str) -> Result<()> {
-        let args = argv!["push", "--set-upstream", "origin", branch.to_owned()];
-        process::run_network(&self.project_place(self.repo()).await?, args, None).await?;
-        Ok(())
+    pub(crate) async fn run_push(&self, args: Vec<OsString>) -> Result<Executed> {
+        let limit = Some(process::PUSH_TIMEOUT);
+        process::run_network(&self.project_place(self.repo()).await?, args, limit).await
     }
 
     pub async fn project_environment(&self) -> Result<Vec<(String, OsString)>> {

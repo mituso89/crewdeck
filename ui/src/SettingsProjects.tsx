@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModel, AgentStatusView, CareLevel, Project } from "@contract";
+import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Project } from "@contract";
 
 import { SettingsRow, SettingsSelect } from "./SettingsControls";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
@@ -7,6 +7,8 @@ import {
   agentCopy,
   careChoices,
   cloudWorkerNote,
+  finishChoices,
+  finishHelp,
   projectCopy,
   reviewerModelChoices,
   reviewHelp,
@@ -22,6 +24,7 @@ export interface ProjectReviewProps {
   settingError: ProjectSettingError | null;
   onCareChange: (project: Project, care: CareLevel) => void;
   onReviewerModelChange: (project: Project, model: string | null) => void;
+  onFinishModeChange: (project: Project, mode: FinishMode) => void;
 }
 
 function ProjectReview({
@@ -32,7 +35,7 @@ function ProjectReview({
   checking,
   onCareChange,
   onReviewerModelChange,
-}: Omit<ProjectReviewProps, "settingError"> & { project: Project }) {
+}: Omit<ProjectReviewProps, "settingError" | "onFinishModeChange"> & { project: Project }) {
   const saved = project.reviewerModel ?? null;
   const crewModel = crewModels.find((crew) => crew.agent === project.crewAgent)?.model ?? null;
   const choices = reviewerModelChoices(
@@ -76,6 +79,33 @@ function ProjectReview({
         </div>
       </div>
       <div className="project-review-help">{reviewHelp(project, reviewer, reviewerStatus, crewModel, checking)}</div>
+    </>
+  );
+}
+
+function ProjectFinish({
+  project,
+  onFinishModeChange,
+}: Pick<ProjectReviewProps, "onFinishModeChange"> & { project: Project }) {
+  return (
+    <>
+      <div className="project-review">
+        <div className="project-review-field">
+          <span className="control-label">Finish</span>
+          <SettingsSelect
+            value={project.finishMode}
+            ariaLabel={`${project.name} finish mode`}
+            onChange={(value) => onFinishModeChange(project, value as FinishMode)}
+          >
+            {finishChoices.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </SettingsSelect>
+        </div>
+      </div>
+      <div className="project-review-help">{finishHelp(project.finishMode)}</div>
     </>
   );
 }
@@ -124,7 +154,7 @@ export function ProjectRow({
     );
   }
   const copy = projectCopy(project);
-  const { settingError, ...reviewProps } = review;
+  const { settingError, onFinishModeChange, ...reviewProps } = review;
   const agentSentence = agentCopy(project.crewAgent, agentStatus, review.checking).sentence;
   return (
     <SettingsRow
@@ -164,6 +194,7 @@ export function ProjectRow({
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
       <ProjectReview project={project} {...reviewProps} />
+      <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
   );

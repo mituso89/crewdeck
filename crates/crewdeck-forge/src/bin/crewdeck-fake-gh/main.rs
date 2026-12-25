@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Debug, thiserror::Error)]
 enum FakeError {
@@ -46,15 +47,35 @@ struct FixtureState {
     #[serde(default)]
     is_draft: bool,
     #[serde(default)]
-    fail_create: Option<String>,
+    remote: Option<PathBuf>,
     #[serde(default)]
-    fail_merge: Option<String>,
+    rules: Map<String, Value>,
     #[serde(default)]
-    queue_on_merge: bool,
+    fail: BTreeMap<String, String>,
     #[serde(default)]
-    land_queued_merge_after_view: bool,
+    merge_mode: MergeMode,
+    #[serde(default)]
+    create_answer_lost: bool,
+    #[serde(default)]
+    create_hangs: bool,
     #[serde(default)]
     auth_error: Option<String>,
+    #[serde(default)]
+    views_left: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum MergeMode {
+    #[default]
+    Merges,
+    MergesButAnswerIsLost,
+    AnswerIsLost,
+    MergesLate,
+    MergesThenHangs,
+    AcceptsWithoutMerging,
+    HangsWithoutMerging,
+    MergedElsewhereFirst,
 }
 
 fn default_next_number() -> u64 {
@@ -84,6 +105,14 @@ fn run() -> FakeResult<i32> {
     let mut state: FixtureState =
         serde_json::from_str(&std::fs::read_to_string(&invocation.state_path)?)?;
     if let Some(error) = &state.auth_error {
+        eprintln!("{error}");
+        return Ok(1);
+    }
+    follow_remote(&mut state)?;
+    if let Some(error) = args
+        .get(..2)
+        .and_then(|name| state.fail.get(&name.join(" ")))
+    {
         eprintln!("{error}");
         return Ok(1);
     }
@@ -150,10 +179,6 @@ fn list(args: &[String], state: &FixtureState) -> FakeResult<i32> {
 }
 
 fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
-    if let Some(error) = &state.fail_create {
-        eprintln!("{error}");
-        return Ok(1);
-    }
     std::process::Command::new("git")
         .args(["status", "--porcelain"])
         .output()?;
@@ -177,16 +202,17 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
     }
     let number = state.next_number;
     state.next_number += 1;
-    let url = format!("https://github.example.test/acme/demo/pull/{number}");
+    let url = format!("https://github.com/acme/demo/pull/{number}");
     let checks = state.check_template.clone().unwrap_or_else(|| {
         vec![json!({
             "__typename": "CheckRun",
             "name": "test",
             "status": "COMPLETED",
             "conclusion": "SUCCESS",
-            "detailsUrl": "https://github.example.test/checks/test"
+            "detailsUrl": "https://github.com/checks/test"
         })]
     });
+    let head = branch_head(state, branch)?.unwrap_or_else(|| state.head.clone());
     let pr = json!({
         "number": number,
         "url": url,
@@ -196,13 +222,19 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
         "mergeable": state.mergeable,
         "mergeStateStatus": state.merge_state_status,
         "headRefName": branch,
-        "headRefOid": state.head,
+        "headRefOid": head,
         "baseRefName": base,
         "isCrossRepository": false,
         "statusCheckRollup": checks,
     });
     state.prs.push(pr.clone());
     save(state_path, state)?;
+    if state.create_hangs {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+    if state.create_answer_lost {
+        return Ok(lost_answer());
+    }
     println!("{}", pr["url"].as_str().unwrap_or_default());
     Ok(0)
 }
@@ -215,25 +247,24 @@ fn view(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRes
         eprintln!("no pull requests found for {key}");
         return Ok(1);
     };
+    if let Some(left) = state.views_left {
+        let Some(left) = left.checked_sub(1) else {
+            eprintln!("error connecting to api.github.com");
+            return Ok(1);
+        };
+        state.views_left = Some(left);
+        save(state_path, state)?;
+    }
     println!("{}", serde_json::to_string(&state.prs[index])?);
-    if state.land_queued_merge_after_view
-        && state.prs[index]
-            .get("isInMergeQueue")
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
+    if state.prs[index].get("landing").and_then(Value::as_bool) == Some(true) {
         state.prs[index]["state"] = Value::from("MERGED");
-        state.prs[index]["isInMergeQueue"] = Value::from(false);
+        state.prs[index]["landing"] = Value::from(false);
         save(state_path, state)?;
     }
     Ok(0)
 }
 
 fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
-    if let Some(error) = &state.fail_merge {
-        eprintln!("{error}");
-        return Ok(1);
-    }
     let Some(key) = args.get(2) else {
         return Err(FakeError::Usage("pr merge missing target".to_owned()));
     };
@@ -246,28 +277,87 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         eprintln!("no pull requests found for {key}");
         return Ok(1);
     };
+    if state.merge_mode == MergeMode::MergedElsewhereFirst {
+        state.prs[index]["state"] = Value::from("MERGED");
+        state.prs[index]["headRefOid"] = Value::from("e".repeat(40));
+        save(state_path, state)?;
+    }
     let head = state.prs[index]
         .get("headRefOid")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if head != expected {
-        eprintln!("pull request head {head} does not match expected commit {expected}");
+        eprintln!(
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"
+        );
         return Ok(1);
     }
     if state.prs[index].get("state").and_then(Value::as_str) != Some("OPEN") {
-        eprintln!("pull request {key} is not open");
+        eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
         return Ok(1);
     }
-    if state.queue_on_merge {
-        state.prs[index]["isInMergeQueue"] = Value::from(true);
-        save(state_path, state)?;
-        println!("Queued {key}");
-    } else {
-        state.prs[index]["state"] = Value::from("MERGED");
-        save(state_path, state)?;
-        println!("Merged {key}");
+    let mode = state.merge_mode;
+    match mode {
+        MergeMode::Merges | MergeMode::MergesButAnswerIsLost | MergeMode::MergesThenHangs => {
+            state.prs[index]["state"] = Value::from("MERGED");
+        }
+        MergeMode::MergesLate => state.prs[index]["landing"] = Value::from(true),
+        MergeMode::AnswerIsLost
+        | MergeMode::AcceptsWithoutMerging
+        | MergeMode::HangsWithoutMerging
+        | MergeMode::MergedElsewhereFirst => {}
     }
+    save(state_path, state)?;
+    match mode {
+        MergeMode::MergesButAnswerIsLost | MergeMode::AnswerIsLost | MergeMode::MergesLate => {
+            return Ok(lost_answer());
+        }
+        MergeMode::MergesThenHangs | MergeMode::HangsWithoutMerging => {
+            std::thread::sleep(std::time::Duration::from_secs(20))
+        }
+        MergeMode::Merges | MergeMode::AcceptsWithoutMerging | MergeMode::MergedElsewhereFirst => {}
+    }
+    println!("Merged {key}");
     Ok(0)
+}
+
+fn lost_answer() -> i32 {
+    eprintln!("Post \"https://api.github.com/graphql\": unexpected EOF");
+    1
+}
+
+fn branch_head(state: &FixtureState, branch: &str) -> FakeResult<Option<String>> {
+    let Some(remote) = &state.remote else {
+        return Ok(None);
+    };
+    let output = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(remote)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{branch}"))
+        .output()?;
+    let head = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((!head.is_empty()).then_some(head))
+}
+
+fn follow_remote(state: &mut FixtureState) -> FakeResult<()> {
+    for index in 0..state.prs.len() {
+        let pr = &state.prs[index];
+        let open = pr.get("state").and_then(Value::as_str) == Some("OPEN");
+        let fork = pr.get("isCrossRepository").and_then(Value::as_bool) == Some(true);
+        let pinned = pr.get("pinnedHead").and_then(Value::as_bool) == Some(true);
+        let Some(branch) = pr.get("headRefName").and_then(Value::as_str) else {
+            continue;
+        };
+        if open
+            && !fork
+            && !pinned
+            && let Some(head) = branch_head(state, branch)?
+        {
+            state.prs[index]["headRefOid"] = Value::from(head);
+        }
+    }
+    Ok(())
 }
 
 fn merge_snapshot(args: &[String], state: &FixtureState) -> FakeResult<i32> {
@@ -286,11 +376,21 @@ fn merge_snapshot(args: &[String], state: &FixtureState) -> FakeResult<i32> {
         return Ok(1);
     }
     let resource = find_pr(state, key).map(|pr| {
+        let rule = |name: &str, default: Value| {
+            pr.get(name)
+                .or_else(|| state.rules.get(name))
+                .cloned()
+                .unwrap_or(default)
+        };
         json!({
-            "state": pr.get("state").cloned().unwrap_or(Value::Null),
-            "headRefOid": pr.get("headRefOid").cloned().unwrap_or(Value::Null),
-            "isInMergeQueue": pr.get("isInMergeQueue").and_then(Value::as_bool).unwrap_or(false),
-            "autoMergeRequest": pr.get("autoMergeRequest").cloned().unwrap_or(Value::Null),
+            "isInMergeQueue": rule("isInMergeQueue", Value::from(false)),
+            "isMergeQueueEnabled": rule("isMergeQueueEnabled", Value::from(false)),
+            "autoMergeRequest": rule("autoMergeRequest", Value::Null),
+            "reviewDecision": rule("reviewDecision", Value::Null),
+            "baseRepository": {
+                "viewerPermission": rule("viewerPermission", Value::from("WRITE")),
+                "squashMergeAllowed": rule("squashMergeAllowed", Value::from(true)),
+            },
         })
     });
     println!("{}", json!({ "data": { "resource": resource } }));
@@ -317,7 +417,9 @@ fn value_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 }
 
 fn save(path: &Path, state: &FixtureState) -> FakeResult<()> {
-    std::fs::write(path, serde_json::to_string_pretty(state)?)?;
+    let next = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&next, serde_json::to_string_pretty(state)?)?;
+    std::fs::rename(next, path)?;
     Ok(())
 }
 

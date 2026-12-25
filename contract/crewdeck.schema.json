@@ -687,6 +687,13 @@
         "submodule"
       ]
     },
+    "FinishMode": {
+      "type": "string",
+      "enum": [
+        "land",
+        "pullRequest"
+      ]
+    },
     "InboxMessage": {
       "type": "object",
       "properties": {
@@ -1346,6 +1353,9 @@
         "crewAgent": {
           "$ref": "#/$defs/AgentKind"
         },
+        "finishMode": {
+          "$ref": "#/$defs/FinishMode"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -1358,6 +1368,7 @@
         "care",
         "workerLocation",
         "crewAgent",
+        "finishMode",
         "createdAtMs"
       ]
     },
@@ -1379,6 +1390,25 @@
     "ProjectId": {
       "type": "string",
       "format": "uuid"
+    },
+    "PullRequestEnd": {
+      "type": "string",
+      "enum": [
+        "closed",
+        "merged"
+      ]
+    },
+    "PullRequestNeed": {
+      "type": "string",
+      "enum": [
+        "merge",
+        "failedCheck",
+        "conflict",
+        "review",
+        "closed",
+        "finish",
+        "attention"
+      ]
     },
     "RememberedCommand": {
       "type": "object",
@@ -1665,6 +1695,21 @@
       },
       "required": [
         "agent"
+      ]
+    },
+    "SetFinishMode": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "finishMode": {
+          "$ref": "#/$defs/FinishMode"
+        }
+      },
+      "required": [
+        "projectId",
+        "finishMode"
       ]
     },
     "SetKeyBindings": {
@@ -2239,6 +2284,83 @@
             "type": {
               "type": "string",
               "const": "pullRequestMergeCardPosted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "url": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "base": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "baseHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "checks": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "default": null
+            },
+            "taskHead": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "ended": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PullRequestEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "need": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PullRequestNeed"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "url",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pullRequestMergeSent"
             },
             "cardId": {
               "$ref": "#/$defs/CardId"

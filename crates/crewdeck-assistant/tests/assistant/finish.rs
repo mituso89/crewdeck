@@ -18,7 +18,7 @@ use crate::support::{
     received_prompts,
 };
 
-fn create_spawn_turn() -> Value {
+pub(crate) fn create_spawn_turn() -> Value {
     json!({
         "steps":[
             {"type":"mcpCall","tool":"create_task","arguments":{
@@ -34,7 +34,7 @@ fn create_spawn_turn() -> Value {
     })
 }
 
-fn settle_turn() -> Value {
+pub(crate) fn settle_turn() -> Value {
     json!({
         "steps":[
             {"type":"mcpCall","tool":"settle_task","arguments":{
@@ -47,7 +47,7 @@ fn settle_turn() -> Value {
     })
 }
 
-fn crew_commit_turn() -> Value {
+pub(crate) fn crew_commit_turn() -> Value {
     json!({
         "steps":[
             {"type":"writeFile","path":"hello.txt","contents":"hello\n"},
@@ -97,7 +97,7 @@ struct StartedMerge {
     base_head: String,
 }
 
-async fn quick_fixture(assistant_turns: &Value, crew_turns: &Value) -> Fixture {
+pub(crate) async fn quick_fixture(assistant_turns: &Value, crew_turns: &Value) -> Fixture {
     let fixture = Fixture::new(assistant_turns, crew_turns).await;
     fixture
         .store
@@ -140,7 +140,7 @@ async fn start_merge_card_with(assistant_turns: &Value) -> StartedMerge {
     }
 }
 
-async fn wait_for_merge_card(fixture: &Fixture) -> (Task, Card) {
+pub(crate) async fn wait_for_merge_card(fixture: &Fixture) -> (Task, Card) {
     wait_for_task_merge_card(fixture, "Add hello.txt").await
 }
 
@@ -170,7 +170,7 @@ async fn wait_for_task_merge_card(fixture: &Fixture, title: &str) -> (Task, Card
     .expect("timed out waiting for the local merge card")
 }
 
-async fn wait_until(mut check: impl FnMut() -> bool, what: &str) {
+pub(crate) async fn wait_until(mut check: impl FnMut() -> bool, what: &str) {
     tokio::time::timeout(WAIT, async {
         loop {
             if check() {
@@ -183,11 +183,16 @@ async fn wait_until(mut check: impl FnMut() -> bool, what: &str) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-async fn answer(fixture: &Fixture, card: &Card, choice: &str) {
+pub(crate) async fn answer(fixture: &Fixture, card: &Card, choice: &str) {
     answer_with_note(fixture, card, choice, None).await;
 }
 
-async fn answer_with_note(fixture: &Fixture, card: &Card, choice: &str, note: Option<&str>) {
+pub(crate) async fn answer_with_note(
+    fixture: &Fixture,
+    card: &Card,
+    choice: &str,
+    note: Option<&str>,
+) {
     fixture
         .store
         .writer()
@@ -196,7 +201,7 @@ async fn answer_with_note(fixture: &Fixture, card: &Card, choice: &str, note: Op
         .expect("answer local merge card");
 }
 
-fn events(fixture: &Fixture, task_id: TaskId) -> Vec<TaskEvent> {
+pub(crate) fn events(fixture: &Fixture, task_id: TaskId) -> Vec<TaskEvent> {
     fixture
         .store
         .reader()
@@ -205,7 +210,7 @@ fn events(fixture: &Fixture, task_id: TaskId) -> Vec<TaskEvent> {
         .expect("events")
 }
 
-fn cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
+pub(crate) fn cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
     fixture
         .store
         .reader()
@@ -214,7 +219,7 @@ fn cards(fixture: &Fixture, task_id: TaskId) -> Vec<Card> {
         .expect("cards")
 }
 
-fn task(fixture: &Fixture, task_id: TaskId) -> Task {
+pub(crate) fn task(fixture: &Fixture, task_id: TaskId) -> Task {
     fixture
         .store
         .reader()
@@ -224,7 +229,7 @@ fn task(fixture: &Fixture, task_id: TaskId) -> Task {
         .expect("task")
 }
 
-fn run_git(dir: &Path, args: &[&str]) {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")
         .current_dir(dir)
         .args(args)
@@ -237,7 +242,7 @@ fn run_git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn ref_exists(repo: &Path, reference: &str) -> bool {
+pub(crate) fn ref_exists(repo: &Path, reference: &str) -> bool {
     Command::new("git")
         .current_dir(repo)
         .args(["show-ref", "--verify", "--quiet", reference])
@@ -272,7 +277,7 @@ async fn wait_for_refusal_prompt(fixture: &Fixture, task_id: TaskId) -> String {
         .expect("refusal prompt")
 }
 
-fn kept_ref(task_id: TaskId) -> String {
+pub(crate) fn kept_ref(task_id: TaskId) -> String {
     format!("refs/crewdeck/kept/{task_id}")
 }
 
@@ -318,7 +323,7 @@ async fn make_cloud_project(fixture: &Fixture) -> PathBuf {
     origin
 }
 
-fn cloud_work_turn(fixture: &Fixture) -> Value {
+pub(crate) fn cloud_work_turn(fixture: &Fixture) -> Value {
     let dir = fixture.dir.path();
     let vm = dir.join("vm");
     let shell = format!(
@@ -340,7 +345,7 @@ fn cloud_work_turn(fixture: &Fixture) -> Value {
     })
 }
 
-fn cloud_options() -> Value {
+pub(crate) fn cloud_options() -> Value {
     json!([
         {"id":"repos","name":"Repositories","type":"select","currentValue":"","options":[{"value":"owner/repo","name":"owner/repo"}]},
         {"id":"devin_version","name":"Devin version","type":"select","currentValue":"devin-2-5","options":[{"value":"devin-2-5","name":"devin-2-5"}]}

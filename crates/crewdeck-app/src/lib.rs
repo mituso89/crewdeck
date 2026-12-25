@@ -24,9 +24,9 @@ use crewdeck_types::{
     Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
     NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
     RemoveProject, Schedule, ScheduleId, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
+    SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView,
+    SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord, TaskStartedAgain,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -390,6 +390,19 @@ pub async fn set_project_worker_location(
         .store
         .writer()
         .set_project_worker_location(input.project_id, input.worker_location)
+        .await
+        .map_err(|error| command_error(&error))?;
+    settings(state).await
+}
+
+pub async fn set_project_finish_mode(
+    state: &AppState,
+    input: SetFinishMode,
+) -> Result<SettingsView, CommandError> {
+    state
+        .store
+        .writer()
+        .set_project_finish_mode(input.project_id, input.finish_mode)
         .await
         .map_err(|error| command_error(&error))?;
     settings(state).await
@@ -1038,6 +1051,14 @@ async fn set_project_worker_location_command(
     set_project_worker_location(&state, input).await
 }
 
+#[tauri::command(rename = "set_project_finish_mode")]
+async fn set_project_finish_mode_command(
+    state: tauri::State<'_, AppState>,
+    input: SetFinishMode,
+) -> Result<SettingsView, CommandError> {
+    set_project_finish_mode(&state, input).await
+}
+
 #[tauri::command(rename = "allow_and_remember")]
 async fn allow_and_remember_command(
     state: tauri::State<'_, AppState>,
@@ -1385,6 +1406,7 @@ pub fn run() -> Result<(), StartupError> {
             set_project_reviewer_model_command,
             set_project_agent_command,
             set_project_worker_location_command,
+            set_project_finish_mode_command,
             allow_and_remember_command,
             remember_command_command,
             forget_command_command,

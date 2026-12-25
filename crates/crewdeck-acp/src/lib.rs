@@ -27,11 +27,11 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
-pub use programs::{LaunchResolution, resolve_launch};
+pub use programs::{LaunchResolution, command_search_path, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents};
 pub use sandbox::SandboxPaths;
 pub use types::{
-    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
+    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot, GitHubTokens,
     McpServerSpec, MessageText, ModelOption, Placement, Prompt, PromptPart, SessionEvent,
     ShellReportSpec, SignInState, StartRequest, Started, StopReason, ToolCallInfo,
     ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,

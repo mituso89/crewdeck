@@ -168,6 +168,8 @@ export type FileDrag =
 
 export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" | "submodule";
 
+export type FinishMode = "land" | "pullRequest";
+
 export interface InboxMessage {
   id: InboxMessageId;
   seq: number;
@@ -273,6 +275,7 @@ export interface Project {
   workerLocation: WorkerLocation;
   reviewerModel?: string | null;
   crewAgent: AgentKind;
+  finishMode: FinishMode;
   createdAtMs: number;
 }
 
@@ -282,6 +285,10 @@ export interface ProjectCommand {
 }
 
 export type ProjectId = string;
+
+export type PullRequestEnd = "closed" | "merged";
+
+export type PullRequestNeed = "merge" | "failedCheck" | "conflict" | "review" | "closed" | "finish" | "attention";
 
 export interface RememberedCommand {
   projectId: ProjectId;
@@ -361,6 +368,11 @@ export interface SetAppSwitch {
 
 export interface SetAssistantAgent {
   agent: AgentKind;
+}
+
+export interface SetFinishMode {
+  projectId: ProjectId;
+  finishMode: FinishMode;
 }
 
 export interface SetKeyBindings {
@@ -466,7 +478,8 @@ export type TaskEventKind =
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
-  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string }
+  | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; baseHead?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null; need?: PullRequestNeed | null }
+  | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMerged"; url: string; head: string }
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }
