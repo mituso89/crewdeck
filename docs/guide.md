@@ -1125,6 +1125,8 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
 - Git uses exactly the settings that crewdeck checked just before, also in another folder that has your target branch checked out.
   It gets a private copy of them, so a setting that is added after the check is not used.
   crewdeck keeps this copy in its data folder and removes it when Git is done, or at the next start after a crash.
+  On Windows, the copy may not work when your project is on a network drive; this has not been tried.
+  crewdeck then stops with a message that contains `could not copy the Git settings`; move the project to a drive of the computer itself to use it with crewdeck.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
 - Git in a task folder never contacts a remote or asks for a password by itself.
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
@@ -1180,7 +1182,7 @@ Ordinary settings do not point into a task folder.
 These limits remain for a program of a crewmate that is still running at that moment:
 
 - In your project folder, Git reads your project's settings and your own directly.
-  Such a program, if it can write these settings, could add a filter, a hook, or a submodule with a filter at the moment when crewdeck uses Git there, for example while it makes a new task folder or lands in your project folder, and Git would then start it.
+  Such a program, if it can write these settings, could add a filter, a hook, or a submodule with a filter at the moment when crewdeck uses Git there, for example while it makes a new task folder, lands in your project folder or pushes a task's branch, and Git would then start it.
   It could also change these settings for good, and they are then used as your own.
   For the other folders, a program that can change files in crewdeck's data folder could still change the private copy there.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
