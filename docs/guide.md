@@ -746,6 +746,8 @@ git log --stat <target-branch>..<task-branch>
 git diff <target-branch>...<task-branch>
 ```
 
+A card that lands [several tasks together](#landing-several-tasks-together) names no task branch; use the combined commit shown on it instead.
+
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
 `Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
@@ -993,6 +995,7 @@ See [the CLI guide](cli.md) for the full process model.
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
 It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
+When tasks [land together](#landing-several-tasks-together), the reviewer gets the brief of every joined task, and the commit range and the checkout are those of the combined commit.
 
 The reviewer can read files in that checkout and read the diff file.
 It cannot edit files, commit, push, use shell commands, or use web search or fetch.
@@ -1044,7 +1047,7 @@ Your own merge programs (`merge.<name>.driver`) do not run; files that need them
 
 **The review.**
 Under `Default` care, an independent reviewer first reads the combined work, and the card appears after its report.
-The reviewer's model differs from the model of every builder of these tasks.
+The reviewer's model differs from the model of every builder of these tasks, as far as crewdeck knows those models; see [Review](#review) for cloud builders.
 If the reviewer finds problems, the card still appears and shows them, but Land is not the bright button.
 crewdeck keeps this review in the record of the first task on the card, where it is called `Combined review`.
 The review of that task alone stays in the record as it was, and `crewdeck-cli task` shows only that one.
