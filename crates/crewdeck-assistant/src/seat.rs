@@ -21,7 +21,7 @@ use crate::backend::{
 use crate::directions;
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
-use crate::prompt::{self, LocalMergeOutcome, RenderContext};
+use crate::prompt::{self, BatchContext, LocalMergeOutcome, RenderContext};
 use crate::pull_request::PullRequestAnswer;
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{AssistantConfig, AssistantEvent, Error, Result};
@@ -666,6 +666,7 @@ where
             match answered {
                 Ok(answer) => {
                     let outcome = match answer {
+                        LocalMergeAnswer::LandedTogether => Some(LocalMergeOutcome::LandedTogether),
                         LocalMergeAnswer::Landed => Some(LocalMergeOutcome::Landed {
                             kept_ref: crewdeck_git::Git::kept_ref(*task_id),
                         }),
@@ -699,6 +700,12 @@ where
                     | crewdeck_mcp::AssistantToolError::Internal(reason),
                 ) => Some(CloudReloadAnswer::StillUnreachable { reason }),
             };
+        }
+
+        if let InboxMessageBody::ReviewReported { session_id, review } = &message.body {
+            backend
+                .offer_reviewed_batch(*session_id, review.head.clone())
+                .await;
         }
 
         let (project_id, attached) = match &message.body {
@@ -1108,6 +1115,7 @@ async fn gather_context(
         let mut pinned_reviewer_refused = false;
         let mut card = None;
         let mut local_merge_refusal = None;
+        let mut batch = None;
         let mut saved = None;
         let mut saved_from = None;
         let mut unplaced_attachments = Vec::new();
@@ -1195,6 +1203,21 @@ async fn gather_context(
             InboxMessageBody::UserText { .. } | InboxMessageBody::TimerFired { .. } => {}
         }
         match &message.body {
+            InboxMessageBody::ReviewReported { review, .. } => {
+                if let Some(task) = &task
+                    && let Some(found) = reader.merge_batch_led_by(task.id, &review.head)?
+                {
+                    batch = Some(BatchContext::load(&reader, &found)?);
+                }
+            }
+            InboxMessageBody::DecisionAnswered { card_id, .. } => {
+                if let Some(found) = reader.merge_batch_on_card(*card_id)? {
+                    batch = Some(BatchContext::load(&reader, &found)?);
+                }
+            }
+            _ => {}
+        }
+        match &message.body {
             InboxMessageBody::CardPosted { card_id, .. }
             | InboxMessageBody::PermissionRequested { card_id, .. }
             | InboxMessageBody::DecisionAnswered { card_id, .. } => {
@@ -1245,6 +1268,7 @@ async fn gather_context(
             pinned_reviewer_refused,
             card,
             local_merge_refusal,
+            batch,
             local_merge_failure: None,
             local_merge_outcome: None,
             pull_request_answer: None,

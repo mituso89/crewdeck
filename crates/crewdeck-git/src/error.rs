@@ -154,6 +154,10 @@ pub enum Error {
         head: String,
         detail: String,
     },
+    #[error(
+        "joining finished tasks into one commit needs Git 2.38 or newer; update Git, or land the tasks one at a time"
+    )]
+    JoiningUnsupported,
     #[error("task branch head moved after it was reviewed: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
     #[error(

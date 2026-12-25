@@ -1516,7 +1516,8 @@ async fn task(
         let sessions = reader
             .sessions(task_id)
             .map_err(|error| error.to_string())?;
-        let events = reader.events(task_id).map_err(|error| error.to_string())?;
+        let mut events = reader.events(task_id).map_err(|error| error.to_string())?;
+        events.retain(|event| !event.combined_review);
         Ok((task, project, sessions, events))
     })
     .await

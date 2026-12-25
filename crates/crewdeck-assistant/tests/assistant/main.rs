@@ -5,6 +5,7 @@
 )]
 
 mod attachments;
+mod batch;
 mod behavior;
 mod directions;
 mod finish;

@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, PullRequestCardDetails, Store};
+use crewdeck_store::{
+    BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, PullRequestCardDetails, Store,
+};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, DiffLineKind, FileChange,
     MergeFileRequest, MergeFiles, PullRequestEnd, ReviewFinding, ReviewRequest, ReviewVerdict,
@@ -482,4 +484,79 @@ async fn a_pull_request_commit_that_is_not_here_is_named_and_an_ended_card_has_n
         .await
         .unwrap();
     assert_eq!(review, None);
+}
+
+#[tokio::test]
+async fn a_shared_card_shows_the_combined_change_and_the_review_of_it() {
+    let fixture = RepoFixture::new().await;
+    let base = fixture.head();
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(fixture.repo.path().join(name), "x\n").unwrap();
+        commit(fixture.repo.path());
+    }
+    let combined = fixture.head();
+    let store = &fixture.fixture.store;
+    let writer = store.writer();
+    let first = fixture.fixture.task;
+    let project_id = store
+        .reader()
+        .unwrap()
+        .task(first)
+        .unwrap()
+        .unwrap()
+        .project_id;
+    let second = writer
+        .create_task(project_id, "Second", "brief")
+        .await
+        .unwrap()
+        .id;
+    let findings = vec![finding(Some(3), "the two tasks disagree")];
+    let new = NewMergeBatch {
+        project_id,
+        base: "main".to_owned(),
+        base_head: base,
+        head: combined.clone(),
+        tasks: [first, second]
+            .map(|task_id| BatchTask {
+                task_id,
+                branch: format!("branch-{task_id}"),
+                head: format!("head-{task_id}"),
+                left_out: None,
+            })
+            .to_vec(),
+    };
+    let batch = writer
+        .open_merge_batch(new, "changed")
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .fixture
+        .review(&combined, ReviewVerdict::NeedsChanges, findings.clone())
+        .await;
+    let shape = CardShape::Decision {
+        options: vec![DecisionOption {
+            id: "land".to_owned(),
+            label: "Land 2 tasks".to_owned(),
+            recommended: false,
+        }],
+        answer: None,
+        expired_at_ms: None,
+    };
+    let card = writer
+        .post_merge_batch_card(batch.id, "Land together?", "body", shape)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let review = crewdeck_core::merge_review(store, card.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let files = fixture.files(card.id).await;
+
+    assert_eq!((review.head, review.reviewed), (combined, true));
+    assert_eq!(review.findings, findings);
+    let paths = files.files.iter().map(|file| file.path.as_str());
+    assert_eq!(paths.collect::<Vec<_>>(), ["one.txt", "two.txt"]);
 }

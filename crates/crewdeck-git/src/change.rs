@@ -128,6 +128,16 @@ impl GuardedGit {
             .require_success()
     }
 
+    pub(crate) async fn execute_with_rules_of(
+        &self,
+        commit: &str,
+        args: Vec<OsString>,
+    ) -> Result<process::Executed> {
+        let mut environment = self.environment().to_vec();
+        environment.push(("GIT_ATTR_SOURCE", OsStr::new(commit)));
+        process::execute(&Place::trusted(self.dir.path()), args, &environment).await
+    }
+
     pub(crate) async fn stream(&self, args: Vec<OsString>, sink: impl FnMut(&[u8])) -> Result<()> {
         process::run_streamed(
             &Place::trusted(self.dir.path()),

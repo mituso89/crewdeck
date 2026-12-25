@@ -307,6 +307,34 @@ pub fn builder_model_identity<'a>(
     sessions: &[AgentSession],
     model_identities: &'a SessionModels,
 ) -> Option<BuilderModel<'a>> {
+    let mut tasks = Vec::new();
+    for session in sessions {
+        if !tasks.contains(&session.task_id) {
+            tasks.push(session.task_id);
+        }
+    }
+    let found = tasks
+        .into_iter()
+        .map(|task_id| {
+            let of_task = sessions
+                .iter()
+                .filter(|session| session.task_id == task_id)
+                .cloned()
+                .collect::<Vec<_>>();
+            task_builder_model(&of_task, model_identities)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    found
+        .iter()
+        .find(|model| model.known().is_none())
+        .or_else(|| found.first())
+        .copied()
+}
+
+fn task_builder_model<'a>(
+    sessions: &[AgentSession],
+    model_identities: &'a SessionModels,
+) -> Option<BuilderModel<'a>> {
     let builder = builder_session(sessions)?;
     match model_identities.get(&builder.id) {
         Some(model) => Some(BuilderModel::Known(model)),
@@ -352,9 +380,9 @@ pub fn latest_review_request(events: &[TaskEvent]) -> Option<(AgentSessionId, &R
 #[cfg(test)]
 mod tests {
     use super::{
-        Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels, latest_review,
-        latest_review_at, latest_review_request, names_claude_model, reviewer_agent, same_model,
-        verified_review_at,
+        BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels,
+        builder_model_identity, latest_review, latest_review_at, latest_review_request,
+        names_claude_model, reviewer_agent, same_model, verified_review_at,
     };
     use crate::{
         AgentKind, AgentSession, AgentSessionId, SessionRole, SessionState, TaskEvent,
@@ -367,6 +395,7 @@ mod tests {
             task_id: Some(TaskId::new()),
             at_ms: seq,
             kind,
+            combined_review: false,
         }
     }
 
@@ -395,6 +424,46 @@ mod tests {
         assert_eq!(reviewer_agent(None, Some(claude)), claude);
         assert_eq!(reviewer_agent(Some(devin), Some(claude)), devin);
         assert_eq!(reviewer_agent(Some(claude), Some(devin)), claude);
+    }
+
+    fn builder(task_id: TaskId, location: crate::WorkerLocation) -> AgentSession {
+        let id = AgentSessionId::new();
+        AgentSession {
+            id,
+            task_id,
+            agent: AgentKind::Devin,
+            model: "swe-2".to_owned(),
+            used_model: None,
+            mode: None,
+            acp_session_id: id.to_string(),
+            worktree_path: None,
+            state: SessionState::Closed,
+            role: SessionRole::Builder,
+            worker_location: location,
+            created_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn work_of_several_tasks_is_known_only_when_every_builder_is() {
+        let first = builder(TaskId::new(), crate::WorkerLocation::Local);
+        let second = builder(TaskId::new(), crate::WorkerLocation::Local);
+        let cloud = builder(TaskId::new(), crate::WorkerLocation::Cloud);
+        let mut models = SessionModels::default();
+        models.set_current(first.id, "swe-2".to_owned());
+        assert_eq!(
+            builder_model_identity(&[first.clone(), second.clone()], &models),
+            None
+        );
+        models.set_current(second.id, "opus".to_owned());
+        assert_eq!(
+            builder_model_identity(&[first.clone(), second.clone()], &models),
+            Some(BuilderModel::Known("swe-2"))
+        );
+        assert_eq!(
+            builder_model_identity(&[first, second, cloud], &models),
+            Some(BuilderModel::UnknownInCloud)
+        );
     }
 
     #[test]

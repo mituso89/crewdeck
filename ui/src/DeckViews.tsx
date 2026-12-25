@@ -4,6 +4,7 @@ import type { Card, Conversation } from "@contract";
 
 import { SentAttachments } from "./AttachmentViewer";
 import { cardKindLabel } from "./CardDeck";
+import { cardTaskKeys, landsTogether } from "./cardTasks";
 import { InlineText } from "./InlineText";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { rowTime, threadItems } from "./thread";
@@ -159,7 +160,10 @@ export function DeckList({ waiting, aside, seen, keyOfTaskId, taskTitleOf, now, 
       <KindChip card={card} />
       <span className="key">{keyOfTaskId(card.taskId)}</span>
       <span className="deck-row-title">
-        {card.title} <span className="task">{taskTitleOf(card.taskId)}</span>
+        {card.title}{" "}
+        <span className="task">
+          {landsTogether(card) ? cardTaskKeys(card, keyOfTaskId) : taskTitleOf(card.taskId)}
+        </span>
       </span>
       <span className="when">{rowTime(card.createdAtMs, now)}</span>
     </button>
@@ -249,7 +253,7 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
                 >
                   <KindChip card={item.card} />
                   <span className="thread-card-title">{item.card.title}</span>
-                  <span className="key">{keyOfTaskId(item.card.taskId)}</span>
+                  <span className="key">{cardTaskKeys(item.card, keyOfTaskId)}</span>
                 </button>
               );
             }

@@ -1,3 +1,5 @@
+mod batch;
+
 use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
@@ -17,8 +19,8 @@ use crate::backend::{
 use crate::keyed_task::KeyedTask;
 use crate::prompt::overtaken_guidance;
 
-pub(crate) const LAND_OPTION: &str = "land";
-pub(crate) const DISCARD_OPTION: &str = "discard";
+pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
+pub(crate) const DISCARD_OPTION: &str = LocalMergeAction::Discard.option_id();
 const SHORT_HEAD_CHARS: usize = 12;
 const MAX_LISTED_COMMITS: usize = 4;
 const MAX_LISTED_DIRTY_FILES: usize = 5;
@@ -56,6 +58,7 @@ pub(crate) struct LandedCleanup {
 pub(crate) enum LocalMergeAnswer {
     NotLocal,
     Landed,
+    LandedTogether,
     Discarded,
     Refused,
 }
@@ -564,6 +567,9 @@ where
     ) -> Result<(), AssistantToolError> {
         let landed_id = landed.id;
         let project_id = landed.project_id;
+        let project = self.state(landed_id).await?.project;
+        self.withdraw_batches(&project, base, TARGET_MOVED_REASON)
+            .await?;
         let others = read_store(&self.store, move |reader| {
             Ok(unfinished_tasks(reader, project_id)?
                 .into_iter()
