@@ -1,7 +1,7 @@
 # crewdeck user guide
 
 This guide is for a first-time user.
-It follows the app as it works in v0.2.
+It follows the app as it works in v0.4.
 
 ## Install
 
@@ -1593,7 +1593,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
-- If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- If reviewer startup is interrupted after the review session is created and both close attempts fail, crewdeck can leave that session untracked.
 - On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).

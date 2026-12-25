@@ -25,7 +25,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 On Windows PowerShell, run `Get-FileHash .\crewdeck_<version>_x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS`.
 
-The [v0.2.0 release notes](releases/v0.2.0.md) describe what is in the first release.
+The [v0.4.0 release notes](releases/v0.4.0.md) describe what is new in this release.
 
 ## Update an installed version
 
