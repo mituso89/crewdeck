@@ -1,6 +1,8 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, UpdateBlock, UpdateView } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, UpdateBlock, UpdateView } from "@contract";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents";
+import { dateTime } from "./record";
+
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "serviceKeys";
 
 export interface SettingRowSpec {
   id: string;
@@ -15,7 +17,14 @@ export interface SettingGroup {
   rows: SettingRowSpec[];
 }
 
-export const settingsSections: SettingsSection[] = ["general", "keyboard", "projects", "directions", "agents"];
+export const settingsSections: SettingsSection[] = [
+  "general",
+  "keyboard",
+  "projects",
+  "directions",
+  "agents",
+  "serviceKeys",
+];
 
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
   const needle = query.trim().toLowerCase();
@@ -165,6 +174,44 @@ export function directionRowSpecs(directions: Direction[], projects: Project[]):
       section: "directions",
       ...addDirectionCopy,
       keywords: ["directions", "rule", "guidance", "from now on"],
+    },
+  ];
+}
+
+export const serviceKeysIntro =
+  "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. Nothing in this version uses these keys yet.";
+
+export const addServiceKeyCopy: RowCopy = {
+  title: "Add a key",
+  sentence: "The service it is for, a name you will recognise, and the key itself.",
+};
+
+export function serviceKeyTitle({ service, name }: ServiceKey): string {
+  return `${service}, ${name}`;
+}
+
+export function serviceKeySaved({ updatedAtMs, onlyInMemory }: ServiceKey): string {
+  return `${onlyInMemory ? "Added" : "Saved"} ${dateTime(updatedAtMs)}`;
+}
+
+export function serviceKeyMemoryNote(reason: string): string {
+  return `Kept only until crewdeck quits, because this computer's key store could not be used: ${reason}. After that, add the key again.`;
+}
+
+export function serviceKeyRowSpecs(keys: ServiceKey[]): SettingRowSpec[] {
+  return [
+    ...keys.map((key) => ({
+      id: `service-key-${key.id}`,
+      section: "serviceKeys" as const,
+      title: serviceKeyTitle(key),
+      sentence: serviceKeySaved(key),
+      keywords: ["key", "secret", "token"],
+    })),
+    {
+      id: "add-service-key",
+      section: "serviceKeys",
+      ...addServiceKeyCopy,
+      keywords: ["key", "secret", "token", "password", "azure devops"],
     },
   ];
 }

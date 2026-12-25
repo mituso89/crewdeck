@@ -28,7 +28,6 @@ crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 keepawake = "0.6.1"
-keyring = { version = "4.2", default-features = false, features = ["v1"] }
 tauri-plugin-dialog = "2.9"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 thiserror.workspace = true

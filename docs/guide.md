@@ -437,6 +437,41 @@ Directions are sent to the agents with the prompt, and for [cloud workers](#devi
 Removing a project hides its directions and stops applying them.
 They stay in crewdeck's data folder and come back if you add the same repository again; to remove them for good, delete them before you remove the project.
 
+## Service keys
+
+Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for Azure DevOps.
+crewdeck uses a saved key itself.
+It never gives one to the assistant or a crewmate, and it never writes one to a card, a log, a task record or its data folder.
+
+**No part of this version uses these keys yet.**
+The store comes first, so that service connections can build on it.
+
+To add a key, fill in the service, a name you will recognise and the key, then press `Save`.
+A key is one line of up to 1,280 characters, and a name can be used once for each service.
+The list then shows the service, the name and the date, never the key again.
+`Replace` saves a new value under the same name, and `Delete` removes the key after a second press.
+
+The keys are kept in the key store of your system:
+
+| System | Key store |
+|---|---|
+| Linux | The Secret Service of your desktop, such as GNOME Keyring or KWallet |
+| macOS | Keychain |
+| Windows | Windows Credential Manager |
+| Linux inside WSL | Windows Credential Manager, reached through the Windows PowerShell that comes with Windows 10 and 11 |
+
+In crewdeck's own data folder are only the service, the name and the dates.
+So a copy of the data folder does not carry your keys to another computer.
+
+If the key store cannot be used, crewdeck keeps the key in memory and the row says so, with the reason.
+Such a key is gone when crewdeck quits, and you have to add it again.
+crewdeck never writes it to a file instead.
+If the key store was found but could not be used, for example because it was locked, `Replace` moves the key there once it works.
+On Linux outside WSL, crewdeck looks for a key store only once, when it first needs one.
+If no key store was running then, start the key store, restart crewdeck and add the key again.
+
+A crewmate's command that plainly reads one of these key stores is refused; see [What workers can read](#what-workers-can-read).
+
 ## Schedules
 
 A schedule gives the assistant the same message again and again, for example every weekday at 09:00: `update dependencies and open a PR`.
@@ -1469,6 +1504,7 @@ For a content search outside the worktree, crewdeck checks the folder after you 
 
 Shell commands, edits, and web access still produce permission cards, except for [remembered commands](#remembered-commands).
 A shell command that plainly names a secret path is refused without a card.
+So is one that plainly reads the key store of this computer, for example with `security find-generic-password`, `secret-tool lookup` or `Get-StoredCredential`; the crewmate is told why once.
 This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
 Read each permission card before allowing it.
 A permission card is a checkpoint, not a complete safety boundary.
@@ -1578,6 +1614,9 @@ A second `crewdeck-cli run` exits with an already-running error.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
   Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
+- [Service keys](#service-keys) can be saved, but no part of crewdeck uses them yet.
+- A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
+- `crewdeck-cli` has no command for service keys; use Settings > Service keys in the desktop app.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.

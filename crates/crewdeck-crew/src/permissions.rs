@@ -22,6 +22,7 @@ pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
 const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
+const KEY_STORE_REFUSED: &str = "crewdeck refused your command because it would read this computer's key store. crewdeck keeps the user's service keys there and never gives them to a crewmate, so do not try to read them another way. Go on with the task without them, and say so in your report if the task cannot be finished without a key.";
 
 pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
@@ -148,7 +149,8 @@ pub(crate) struct BuilderPermissions {
     cards: CardPermissions,
     agent: AgentKind,
     github_tokens: GitHubTokens,
-    explained_refusal: AtomicBool,
+    explained_sign_in: AtomicBool,
+    explained_key_store: AtomicBool,
     shell_folders: Arc<ShellFolders>,
 }
 
@@ -205,23 +207,24 @@ impl BuilderPermissions {
             agent,
             github_tokens,
             shell_folders,
-            explained_refusal: AtomicBool::new(false),
+            explained_sign_in: AtomicBool::new(false),
+            explained_key_store: AtomicBool::new(false),
         }
     }
 
-    async fn explain_sign_in_refusal(&self) {
-        if self.explained_refusal.swap(true, Ordering::SeqCst) {
+    async fn explain_refusal(&self, explained: &AtomicBool, reason: &str) {
+        if explained.swap(true, Ordering::SeqCst) {
             return;
         }
         if let Err(error) = self
             .cards
             .store
             .writer()
-            .steer_session(self.cards.session_id, GITHUB_SIGN_IN_REFUSED)
+            .steer_session(self.cards.session_id, reason)
             .await
         {
-            self.explained_refusal.store(false, Ordering::SeqCst);
-            tracing::warn!(%error, session_id = %self.cards.session_id, "the sign-in refusal could not be explained to the crewmate");
+            explained.store(false, Ordering::SeqCst);
+            tracing::warn!(%error, session_id = %self.cards.session_id, "a refused command could not be explained to the crewmate");
         }
     }
 
@@ -316,7 +319,14 @@ impl BuilderPermissions {
                     .any(|command| prints_github_sign_in(command))
             {
                 tracing::info!(session_id = %self.cards.session_id, "builder shell command for the GitHub sign-in rejected");
-                self.explain_sign_in_refusal().await;
+                self.explain_refusal(&self.explained_sign_in, GITHUB_SIGN_IN_REFUSED)
+                    .await;
+                return PermissionDecision::RejectOnce;
+            }
+            if commands.iter().any(|command| reads_key_store(command)) {
+                tracing::info!(session_id = %self.cards.session_id, "builder shell command for the key store rejected");
+                self.explain_refusal(&self.explained_key_store, KEY_STORE_REFUSED)
+                    .await;
                 return PermissionDecision::RejectOnce;
             }
             let secret = secret.or_else(|| {
@@ -1018,8 +1028,38 @@ fn raw_input_command(call: &crewdeck_acp::ToolCallInfo) -> Option<String> {
     }
 }
 
+fn without_quoting(command: &str) -> String {
+    collapse_whitespace(&command.replace(['"', '\'', '\\'], ""))
+}
+
+fn reads_key_store(command: &str) -> bool {
+    let plain = without_quoting(command).to_lowercase();
+    [
+        "security find-generic-password",
+        "security find-internet-password",
+        "security dump-keychain",
+        "security export",
+        "secret-tool lookup",
+        "secret-tool search",
+        "org.freedesktop.secret",
+        "kwallet-query",
+        "org.kde.kwalletd",
+        "keyring get ",
+        "keyring.get_password",
+        "keyring.get_credential",
+        "get-storedcredential",
+        "security.credentials.passwordvault",
+        "credread(",
+        "credreadw(",
+        "credenumerate(",
+        "credenumeratew(",
+    ]
+    .iter()
+    .any(|mark| plain.contains(mark))
+}
+
 fn prints_github_sign_in(command: &str) -> bool {
-    let plain = collapse_whitespace(&command.replace(['"', '\'', '\\'], ""));
+    let plain = without_quoting(command);
     [
         "gh auth token",
         "auth status --show-token",
@@ -1593,20 +1633,46 @@ mod builder_credential_tests {
             assert_rejected_without_card(&fixture, command_request(command)).await;
         }
 
-        let told = fixture
-            .store
-            .reader()
-            .expect("reader")
-            .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
-                session_id: fixture.session_id,
-            })
-            .expect("crew inbox")
-            .into_iter()
-            .filter(|message| {
-                matches!(&message.body, InboxMessageBody::UserText { text, .. } if text.contains("GitHub sign-in"))
-            })
-            .count();
-        assert_eq!(told, 1);
+        assert_eq!(explained(&fixture, "GitHub sign-in"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_reads_the_key_store_is_rejected_in_every_project_and_explained_once() {
+        for tokens in [GitHubTokens::Inherited, GitHubTokens::Withheld] {
+            let mut fixture = Fixture::new(None).await;
+            fixture.permissions.github_tokens = tokens;
+            for command in [
+                "security find-generic-password -s io.github.mituso89.crewdeck -w",
+                "echo hi && security  'find-internet-password' -w",
+                "security dump-keychain -d",
+                "secret-tool lookup service io.github.mituso89.crewdeck",
+                "secret-tool search --all service io.github.mituso89.crewdeck",
+                "gdbus call --session --dest org.freedesktop.secrets --object-path /",
+                "kwallet-query -r crewdeck -f Passwords kdewallet",
+                "qdbus org.kde.kwalletd5 /modules/kwalletd5 org.kde.KWallet.readPassword 1 a b c",
+                "qdbus6 org.kde.kwalletd6 /modules/kwalletd6 org.kde.KWallet.readPassword 1 a b c",
+                "keyring get crewdeck key",
+                "python3 -c 'import keyring; print(keyring.get_password(\"a\", \"b\"))'",
+                "powershell.exe -Command '(Get-StoredCredential -Target x).Password'",
+                "powershell.exe -Command '[Windows.Security.Credentials.PasswordVault]::new()'",
+                "powershell.exe -Command '[Native]::CredReadW($target, 1, 0, [ref]$found)'",
+            ] {
+                assert_rejected_without_card(&fixture, command_request(command)).await;
+            }
+            assert_eq!(explained(&fixture, "key store"), 1);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_only_names_a_key_store_word_still_asks() {
+        for command in [
+            "security --help",
+            "grep -rn CredReadW src",
+            "npm run keyring",
+        ] {
+            let fixture = Fixture::new(None).await;
+            assert_posts_card(&fixture, command_request(command), Path::new(command)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1646,6 +1712,22 @@ mod builder_credential_tests {
             )
             .await;
         }
+    }
+
+    fn explained(fixture: &Fixture, reason: &str) -> usize {
+        fixture
+            .store
+            .reader()
+            .expect("reader")
+            .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+                session_id: fixture.session_id,
+            })
+            .expect("crew inbox")
+            .into_iter()
+            .filter(|message| {
+                matches!(&message.body, InboxMessageBody::UserText { text, .. } if text.contains(reason))
+            })
+            .count()
     }
 
     fn command_request(command: &str) -> PermissionRequest {

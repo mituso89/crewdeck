@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agent, check_agents,
-    first_start, forget_command, keyboard, mark_key_learned, mark_key_shown, remember_command,
-    remove_anthropic_key, remove_project, set_key_bindings, set_project_agent,
-    set_project_builder_model, set_project_care, set_project_finish_mode,
-    set_project_reviewer_model, set_project_worker_location, settings,
+    AppState, add_project, check_agent, check_agents, first_start, forget_command, keyboard,
+    mark_key_learned, mark_key_shown, remember_command, remove_anthropic_key, remove_project,
+    set_key_bindings, set_project_agent, set_project_builder_model, set_project_care,
+    set_project_finish_mode, set_project_reviewer_model, set_project_worker_location, settings,
 };
+use crewdeck_core::{LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState,
-    ProjectCommand, RemoveProject, SetFinishMode, SetKeyBindings, SetProjectAgent,
+    ProjectCommand, RemoveProject, SecretText, SetFinishMode, SetKeyBindings, SetProjectAgent,
     SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetWorkerLocation,
 };
 use serde_json::{Value, json};
@@ -23,18 +23,28 @@ use tempfile::TempDir;
 
 struct UnavailableSecretStore;
 
+fn no_secret_service() -> SecretError {
+    SecretError("no secret service on this session".to_owned())
+}
+
 impl SecretStore for UnavailableSecretStore {
-    fn has_key(&self) -> Result<bool, SecretError> {
-        Err(SecretError::Store(
-            "no secret service on this session".to_owned(),
-        ))
+    fn save(&self, _entry: &str, _value: &SecretText) -> Result<(), SecretError> {
+        Err(no_secret_service())
     }
 
-    fn delete(&self) -> Result<(), SecretError> {
-        Err(SecretError::Store(
-            "no secret service on this session".to_owned(),
-        ))
+    fn read(&self, _entry: &str) -> Result<Option<SecretText>, SecretError> {
+        Err(no_secret_service())
     }
+
+    fn delete(&self, _entry: &str) -> Result<(), SecretError> {
+        Err(no_secret_service())
+    }
+}
+
+fn save_legacy_key(memory: &MemorySecretStore) {
+    memory
+        .save(LEGACY_ANTHROPIC_KEY, &SecretText::new("old-key".to_owned()))
+        .unwrap();
 }
 
 fn fake_agent_binary() -> PathBuf {
@@ -199,7 +209,7 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     assert_eq!(initial.anthropic_key, None);
     assert!(initial.projects.is_empty());
 
-    memory.set_saved(true);
+    save_legacy_key(&memory);
     assert_eq!(
         settings(&state).await.unwrap().anthropic_key,
         Some(KeyState::Saved)
@@ -779,7 +789,7 @@ async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
     let dir = tempfile::tempdir().unwrap();
     let signed_in = script(Some("authenticated"), model_select());
     let (memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
-    memory.set_saved(true);
+    save_legacy_key(&memory);
 
     let statuses = check_agents(&state).await;
     let claude = statuses

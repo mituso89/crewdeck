@@ -141,6 +141,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "projects",
             "remembered_commands",
             "schedules",
+            "service_keys",
             "session_models",
             "task_attachments",
             "task_events",

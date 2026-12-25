@@ -1,4 +1,7 @@
 mod merge_change;
+mod secrets;
+mod service_keys;
+mod wsl;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -27,7 +30,18 @@ use crewdeck_types::{
     SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
+pub use secrets::{
+    KeyringSecretStore, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
+    WindowsSecretStore, system_secret_store,
+};
+pub use service_keys::{
+    SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, ServiceKeyError, ServiceKeys,
+};
 use tokio::sync::{broadcast, watch};
+pub use wsl::{
+    LocateWindowsProgram, WindowsAnswer, WindowsError, WindowsProgram, ask_windows,
+    find_powershell, inside_wsl,
+};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";

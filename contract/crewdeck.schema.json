@@ -34,6 +34,25 @@
         "path"
       ]
     },
+    "AddServiceKey": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "name",
+        "value"
+      ]
+    },
     "AgentKind": {
       "type": "string",
       "enum": [
@@ -1460,6 +1479,21 @@
         "projectId"
       ]
     },
+    "ReplaceServiceKey": {
+      "type": "object",
+      "properties": {
+        "serviceKeyId": {
+          "$ref": "#/$defs/ServiceKeyId"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serviceKeyId",
+        "value"
+      ]
+    },
     "Review": {
       "type": "object",
       "properties": {
@@ -1663,6 +1697,45 @@
         "minute",
         "timezone"
       ]
+    },
+    "ServiceKey": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ServiceKeyId"
+        },
+        "service": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "onlyInMemory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "service",
+        "name",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "ServiceKeyId": {
+      "type": "string",
+      "format": "uuid"
     },
     "SessionRole": {
       "type": "string",

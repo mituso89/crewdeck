@@ -1588,6 +1588,27 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   gap: 8px;
 }
 
+.service-key-title { overflow-wrap: anywhere; }
+.service-key-form { margin-top: 10px; }
+.service-key-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.service-key-fields .settings-input {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.service-key-note {
+  margin-top: 4px;
+  max-width: 880px;
+  color: var(--hot);
+  font-size: 12.5px;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+}
+
 .project-path { width: 190px; }
 .model-name { width: 190px; }
 .model-typing {
