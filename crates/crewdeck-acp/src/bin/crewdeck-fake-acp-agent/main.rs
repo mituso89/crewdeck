@@ -180,6 +180,10 @@ async fn main() -> FakeResult<()> {
             "env":{
                 "ANTHROPIC_API_KEY":std::env::var("ANTHROPIC_API_KEY").ok(),
                 "ANTHROPIC_AUTH_TOKEN":std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
+                "GH_TOKEN":std::env::var("GH_TOKEN").ok(),
+                "GITHUB_TOKEN":std::env::var("GITHUB_TOKEN").ok(),
+                "GH_ENTERPRISE_TOKEN":std::env::var("GH_ENTERPRISE_TOKEN").ok(),
+                "GITHUB_ENTERPRISE_TOKEN":std::env::var("GITHUB_ENTERPRISE_TOKEN").ok(),
                 "PATH":std::env::var("PATH").ok(),
                 "CREWDECK_AGENT_SESSION":std::env::var("CREWDECK_AGENT_SESSION").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),

@@ -60,6 +60,7 @@ const snap: Snapshot = {
       repoPath: "/repo",
       care: "default",
       workerLocation: "local",
+finishMode: "land",
       crewAgent: "devin",
       createdAtMs: 0,
     },

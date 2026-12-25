@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, NotificationsChanged, Project, SettingsView, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, SettingsView, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -16,6 +16,7 @@ import {
   setAssistantAgent,
   setProjectAgent,
   setProjectCare,
+  setProjectFinishMode,
   setProjectReviewerModel,
   setProjectWorkerLocation,
   setReviewerAgent,
@@ -204,6 +205,13 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const changeFinishMode = useCallback(
+    (project: Project, finishMode: FinishMode) => {
+      applyProjectSetting(project, setProjectFinishMode({ projectId: project.id, finishMode }));
+    },
+    [applyProjectSetting],
+  );
+
   const rememberProjectCommand = useCallback(
     (project: Project, command: string) =>
       applyProjectSetting(project, rememberCommand({ projectId: project.id, command })),
@@ -263,6 +271,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
+    changeFinishMode,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,

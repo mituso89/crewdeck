@@ -4,11 +4,11 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, Store};
+use crewdeck_store::{LocalMergeCardDetails, NewAgentSession, PullRequestCardDetails, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, DiffLineKind, FileChange,
-    MergeFileRequest, MergeFiles, ReviewFinding, ReviewRequest, ReviewVerdict, SessionRole,
-    SessionState, TaskId, TaskState, WorkerLocation,
+    MergeFileRequest, MergeFiles, PullRequestEnd, ReviewFinding, ReviewRequest, ReviewVerdict,
+    SessionRole, SessionState, TaskId, TaskState, WorkerLocation,
 };
 
 struct Fixture {
@@ -126,6 +126,44 @@ impl Fixture {
             )
             .await
             .unwrap()
+    }
+
+    async fn pull_request_card(
+        &self,
+        base_head: Option<&str>,
+        head: &str,
+        ended: Option<PullRequestEnd>,
+    ) -> CardId {
+        self.store
+            .writer()
+            .emit_pull_request_merge_card(
+                self.task,
+                "Merge pull request 1?",
+                "body",
+                CardShape::Decision {
+                    options: vec![DecisionOption {
+                        id: "merge".to_owned(),
+                        label: "Merge".to_owned(),
+                        recommended: false,
+                    }],
+                    answer: None,
+                    expired_at_ms: None,
+                },
+                PullRequestCardDetails {
+                    url: "https://github.com/acme/demo/pull/1".to_owned(),
+                    head: head.to_owned(),
+                    base: "main".to_owned(),
+                    base_head: base_head.map(str::to_owned),
+                    checks: Vec::new(),
+                    task_head: "newer local work".to_owned(),
+                    ended,
+                    need: None,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+            .id
     }
 }
 
@@ -373,4 +411,74 @@ async fn a_file_outside_the_change_has_no_diff() {
             .unwrap_err();
         assert!(error.message.contains("not part of the change"));
     }
+}
+
+#[tokio::test]
+async fn a_pull_request_card_shows_the_change_and_findings_of_the_commit_it_would_merge() {
+    let fixture = RepoFixture::new().await;
+    let base = fixture.head();
+    std::fs::write(fixture.repo.path().join("kept.txt"), "one\n2\n").unwrap();
+    commit(fixture.repo.path());
+    let head = fixture.head();
+    std::fs::write(fixture.repo.path().join("later.txt"), "later\n").unwrap();
+    commit(fixture.repo.path());
+    let later = fixture.head();
+    let current = vec![finding(Some(2), "about the shown commit")];
+    let inner = &fixture.fixture;
+    inner
+        .review(&head, ReviewVerdict::LooksGood, current.clone())
+        .await;
+    inner
+        .review(
+            &later,
+            ReviewVerdict::LooksGood,
+            vec![finding(None, "about newer work")],
+        )
+        .await;
+    let card = inner.pull_request_card(Some(&base), &head, None).await;
+
+    let review = crewdeck_core::merge_review(&inner.store, card)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((review.head.as_str(), review.reviewed), (&*head, true));
+    assert_eq!(review.findings, current);
+    let files = fixture.files(card).await;
+    assert_eq!((files.total, files.files[0].path.as_str()), (1, "kept.txt"));
+    let input = MergeFileRequest {
+        card_id: card,
+        index: 0,
+    };
+    let diff = crewdeck_core::merge_file_diff(&inner.store, input)
+        .await
+        .unwrap();
+    let added = diff
+        .lines
+        .iter()
+        .filter(|line| line.kind == DiffLineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(added, ["2"]);
+}
+
+#[tokio::test]
+async fn a_pull_request_commit_that_is_not_here_is_named_and_an_ended_card_has_no_change() {
+    let fixture = Fixture::new().await;
+    let card = fixture.pull_request_card(None, "elsewhere", None).await;
+    let error = crewdeck_core::merge_files(&fixture.store, card)
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("elsewhere") && error.message.contains("look at it on GitHub"),
+        "{}",
+        error.message
+    );
+
+    let card = fixture
+        .pull_request_card(None, "elsewhere", Some(PullRequestEnd::Closed))
+        .await;
+    let review = crewdeck_core::merge_review(&fixture.store, card)
+        .await
+        .unwrap();
+    assert_eq!(review, None);
 }

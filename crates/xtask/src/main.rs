@@ -10,7 +10,7 @@ use crewdeck_types::{
     Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
     KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, NotificationsChanged,
     PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, Schedule,
-    SetAgentModel, SetAppSwitch, SetAssistantAgent, SetKeyBindings, SetProjectAgent,
+    SetAgentModel, SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent,
     SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused,
     SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText,
     Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection,
@@ -113,6 +113,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<SetProjectCare>();
     generator.subschema_for::<SetProjectReviewerModel>();
     generator.subschema_for::<SetWorkerLocation>();
+    generator.subschema_for::<SetFinishMode>();
     generator.subschema_for::<KeyBinding>();
     generator.subschema_for::<KeyboardView>();
     generator.subschema_for::<SetKeyBindings>();

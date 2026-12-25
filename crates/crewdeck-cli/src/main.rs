@@ -16,8 +16,8 @@ use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock};
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
-    CreateSchedule, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused,
-    Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
+    CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule,
+    SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
     latest_review_request,
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,9 @@ enum Command {
     WorkerLocation {
         location: String,
     },
+    FinishMode {
+        mode: FinishChoice,
+    },
     ReviewerModel {
         model: String,
     },
@@ -89,6 +92,21 @@ enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FinishChoice {
+    Land,
+    PullRequest,
+}
+
+impl From<FinishChoice> for FinishMode {
+    fn from(choice: FinishChoice) -> Self {
+        match choice {
+            FinishChoice::Land => Self::Land,
+            FinishChoice::PullRequest => Self::PullRequest,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -249,6 +267,7 @@ impl Command {
             | Self::Say { .. }
             | Self::Care { .. }
             | Self::WorkerLocation { .. }
+            | Self::FinishMode { .. }
             | Self::ReviewerModel { .. }
             | Self::Answer { .. }
             | Self::CrewAgent { agent: Some(_) }
@@ -293,6 +312,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::WorkerLocation { location } => {
             worker_location(&data_dir, cli.project, &location).await
         }
+        Command::FinishMode { mode } => finish_mode(&data_dir, cli.project, mode.into()).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
         Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
@@ -354,6 +374,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/answer", post(answer_handler))
         .route("/care", post(care_handler))
         .route("/worker-location", post(worker_location_handler))
+        .route("/finish-mode", post(finish_mode_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
         .route("/schedules/pause", post(pause_schedule_handler))
@@ -702,6 +723,27 @@ async fn worker_location_handler(
     Ok(Json(project))
 }
 
+async fn finish_mode_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let mode = input.value.parse::<FinishMode>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    let project =
+        crewdeck_core::set_project_finish_mode(&state.store, Path::new(&input.project_path), mode)
+            .await
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
 async fn reviewer_model_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
@@ -958,6 +1000,22 @@ async fn worker_location(
         "project {} worker location is now {}",
         project.name, project.worker_location
     );
+    Ok(())
+}
+
+async fn finish_mode(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    mode: FinishMode,
+) -> Result<(), String> {
+    let project = set_project_setting(data_dir, project, "finish-mode", mode.as_str()).await?;
+    let how = match project.finish_mode {
+        FinishMode::Land => "land; finished work merges on this computer and nothing is pushed",
+        FinishMode::PullRequest => {
+            "pull-request; each finished and reviewed task branch is pushed to origin and opened as a pull request"
+        }
+    };
+    println!("project {} finish mode is now {how}", project.name);
     Ok(())
 }
 
@@ -1688,7 +1746,13 @@ mod tests {
         for argument in command.get_arguments() {
             if argument.is_required_set() || all_values && argument.is_positional() {
                 line.extend(argument.get_long().map(|name| format!("--{name}")));
-                line.push("x".to_owned());
+                let accepted = argument.get_possible_values();
+                line.push(
+                    accepted
+                        .first()
+                        .map_or("x", |value| value.get_name())
+                        .to_owned(),
+                );
             }
         }
         let cli = Cli::try_parse_from(&line).unwrap_or_else(|error| panic!("{line:?}: {error}"));

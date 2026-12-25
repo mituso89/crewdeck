@@ -62,6 +62,8 @@ The sign-in steps are in [the user guide](guide.md#signing-in-the-assistants-age
 An assistant or reviewer on Claude, and projects that use Claude or Codex builder crewmates, also need [Node.js](https://nodejs.org/en/download), because crewdeck starts both agents through `npx`.
 Check it with `npx --version`, and sign in to the agent as described in [the user guide](guide.md#claude-and-codex).
 
+Projects that finish with a pull request also need the GitHub CLI; see [Pull request](guide.md#pull-request) in the user guide.
+
 ## Linux
 
 The packages require Ubuntu 22.04, Debian 12, or a newer distribution with equivalent system libraries.

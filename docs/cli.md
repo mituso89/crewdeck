@@ -138,6 +138,21 @@ The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> worker location is now <local|cloud>`.
 
+### `finish-mode <land|pull-request>`
+
+```sh
+crewdeck-cli --data-dir ./data finish-mode --project ~/src/example pull-request
+```
+
+`finish-mode` chooses how the project's finished tasks leave their task branch.
+`land` merges on this computer and pushes nothing; it is the default.
+`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a GitHub pull request for it, without asking first.
+The pull request is merged only after `merge` is answered on its card; see [Pull request](guide.md#pull-request).
+A task that already has a merge card or a pull request keeps the way it started with.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output starts with `project <name> finish mode is now <land|pull-request>;` and then says what is pushed.
+
 ### `reviewer-model <MODEL|auto>`
 
 ```sh
@@ -256,8 +271,12 @@ If such a card cannot be replaced, for example while a rebase is in progress or 
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
-The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.2, so crewdeck does not post GitHub merge cards.
-A local merge answer is carried out by the assistant rather than by the answering command itself.
+In a project whose finish mode is `pull-request`, the card is about the GitHub pull request instead.
+While the pull request is open, it offers `discard` with either `merge`, when the pull request can be merged, or `check-again`, when it cannot.
+If the pull request was closed on GitHub, or merged there without all of the task's current work, the card offers `finish`, which keeps the commits on this computer; for a closed pull request it also offers `check-again`.
+See [Pull request](guide.md#pull-request) for what each choice does.
+Ignored files are deleted with the worktree after `merge`, `discard` or `finish`; if the pull request was merged on GitHub without a press that caused it, a worktree with ignored files is kept.
+An answer to either kind of merge card is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.
 The success output is:
@@ -324,7 +343,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
@@ -356,7 +375,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, and `assistant.answer.before-act`.
+The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, and `forge.merge.after-record`.
 Release builds do not contain the hook.
 
 ## Restart recovery

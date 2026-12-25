@@ -43,7 +43,7 @@ const rows: SettingRowSpec[] = [
 
 describe("setting row specs", () => {
   it("includes project rows and the key row only when a legacy key is present", () => {
-    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, workerLocation: "local" as const, crewAgent: "devin" as const, createdAtMs: 1 };
+    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, workerLocation: "local" as const, finishMode: "land" as const, crewAgent: "devin" as const, createdAtMs: 1 };
     const input = { projects: [project], statuses: null, checking: false, assistantAgent: null };
     const ids = settingRowSpecs({ ...input, anthropicKey: "saved" }).map((row) => row.id);
     expect(ids).toContain("project-p1");

@@ -207,6 +207,7 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["answer", id, "allow"],
         &["care", "quick"],
         &["worker-location", "cloud"],
+        &["finish-mode", "pull-request"],
         &["reviewer-model", "auto"],
         &["crew-agent", "claude"],
         &["assistant-agent", "claude"],
@@ -988,4 +989,35 @@ fn worker_location_goes_through_the_running_core() {
     assert!(
         String::from_utf8_lossy(&invalid.stderr).contains("worker-location must be local or cloud")
     );
+}
+
+#[test]
+fn finish_mode_goes_through_the_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let turns = json!([immediate_turn()]);
+    let core = start_core(dir.path(), &data, &turns, &turns);
+    let repo_arg = repo.to_str().unwrap();
+
+    for (mode, said) in [
+        ("pull-request", "pushed to origin"),
+        ("land", "nothing is pushed"),
+    ] {
+        let output = run_cli(&data, &["finish-mode", mode, "--project", repo_arg]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            stdout.starts_with(&format!("project repo finish mode is now {mode};")),
+            "{stdout}"
+        );
+        assert!(stdout.contains(said), "{stdout}");
+    }
+    drop(core);
+    let stopped = run_cli(
+        &data,
+        &["finish-mode", "pull-request", "--project", repo_arg],
+    );
+    assert!(!stopped.status.success());
 }

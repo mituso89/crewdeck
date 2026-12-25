@@ -20,6 +20,7 @@ const harbor: Project = {
   repoPath: "/repos/harbor",
   care: "default",
   workerLocation: "local",
+finishMode: "land",
   reviewerModel: null,
   crewAgent: "devin",
   createdAtMs: 1,

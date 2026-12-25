@@ -30,7 +30,10 @@ pub use change::{
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
-pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
+pub use event::{
+    LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,
+    saved_start, unsettled_pull_request_merge,
+};
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
     TaskId, TimerId,
@@ -41,7 +44,7 @@ pub use ipc::{
     SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
-pub use project::{CareLevel, Project, WorkerLocation};
+pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
     command_path_parts,
@@ -60,8 +63,8 @@ pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MO
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
     NotificationProblem, RemoveProject, SetAgentModel, SetAppSwitch, SetAssistantAgent,
-    SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetWorkerLocation,
-    SettingsView,
+    SetFinishMode, SetProjectAgent, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
 

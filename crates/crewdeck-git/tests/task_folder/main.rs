@@ -143,6 +143,11 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
             fixture.git.land(&worktree).await.unwrap_err(),
             fixture
                 .git
+                .push_task_branch(&worktree, &task_head)
+                .await
+                .unwrap_err(),
+            fixture
+                .git
                 .has_ignored_files(&worktree.path)
                 .await
                 .unwrap_err(),

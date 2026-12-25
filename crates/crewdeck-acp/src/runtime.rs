@@ -37,10 +37,10 @@ use crate::lockdown::{
 use crate::programs::resolve_launch;
 use crate::{
     AgentInfo, AgentProfile, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
-    Error, McpServerSpec, ModelOption, ModelSelection, PermissionDecision, PermissionOptionKind,
-    PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent, ShellReportSpec,
-    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    Error, GitHubTokens, McpServerSpec, ModelOption, ModelSelection, PermissionDecision,
+    PermissionOptionKind, PermissionRequest, Placement, Prompt, PromptPart, Result, SessionEvent,
+    ShellReportSpec, SignInState, StartRequest, Started, StopReason, ToolCallInfo,
+    ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };
 
 const DEVIN_CONFIG_FILE: &str = "devin-config.json";
@@ -236,6 +236,11 @@ impl AcpRuntime {
             req.mcp_servers.clear();
         }
         let mut env = prepare_environment(&self.env, &self.profile);
+        if req.github_tokens == GitHubTokens::Withheld {
+            for name in GITHUB_TOKEN_ENV {
+                env.insert(name.to_owned(), String::new());
+            }
+        }
         env.insert("PATH".to_owned(), launch.path_env.clone());
         if self.profile.agent == AgentKind::Codex {
             env.extend(
@@ -360,6 +365,13 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
         "acp".to_owned(),
     ]);
 }
+
+const GITHUB_TOKEN_ENV: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
 
 fn prepare_environment(
     base: &BTreeMap<String, String>,

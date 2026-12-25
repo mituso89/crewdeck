@@ -27,6 +27,13 @@ pub async fn resolve_launch(profile: &AgentProfile) -> Result<LaunchResolution, 
     resolve_programs(&profile.launch.program, &companions).await
 }
 
+pub async fn command_search_path(program: &str) -> Option<OsString> {
+    resolve_programs(Path::new(program), &[])
+        .await
+        .ok()
+        .map(|resolution| resolution.path_env.into())
+}
+
 pub(crate) fn is_npx(program: &Path) -> bool {
     program
         .file_name()
