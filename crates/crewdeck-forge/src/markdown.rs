@@ -5,8 +5,9 @@ use url::Url;
 use crate::text::{REMOVED, private_parts};
 
 const FOOTER: &str = "This is a read-only copy of a card from crewdeck. Answers and comments on this page do not reach crewdeck.";
-const NO_PICTURE: &str = "[picture not included]";
-const NO_FORMULA: &str = "[formula not included]";
+const NO_PICTURE: &str = " (picture not included)";
+const NO_FORMULA: &str = " (formula not included)";
+const QUOTE: &str = "> ";
 const DEEPEST_INDENT: usize = 6;
 const DEEPEST_MARKS: usize = 3;
 const LARGEST_NUMBER: usize = 99_999;
@@ -257,7 +258,7 @@ impl<'a> Writer<'a> {
             "ul" => self.lists.push(None),
             "ol" => self.open_numbers(node),
             "li" => self.open_item(node),
-            "blockquote" => self.indent("> ".to_owned(), "> ".to_owned()),
+            "blockquote" => self.indent(QUOTE.to_owned(), QUOTE.to_owned()),
             "hr" if self.table.is_none() => self.block("---"),
             "table" => match &mut self.table {
                 Some(table) => table.depth += 1,
@@ -567,13 +568,23 @@ impl<'a> Writer<'a> {
             .take(DEEPEST_INDENT)
             .filter(|indent| indent.marker.is_some())
             .peekable();
-        let close = starting.peek().is_some() && starting.all(|indent| !indent.apart);
+        let starts_item = starting
+            .peek()
+            .is_some_and(|indent| indent.marker.as_deref() != Some(QUOTE));
+        let close = self.after_item && starts_item && starting.all(|indent| !indent.apart);
         if !self.out.is_empty() {
-            self.out.push_str(if close && self.after_item {
-                "\n"
-            } else {
-                "\n\n"
-            });
+            self.out.push('\n');
+            if !close {
+                let open = self
+                    .indents
+                    .iter()
+                    .take(DEEPEST_INDENT)
+                    .take_while(|indent| indent.marker.is_none())
+                    .map(|indent| indent.rest.as_str())
+                    .collect::<String>();
+                self.out.push_str(open.trim_end());
+                self.out.push('\n');
+            }
         }
         for (index, line) in text.split('\n').enumerate() {
             if index > 0 {
@@ -983,8 +994,64 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Before [picture not included] after\n\n[picture not included]"
+            "Before (picture not included) after\n\n(picture not included)"
         );
+    }
+
+    #[test]
+    fn text_next_to_a_placeholder_cannot_make_it_a_link_or_a_picture() {
+        for (html, text) in [
+            (
+                "<p>!<img>(https://tracker.example/x.png)</p>",
+                "! (picture not included)(https://tracker.example/x.png)",
+            ),
+            (
+                "<img>(https://evil.example)",
+                "(picture not included)(https://evil.example)",
+            ),
+            (
+                "<p><img src=\"chart.png\">: https://ci.example/run/7</p>",
+                "(picture not included): https://ci.example/run/7",
+            ),
+            (
+                "<p>[a]<img>[b]<math></math>(https://evil.example)</p>",
+                "\\[a\\] (picture not included)\\[b\\] (formula not included)(https://evil.example)",
+            ),
+            (
+                "<p>www.example.com<img></p>",
+                "www.example.com (picture not included)",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn quotes_start_and_end_where_the_card_shows_them() {
+        for (html, text) in [
+            (
+                "<blockquote>Keep Redis</blockquote><blockquote>Drop Redis</blockquote>",
+                "> Keep Redis\n\n> Drop Redis",
+            ),
+            (
+                "<blockquote><ul><li>a</li></ul></blockquote><blockquote>b</blockquote>",
+                "> - a\n\n> b",
+            ),
+            (
+                "<blockquote><p>a</p><p>b</p><ul><li>c</li><li>d</li></ul></blockquote><p>e</p>",
+                "> a\n>\n> b\n> - c\n> - d\n\ne",
+            ),
+            (
+                "<blockquote>a<blockquote>b</blockquote><blockquote>c</blockquote></blockquote>",
+                "> a\n>\n> > b\n>\n> > c",
+            ),
+            (
+                "<ul><li><blockquote>a</blockquote><blockquote>b</blockquote></li><li>c</li></ul>",
+                "- > a\n\n  > b\n- c",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
     }
 
     #[test]
@@ -1153,7 +1220,7 @@ mod tests {
             ),
             (
                 "<p>So <math><mi>x</mi><mo>=</mo><mn>2</mn></math> holds</p>",
-                "So [formula not included] holds",
+                "So (formula not included) holds",
             ),
             (
                 "<fieldset><legend>Risk</legend>low</fieldset><button>Keep</button><button>Drop</button>",
