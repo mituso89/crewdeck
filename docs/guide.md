@@ -1013,6 +1013,9 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
   The message also says how to remove the setting.
   If the setting has a name with unusual characters, the message shows only a part of that name and the file to open in a text editor.
+- Git uses exactly the settings that crewdeck checked just before, also in another folder that has your target branch checked out.
+  It gets a private copy of them, so a setting that is added after the check is not used.
+  crewdeck keeps this copy in its data folder and removes it when Git is done, or at the next start after a crash.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
 - Git in a task folder never contacts a remote or asks for a password by itself.
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
@@ -1067,8 +1070,10 @@ Ordinary settings do not point into a task folder.
 
 These limits remain for a program of a crewmate that is still running at that moment:
 
-- crewdeck checks the Git settings of a folder just before it uses Git there.
-  Such a program, if it can write the Git settings of the project or of that folder, could add a filter, or a submodule with one, in between, and Git would then start that filter.
+- In your project folder, Git reads your project's settings and your own directly.
+  Such a program, if it can write these settings, could add a filter, a hook, or a submodule with a filter at the moment when crewdeck uses Git there, for example while it makes a new task folder or lands in your project folder, and Git would then start it.
+  It could also change these settings for good, and they are then used as your own.
+  For the other folders, a program that can change files in crewdeck's data folder could still change the private copy there.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
   What is committed on the task's branch when you choose Discard is always kept.
 - On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.

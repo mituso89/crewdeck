@@ -39,13 +39,7 @@ impl Fixture {
         let repo = root.join("it's a 100% project");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        for (key, value) in [
-            ("user.name", "crewdeck test"),
-            ("user.email", "crewdeck@example.test"),
-            ("core.autocrlf", "false"),
-        ] {
-            git(&repo, &["config", key, value]);
-        }
+        use_test_settings(&repo);
         write(&repo, "work.txt", "start\n");
         write(&repo, ".gitignore", "ignored/\n");
         commit(&repo, "initial");
@@ -171,6 +165,16 @@ impl Fixture {
     }
 }
 
+pub(crate) fn use_test_settings(repo: &Path) {
+    for (key, value) in [
+        ("user.name", "crewdeck test"),
+        ("user.email", "crewdeck@example.test"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(repo, &["config", key, value]);
+    }
+}
+
 fn long_path(path: &Path) -> PathBuf {
     let full = path.canonicalize().unwrap();
     let plain = full.to_str().and_then(|full| full.strip_prefix(r"\\?\"));
@@ -267,6 +271,11 @@ pub(crate) fn written_forms(fixture: &Fixture, path: &Path) -> Vec<String> {
         forms.push(full.to_uppercase());
     }
     forms
+}
+
+pub(crate) fn copies_of_settings(fixture: &Fixture) -> usize {
+    let folder = fixture.git.worktrees().with_file_name("git-settings");
+    fs::read_dir(folder).map_or(0, Iterator::count)
 }
 
 pub(crate) fn head(dir: &Path) -> String {
