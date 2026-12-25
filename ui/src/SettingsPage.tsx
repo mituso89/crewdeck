@@ -192,6 +192,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
 
   const shared = {
     cards: view?.sharedCards ?? [],
+    creating: view?.creatingLink ?? null,
     removing: removingLink,
     error: linkError,
     onRemove: removeLink,

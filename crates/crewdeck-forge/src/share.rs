@@ -1,4 +1,5 @@
 use crewdeck_types::{CardId, CardSharing, SharePreview, SharedCard};
+use tokio::sync::watch;
 
 use crate::gh::Gist;
 use crate::markdown::card_markdown;
@@ -7,11 +8,33 @@ use crate::{Error, Forge, Result};
 
 const FILE_NAME: &str = "card.md";
 
+struct Creating<'a>(&'a watch::Sender<Option<CardId>>);
+
+impl<'a> Creating<'a> {
+    fn start(creating: &'a watch::Sender<Option<CardId>>, card_id: CardId) -> Self {
+        creating.send_replace(Some(card_id));
+        Self(creating)
+    }
+}
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
 impl Forge {
+    #[must_use]
+    pub fn creating_link(&self) -> Option<CardId> {
+        *self.creating.borrow()
+    }
+
     pub async fn card_sharing(&self, card_id: CardId) -> Result<CardSharing> {
+        let sharing = self.sharing.lock().await;
         let share = self
             .read_store(move |reader| reader.card_share(card_id))
             .await?;
+        drop(sharing);
         if let Some(share) = share {
             return Ok(CardSharing::Shared {
                 shared: share.shared,
@@ -23,6 +46,7 @@ impl Forge {
 
     pub async fn share_card(&self, card_id: CardId, shown: &SharePreview) -> Result<SharedCard> {
         let _sharing = self.sharing.lock().await;
+        let _creating = Creating::start(&self.creating, card_id);
         let preview = self.share_preview(card_id).await?;
         if preview != *shown {
             return Err(Error::SharePreviewChanged);

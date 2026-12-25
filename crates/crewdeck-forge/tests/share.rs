@@ -364,6 +364,61 @@ async fn a_lost_answer_never_loses_the_link() {
 }
 
 #[tokio::test]
+async fn a_reopened_card_waits_for_its_running_share_and_shows_the_result() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    for (mode, has_url) in [("works", true), ("answerIsLost", false)] {
+        let preview = fixture.preview(card.id).await;
+        let posts = fixture.sent("POST");
+        fixture.set("gistMode", json!("createsWhenReleased"));
+        let forge = fixture.forge.clone();
+        let share = tokio::spawn(async move { forge.share_card(card.id, &preview).await });
+        while fixture.sent("POST") == posts {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(fixture.forge.creating_link(), Some(card.id));
+        let mut reopened = Box::pin(fixture.forge.card_sharing(card.id));
+        tokio::time::timeout(Duration::from_millis(300), &mut reopened)
+            .await
+            .unwrap_err();
+
+        fixture.set("gistMode", json!(mode));
+        let shown = reopened.await.unwrap();
+        assert_eq!(share.await.unwrap().is_ok(), has_url, "{mode}");
+        assert_eq!(fixture.forge.creating_link(), None);
+        let CardSharing::Shared { shared } = shown else {
+            panic!("expected a shared card, got {shown:?}");
+        };
+        assert_eq!(shared.url.is_some(), has_url, "{mode}");
+        assert_eq!(fixture.listed(), [shared]);
+        fixture.forge.remove_card_link(card.id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_share_that_stops_early_is_no_longer_being_created() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    let preview = fixture.preview(card.id).await;
+    fixture.set("gistMode", json!("createsWhenReleased"));
+
+    tokio::select! {
+        shared = fixture.forge.share_card(card.id, &preview) => panic!("{shared:?}"),
+        () = async {
+            while fixture.sent("POST") == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+
+    assert_eq!(fixture.forge.creating_link(), None);
+    let listed = fixture.listed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].url, None);
+}
+
+#[tokio::test]
 async fn removing_a_link_that_is_still_being_created_leaves_no_gist() {
     let fixture = Fixture::new().await;
     let card = fixture.decision().await;

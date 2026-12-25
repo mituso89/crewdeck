@@ -6,7 +6,9 @@ use crate::text::{REMOVED, private_parts};
 
 const FOOTER: &str = "This is a read-only copy of a card from crewdeck. Answers and comments on this page do not reach crewdeck.";
 const NO_PICTURE: &str = "[picture not included]";
+const NO_FORMULA: &str = "[formula not included]";
 const DEEPEST_INDENT: usize = 6;
+const DEEPEST_MARKS: usize = 3;
 const LARGEST_NUMBER: usize = 99_999;
 const SPANNED_COLUMNS: usize = 40;
 const SPANNED_ROWS: usize = 100;
@@ -44,7 +46,7 @@ pub(crate) fn card_markdown(card: &Card, homes: &[String]) -> String {
 fn one_line(text: &str, homes: &[String]) -> String {
     let runs = vec![Run {
         style: Style::Plain,
-        struck: false,
+        marks: Vec::new(),
         text: text.to_owned(),
     }];
     without_empty(lines(runs, homes, Place::Block)).join(" ")
@@ -89,12 +91,13 @@ enum Place {
 
 struct Run {
     style: Style,
-    struck: bool,
+    marks: Vec<&'static str>,
     text: String,
 }
 
 struct Indent {
     marker: Option<String>,
+    label: Option<String>,
     rest: String,
     number: Option<usize>,
     apart: bool,
@@ -103,6 +106,7 @@ struct Indent {
 struct Numbers {
     next: usize,
     down: bool,
+    kind: char,
     shown: Option<usize>,
     mark: char,
 }
@@ -186,7 +190,7 @@ struct Writer<'a> {
     pre: usize,
     code: usize,
     bold: usize,
-    struck: usize,
+    marks: Vec<&'static str>,
     heading: usize,
 }
 
@@ -205,7 +209,7 @@ impl<'a> Writer<'a> {
             pre: 0,
             code: 0,
             bold: 0,
-            struck: 0,
+            marks: Vec::new(),
             heading: 0,
         }
     }
@@ -221,8 +225,12 @@ impl<'a> Writer<'a> {
             return;
         };
         let name = name.as_ref();
-        if self.skipped == 0 && matches!(name, "img" | "svg") {
-            self.push(Style::Fixed, NO_PICTURE);
+        if self.skipped == 0 {
+            match name {
+                "img" | "svg" => self.push(Style::Fixed, NO_PICTURE),
+                "math" => self.push(Style::Fixed, NO_FORMULA),
+                _ => {}
+            }
         }
         if is_dropped(name) {
             self.skipped += 1;
@@ -236,7 +244,13 @@ impl<'a> Writer<'a> {
         match name {
             "br" => self.text("\n"),
             "b" | "strong" | "dt" => self.bold += 1,
-            "del" | "s" | "strike" => self.struck += 1,
+            "del" | "s" | "strike" => self.marks.push("del"),
+            "sup" => self.marks.push("sup"),
+            "sub" => self.marks.push("sub"),
+            "input" if is_checkbox(node) => {
+                let done = node.has_attr("checked");
+                self.push(Style::Fixed, if done { " [x] " } else { " [ ] " });
+            }
             "code" | "kbd" | "samp" => self.code += 1,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading += 1,
             "pre" => self.pre += 1,
@@ -289,7 +303,9 @@ impl<'a> Writer<'a> {
         }
         match name {
             "b" | "strong" | "dt" => self.bold -= 1,
-            "del" | "s" | "strike" => self.struck -= 1,
+            "del" | "s" | "strike" | "sup" | "sub" => {
+                self.marks.pop();
+            }
             "code" | "kbd" | "samp" => self.code -= 1,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.heading -= 1,
             "pre" => self.pre -= 1,
@@ -319,12 +335,12 @@ impl<'a> Writer<'a> {
     }
 
     fn push(&mut self, style: Style, text: &str) {
-        let struck = self.struck > 0;
+        let marks = &self.marks[..self.marks.len().min(DEEPEST_MARKS)];
         match self.runs.last_mut() {
-            Some(last) if last.style == style && last.struck == struck => last.text.push_str(text),
+            Some(last) if last.style == style && last.marks == marks => last.text.push_str(text),
             _ => self.runs.push(Run {
                 style,
-                struck,
+                marks: marks.to_vec(),
                 text: text.to_owned(),
             }),
         }
@@ -368,6 +384,7 @@ impl<'a> Writer<'a> {
         self.lists.push(Some(Numbers {
             next,
             down,
+            kind: list_kind(list).unwrap_or('1'),
             shown: None,
             mark,
         }));
@@ -384,8 +401,16 @@ impl<'a> Writer<'a> {
             return;
         };
         let number = numbers.take(list_number(item, "value"));
+        let kind = list_kind(item).unwrap_or(numbers.kind);
         if in_table {
-            self.push(Style::Plain, &format!("{number}. "));
+            self.push(Style::Plain, &format!("{}. ", counter(number, kind)));
+            return;
+        }
+        if kind != '1' {
+            self.indent("- ".to_owned(), "  ".to_owned());
+            if let Some(indent) = self.indents.last_mut() {
+                indent.label = Some(format!("{}. ", counter(number, kind)));
+            }
             return;
         }
         let apart = !numbers.continues_with(number) && number != 1;
@@ -413,13 +438,25 @@ impl<'a> Writer<'a> {
         if self.table.is_some() {
             return;
         }
+        self.label_alone();
         let deep = self.indents.len() >= DEEPEST_INDENT;
         self.indents.push(Indent {
             marker: (!deep).then_some(marker),
+            label: None,
             rest: if deep { String::new() } else { rest },
             number: None,
             apart: false,
         });
+    }
+
+    fn take_label(&mut self) -> Option<String> {
+        self.indents.last_mut()?.label.take()
+    }
+
+    fn label_alone(&mut self) {
+        if let Some(label) = self.take_label() {
+            self.block(label.trim_end());
+        }
     }
 
     fn outer_table(&mut self) -> Option<&mut Table> {
@@ -491,10 +528,12 @@ impl<'a> Writer<'a> {
         let mut code = String::new();
         for run in without_private_runs(std::mem::take(&mut self.runs), self.homes) {
             let text = run.text.replace('\r', "\n");
-            if run.struck && !text.trim().is_empty() {
-                code.push_str(&format!("<del>{text}</del>"));
-            } else {
+            if text.trim().is_empty() {
                 code.push_str(&text);
+            } else {
+                open_marks(&mut code, &run.marks);
+                code.push_str(&text);
+                close_marks(&mut code, &run.marks);
             }
         }
         let code = code.trim_end().trim_start_matches('\n');
@@ -514,15 +553,18 @@ impl<'a> Writer<'a> {
         }
         for paragraph in lines.split(String::is_empty) {
             if !paragraph.is_empty() {
-                self.block(&paragraph.join("\\\n"));
+                let label = self.take_label().unwrap_or_default();
+                self.block(&format!("{label}{}", paragraph.join("\\\n")));
             }
         }
     }
 
     fn block(&mut self, text: &str) {
+        self.label_alone();
         let mut starting = self
             .indents
             .iter()
+            .take(DEEPEST_INDENT)
             .filter(|indent| indent.marker.is_some())
             .peekable();
         let close = starting.peek().is_some() && starting.all(|indent| !indent.apart);
@@ -537,7 +579,7 @@ impl<'a> Writer<'a> {
             if index > 0 {
                 self.out.push('\n');
             }
-            for indent in &mut self.indents {
+            for indent in self.indents.iter_mut().take(DEEPEST_INDENT) {
                 let marker = indent.marker.take();
                 self.out.push_str(marker.as_deref().unwrap_or(&indent.rest));
             }
@@ -563,6 +605,76 @@ fn attr_number(node: &NodeRef<'_>, name: &str) -> Option<usize> {
 
 fn list_number(node: &NodeRef<'_>, name: &str) -> Option<usize> {
     attr_number(node, name).filter(|number| *number <= LARGEST_NUMBER)
+}
+
+fn list_kind(node: &NodeRef<'_>) -> Option<char> {
+    let kind = node.attr("type")?;
+    matches!(&*kind, "1" | "a" | "A" | "i" | "I")
+        .then(|| kind.chars().next())
+        .flatten()
+}
+
+fn counter(number: usize, kind: char) -> String {
+    let small = match kind {
+        'a' | 'A' if number > 0 => letters(number),
+        'i' | 'I' if (1..4_000).contains(&number) => roman(number),
+        _ => number.to_string(),
+    };
+    if kind.is_ascii_uppercase() {
+        small.to_ascii_uppercase()
+    } else {
+        small
+    }
+}
+
+fn letters(mut number: usize) -> String {
+    let mut letters = Vec::new();
+    while number > 0 {
+        number -= 1;
+        letters.extend(('a'..='z').nth(number % 26));
+        number /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
+fn roman(mut number: usize) -> String {
+    let mut roman = String::new();
+    for (value, sign) in [
+        (1_000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        roman.push_str(&sign.repeat(number / value));
+        number %= value;
+    }
+    roman
+}
+
+fn is_checkbox(node: &NodeRef<'_>) -> bool {
+    node.attr("type")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox"))
+}
+
+fn open_marks(out: &mut String, marks: &[&str]) {
+    for mark in marks {
+        out.push_str(&format!("<{mark}>"));
+    }
+}
+
+fn close_marks(out: &mut String, marks: &[&str]) {
+    for mark in marks.iter().rev() {
+        out.push_str(&format!("</{mark}>"));
+    }
 }
 
 fn is_dropped(name: &str) -> bool {
@@ -591,6 +703,7 @@ fn is_block(name: &str) -> bool {
             | "article"
             | "aside"
             | "blockquote"
+            | "button"
             | "center"
             | "dd"
             | "details"
@@ -610,6 +723,7 @@ fn is_block(name: &str) -> bool {
             | "h6"
             | "header"
             | "hr"
+            | "legend"
             | "li"
             | "main"
             | "nav"
@@ -644,7 +758,7 @@ fn lines(runs: Vec<Run>, homes: &[String], place: Place) -> Vec<String> {
                 lines.push(Line::new(place));
             }
             if let Some(line) = lines.last_mut() {
-                line.push(run.style, run.struck, part);
+                line.push(run.style, &run.marks, part);
             }
         }
     }
@@ -667,12 +781,12 @@ fn without_private_runs(runs: Vec<Run>, homes: &[String]) -> Vec<Run> {
             if part.start >= at {
                 kept.push(Run {
                     style: run.style,
-                    struck: run.struck,
+                    marks: run.marks.clone(),
                     text: text[at..part.start].to_owned(),
                 });
                 kept.push(Run {
                     style: Style::Fixed,
-                    struck: run.struck,
+                    marks: run.marks.clone(),
                     text: REMOVED.to_owned(),
                 });
             }
@@ -684,7 +798,7 @@ fn without_private_runs(runs: Vec<Run>, homes: &[String]) -> Vec<Run> {
         }
         kept.push(Run {
             style: run.style,
-            struck: run.struck,
+            marks: run.marks,
             text: text[at..end].to_owned(),
         });
         start = end;
@@ -707,7 +821,7 @@ impl Line {
         }
     }
 
-    fn push(&mut self, style: Style, struck: bool, part: &str) {
+    fn push(&mut self, style: Style, marks: &[&str], part: &str) {
         let words = part.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
         if words.is_empty() {
             self.space |= !part.is_empty();
@@ -717,9 +831,7 @@ impl Line {
             self.text.push(' ');
         }
         self.space = part.ends_with(is_space);
-        if struck {
-            self.text.push_str("<del>");
-        }
+        open_marks(&mut self.text, marks);
         match style {
             Style::Plain => {
                 let starts_line = self.text.is_empty() && self.place == Place::Block;
@@ -738,9 +850,7 @@ impl Line {
             }
             Style::Fixed => self.text.push_str(&words),
         }
-        if struck {
-            self.text.push_str("</del>");
-        }
+        close_marks(&mut self.text, marks);
     }
 
     fn push_code(&mut self, code: &str) {
@@ -975,6 +1085,86 @@ mod tests {
     }
 
     #[test]
+    fn raised_and_lowered_text_stays_apart_from_its_number() {
+        for (html, text) in [
+            (
+                "<p>10<sup>6</sup> rows, 2<sup>10</sup> keys, H<sub>2</sub>O</p>",
+                "10<sup>6</sup> rows, 2<sup>10</sup> keys, H<sub>2</sub>O",
+            ),
+            (
+                "<p>10<sup>2<sup>3</sup></sup> <s>5<sup>2</sup></s></p>",
+                "10<sup>2</sup><sup><sup>3</sup></sup> <del>5</del><del><sup>2</sup></del>",
+            ),
+            (
+                "<table><tr><td>10<sup>6</sup></td></tr></table>",
+                "| 10<sup>6</sup> |\n| --- |",
+            ),
+            (
+                "<pre>10<sup>6</sup> /home/<sup>someone</sup>/x</pre>",
+                "```\n10<sup>6</sup> [removed]\n```",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn lettered_and_roman_lists_show_the_marks_of_the_card() {
+        for (html, text) in [
+            (
+                "<ol type=\"A\"><li>Redis</li><li><b>Disk</b></li></ol>",
+                "- A. Redis\n- B. <b>Disk</b>",
+            ),
+            (
+                "<ol type=\"a\" start=\"26\"><li>z</li><li>next</li><li value=\"703\">far</li></ol>",
+                "- z. z\n- aa. next\n- aaa. far",
+            ),
+            (
+                "<ol type=\"i\" start=\"3\"><li>c</li><li>d</li><li value=\"1994\">y</li></ol>",
+                "- iii. c\n- iv. d\n- mcmxciv. y",
+            ),
+            (
+                "<ol type=\"I\" reversed><li>b</li><li>a</li></ol>",
+                "- II. b\n- I. a",
+            ),
+            (
+                "<ol type=\"A\"><li>\n<p>one</p><p>more</p></li><li><pre>x</pre></li><li><ol><li>y</li></ol></li></ol>",
+                "- A. one\n\n  more\n- B.\n\n  ```\n  x\n  ```\n- C.\n  1. y",
+            ),
+            (
+                "<ol><li>a</li><li type=\"A\">b</li><li>c</li></ol>",
+                "1. a\n- B. b\n\n3) c",
+            ),
+            (
+                "<table><tr><td><ol type=\"A\"><li>x</li><li>y</li></ol></td></tr></table>",
+                "| A. x<br>B. y |\n| --- |",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn checklists_formulas_legends_and_buttons_keep_their_meaning() {
+        for (html, text) in [
+            (
+                "<ul><li><input type=\"checkbox\" checked> Tests</li><li><INPUT TYPE=\"CheckBox\">Docs</li></ul><p>Sure<input type=\"checkbox\" checked></p><input value=\"x\">",
+                "- [x] Tests\n- [ ] Docs\n\nSure [x]",
+            ),
+            (
+                "<p>So <math><mi>x</mi><mo>=</mo><mn>2</mn></math> holds</p>",
+                "So [formula not included] holds",
+            ),
+            (
+                "<fieldset><legend>Risk</legend>low</fieldset><button>Keep</button><button>Drop</button>",
+                "Risk\n\nlow\n\nKeep\n\nDrop",
+            ),
+        ] {
+            assert_eq!(markdown(html), text, "{html}");
+        }
+    }
+
+    #[test]
     fn huge_spans_and_list_numbers_stay_small() {
         let huge = "9".repeat(18);
         let cell = format!("<td colspan=\"{huge}\" rowspan=\"{huge}\">a");
@@ -997,6 +1187,24 @@ mod tests {
             )),
             "1. a\n2. b\n3. c"
         );
+        assert_eq!(
+            markdown(&format!(
+                "<ol type=\"A\" start=\"{huge}\"><li>a</li></ol><ol type=\"i\" start=\"99999\"><li>b</li></ol>"
+            )),
+            "- A. a\n- 99999. b"
+        );
+        for html in [
+            "<sup>".repeat(10_000) + "x",
+            "<sup><sub><s>".repeat(20) + &"<b>x</b>y".repeat(7_000),
+            format!(
+                "<ol type=\"i\">{}</ol>",
+                "<li value=\"3888\">x".repeat(3_000)
+            ),
+            "<ol type=\"A\"><li>".repeat(3_000),
+        ] {
+            assert!(html.len() < 70_000);
+            assert!(markdown(&html).len() < 1_000_000);
+        }
     }
 
     #[test]

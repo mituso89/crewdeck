@@ -428,6 +428,7 @@ export interface SettingsView {
   projects: Project[];
   rememberedCommands: RememberedCommand[];
   sharedCards: SharedCard[];
+  creatingLink?: CardId | null;
   crewModels: AgentModel[];
   assistantAgent?: AgentKind | null;
   reviewerAgent?: AgentKind | null;

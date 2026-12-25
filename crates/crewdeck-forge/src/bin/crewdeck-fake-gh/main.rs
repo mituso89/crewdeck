@@ -80,6 +80,7 @@ enum GistMode {
     AnswersAreLost,
     DeleteIsHidden,
     CreatesSlowly,
+    CreatesWhenReleased,
     AnswerHasNoAddress,
 }
 
@@ -485,6 +486,12 @@ fn query_number(path: &str, name: &str) -> Option<usize> {
 
 fn create_gist(state_path: &Path, state: &mut FixtureState) -> FakeResult<i32> {
     let mut gist: Value = serde_json::from_reader(std::io::stdin())?;
+    while state.gist_mode == GistMode::CreatesWhenReleased {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if let Ok(next) = serde_json::from_str(&std::fs::read_to_string(state_path)?) {
+            *state = next;
+        }
+    }
     if matches!(
         state.gist_mode,
         GistMode::AnswerIsLost | GistMode::AnswersAreLost

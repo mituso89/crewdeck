@@ -62,7 +62,7 @@ function renderAll(keyState: KeyState | null): string {
     <>
       <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
       <ProjectsSection
-        shared={{ cards: [], removing: null, error: null, onRemove: () => {} }}
+        shared={{ cards: [], creating: null, removing: null, error: null, onRemove: () => {} }}
         projects={[project]}
         removeState={clearProjectRemove()}
         review={review}

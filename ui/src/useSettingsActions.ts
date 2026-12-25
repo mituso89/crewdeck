@@ -4,6 +4,7 @@ import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged,
 
 import {
   addProject,
+  cardSharing,
   chooseProjectFolder,
   errorText,
   forgetCommand,
@@ -73,6 +74,23 @@ export function useSettingsActions(onProjectAdded?: () => void) {
       unlisten?.();
     };
   }, [reload]);
+
+  const creatingLink = loadedView?.creatingLink ?? null;
+  useEffect(() => {
+    if (creatingLink === null) {
+      return;
+    }
+    let left = false;
+    const show = () => {
+      if (!left) {
+        void reload();
+      }
+    };
+    cardSharing(creatingLink).then(show, show);
+    return () => {
+      left = true;
+    };
+  }, [creatingLink, reload]);
 
   const view = useMemo(
     () =>

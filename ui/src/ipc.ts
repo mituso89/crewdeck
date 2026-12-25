@@ -268,6 +268,10 @@ export function cardSharing(cardId: string): Promise<CardSharing> {
   return invoke<CardSharing>("card_sharing", { cardId });
 }
 
+export function creatingLink(): Promise<string | null> {
+  return invoke<string | null>("creating_link");
+}
+
 export function shareCard(input: ShareCard): Promise<SharedCard> {
   return invoke<SharedCard>("share_card", { input });
 }

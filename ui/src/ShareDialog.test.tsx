@@ -44,17 +44,23 @@ let container: HTMLElement;
 let root: Root;
 let current: SharedCard | null;
 let refusal: string | null;
+let creating: string | null;
+let sharingReply: Promise<void> | null;
 let onWindowKey: ReturnType<typeof vi.fn<(event: KeyboardEvent) => void>>;
 
 async function backend(command: string) {
   if (command === "merge_review" || command === "merge_files") {
     return null;
   }
+  if (command === "creating_link") {
+    return creating;
+  }
   if (refusal !== null && command !== "card_sharing") {
     throw { message: refusal };
   }
   switch (command) {
     case "card_sharing":
+      await sharingReply;
       return current ? { kind: "shared", shared: current } : { kind: "preview", preview };
     case "share_card":
       current = shared;
@@ -117,6 +123,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   current = null;
   refusal = null;
+  creating = null;
+  sharingReply = null;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
   onWindowKey = vi.fn();
@@ -200,6 +208,35 @@ describe("Share", () => {
     expect(dialog()?.textContent).toContain("GitHub did not confirm this link");
     await press("Remove link");
     expect(calls("remove_card_link")).toHaveLength(1);
+  });
+
+  it("waits for a link that is still being created, then shows it", async () => {
+    let finish = () => {};
+    sharingReply = new Promise((resolve) => {
+      finish = resolve;
+    });
+    creating = "card-1";
+    await open();
+    expect(dialog()?.textContent).toContain("Creating link...");
+    expect(dialog()?.textContent).not.toContain("GitHub did not confirm this link");
+    expect([...(dialog()?.querySelectorAll("button") ?? [])].map((item) => item.textContent)).toEqual(["Close"]);
+
+    current = shared;
+    await act(async () => finish());
+    expect(dialog()?.textContent).not.toContain("Creating link...");
+    expect(dialog()?.textContent).toContain("https://gist.github.com/abc123");
+    expect(dialog()?.textContent).toContain("Remove link");
+  });
+
+  it("keeps the normal loading text when no link of this card is being created", async () => {
+    sharingReply = new Promise(() => {});
+    for (const other of [null, "card-2"]) {
+      creating = other;
+      await open();
+      expect(dialog()?.textContent).toContain("Preparing the preview");
+      expect(dialog()?.textContent).not.toContain("Creating link...");
+      await press("Close");
+    }
   });
 
   it("keeps keys away from the card behind it and closes with Escape", async () => {

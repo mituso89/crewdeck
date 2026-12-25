@@ -184,6 +184,7 @@ pub async fn delete_schedule(
 }
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    let creating_link = state.forge.creating_link();
     let (stored, projects, remembered_commands, shared_cards) = read(&state.store, |reader| {
         Ok((
             reader.settings()?,
@@ -210,6 +211,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         projects,
         remembered_commands,
         shared_cards,
+        creating_link,
         crew_models: crewdeck_core::crew_models(),
         assistant_agent: stored.assistant_agent,
         reviewer_agent: stored.reviewer_agent,
@@ -1449,6 +1451,7 @@ pub fn run() -> Result<(), StartupError> {
             merge_change::merge_file_diff_command,
             sharing::set_share_cards_command,
             sharing::card_sharing_command,
+            sharing::creating_link_command,
             sharing::share_card_command,
             sharing::remove_card_link_command,
             settings_command,

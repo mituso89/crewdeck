@@ -1936,6 +1936,16 @@
             "$ref": "#/$defs/SharedCard"
           }
         },
+        "creatingLink": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "crewModels": {
           "type": "array",
           "items": {

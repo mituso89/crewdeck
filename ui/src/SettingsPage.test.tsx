@@ -53,6 +53,7 @@ let view: SettingsView;
 let refuse: boolean;
 let settleOnCheck: AgentKind | null;
 let settingsReply: Promise<void> | null;
+let sharingReply: Promise<void> | null;
 let container: HTMLElement;
 let root: Root;
 
@@ -86,6 +87,9 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
       }
       view = { ...view, sharedCards: view.sharedCards.filter((card) => card.cardId !== args?.cardId) };
       return view;
+    case "card_sharing":
+      await sharingReply;
+      return null;
     case "settings": {
       const read = view;
       await settingsReply;
@@ -200,6 +204,7 @@ beforeEach(async () => {
   refuse = false;
   settleOnCheck = null;
   settingsReply = null;
+  sharingReply = null;
   offered = devin.models;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
@@ -484,6 +489,56 @@ describe("sharing cards", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("remove_card_link", { cardId: "c1" });
     expect(list()?.textContent).not.toContain("Which cache?");
     expect(list()?.textContent).toContain("Findings");
+  });
+
+  it("lets only the row of a link that is being created wait", async () => {
+    let finish = () => {};
+    sharingReply = new Promise((resolve) => {
+      finish = resolve;
+    });
+    view = {
+      ...view,
+      sharedCards: [shared("c1", "Which cache?", null), shared("c2", "Findings", null)],
+      creatingLink: "c1",
+    };
+    act(() => root.unmount());
+    root = createRoot(container);
+    await openProjects();
+    const row = (title: string) =>
+      [...container.querySelectorAll(".shared-cards .settings-row")].find((item) => item.textContent?.includes(title));
+    expect(row("Which cache?")?.textContent).toContain("Creating link...");
+    expect(row("Which cache?")?.textContent).not.toContain("GitHub did not confirm this link");
+    expect(button("Remove the link of Which cache?")).toBeNull();
+    expect(row("Findings")?.textContent).toContain("GitHub did not confirm this link");
+    expect(button("Remove the link of Findings")).not.toBeNull();
+    await act(async () => button("harbor share cards")?.click());
+    expect(button("harbor share cards")?.getAttribute("aria-checked")).toBe("true");
+    expect(row("Which cache?")?.textContent).toContain("Creating link...");
+
+    view = {
+      ...view,
+      sharedCards: [shared("c1", "Which cache?", "https://gist.github.com/abc"), shared("c2", "Findings", null)],
+      creatingLink: null,
+    };
+    await act(async () => finish());
+    expect(row("Which cache?")?.textContent).toContain("https://gist.github.com/abc");
+    expect(button("Remove the link of Which cache?")).not.toBeNull();
+  });
+
+  it("lists a link whose share had only just started when settings opened", async () => {
+    let finish = () => {};
+    sharingReply = new Promise((resolve) => {
+      finish = resolve;
+    });
+    view = { ...view, creatingLink: "c1" };
+    act(() => root.unmount());
+    root = createRoot(container);
+    await openProjects();
+    expect(container.querySelector(".shared-cards")).toBeNull();
+
+    view = { ...view, sharedCards: [shared("c1", "Which cache?", "https://gist.github.com/abc")], creatingLink: null };
+    await act(async () => finish());
+    expect(container.querySelector(".shared-cards")?.textContent).toContain("https://gist.github.com/abc");
   });
 
   it("finds a shared card in the settings search", async () => {

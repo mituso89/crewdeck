@@ -38,6 +38,13 @@ pub(crate) async fn card_sharing_command(
     card_sharing(&state, card_id).await
 }
 
+#[tauri::command(rename = "creating_link")]
+pub(crate) async fn creating_link_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<CardId>, CommandError> {
+    Ok(state.forge.creating_link())
+}
+
 pub async fn share_card(state: &AppState, input: ShareCard) -> Result<SharedCard, CommandError> {
     crewdeck_core::share_card(&state.forge, input).await
 }

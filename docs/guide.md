@@ -798,6 +798,7 @@ Turning `Share cards` off, or removing the project from crewdeck, keeps the link
 
 `gh` can be signed in to several accounts and uses one at a time; `gh auth switch` changes it.
 A link can only be removed with the account that made it, so crewdeck tells you when `gh` uses another one.
+While a link is being created, the card and the list show `Creating link...`; you can close the Share dialog and come back.
 If GitHub does not confirm a new link, for example because the network failed, the card stays in the list without an address.
 Remove it there, then share the card again.
 

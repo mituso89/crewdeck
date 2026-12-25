@@ -11,13 +11,13 @@ use crewdeck_app::{
     check_agents, first_start, forget_command, keyboard, mark_key_learned, mark_key_shown,
     remember_command, remove_anthropic_key, remove_card_link, remove_project, set_key_bindings,
     set_project_agent, set_project_builder_model, set_project_care, set_project_finish_mode,
-    set_project_reviewer_model, set_project_worker_location, set_share_cards, settings,
+    set_project_reviewer_model, set_project_worker_location, set_share_cards, settings, share_card,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModel, AgentStatus, CardShape, CareLevel, KeyBinding, KeyState,
-    ProjectCommand, RemoveProject, SetFinishMode, SetKeyBindings, SetProjectAgent,
+    AddProject, AgentKind, AgentModel, AgentStatus, CardShape, CardSharing, CareLevel, KeyBinding,
+    KeyState, ProjectCommand, RemoveProject, SetFinishMode, SetKeyBindings, SetProjectAgent,
     SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetShareCards,
-    SetWorkerLocation,
+    SetWorkerLocation, ShareCard,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -438,6 +438,80 @@ async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_lis
         kept.message
     );
     assert_eq!(settings(&state).await.unwrap().shared_cards.len(), 1);
+    state.store.close().await;
+}
+
+fn fake_gh(dir: &Path, state: &Path, log: &Path) -> PathBuf {
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "--locked", "-p", "crewdeck-forge", "--bins"])
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let program = format!("crewdeck-fake-gh{}", std::env::consts::EXE_SUFFIX);
+    let bin = dir.join("gh-bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_BIN_EXE_crewdeck")).with_file_name(program),
+        bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    write_json(
+        &bin.join("crewdeck-fake-gh-config.json"),
+        &json!({ "state": state, "log": log }),
+    );
+    bin
+}
+
+#[tokio::test]
+async fn settings_open_while_a_link_is_created_and_then_list_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_memory, mut state) = memory_and_state(&dir, HashMap::new());
+    let gh_state = dir.path().join("gh-state.json");
+    let gh_log = dir.path().join("gh-log.jsonl");
+    write_json(&gh_state, &json!({ "gistMode": "createsWhenReleased" }));
+    let gh = fake_gh(dir.path(), &gh_state, &gh_log);
+    state.forge = state.forge.with_gh_search_path(gh);
+    let writer = state.store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    writer
+        .set_project_share_cards(project.id, true)
+        .await
+        .unwrap();
+    let task = writer.create_task(project.id, "work", "").await.unwrap();
+    let card = writer
+        .emit_card(task.id, "Findings", "<p>x</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let CardSharing::Preview { preview } = card_sharing(&state, card.id).await.unwrap() else {
+        unreachable!("the card is not shared yet");
+    };
+
+    let share = share_card(
+        &state,
+        ShareCard {
+            card_id: card.id,
+            preview,
+        },
+    );
+    let (shared, ()) = tokio::join!(share, async {
+        while !std::fs::read_to_string(&gh_log)
+            .unwrap_or_default()
+            .contains("POST")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let during = settings(&state).await.unwrap();
+        assert_eq!(during.creating_link, Some(card.id));
+        assert_eq!(during.shared_cards.len(), 1);
+        assert_eq!(during.shared_cards[0].url, None);
+        write_json(&gh_state, &json!({ "gistMode": "works" }));
+    });
+
+    let shared = shared.unwrap();
+    assert!(shared.url.is_some());
+    let after = settings(&state).await.unwrap();
+    assert_eq!(after.creating_link, None);
+    assert_eq!(after.shared_cards, [shared]);
     state.store.close().await;
 }
 

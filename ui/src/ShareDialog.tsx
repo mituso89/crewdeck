@@ -3,11 +3,13 @@ import { createPortal } from "react-dom";
 
 import type { Card, CardSharing, SharedCard, SharePreview } from "@contract";
 
-import { cardSharing, errorText, removeCardLink, shareCard } from "./ipc";
+import { cardSharing, creatingLink, errorText, removeCardLink, shareCard } from "./ipc";
 import { VisibleText } from "./VisibleText";
 
 export const unclearLink =
   "GitHub did not confirm this link, so crewdeck does not know its address. Remove it, then share the card again.";
+
+export const creatingLinkNote = "Creating link...";
 
 export function SharedLink({ shared }: { shared: SharedCard }) {
   const [copied, setCopied] = useState<"done" | "failed" | null>(null);
@@ -72,6 +74,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
   const [sharing, setSharing] = useState<CardSharing | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const cardId = card.id;
 
@@ -87,8 +90,11 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
   );
 
   useEffect(() => {
+    creatingLink()
+      .then((id) => setCreating(id === cardId))
+      .catch(() => setCreating(false));
     void load();
-  }, [load]);
+  }, [cardId, load]);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -148,7 +154,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
             {sharing?.kind === "shared" ? "This card is shared" : "Share this card"}
           </span>
         </div>
-        {loading && <p className="viewer-note">Preparing the preview&hellip;</p>}
+        {loading && <p className="viewer-note">{creating ? creatingLinkNote : <>Preparing the preview&hellip;</>}</p>}
         {sharing?.kind === "preview" && <PreviewBody preview={sharing.preview} />}
         {sharing?.kind === "shared" && <SharedBody shared={sharing.shared} />}
         {problem && (
