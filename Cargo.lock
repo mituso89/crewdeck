@@ -1000,6 +1000,7 @@ dependencies = [
  "crewdeck-acp",
  "crewdeck-assistant",
  "crewdeck-crew",
+ "crewdeck-forge",
  "crewdeck-git",
  "crewdeck-inbox",
  "crewdeck-mcp",
@@ -1044,12 +1045,14 @@ dependencies = [
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
+ "dom_query",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

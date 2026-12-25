@@ -7,16 +7,17 @@ use std::sync::Arc;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{
-    AppState, MemorySecretStore, SecretError, SecretStore, add_project, check_agent, check_agents,
-    first_start, forget_command, keyboard, mark_key_learned, mark_key_shown, remember_command,
-    remove_anthropic_key, remove_project, set_key_bindings, set_project_agent,
-    set_project_builder_model, set_project_care, set_project_finish_mode,
-    set_project_reviewer_model, set_project_worker_location, settings,
+    AppState, MemorySecretStore, SecretError, SecretStore, add_project, card_sharing, check_agent,
+    check_agents, first_start, forget_command, keyboard, mark_key_learned, mark_key_shown,
+    remember_command, remove_anthropic_key, remove_card_link, remove_project, set_key_bindings,
+    set_project_agent, set_project_builder_model, set_project_care, set_project_finish_mode,
+    set_project_reviewer_model, set_project_worker_location, set_share_cards, settings,
 };
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModel, AgentStatus, CareLevel, KeyBinding, KeyState,
+    AddProject, AgentKind, AgentModel, AgentStatus, CardShape, CareLevel, KeyBinding, KeyState,
     ProjectCommand, RemoveProject, SetFinishMode, SetKeyBindings, SetProjectAgent,
-    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetWorkerLocation,
+    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetShareCards,
+    SetWorkerLocation,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -377,6 +378,66 @@ async fn set_project_finish_mode_round_trips_through_settings() {
         settings(&state).await.unwrap().projects[0].finish_mode,
         crewdeck_types::FinishMode::PullRequest
     );
+    state.store.close().await;
+}
+
+#[tokio::test]
+async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed_in = script(Some("authenticated"), model_select());
+    let (_memory, mut state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+    let no_gh = dir.path().join("no-gh");
+    std::fs::create_dir(&no_gh).unwrap();
+    state.forge = state.forge.with_gh_search_path(no_gh);
+    let repo = git_repo(dir.path());
+    let added = add_project(
+        &state,
+        AddProject {
+            path: repo.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let project = added.projects[0].clone();
+    assert!(!project.share_cards);
+    let writer = state.store.writer();
+    let task = writer.create_task(project.id, "work", "").await.unwrap();
+    let card = writer
+        .emit_card(task.id, "Findings", "<p>x</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let refused = card_sharing(&state, card.id).await.unwrap_err();
+    assert!(refused.message.contains("off"), "{}", refused.message);
+
+    let input = |on| SetShareCards {
+        project_id: project.id,
+        on,
+    };
+    let on = set_share_cards(&state, input(true)).await.unwrap();
+    assert!(on.projects[0].share_cards);
+    assert!(on.shared_cards.is_empty());
+    let missing = card_sharing(&state, card.id).await.unwrap_err();
+    assert!(
+        missing.message.contains("https://cli.github.com"),
+        "{}",
+        missing.message
+    );
+
+    writer
+        .begin_card_share(card.id, "someone".to_owned())
+        .await
+        .unwrap();
+    let off = set_share_cards(&state, input(false)).await.unwrap();
+    assert!(!off.projects[0].share_cards);
+    assert_eq!(off.shared_cards.len(), 1);
+    assert_eq!(off.shared_cards[0].title, "Findings");
+    let kept = remove_card_link(&state, card.id).await.unwrap_err();
+    assert!(
+        kept.message.contains("https://cli.github.com"),
+        "{}",
+        kept.message
+    );
+    assert_eq!(settings(&state).await.unwrap().shared_cards.len(), 1);
     state.store.close().await;
 }
 

@@ -2,7 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentKind, CareLevel, FinishMode, Project, ProjectId, RememberedCommand, WorkerLocation,
+    AgentKind, CareLevel, FinishMode, Project, ProjectId, RememberedCommand, SharedCard,
+    WorkerLocation,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -25,6 +26,7 @@ pub struct SettingsView {
     pub anthropic_key: Option<KeyState>,
     pub projects: Vec<Project>,
     pub remembered_commands: Vec<RememberedCommand>,
+    pub shared_cards: Vec<SharedCard>,
     pub crew_models: Vec<AgentModel>,
     pub assistant_agent: Option<AgentKind>,
     pub reviewer_agent: Option<AgentKind>,

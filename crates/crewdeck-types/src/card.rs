@@ -37,6 +37,11 @@ impl CardPurpose {
         }
     }
 
+    #[must_use]
+    pub fn can_be_shared(self) -> bool {
+        matches!(self, Self::Decision | Self::Note)
+    }
+
     pub fn from_db_str(value: &str) -> Option<Self> {
         match value {
             "decision" => Some(Self::Decision),

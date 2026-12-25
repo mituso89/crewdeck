@@ -14,6 +14,8 @@ use process::argv;
 
 const PR_FIELDS: &str = "number,url,title,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup";
 
+const GIST_HOST: &str = "github.com";
+
 const RULES_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt } reviewDecision baseRepository { viewerPermission squashMergeAllowed } } } }";
 
 #[derive(Debug, Clone)]
@@ -163,13 +165,104 @@ impl Gh {
         })
     }
 
+    pub(crate) async fn account(&self) -> Result<String> {
+        let output = self
+            .account_api("user", argv!["--hostname", GIST_HOST], None)
+            .await?;
+        let user: RawUser = parse(&output, "account")?;
+        if user.login.is_empty() {
+            return Err(Error::MalformedOutput(
+                "GitHub reported an account without a name".to_owned(),
+            ));
+        }
+        Ok(user.login)
+    }
+
+    pub(crate) async fn create_gist(
+        &self,
+        description: &str,
+        file_name: &str,
+        text: &str,
+    ) -> Result<Gist> {
+        let body = serde_json::json!({
+            "description": description,
+            "public": false,
+            "files": { file_name: { "content": text } },
+        });
+        let output = self
+            .account_api(
+                "gists",
+                argv!["--hostname", GIST_HOST, "--method", "POST", "--input", "-"],
+                Some(body.to_string().into_bytes()),
+            )
+            .await?;
+        parse(&output, "gist")
+    }
+
+    pub(crate) async fn find_gist(&self, description: &str) -> Result<Option<Gist>> {
+        let output = self
+            .account_api(
+                "gists?per_page=100",
+                argv!["--hostname", GIST_HOST, "--method", "GET"],
+                None,
+            )
+            .await?;
+        let gists: Vec<Gist> = parse(&output, "gist list")?;
+        Ok(gists
+            .into_iter()
+            .find(|gist| gist.description.as_deref() == Some(description)))
+    }
+
+    pub(crate) async fn delete_gist(&self, id: &str) -> Result<()> {
+        let path = format!("gists/{id}");
+        let deleted = self
+            .account_api(
+                &path,
+                argv!["--hostname", GIST_HOST, "--method", "DELETE"],
+                None,
+            )
+            .await;
+        match deleted {
+            Err(error) if error.is_not_found() => {
+                let read = argv!["--hostname", GIST_HOST, "--method", "GET"];
+                match self.account_api(&path, read, None).await {
+                    Err(read) if read.is_not_found() => Ok(()),
+                    _ => Err(error),
+                }
+            }
+            deleted => deleted.map(|_| ()),
+        }
+    }
+
+    async fn account_api(
+        &self,
+        path: &str,
+        options: Vec<OsString>,
+        input: Option<Vec<u8>>,
+    ) -> Result<process::Executed> {
+        let mut args = argv!["api", path];
+        args.extend(options);
+        self.run(&std::env::temp_dir(), args, Vec::new(), input)
+            .await
+    }
+
     async fn execute(&self, dir: &Path, args: Vec<OsString>) -> Result<process::Executed> {
         let environment = Git::new(dir, self.worktrees_dir.clone())
             .project_environment()
             .await
             .map_err(|source| Error::GhNotStarted { source })?;
+        self.run(dir, args, environment, None).await
+    }
+
+    async fn run(
+        &self,
+        dir: &Path,
+        args: Vec<OsString>,
+        environment: Vec<(String, OsString)>,
+        input: Option<Vec<u8>>,
+    ) -> Result<process::Executed> {
         let search_path = self.search_path.as_deref();
-        let output = process::execute(dir, &args, search_path, self.timeout, environment)
+        let output = process::execute(dir, &args, search_path, self.timeout, environment, input)
             .await
             .map_err(|source| match source.kind() {
                 std::io::ErrorKind::NotFound => Error::GhMissing { source },
@@ -189,8 +282,25 @@ impl Gh {
     }
 }
 
+fn parse<T: serde::de::DeserializeOwned>(output: &process::Executed, what: &str) -> Result<T> {
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| Error::MalformedOutput(format!("{what} JSON: {error}")))
+}
+
 fn host_repo(repo: &str) -> String {
     format!("github.com/{repo}")
+}
+
+#[derive(Debug, Deserialize)]
+struct RawUser {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Gist {
+    pub(crate) id: String,
+    pub(crate) html_url: String,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

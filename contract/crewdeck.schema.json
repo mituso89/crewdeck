@@ -415,6 +415,42 @@
         }
       ]
     },
+    "CardSharing": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "preview"
+            },
+            "preview": {
+              "$ref": "#/$defs/SharePreview"
+            }
+          },
+          "required": [
+            "kind",
+            "preview"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "shared"
+            },
+            "shared": {
+              "$ref": "#/$defs/SharedCard"
+            }
+          },
+          "required": [
+            "kind",
+            "shared"
+          ]
+        }
+      ]
+    },
     "CareLevel": {
       "type": "string",
       "enum": [
@@ -1375,6 +1411,9 @@
         "finishMode": {
           "$ref": "#/$defs/FinishMode"
         },
+        "shareCards": {
+          "type": "boolean"
+        },
         "createdAtMs": {
           "type": "integer",
           "format": "int64"
@@ -1388,6 +1427,7 @@
         "workerLocation",
         "crewAgent",
         "finishMode",
+        "shareCards",
         "createdAtMs"
       ]
     },
@@ -1835,6 +1875,21 @@
         "paused"
       ]
     },
+    "SetShareCards": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "on"
+      ]
+    },
     "SetWorkerLocation": {
       "type": "object",
       "properties": {
@@ -1873,6 +1928,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/RememberedCommand"
+          }
+        },
+        "sharedCards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SharedCard"
           }
         },
         "crewModels": {
@@ -1924,10 +1985,83 @@
       "required": [
         "projects",
         "rememberedCommands",
+        "sharedCards",
         "crewModels",
         "notifyCards",
         "stayAwake",
         "insideWsl"
+      ]
+    },
+    "ShareCard": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "preview": {
+          "$ref": "#/$defs/SharePreview"
+        }
+      },
+      "required": [
+        "cardId",
+        "preview"
+      ]
+    },
+    "SharePreview": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "account",
+        "fileName",
+        "description",
+        "text"
+      ]
+    },
+    "SharedCard": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "account": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "cardId",
+        "title",
+        "projectName",
+        "account",
+        "sharedAtMs"
       ]
     },
     "Snapshot": {
@@ -2264,6 +2398,38 @@
             "type",
             "cardId",
             "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cardShared"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "cardId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cardLinkRemoved"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            }
+          },
+          "required": [
+            "type",
+            "cardId"
           ]
         },
         {

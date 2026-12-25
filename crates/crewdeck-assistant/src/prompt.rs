@@ -718,6 +718,7 @@ mod tests {
             claude_builder_model: None,
             crew_agent: crewdeck_types::AgentKind::Devin,
             finish_mode: crewdeck_types::FinishMode::Land,
+            share_cards: false,
             created_at_ms: 1,
         }
     }

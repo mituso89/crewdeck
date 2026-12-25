@@ -21,7 +21,7 @@ const project: Project = {
   name: "harbor",
   repoPath: "/repos/harbor",
   care: "default",
-  workerLocation: "local", finishMode: "land",
+  workerLocation: "local", finishMode: "land", shareCards: false,
   reviewerModel: null,
   claudeBuilderModel: null,
   crewAgent: "devin",
@@ -73,8 +73,19 @@ interface ProjectInput {
   command?: string;
 }
 
-async function backend(command: string, args?: { input: ProjectInput }) {
+async function backend(command: string, args?: { input: ProjectInput; cardId?: string }) {
   switch (command) {
+    case "set_share_cards":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      return withProject({ shareCards: args?.input.on });
+    case "remove_card_link":
+      if (refuse) {
+        throw { message: "GitHub could not be reached" };
+      }
+      view = { ...view, sharedCards: view.sharedCards.filter((card) => card.cardId !== args?.cardId) };
+      return view;
     case "settings": {
       const read = view;
       await settingsReply;
@@ -175,6 +186,7 @@ beforeEach(async () => {
     reviewerAgent: null,
     projects: [project],
     rememberedCommands: [],
+    sharedCards: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
       { agent: "claude", model: "opus" },
@@ -416,6 +428,75 @@ describe("project finish mode", () => {
     expect(select("harbor finish mode").value).toBe("pullRequest");
     expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a GitHub pull request");
     expect(container.textContent).toContain("It is merged only when you press Merge on its card.");
+  });
+});
+
+describe("sharing cards", () => {
+  const shared = (cardId: string, title: string, url: string | null) => ({
+    cardId,
+    title,
+    projectName: "harbor",
+    account: "octo-tester",
+    url,
+    sharedAtMs: 1,
+  });
+  const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+  it("is off until it is turned on for the project", async () => {
+    const control = () => button("harbor share cards");
+    expect(control()?.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).toContain("Cards of this project cannot be shared.");
+
+    refuse = true;
+    await act(async () => control()?.click());
+    expect(control()?.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+
+    refuse = false;
+    await act(async () => control()?.click());
+    expect(invokeMock).toHaveBeenLastCalledWith("set_share_cards", { input: { projectId: "p1", on: true } });
+    expect(control()?.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("Nothing is sent before you press Create link.");
+  });
+
+  it("lists shared cards, also without their project, and removes one link at a time", async () => {
+    expect(container.querySelector(".shared-cards")).toBeNull();
+    view = {
+      ...view,
+      projects: [],
+      sharedCards: [shared("c1", "Which cache?", "https://gist.github.com/abc"), shared("c2", "Findings", null)],
+    };
+    act(() => root.unmount());
+    root = createRoot(container);
+    await openProjects();
+    const list = () => container.querySelector(".shared-cards");
+    expect(list()?.textContent).toContain("https://gist.github.com/abc");
+    expect(list()?.textContent).toContain("from the GitHub account octo-tester");
+    expect(list()?.textContent).toContain("GitHub did not confirm this link");
+
+    refuse = true;
+    await act(async () => button("Remove the link of Which cache?")?.click());
+    expect(list()?.querySelector(".settings-error")?.textContent).toBe("GitHub could not be reached");
+    expect(list()?.textContent).toContain("Which cache?");
+
+    refuse = false;
+    await act(async () => button("Remove the link of Which cache?")?.click());
+    expect(invokeMock).toHaveBeenLastCalledWith("remove_card_link", { cardId: "c1" });
+    expect(list()?.textContent).not.toContain("Which cache?");
+    expect(list()?.textContent).toContain("Findings");
+  });
+
+  it("finds a shared card in the settings search", async () => {
+    view = { ...view, sharedCards: [shared("c1", "Which cache?", "https://gist.github.com/abc")] };
+    act(() => root.unmount());
+    root = createRoot(container);
+    await openProjects();
+    const find = container.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(find, "which cache");
+      find?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button("Remove the link of Which cache?")).not.toBeNull();
   });
 });
 

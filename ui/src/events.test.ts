@@ -48,6 +48,8 @@ describe("eventWords", () => {
       ),
     ).toBe('You chose "Merge"');
     expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("You acknowledged it");
+    expect(eventWords(event({ type: "cardShared", cardId: "c" }))).toBe("You shared a card as a link");
+    expect(eventWords(event({ type: "cardLinkRemoved", cardId: "c" }))).toBe("You removed the link of a card");
     expect(eventWords(event({ type: "sessionRecorded", sessionId: "s" }))).toBe(
       "Crewmate joined",
     );

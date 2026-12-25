@@ -1,0 +1,53 @@
+import type { SharedCard } from "@contract";
+
+import { dateTime } from "./record";
+import { SettingsRow } from "./SettingsControls";
+import type { SharedCardError } from "./settingsState";
+import { SharedLink } from "./ShareDialog";
+
+export interface SharedCardsProps {
+  cards: SharedCard[];
+  removing: string | null;
+  error: SharedCardError | null;
+  onRemove: (card: SharedCard) => void;
+}
+
+export function SharedCardRow({ card, removing, error, onRemove }: Omit<SharedCardsProps, "cards"> & { card: SharedCard }) {
+  return (
+    <SettingsRow
+      title={card.title}
+      sentence={`${card.projectName} - shared ${dateTime(card.sharedAtMs)} from the GitHub account ${card.account}`}
+      error={error?.cardId === card.cardId ? error.message : null}
+      control={
+        <button
+          type="button"
+          className="btn danger"
+          disabled={removing !== null}
+          aria-label={`Remove the link of ${card.title}`}
+          onClick={() => onRemove(card)}
+        >
+          {removing === card.cardId ? "Removing..." : "Remove link"}
+        </button>
+      }
+    >
+      <SharedLink shared={card} />
+    </SettingsRow>
+  );
+}
+
+export function SharedCardsList({ cards, ...actions }: SharedCardsProps) {
+  if (cards.length === 0) {
+    return null;
+  }
+  return (
+    <section className="shared-cards" aria-label="Shared cards">
+      <h4 className="shared-cards-title">Shared cards</h4>
+      <p className="settings-intro">
+        Anyone with one of these links can read that card. Remove link deletes the copy on GitHub.
+      </p>
+      {cards.map((card) => (
+        <SharedCardRow key={card.cardId} card={card} {...actions} />
+      ))}
+    </section>
+  );
+}

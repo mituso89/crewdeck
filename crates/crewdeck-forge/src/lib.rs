@@ -2,8 +2,10 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod markdown;
 mod pr;
 mod process;
+mod share;
 mod text;
 
 use std::ffi::OsString;

@@ -33,7 +33,7 @@ pub enum Error {
     TimedOut,
     #[error("GitHub's rate limit was reached; wait before trying again. gh said: {stderr}")]
     RateLimited { stderr: String },
-    #[error("your GitHub account is not allowed to do this in the repository. gh said: {stderr}")]
+    #[error("your GitHub account is not allowed to do this. gh said: {stderr}")]
     NotPermitted { stderr: String },
     #[error("GitHub refused the push: {stderr}")]
     PushRejected { stderr: String },
@@ -77,6 +77,19 @@ pub enum Error {
     MergeCardUnanswered(CardId),
     #[error("merge card {card_id} has unexpected answer `{answer}`")]
     UnexpectedAnswer { card_id: CardId, answer: String },
+    #[error("the card or the GitHub account changed since you looked; check the preview again")]
+    SharePreviewChanged,
+    #[error(
+        "GitHub did not confirm the link, so it may exist ({source}); remove the link of this card, then share it again"
+    )]
+    ShareUnclear {
+        #[source]
+        source: Box<Error>,
+    },
+    #[error(
+        "this link belongs to the GitHub account `{owner}`, but gh now uses `{current}`; run `gh auth switch --user {owner}` in a terminal, then try again"
+    )]
+    ShareOwnedByAnother { owner: String, current: String },
     #[error("a blocking store read failed to join")]
     Join(#[from] tokio::task::JoinError),
 }
@@ -150,6 +163,21 @@ impl Error {
                 }
             }
             error => Self::Worktree(error),
+        }
+    }
+
+    pub(crate) fn is_not_found(&self) -> bool {
+        matches!(self, Self::Gh { stderr, .. } if stderr.contains("(HTTP 404)"))
+    }
+
+    pub(crate) fn proves_nothing_was_shared(&self) -> bool {
+        match self {
+            Self::GhMissing { .. }
+            | Self::NotSignedIn { .. }
+            | Self::NotPermitted { .. }
+            | Self::RateLimited { .. } => true,
+            Self::Gh { stderr, .. } => stderr.contains("(HTTP 4"),
+            _ => false,
         }
     }
 

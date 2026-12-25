@@ -1,6 +1,8 @@
+use std::ops::Range;
+
 const TITLE_LIMIT: usize = 120;
 const MESSAGE_LIMIT: usize = 400;
-const REMOVED: &str = "[removed]";
+pub(crate) const REMOVED: &str = "[removed]";
 const TOKEN_FORMATS: [(&str, usize); 15] = [
     ("ghp_", 20),
     ("gho_", 20),
@@ -63,7 +65,7 @@ pub(crate) fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 { one } else { many }
 }
 
-fn home_folders() -> Vec<String> {
+pub(crate) fn home_folders() -> Vec<String> {
     ["HOME", "USERPROFILE"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
@@ -73,46 +75,82 @@ fn home_folders() -> Vec<String> {
 }
 
 fn without_private_words(text: &str, homes: &[String]) -> String {
-    let mut text = text.to_owned();
-    for home in homes {
-        text = without_home_folder(&text, home);
-    }
-    text.split_whitespace()
-        .map(|word| if has_token(word) { REMOVED } else { word })
+    without_private_parts(text, homes)
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn without_home_folder(text: &str, home: &str) -> String {
+pub(crate) fn without_private_parts(text: &str, homes: &[String]) -> String {
     let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(home) {
-        let after = &rest[at + home.len()..];
-        kept.push_str(&rest[..at]);
-        if after
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-        {
-            kept.push_str(home);
-            rest = after;
-        } else {
-            kept.push_str(REMOVED);
-            rest = after
-                .find(char::is_whitespace)
-                .map_or("", |end| &after[end..]);
-        }
+    let mut at = 0;
+    for part in private_parts(text, homes) {
+        kept.push_str(&text[at..part.start]);
+        kept.push_str(REMOVED);
+        at = part.end;
     }
-    kept.push_str(rest);
+    kept.push_str(&text[at..]);
     kept
 }
 
-fn has_url_credentials(word: &str) -> bool {
-    word.split_once("://").is_some_and(|(_, rest)| {
-        rest.split(['/', '?', '#'])
-            .next()
-            .is_some_and(|authority| authority.contains('@'))
+pub(crate) fn private_parts(text: &str, homes: &[String]) -> Vec<Range<usize>> {
+    let mut parts = words(text)
+        .filter(|word| {
+            let word = &text[word.clone()];
+            has_token(word) || has_url_password(word)
+        })
+        .collect::<Vec<_>>();
+    for home in homes {
+        parts.extend(home_paths(text, home));
+    }
+    parts.sort_by_key(|part| part.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(parts.len());
+    for part in parts {
+        match merged.last_mut() {
+            Some(last) if part.start <= last.end => last.end = last.end.max(part.end),
+            _ => merged.push(part),
+        }
+    }
+    merged
+}
+
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut at = 0;
+    text.split(char::is_whitespace).filter_map(move |word| {
+        let start = at;
+        at += word.len();
+        let range = start..at;
+        at += text[at..].chars().next().map_or(0, char::len_utf8);
+        (!word.is_empty()).then_some(range)
     })
+}
+
+fn home_paths<'a>(text: &'a str, home: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    text.match_indices(home).filter_map(|(start, _)| {
+        let after = &text[start + home.len()..];
+        let longer_name = after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'));
+        (!longer_name).then(|| {
+            let rest = after.find(char::is_whitespace).unwrap_or(after.len());
+            start..start + home.len() + rest
+        })
+    })
+}
+
+fn has_url_credentials(word: &str) -> bool {
+    url_user(word).is_some()
+}
+
+fn has_url_password(word: &str) -> bool {
+    url_user(word).is_some_and(|user| user.contains(':'))
+}
+
+fn url_user(word: &str) -> Option<&str> {
+    let (_, rest) = word.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    authority.rsplit_once('@').map(|(user, _)| user)
 }
 
 fn has_token(word: &str) -> bool {
@@ -136,7 +174,10 @@ fn shorten(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_message, pull_request_body, pull_request_title, title_without};
+    use super::{
+        command_message, pull_request_body, pull_request_title, title_without,
+        without_private_parts,
+    };
 
     #[test]
     fn titles_drop_the_real_home_folder_and_known_tokens() {
@@ -149,6 +190,7 @@ mod tests {
             "token=github_pat_11AAAAAAA0abcdefghijkl_mnop",
             &format!("sk-ant-api03-{}", "a1B2".repeat(10)),
             "AKIAIOSFODNN7EXAMPLE",
+            "postgres://app:hunter2@db.example.test/main",
         ] {
             assert_eq!(
                 title_without(&format!("Fix the bug in {private} today"), &homes),
@@ -159,12 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn private_parts_go_without_changing_the_space_around_them() {
+        let homes = ["/home/someone".to_owned()];
+        assert_eq!(
+            without_private_parts(
+                "  cd /home/someone/app\n\texport T=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+                &homes
+            ),
+            "  cd [removed]\n\texport [removed]\n"
+        );
+        assert_eq!(
+            without_private_parts("a\u{a0}/home/someone/\u{e9}t\u{e9}\u{2003}b", &homes),
+            "a\u{a0}[removed]\u{2003}b"
+        );
+    }
+
+    #[test]
     fn titles_that_only_resemble_something_private_are_unchanged() {
         let homes = ["/home/someone".to_owned()];
         for title in [
             "Add the /home/settings route",
             "Fix /home/someone-else and /users/list",
             "Move ~/app docs to sk-learn-pipelines",
+            "Clone ssh://git@github.com/acme/demo",
             "Handle a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6",
             "Visit Eyjafjallajokull with ghp_ prefixes",
         ] {

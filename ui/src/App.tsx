@@ -873,6 +873,7 @@ export function App() {
               replyRef={replyRef}
               onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
               confirming={confirming}
+              sharingOn={projectsById.get(tasksById.get(shownCard.taskId)?.projectId ?? "")?.shareCards ?? false}
               onAnswer={choose}
               onConfirm={confirmDiscard}
               onKeep={() => setConfirmingId(null)}

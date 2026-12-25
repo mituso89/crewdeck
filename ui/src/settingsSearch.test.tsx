@@ -18,7 +18,7 @@ import {
 
 const noop = () => {};
 
-const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 1 };
+const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "devin", createdAtMs: 1 };
 
 const review: ProjectReviewProps = {
   crewModels: [{ agent: "devin", model: "swe-2" }],
@@ -27,7 +27,7 @@ const review: ProjectReviewProps = {
   checking: false,
   settingError: null,
   onCareChange: noop,
-  onReviewerModelChange: noop, onFinishModeChange: noop,
+  onReviewerModelChange: noop, onShareCardsChange: () => {}, onFinishModeChange: noop,
   onBuilderModelChange: noop,
 };
 
@@ -62,6 +62,7 @@ function renderAll(keyState: KeyState | null): string {
     <>
       <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
       <ProjectsSection
+        shared={{ cards: [], removing: null, error: null, onRemove: () => {} }}
         projects={[project]}
         removeState={clearProjectRemove()}
         review={review}
@@ -91,7 +92,7 @@ function renderAll(keyState: KeyState | null): string {
 }
 
 function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
-  return settingRowSpecs({ projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" });
+  return settingRowSpecs({ sharedCards: [], projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" });
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {
@@ -143,7 +144,7 @@ describe("find a setting", () => {
       installCommand: "curl -fsSL https://cli.devin.ai/install.sh | bash",
     };
     const devinSpecs = settingRowSpecs({
-      projects: [project],
+      sharedCards: [], projects: [project],
       anthropicKey: "saved",
       statuses: [missingDevin],
       checking: false,
@@ -373,7 +374,7 @@ describe("worker location control", () => {
   });
 
   it("finds project rows by worker location keywords", () => {
-    const specs = settingRowSpecs({ projects: [project], anthropicKey: null, statuses: null, checking: false, assistantAgent: null });
+    const specs = settingRowSpecs({ sharedCards: [], projects: [project], anthropicKey: null, statuses: null, checking: false, assistantAgent: null });
     const row = specs.find((spec) => spec.id === "project-p1");
     expect(row?.keywords).toContain("cloud");
     expect(filterSettings(specs, "cloud").some((group) => group.rows.some((match) => match.id === "project-p1"))).toBe(true);
