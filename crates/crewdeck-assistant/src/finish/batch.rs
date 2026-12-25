@@ -186,12 +186,21 @@ where
                 git.keep_batch(&new.head)
                     .await
                     .map_err(|error| map_git_error(&error))?;
-                let batch = self
+                let head = new.head.clone();
+                let opened = self
                     .store
                     .writer()
                     .open_merge_batch(new, CHANGED_REASON)
                     .await
                     .map_err(map_store_error)?;
+                let Some(batch) = opened else {
+                    if current.is_none_or(|batch| batch.head != head) {
+                        git.release_batch(&head)
+                            .await
+                            .map_err(|error| map_git_error(&error))?;
+                    }
+                    return Ok(None);
+                };
                 if let Some(old) = current {
                     self.let_go(git, old, Some(&batch.head)).await;
                 }
@@ -303,12 +312,15 @@ where
         batch: &MergeBatch,
         reason: &str,
     ) -> Result<(), AssistantToolError> {
-        self.store
+        let closed = self
+            .store
             .writer()
             .close_merge_batch(batch.id, reason)
             .await
             .map_err(map_store_error)?;
-        self.let_go(git, batch, None).await;
+        if closed {
+            self.let_go(git, batch, None).await;
+        }
         Ok(())
     }
 
@@ -331,12 +343,13 @@ where
     }
 
     async fn let_go(&self, git: &Git, batch: &MergeBatch, still_used: Option<&str>) {
+        if still_used == Some(batch.head.as_str()) {
+            return;
+        }
         if let Err(error) = self.stop_batch_review(batch).await {
             tracing::warn!(?error, batch_id = %batch.id, "the review of a replaced merge batch could not be stopped");
         }
-        if still_used != Some(batch.head.as_str())
-            && let Err(error) = git.release_batch(&batch.head).await
-        {
+        if let Err(error) = git.release_batch(&batch.head).await {
             tracing::warn!(%error, batch_id = %batch.id, "the ref of a finished merge batch could not be removed");
         }
     }
@@ -580,7 +593,7 @@ where
         actual_head: Option<String>,
     ) -> Result<(), AssistantToolError> {
         let body = format!(
-            "<p>{}</p><p>Nothing was merged or deleted. The tasks stay waiting, each with its own merge card. If they can still land together, a new card offers it.</p>",
+            "<p>{}</p><p>This card merged and deleted nothing. Every task on it that is not finished stays waiting, and you can still land or discard it on its own. If the waiting tasks can land together, a new card offers it.</p>",
             escape_html(&reason)
         );
         self.store
@@ -599,7 +612,9 @@ where
             )
             .await
             .map_err(map_store_error)?;
-        self.ensure_waiting(lead.task.id).await?;
+        if !is_finished(lead.task.state) {
+            self.ensure_waiting(lead.task.id).await?;
+        }
         Ok(())
     }
 }

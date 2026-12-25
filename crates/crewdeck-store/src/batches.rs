@@ -148,7 +148,11 @@ pub(crate) fn open_batches(conn: &Connection, project_id: ProjectId) -> Result<V
     .collect()
 }
 
-fn batch_led_by(conn: &Connection, lead: TaskId, head: &str) -> Result<Option<MergeBatch>> {
+pub(crate) fn batch_led_by(
+    conn: &Connection,
+    lead: TaskId,
+    head: &str,
+) -> Result<Option<MergeBatch>> {
     conn.query_row(
         &format!(
             "{SELECT} WHERE head = ?2 AND id IN (

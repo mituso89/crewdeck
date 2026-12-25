@@ -107,6 +107,7 @@ Plain output starts with the same task line as `tasks`, then a `review:` line fo
 A pending request newer than a completed review wins, and the completed review follows as `previous review:`.
 A request counts as pending only while its reviewer is active; after that reviewer stops, the output falls back to the latest completed review.
 A completed review also prints its summary and one finding per line.
+The review of several tasks joined into one commit never shows here, because it is not the review of this task alone; see [Landing several tasks together](guide.md#landing-several-tasks-together).
 `--json` prints an object with `task`, `review`, and `reviewRequest` fields.
 
 ### `care <quick|default>`

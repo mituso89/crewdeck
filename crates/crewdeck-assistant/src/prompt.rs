@@ -582,7 +582,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 && context.local_merge_outcome.is_none()
             {
                 text.push_str(&format!(
-                    "\nThe card was for landing these tasks together, and each of them also has its own merge card:\n{}Follow the guidance above for the task that the reason names. crewdeck offers the tasks together again by itself when that is possible.",
+                    "\nThe card was for landing these tasks together, and each of them that is not finished also has its own merge card:\n{}Follow the guidance above for the task that the reason names. crewdeck offers the tasks together again by itself when that is possible.",
                     batch.list()
                 ));
             }

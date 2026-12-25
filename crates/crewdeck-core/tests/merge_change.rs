@@ -525,7 +525,11 @@ async fn a_shared_card_shows_the_combined_change_and_the_review_of_it() {
             })
             .to_vec(),
     };
-    let batch = writer.open_merge_batch(new, "changed").await.unwrap();
+    let batch = writer
+        .open_merge_batch(new, "changed")
+        .await
+        .unwrap()
+        .unwrap();
     fixture
         .fixture
         .review(&combined, ReviewVerdict::NeedsChanges, findings.clone())

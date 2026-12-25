@@ -1,5 +1,5 @@
 use crewdeck_types::{
-    Card, CardId, CardPurpose, CardShape, LocalMergeAction, TaskEventKind, TaskId,
+    Card, CardId, CardPurpose, CardShape, LocalMergeAction, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ impl Writer {
         &self,
         new: NewMergeBatch,
         replaced: impl Into<String>,
-    ) -> Result<MergeBatch> {
+    ) -> Result<Option<MergeBatch>> {
         let replaced = required("replacement reason", replaced.into())?;
         check_required("merge batch target", &new.base)?;
         check_required("merge batch target head", &new.base_head)?;
@@ -42,11 +42,15 @@ impl Writer {
                 }
             }
             for old in batches::open_batches(tx, new.project_id)? {
-                if old.base == new.base {
-                    close_in_tx(tx, &old, BatchState::Replaced, &replaced, now)?;
+                if old.base != new.base {
+                    continue;
                 }
+                if waits_to_land(tx, &old)? {
+                    return Ok(None);
+                }
+                close_in_tx(tx, &old, BatchState::Replaced, &replaced, now)?;
             }
-            insert_in_tx(tx, &new, now)
+            insert_in_tx(tx, &new, now).map(Some)
         })
         .await
     }
@@ -55,7 +59,7 @@ impl Writer {
         let reason = required("closing reason", reason.into())?;
         self.write_batch(move |tx, now| {
             let batch = require_batch(tx, id)?;
-            if batch.state != BatchState::Open {
+            if batch.state != BatchState::Open || waits_to_land(tx, &batch)? {
                 return Ok(false);
             }
             close_in_tx(tx, &batch, BatchState::Replaced, &reason, now)?;
@@ -215,6 +219,33 @@ fn set_state(tx: &Transaction<'_>, id: Uuid, state: BatchState) -> Result<()> {
         params![state.as_str(), id.to_string()],
     )?;
     Ok(())
+}
+
+fn waits_to_land(tx: &Transaction<'_>, batch: &MergeBatch) -> Result<bool> {
+    let Some(card_id) = batch.card_id else {
+        return Ok(false);
+    };
+    let answered = queries::card(tx, card_id)?.is_some_and(|card| {
+        matches!(
+            card.shape,
+            CardShape::Decision {
+                answer: Some(_),
+                ..
+            }
+        )
+    });
+    if !answered {
+        return Ok(false);
+    }
+    for task in batch.joined() {
+        if matches!(
+            queries::require_task(tx, task.task_id)?.state,
+            TaskState::Done | TaskState::Failed | TaskState::Cancelled
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn close_in_tx(

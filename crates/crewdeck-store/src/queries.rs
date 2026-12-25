@@ -8,7 +8,9 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
+use crate::{
+    AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard, batches,
+};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms, claude_builder_model";
 const TASK_COLUMNS: &str =
@@ -131,7 +133,22 @@ fn event_row(row: &Row<'_>) -> rusqlite::Result<TaskEvent> {
         task_id: parse_optional(row, 1)?,
         at_ms: row.get(2)?,
         kind: json(row, 3)?,
+        combined_review: false,
     })
+}
+
+fn mark_combined_reviews(conn: &Connection, mut events: Vec<TaskEvent>) -> Result<Vec<TaskEvent>> {
+    for event in &mut events {
+        let head = match &event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => &request.head,
+            TaskEventKind::Reviewed { review, .. } => &review.head,
+            _ => continue,
+        };
+        if let Some(task_id) = event.task_id {
+            event.combined_review = batches::batch_led_by(conn, task_id, head)?.is_some();
+        }
+    }
+    Ok(events)
 }
 
 fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
@@ -288,7 +305,7 @@ pub fn task_from_message_title(
 
 pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE task_id = ?1 ORDER BY seq");
-    collect(conn, &sql, [task_id.to_string()], event_row)
+    mark_combined_reviews(conn, collect(conn, &sql, [task_id.to_string()], event_row)?)
 }
 
 pub fn state_before_waiting(conn: &Connection, task_id: TaskId) -> Result<TaskState> {
@@ -803,7 +820,7 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events LEFT JOIN tasks ON tasks.id = task_events.task_id LEFT JOIN projects ON projects.id = tasks.project_id WHERE task_events.task_id IS NULL OR projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
     let mut events = collect(conn, sql, [limit], event_row)?;
     events.reverse();
-    Ok(events)
+    mark_combined_reviews(conn, events)
 }
 
 pub fn remembered_commands(conn: &Connection) -> Result<Vec<RememberedCommand>> {
@@ -909,6 +926,7 @@ pub fn append_event(
         task_id: Some(task_id),
         at_ms,
         kind,
+        combined_review: false,
     })
 }
 
@@ -927,6 +945,7 @@ pub fn append_global_event(
         task_id: None,
         at_ms,
         kind,
+        combined_review: false,
     })
 }
 

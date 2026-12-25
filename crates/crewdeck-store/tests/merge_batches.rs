@@ -5,7 +5,8 @@ use crewdeck_store::{
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardPurpose, CardShape, DecisionOption, Project,
-    ReviewRequest, ReviewVerdict, SessionRole, TaskEventKind, TaskId, TaskState, WorkerLocation,
+    ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskEvent, TaskEventKind, TaskId,
+    TaskState, WorkerLocation,
 };
 use tempfile::TempDir;
 
@@ -66,6 +67,7 @@ impl Fixture {
             .open_merge_batch(new, "the tasks changed")
             .await
             .unwrap()
+            .unwrap()
     }
 
     async fn post(&self, batch: &MergeBatch) -> Option<Card> {
@@ -93,6 +95,48 @@ impl Fixture {
     fn events(&self, task_id: TaskId) -> Vec<TaskEventKind> {
         let events = self.store.reader().unwrap().events(task_id).unwrap();
         events.into_iter().map(|event| event.kind).collect()
+    }
+
+    async fn review(&self, task_id: TaskId, head: &str) {
+        let reviewer = session(task_id, SessionRole::Reviewer, "opus");
+        let id = reviewer.id;
+        let writer = self.store.writer();
+        writer
+            .record_review_session(reviewer, request(head, "opus"))
+            .await
+            .unwrap();
+        writer
+            .record_review(id, ReviewVerdict::LooksGood, "fine".to_owned(), Vec::new())
+            .await
+            .unwrap();
+        writer
+            .set_session_state(id, SessionState::Closed, None)
+            .await
+            .unwrap();
+    }
+
+    fn combined_marks(&self, task_id: TaskId) -> Vec<bool> {
+        let reader = self.store.reader().unwrap();
+        let marks = |events: Vec<TaskEvent>| {
+            events
+                .into_iter()
+                .filter(|event| event.task_id == Some(task_id))
+                .filter(|event| {
+                    matches!(
+                        event.kind,
+                        TaskEventKind::ReviewRequested { .. } | TaskEventKind::Reviewed { .. }
+                    )
+                })
+                .map(|event| event.combined_review)
+                .collect::<Vec<_>>()
+        };
+        let of_task = marks(reader.events(task_id).unwrap());
+        assert_eq!(
+            marks(reader.task_record(task_id).unwrap().unwrap().events),
+            of_task
+        );
+        assert_eq!(marks(reader.snapshot().unwrap().activity), of_task);
+        of_task
     }
 
     async fn session(&self, task_id: TaskId, model: &str) {
@@ -292,4 +336,79 @@ async fn closing_a_batch_leaves_its_tasks_waiting() {
     let reader = fixture.store.reader().unwrap();
     let task = reader.task(fixture.tasks[0]).unwrap().unwrap();
     assert_eq!(task.state, TaskState::Waiting);
+}
+
+#[tokio::test]
+async fn an_answered_card_keeps_its_batch_until_the_answer_is_carried_out() {
+    let fixture = Fixture::new().await;
+    let batch = fixture.open(fixture.joined(2, "combined")).await;
+    let card = fixture.post(&batch).await.unwrap();
+    let writer = fixture.store.writer();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+
+    assert!(!writer.close_merge_batch(batch.id, "not now").await.unwrap());
+    let replaced = writer
+        .open_merge_batch(fixture.joined(3, "wider"), "changed")
+        .await
+        .unwrap();
+    assert_eq!(replaced, None);
+    assert_eq!(fixture.on_card(&card).state, BatchState::Open);
+
+    writer
+        .record_merge_batch_refused(batch.id, None, "the target moved")
+        .await
+        .unwrap();
+    fixture.open(fixture.joined(3, "wider")).await;
+}
+
+#[tokio::test]
+async fn an_answered_card_is_replaced_once_a_task_on_it_is_finished() {
+    let fixture = Fixture::new().await;
+    let batch = fixture.open(fixture.joined(2, "combined")).await;
+    let card = fixture.post(&batch).await.unwrap();
+    let writer = fixture.store.writer();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+    writer
+        .transition_task(fixture.tasks[1], TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    assert!(writer.close_merge_batch(batch.id, "not now").await.unwrap());
+    assert_eq!(fixture.on_card(&card).state, BatchState::Replaced);
+}
+
+#[tokio::test]
+async fn a_combined_review_is_marked_in_every_state_of_its_batch() {
+    for end in [
+        BatchState::Open,
+        BatchState::Landed,
+        BatchState::Refused,
+        BatchState::Replaced,
+    ] {
+        let fixture = Fixture::new().await;
+        let [first, second, _] = fixture.tasks[..] else {
+            unreachable!("three tasks");
+        };
+        for task_id in [first, second] {
+            fixture.session(task_id, "swe-2").await;
+            fixture.review(task_id, &format!("head-{task_id}")).await;
+        }
+        let batch = fixture.open(fixture.joined(2, "combined")).await;
+        fixture.review(first, "combined").await;
+        let card = fixture.post(&batch).await.unwrap();
+        let writer = fixture.store.writer();
+        match end {
+            BatchState::Open => {}
+            BatchState::Landed => writer.record_merge_batch_landed(batch.id).await.unwrap(),
+            BatchState::Refused => writer
+                .record_merge_batch_refused(batch.id, None, "the target moved")
+                .await
+                .unwrap(),
+            BatchState::Replaced => {
+                assert!(writer.close_merge_batch(batch.id, "not now").await.unwrap());
+            }
+        }
+        assert_eq!(fixture.on_card(&card).state, end);
+        assert_eq!(fixture.combined_marks(first), [false, false, true, true]);
+        assert_eq!(fixture.combined_marks(second), [false, false]);
+    }
 }

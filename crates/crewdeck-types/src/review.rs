@@ -395,6 +395,7 @@ mod tests {
             task_id: Some(TaskId::new()),
             at_ms: seq,
             kind,
+            combined_review: false,
         }
     }
 

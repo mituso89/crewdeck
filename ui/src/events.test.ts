@@ -191,6 +191,14 @@ describe("eventWords", () => {
         event({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
       ),
     ).toBe("Reviewed: needs changes");
+    const combined = (kind: TaskEvent["kind"]) => eventWords({ ...event(kind), combinedReview: true });
+    expect(combined({ type: "reviewRequested", sessionId: "s", request })).toBe(
+      "Combined review requested (opus)",
+    );
+    expect(combined({ type: "reviewed", sessionId: "s", review })).toBe("Combined review: looks good");
+    expect(
+      combined({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
+    ).toBe("Combined review: needs changes");
   });
 });
 

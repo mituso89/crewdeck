@@ -472,6 +472,7 @@ export interface TaskEvent {
   taskId?: TaskId | null;
   atMs: number;
   kind: TaskEventKind;
+  combinedReview?: boolean;
 }
 
 export type TaskEventKind =

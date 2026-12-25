@@ -2138,6 +2138,9 @@
         },
         "kind": {
           "$ref": "#/$defs/TaskEventKind"
+        },
+        "combinedReview": {
+          "type": "boolean"
         }
       },
       "required": [

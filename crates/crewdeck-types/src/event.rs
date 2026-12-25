@@ -60,6 +60,8 @@ pub struct TaskEvent {
     pub task_id: Option<TaskId>,
     pub at_ms: i64,
     pub kind: TaskEventKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub combined_review: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

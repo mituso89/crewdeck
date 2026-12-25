@@ -883,7 +883,7 @@ Click a task on the board, a task in the expanded Tasks dock, or a worker dot ci
 The record shows the task's status, key, and title above five tabs:
 
 - `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks.
-- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
+- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. A `Combined review` bar appears when the review of [several tasks together](#landing-several-tasks-together) is recorded on this task. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
@@ -1044,6 +1044,8 @@ Your own merge programs (`merge.<name>.driver`) do not run; files that need them
 Under `Default` care, an independent reviewer first reads the combined work, and the card appears after its report.
 The reviewer's model differs from the model of every builder of these tasks.
 If the reviewer finds problems, the card still appears and shows them, but Land is not the bright button.
+crewdeck keeps this review in the record of the first task on the card, where it is called `Combined review`.
+The review of that task alone stays in the record as it was, and `crewdeck-cli task` shows only that one.
 If no such model is available, there is no shared card, and each task keeps its own.
 Under `Quick` care, the card appears at once.
 crewdeck runs no tests, and a reviewer cannot run any, so run your tests after you land tasks together.
@@ -1057,6 +1059,7 @@ Every task then finishes on its own: it gets its own receipt and record, its wor
 **When the card changes.**
 crewdeck replaces the card when another task becomes ready, or when a task on it gets a new commit and is offered again.
 It takes the card away when the target branch moves through another Land, or when fewer than two of its tasks can still land together.
+After you press Land, crewdeck leaves the card as it is until it has carried out your answer, unless a task on it finished in the meantime.
 A task that was left out, or that was not ready, needs a rebase after the others land, as after any Land.
 
 This needs Git 2.38 or newer.
