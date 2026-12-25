@@ -1513,6 +1513,7 @@ where
         self.finish_sessions().await;
         self.inner.runtimes.dropped_agents_ended().await;
         crewdeck_git::end_fetching_missing_files(self.worktrees_dir()).await;
+        crewdeck_git::end_checked_calls(self.worktrees_dir()).await;
     }
 
     async fn finish_sessions(&self) {
