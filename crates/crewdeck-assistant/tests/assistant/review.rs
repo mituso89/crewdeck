@@ -215,12 +215,7 @@ pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) 
 }
 
 fn task_events(fixture: &Fixture, task_id: TaskId) -> Vec<crewdeck_types::TaskEvent> {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .events(task_id)
-        .expect("events")
+    fixture.read(|reader| reader.events(task_id))
 }
 
 fn review_events(fixture: &Fixture, task_id: TaskId) -> Vec<crewdeck_types::Review> {
