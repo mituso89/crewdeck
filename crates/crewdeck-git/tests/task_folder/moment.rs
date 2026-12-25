@@ -16,9 +16,9 @@ state=$CREWDECK_TEST_LATE_CHANGE
 MOMENT="$1 $2"
 export MOMENT
 if [ "$1 $2" = "config --list" ] || [ "$1" = ls-files ]; then
-    "$state/early"
+    "$state/early" "$1"
 else
-    "$state/late"
+    "$state/late" "$1"
 fi
 exec "$CREWDECK_TEST_GIT" "$@"
 "#;
@@ -182,6 +182,16 @@ async fn use_every_covered_call(late: &LateChange, place: &str) {
     let own_head = head(path);
     let summary = git_calls.change_summary(&task, &base, &own_head);
     late.quiet("summary", summary).await.unwrap();
+    let ignored = git_calls.has_ignored_files(path);
+    late.quiet("ignored files", ignored).await.unwrap();
+    let origin = fixture.add_origin();
+    let start = git_calls.change_start_on_origin("main", &own_head, true);
+    let start = late.quiet("start of the change", start).await.unwrap();
+    assert_eq!(start.as_ref(), Some(&base));
+    changed_earlier(path, "work.txt");
+    let pushed = git_calls.push_task_branch(&task, &own_head);
+    late.quiet("push", pushed).await.unwrap();
+    assert_eq!(git(&origin, &["rev-parse", &task.branch]), own_head);
     let next = child_commit(&fixture.repo, &own_head);
     changed_earlier(path, "work.txt");
     let synced = git_calls.apply_task_branch(&task, &next, &[]);
@@ -259,6 +269,63 @@ async fn a_filter_added_to_the_users_settings_after_the_check_never_runs_in_a_ta
     if let Some(late) = LateChange::new(test) {
         use_every_covered_call(&late, "user").await;
     }
+}
+
+#[tokio::test]
+async fn a_push_checks_the_task_folder_with_a_copy_and_signs_in_with_the_users_settings() {
+    let test =
+        "moment::a_push_checks_the_task_folder_with_a_copy_and_signs_in_with_the_users_settings";
+    let Some(late) = LateChange::new(test) else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let task = fixture.task().await;
+    write(&task.path, "one.txt", "one\n");
+    let task_head = commit(&task.path, "one");
+    let origin = fixture.add_origin();
+    let url = format!("ssh://example.invalid{}", origin.display());
+    quiet_git(&fixture.repo, &["config", "remote.origin.url", &url]);
+    let state = late.state.display();
+    program(
+        &late.state,
+        "ssh",
+        &format!(
+            "#!/bin/sh\nfor asked; do :; done\necho \"${{asked%% *}}\" >> '{state}/signed-in'\neval \"exec \\\"$CREWDECK_TEST_GIT\\\" ${{asked#git-}}\"\n"
+        ),
+    );
+    let user = format!("[core]\n\tsshCommand = '{state}/ssh'\n");
+    write(&late.state, "user", &user);
+    let note = format!("echo \"$1|$GIT_WORK_TREE|$GIT_COMMON_DIR\" >> '{state}/ran'");
+    late.set(&note, &note);
+
+    let push = fixture.git.push_task_branch(&task, &task_head);
+    let (pushed, calls) = late.during(push).await;
+
+    pushed.unwrap();
+    assert_eq!(git(&origin, &["rev-parse", &task.branch]), task_head);
+    let mut in_task_folder = 0;
+    let mut with_a_remote = Vec::new();
+    for call in calls.lines() {
+        let parts: Vec<_> = call.splitn(3, '|').collect();
+        let [command, folder, git_data] = parts[..] else {
+            unreachable!("{call}")
+        };
+        if !folder.is_empty() && command != "config" {
+            assert!(git_data.contains("git-settings"), "{call}");
+            in_task_folder += 1;
+        }
+        if command == "fetch" || command == "push" {
+            assert_eq!((folder, git_data), ("", ""), "{call}");
+            with_a_remote.push(command);
+        }
+    }
+    assert!(in_task_folder > 0, "{calls}");
+    assert_eq!(with_a_remote, ["fetch", "push"], "{calls}");
+    assert_eq!(
+        fs::read_to_string(late.state.join("signed-in")).unwrap(),
+        "git-upload-pack\ngit-receive-pack\n"
+    );
+    assert_eq!(copies_of_settings(&fixture), 0);
 }
 
 #[tokio::test]

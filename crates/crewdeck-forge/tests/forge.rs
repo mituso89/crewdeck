@@ -1832,3 +1832,88 @@ async fn open_starts_no_program_that_the_project_settings_name_in_a_task_folder(
     git(&fixture.repo, &argv!["config", "--unset", "core.fsmonitor"]);
     assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
 }
+
+#[cfg(unix)]
+fn run_with_late_filter(test: &str, folder_variable: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let late = tempfile::tempdir().unwrap();
+    let folder = shown(late.path());
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\nconfig | ls-files) rm -f '{folder}/settings' ;;\n*) cp '{folder}/added' '{folder}/settings' ;;\nesac\nexec '{}' \"$@\"\n",
+        shown(&real)
+    );
+    write_file(late.path(), "tools/git", &script);
+    write_file(
+        late.path(),
+        "added",
+        &format!("[filter \"late\"]\n\tclean = \"touch '{folder}/ran'; cat\"\n"),
+    );
+    let git = late.path().join("tools/git");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let tools = std::iter::once(late.path().join("tools"));
+    let path = std::env::join_paths(tools.chain(std::env::split_paths(&path))).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("PATH", path)
+        .env(folder_variable, late.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_filter_added_after_the_check_does_not_run_for_a_pull_request() {
+    let variable = "CREWDECK_TEST_LATE_FILTER";
+    let Some(late) = std::env::var_os(variable).map(PathBuf::from) else {
+        run_with_late_filter(
+            "a_filter_added_after_the_check_does_not_run_for_a_pull_request",
+            variable,
+        );
+        return;
+    };
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let settings = shown(&late.join("settings"));
+    git(&fixture.repo, &argv!["config", "include.path", settings]);
+    write_file(
+        &fixture.repo,
+        ".git/info/attributes",
+        "feature.txt filter=late\n",
+    );
+    let ran = late.join("ran");
+    let feature = worktree.path.join("feature.txt");
+    let look_again = || {
+        let file = fs::File::options().write(true).open(&feature).unwrap();
+        let earlier = std::time::SystemTime::now() - Duration::from_mins(1);
+        file.set_modified(earlier).unwrap();
+        fs::remove_file(&ran).is_ok()
+    };
+    git(&worktree.path, &argv!["hash-object", "feature.txt"]);
+    assert!(look_again());
+
+    let mut steps = Vec::new();
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    steps.push(("open", look_again()));
+    let card = fixture.card(task.id).await;
+    steps.push(("card", look_again()));
+    fixture.forge.refresh(task.id).await.unwrap();
+    steps.push(("refresh", look_again()));
+    let merged = MergeOutcome::Merged {
+        url: PR_URL.to_owned(),
+        head,
+    };
+    assert_eq!(fixture.press(card.id, MERGE_OPTION_ID).await, merged);
+    steps.push(("merge", look_again()));
+    steps.retain(|(_, has_run)| *has_run);
+    assert_eq!(steps, [], "the filter ran");
+}
