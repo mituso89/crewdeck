@@ -64,6 +64,8 @@ cargo test --locked
 cargo xtask contract --check
 ```
 
+CI adds `--no-fail-fast` to `cargo test`, so one run reports the failures of every test program.
+
 After changing a type in `crewdeck-types`, regenerate the contract and commit it:
 
 ```sh

@@ -55,7 +55,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       - name: Contract drift
         run: cargo xtask contract --check
       - name: Build the app crate
