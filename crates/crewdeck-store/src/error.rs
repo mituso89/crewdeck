@@ -27,6 +27,10 @@ pub enum Error {
     },
     #[error("card {0} has expired")]
     CardExpired(CardId),
+    #[error(
+        "this task is on its way to another computer; open its record and press Move to finish that first"
+    )]
+    TaskMoving(TaskId),
     #[error("this project has open tasks; finish or cancel them first")]
     ProjectHasOpenTasks(crewdeck_types::ProjectId),
     #[error("project {0} is already added")]

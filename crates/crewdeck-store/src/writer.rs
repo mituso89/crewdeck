@@ -1,3 +1,5 @@
+mod moving;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread;
@@ -12,6 +14,8 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
+
+pub use moving::NewMovedTask;
 
 use crate::queries::CardOrigin;
 use crate::{AssistantAction, Error, MessageContent, Result, WaitingCard, attachments, queries};
@@ -1673,6 +1677,7 @@ impl Writer {
                     new.task_id, task.state
                 )));
             }
+            moving::refuse_while_moving(tx, new.task_id)?;
             if let Some(request) = &review_request {
                 require_review_builder_model(tx, new.task_id, request)?;
             }
@@ -2477,37 +2482,14 @@ impl Writer {
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
-                let mut task = queries::require_task(tx, task_id)?;
-                if task.state == TaskState::Waiting && to != TaskState::Cancelled {
-                    task = transition_task_in_tx(
-                        tx,
-                        task_id,
-                        TaskState::Running,
-                        Some(reason.clone()),
-                        now,
-                    )?;
-                }
-                if task.state != to {
-                    task = transition_task_in_tx(tx, task_id, to, Some(reason.clone()), now)?;
-                }
-                for card in queries::open_decisions(tx, task_id)? {
-                    expire_decision_in_tx(tx, card.id, "the task was settled", now)?;
-                }
-                let receipt = insert_card(
+                moving::refuse_while_moving(tx, task_id)?;
+                let (task, receipt) = settle_task_in_tx(
                     tx,
-                    CardDraft {
-                        id: CardId::new(),
-                        task_id,
-                        title: receipt_title,
-                        body_html: receipt_body_html,
-                        shape: CardShape::Note,
-                        kind: "note",
-                        options: None,
-                        posted_by: CardOrigin::App,
-                        purpose: CardPurpose::Note,
-                        remember_command: None,
-                        resume_on_resolve: true,
-                    },
+                    task_id,
+                    to,
+                    &reason,
+                    receipt_title,
+                    receipt_body_html,
                     now,
                 )?;
                 insert_assistant_action_in_tx(tx, assistant_action.as_ref(), task_id, now)?;
@@ -2936,6 +2918,51 @@ fn transition_task_in_tx(
     Ok(task)
 }
 
+fn settle_task_in_tx(
+    tx: &Transaction<'_>,
+    task_id: TaskId,
+    to: TaskState,
+    reason: &str,
+    receipt_title: String,
+    receipt_body_html: String,
+    now: i64,
+) -> Result<(Task, Card)> {
+    let mut task = queries::require_task(tx, task_id)?;
+    if task.state == TaskState::Waiting && to != TaskState::Cancelled {
+        task = transition_task_in_tx(
+            tx,
+            task_id,
+            TaskState::Running,
+            Some(reason.to_owned()),
+            now,
+        )?;
+    }
+    if task.state != to {
+        task = transition_task_in_tx(tx, task_id, to, Some(reason.to_owned()), now)?;
+    }
+    for card in queries::open_decisions(tx, task_id)? {
+        expire_decision_in_tx(tx, card.id, "the task was settled", now)?;
+    }
+    let receipt = insert_card(
+        tx,
+        CardDraft {
+            id: CardId::new(),
+            task_id,
+            title: receipt_title,
+            body_html: receipt_body_html,
+            shape: CardShape::Note,
+            kind: "note",
+            options: None,
+            posted_by: CardOrigin::App,
+            purpose: CardPurpose::Note,
+            remember_command: None,
+            resume_on_resolve: true,
+        },
+        now,
+    )?;
+    Ok((task, receipt))
+}
+
 fn escape_html_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3042,6 +3069,7 @@ fn answer_decision_in_tx(
     if expired_at_ms.is_some() {
         return Err(Error::CardExpired(card_id));
     }
+    moving::refuse_while_moving(tx, card.task_id)?;
     let Some(option_label) = options
         .iter()
         .find(|option| option.id == option_id)
